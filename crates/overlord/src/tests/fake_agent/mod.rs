@@ -13,6 +13,9 @@
 //! - `FAKE_AGENT_DIALOG`: a dialog raised on the first prompt, `form:<html>` or a method (`confirm`).
 //!   `FAKE_AGENT_COMMANDS`: the extra commands listed, comma-separated. `FAKE_AGENT_HANG_COMMANDS=1`:
 //!   `get_available_commands` is never answered. `FAKE_AGENT_VETO_NEW=1`: `new_session` is cancelled.
+//! - `FAKE_AGENT_WITHHOLD_PROMPT` / `FAKE_AGENT_EXIT_PROMPT`: when the prompt starts with this text, record it as read
+//!   but do not answer. The exit form also ends the child.
+//!   `FAKE_AGENT_HANG_STATE_ON_RESUME=1`: the `--resume` child's `get_state` is not answered.
 //! - `FAKE_AGENT_NO_READY=1`: no `ready` frame. `FAKE_AGENT_EXIT_ON_START=<code>`: exits with that code before `ready`.
 //!   `FAKE_AGENT_IGNORE_SIGNALS=term|all`: SIGTERM, or every ending signal, leaves it running.
 //!   `FAKE_AGENT_COMPOSER_PREDICTIONS=1`: the `ready` frame says `supportsComposerPredictions`, as a fork build's does.
@@ -48,7 +51,7 @@ use overlord_core::Env;
 use overlord_core::json::js_string;
 use rustix::process::Signal;
 use serde_json::{Map, Value, json};
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 
 use crate::locks::lock;
 use crate::rpc::supervisor::process::{Launch, Processes, Spawned};
@@ -73,6 +76,7 @@ pub struct FakeProcesses {
     next_pid: AtomicU32,
     running: Arc<Mutex<HashMap<u32, Running>>>,
     script: Mutex<Option<Arc<Script>>>,
+    withheld_resume_state: Arc<Notify>,
 }
 
 #[derive(Debug)]
@@ -89,7 +93,13 @@ impl FakeProcesses {
             next_pid: AtomicU32::new(FIRST_PID),
             running: Arc::new(Mutex::new(HashMap::new())),
             script: Mutex::new(None),
+            withheld_resume_state: Arc::new(Notify::new()),
         })
+    }
+
+    /// Wait for a resumed child to read a deliberately unanswered `get_state`.
+    pub async fn withheld_resume_state(&self) {
+        self.withheld_resume_state.notified().await;
     }
 
     /// Every agent spawned from now on plays `script`.
@@ -166,10 +176,18 @@ impl Processes for FakeProcesses {
         let (ended, exit) = oneshot::channel();
         let running = Arc::clone(&self.running);
         let script = lock(&self.script).clone();
+        let withheld_resume_state = Arc::clone(&self.withheld_resume_state);
         thread::Builder::new()
             .name(format!("fake-agent-{pid}"))
             .spawn(move || {
-                let code = run(&fake, &env, &argv, stdin_agent, script);
+                let code = run(
+                    &fake,
+                    &env,
+                    &argv,
+                    stdin_agent,
+                    script,
+                    &withheld_resume_state,
+                );
                 fake.close_pipes();
                 let status = match fake.killed_by() {
                     Some(signal) => ExitStatus::from_raw(signal),
@@ -229,6 +247,8 @@ struct Config {
     dialog: Option<String>,
     commands: Vec<String>,
     hang_commands: bool,
+    withhold_prompt: Option<String>,
+    exit_prompt: Option<String>,
     veto_new: bool,
     no_ready: bool,
     exit_on_start: Option<i32>,
@@ -258,6 +278,8 @@ impl Config {
                 .map(str::to_owned)
                 .collect(),
             hang_commands: env.raw("FAKE_AGENT_HANG_COMMANDS") == Some("1"),
+            withhold_prompt: env.raw("FAKE_AGENT_WITHHOLD_PROMPT").map(str::to_owned),
+            exit_prompt: env.raw("FAKE_AGENT_EXIT_PROMPT").map(str::to_owned),
             veto_new: env.raw("FAKE_AGENT_VETO_NEW") == Some("1"),
             no_ready: env.raw("FAKE_AGENT_NO_READY") == Some("1"),
             exit_on_start: env
@@ -711,6 +733,7 @@ fn run(
     argv: &[String],
     input: UnixStream,
     script: Option<Arc<Script>>,
+    withheld_resume_state: &Notify,
 ) -> i32 {
     // The missing-session exit and the interrupted marker come before the argv is logged. The agent exits 1 before its
     // ready frame when `--resume` names a file that does not exist.
@@ -794,6 +817,33 @@ fn run(
             continue;
         };
         fake.record(&command);
+        if command["type"] == "get_state"
+            && resumed.is_some()
+            && env.raw("FAKE_AGENT_HANG_STATE_ON_RESUME") == Some("1")
+        {
+            withheld_resume_state.notify_one();
+            continue;
+        }
+        if command["type"] == "prompt"
+            && let Some(message) = command["message"].as_str()
+        {
+            if fake
+                .config
+                .exit_prompt
+                .as_ref()
+                .is_some_and(|p| message.starts_with(p))
+            {
+                return 3;
+            }
+            if fake
+                .config
+                .withhold_prompt
+                .as_ref()
+                .is_some_and(|p| message.starts_with(p))
+            {
+                continue;
+            }
+        }
         handle(fake, prompted.as_ref(), &command);
     }
 }

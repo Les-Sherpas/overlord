@@ -33,6 +33,9 @@ type HeldAnswer = {
   readonly id: string;
   readonly label: string;
   readonly send: () => Promise<unknown>;
+  /** A submitted Clear is not abandoned when its dock closes; only Undo cancels it in the current workspace. */
+  readonly surviveDockClose?: boolean;
+  readonly undoTitle?: string;
 };
 
 type ActiveHold = {
@@ -170,7 +173,7 @@ function offerUndo(): void {
       body: label,
       key: `held:${expiresAt}:${noticeSerial++}`,
       kind: "success",
-      title: "Sent",
+      title: hold.answer.undoTitle ?? "Sent",
       undo: {
         expiresAt,
         ms,
@@ -208,16 +211,19 @@ export function holdAnswer(answer: HeldAnswer): void {
   offerUndo();
 }
 
-/** Drops undelivered answers for one reader tab, or both when their dock closes. */
-export function cancelHeldAnswers(tab?: ReaderTab): void {
+/** Drop any undelivered answer on workspace disposal, or the dock-owned answers when their surface closes. */
+export function cancelHeldAnswers(scope: "workspace" | "dock" | ReaderTab): void {
+  const cancels = (answer: HeldAnswer) =>
+    scope === "workspace" ||
+    (!answer.surviveDockClose && (scope === "dock" || answer.tab === scope));
   for (let at = queued.length - 1; at >= 0; at -= 1) {
     const answer = queued[at];
-    if (answer !== undefined && (tab === undefined || answer.tab === tab)) {
+    if (answer !== undefined && cancels(answer)) {
       queued.splice(at, 1);
       release(answer);
     }
   }
-  if (active !== null && (tab === undefined || active.answer.tab === tab)) {
+  if (active !== null && cancels(active.answer)) {
     finish(active, "cancel");
   } else {
     offerUndo();

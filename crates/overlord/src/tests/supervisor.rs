@@ -286,42 +286,205 @@ async fn an_incident_opens_a_broken_infra_card_on_the_sessions_ticket_and_its_re
 }
 
 #[tokio::test]
-async fn a_session_file_that_ends_on_a_provider_refusal_opens_a_broken_agent_card_until_its_stop_is_recorded()
- {
+async fn provider_refusal_recovers_only_on_a_successful_later_turn() {
+    let fx = Fixture::new().idle_host();
+    let t0 = t0();
+    let error = error_entry(t0 + 30.0, "provider returned error");
+    write_session(&fx.session, &[turn(t0), error.clone()]);
+    fx.pass(t0 + 60.0).await;
+    let open = || {
+        blockers::open_of(&fx.db.lock().unwrap(), KEY, "a")
+            .unwrap()
+            .into_iter()
+            .find(|card| card.name == "provider-refusal")
+    };
+    let id = open().expect("a broken-agent card").id;
+
+    let model_change = json!({
+        "type": "model_change", "timestamp": stamp(t0 + 70.0), "modelId": "synthetic/recovery"
+    });
+    let wake = json!({"type": "custom_message", "timestamp": stamp(t0 + 71.0)});
+    let aborted = json!({
+        "type": "message", "timestamp": stamp(t0 + 72.0),
+        "message": {"role": "assistant", "stopReason": "aborted"},
+    });
+    let mut entries = vec![error, model_change, wake, aborted];
+    write_session(&fx.session, &entries);
+    fx.pass(t0 + 80.0).await;
+    assert_eq!(open().expect("no successful turn yet").id, id);
+
+    // This turn succeeds after the refusal but before the pass that initially opened its card.
+    entries.insert(1, turn(t0 + 50.0));
+    write_session(&fx.session, &entries);
+    fx.pass(t0 + 110.0).await;
+    assert!(
+        open().is_none(),
+        "a proven successful turn must clear the refusal"
+    );
+
+    entries.push(error_entry(t0 + 111.0, "provider returned error"));
+    write_session(&fx.session, &entries);
+    fx.pass(t0 + 140.0).await;
+    assert_ne!(open().expect("there was a distinct later failure").id, id);
+}
+
+#[tokio::test]
+async fn a_declared_wait_ends_the_refusal_but_not_the_wait_and_does_not_reraise_the_refusal() {
     let fx = Fixture::new();
     let t0 = t0();
     write_session(
         &fx.session,
-        &[turn(t0), error_entry(t0 + 30.0, "provider returned error")],
+        &[error_entry(t0 + 1.0, "provider returned error")],
     );
-    fx.pass(t0 + 60.0).await;
-    let cards = cards_of_a(&fx);
-    assert!(
-        cards.contains(&("broken-agent".to_owned(), "provider-refusal".to_owned())),
-        "{cards:?}"
-    );
-    write_session(
-        &fx.session,
-        &[
-            error_entry(t0 + 30.0, "provider returned error"),
-            turn(t0 + 90.0),
-        ],
-    );
-    fx.pass(t0 + 120.0).await;
-    // The file goes on, but the stop has no record yet: the 4b card stays (spec 4b, "Who clears").
+    fx.pass(t0 + 2.0).await;
     assert_eq!(
         cards_of_a(&fx),
         [("broken-agent".to_owned(), "provider-refusal".to_owned())]
     );
-    // The session records its stop: the card ends.
     exec(
         &fx,
         "INSERT INTO blockers (workspace, slug, kind, name, prose, owner, raised_by, raised_ts)
          VALUES (?, 'a', 'parked', 'parked', 'waits on Lead', 'Lead', 'AgentA', 0)",
         &[&KEY],
     );
-    fx.pass(t0 + 150.0).await;
-    assert!(!cards_of_a(&fx).iter().any(|(_, n)| n == "provider-refusal"));
+    fx.pass(t0 + 3.0).await;
+    assert_eq!(
+        cards_of_a(&fx),
+        [("parked".to_owned(), "parked".to_owned())]
+    );
+
+    fx.run("UPDATE blockers SET cleared_ts=1 WHERE workspace=? AND kind='parked'");
+    fx.pass(t0 + 4.0).await;
+    assert!(cards_of_a(&fx).is_empty());
+}
+
+#[tokio::test]
+async fn reassignment_does_not_prevent_a_declared_wait_from_ending_the_old_refusal() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    write_session(
+        &fx.session,
+        &[error_entry(t0 + 1.0, "provider returned error")],
+    );
+    fx.pass(t0 + 2.0).await;
+    assert_eq!(
+        cards_of_a(&fx),
+        [("broken-agent".to_owned(), "provider-refusal".to_owned())]
+    );
+    {
+        let db = fx.db.lock().unwrap();
+        add_worker(
+            &db,
+            KEY,
+            NewSession {
+                name: "AgentB",
+                ..NewSession::default()
+            },
+            t0,
+        )
+        .unwrap();
+        crate::store::tickets::assign(&db, KEY, "a", "AgentB", t0 + 3.0).unwrap();
+        let card = crate::idleness::json::blockers_json(&db, KEY, t0 + 3.0)
+            .unwrap()
+            .into_iter()
+            .find(|card| card.name == "provider-refusal")
+            .unwrap();
+        assert_eq!(card.clears.kind, "declared");
+        assert_eq!(card.clears.reference.as_deref(), Some("AgentB"));
+    }
+    exec(
+        &fx,
+        "INSERT INTO blockers (workspace, slug, kind, name, prose, owner, raised_by, raised_ts)
+         VALUES (?, 'a', 'parked', 'parked', 'waits on Lead', 'Lead', 'AgentB', 0)",
+        &[&KEY],
+    );
+    fx.pass(t0 + 4.0).await;
+    assert_eq!(
+        cards_of_a(&fx),
+        [("parked".to_owned(), "parked".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn a_legacy_refusal_needs_a_turn_from_the_original_session() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    let other = fx.session.with_file_name("b.jsonl");
+    write_session(&fx.session, &[turn(t0 + 5.0)]);
+    write_session(&other, &[turn(t0 + 4.0)]);
+    {
+        let db = fx.db.lock().unwrap();
+        add_worker(
+            &db,
+            KEY,
+            NewSession {
+                name: "AgentB",
+                ..NewSession::default()
+            },
+            t0,
+        )
+        .unwrap();
+        crate::store::sessions::set_session_file(&db, KEY, "AgentB", other.to_str()).unwrap();
+        crate::store::tickets::assign(&db, KEY, "a", "AgentB", t0 + 3.0).unwrap();
+    }
+    exec(
+        &fx,
+        "INSERT INTO blockers (workspace, slug, kind, name, prose, detail, raised_by, raised_ts)
+         VALUES (?, 'a', 'broken-agent', 'provider-refusal', ?, ?, 'overlord', ?),
+                (?, 'a', 'broken-agent', 'provider-refusal', ?, ?, 'overlord', ?)",
+        &[
+            &KEY,
+            &"AgentA ended its turn on a provider refusal (perso/main): provider ended its turn on a provider refusal (example)",
+            &"provider ended its turn on a provider refusal (example)",
+            &(t0 + 2.0),
+            &KEY,
+            &"AgentA ended its turn on a provider refusal (old) ended its turn on a provider refusal (perso/main): provider returned error",
+            &"provider returned error",
+            &(t0 + 2.0),
+        ],
+    );
+    fx.pass(t0 + 5.0).await;
+    assert_eq!(cards_of_a(&fx).len(), 2);
+    {
+        let db = fx.db.lock().unwrap();
+        let card = crate::idleness::json::blockers_json(&db, KEY, t0 + 5.0)
+            .unwrap()
+            .into_iter()
+            .find(|card| card.name == "provider-refusal")
+            .unwrap();
+        assert_eq!(card.clears.kind, "declared");
+        crate::store::tickets::assign(&db, KEY, "a", "AgentA", t0 + 6.0).unwrap();
+    }
+    fx.pass(t0 + 7.0).await;
+    let db = fx.db.lock().unwrap();
+    let remaining = crate::idleness::json::blockers_json(&db, KEY, t0 + 7.0).unwrap();
+    assert_eq!(remaining.len(), 1);
+    let ambiguous = remaining.first().unwrap();
+    assert!(ambiguous.prose.contains("(old)"));
+    assert_eq!(ambiguous.clears.kind, "declared");
+}
+
+#[tokio::test]
+async fn a_manually_cleared_legacy_refusal_is_not_raised_again_after_upgrade() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    let error = error_entry(t0 + 1.0, "provider returned error");
+    write_session(&fx.session, std::slice::from_ref(&error));
+    exec(
+        &fx,
+        "INSERT INTO blockers (workspace, slug, kind, name, prose, detail, raised_by, raised_ts, cleared_ts)
+         VALUES (?, 'a', 'broken-agent', 'provider-refusal', ?, 'provider returned error', 'overlord', ?, ?)",
+        &[&KEY, &"AgentA ended its turn on a provider refusal (perso/main): provider returned error", &(t0 + 2.0), &(t0 + 3.0)],
+    );
+    fx.pass(t0 + 4.0).await;
+    assert!(cards_of_a(&fx).is_empty());
+    let later = error_entry(t0 + 5.0, "provider returned error");
+    write_session(&fx.session, &[error, turn(t0 + 4.0), later]);
+    fx.pass(t0 + 6.0).await;
+    assert_eq!(
+        cards_of_a(&fx),
+        [("broken-agent".to_owned(), "provider-refusal".to_owned())]
+    );
 }
 
 #[tokio::test]

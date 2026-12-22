@@ -322,7 +322,7 @@ export function useCiteSink(session: string): CiteSink | null {
   return useDockCites().citeChannels.get(session)?.cite ?? null;
 }
 
-/** Answers belong to open dock tabs, not to the column or sheet currently rendering them. */
+/** Closing the dock drops dock-owned answers, not Clears already submitted in this workspace. */
 function useReaderHoldLifetime(
   { mode, state, visible }: Pick<DockApi, "mode" | "state" | "visible">,
   enabled: boolean,
@@ -335,7 +335,7 @@ function useReaderHoldLifetime(
     previous.current = { blockersOpen, mode, questionsOpen, visible };
     // A fit change also changes visibility, without dismissing the dock's work.
     if (was.mode === mode && was.visible && !visible) {
-      cancelHeldAnswers();
+      cancelHeldAnswers("dock");
     } else {
       if (was.blockersOpen && !blockersOpen) {
         cancelHeldAnswers("blockers");
@@ -346,7 +346,7 @@ function useReaderHoldLifetime(
     }
   }, [blockersOpen, mode, questionsOpen, visible]);
   // The shell's provider is keyed by workspace and outlives both dock presentations.
-  useLayoutEffect(() => (enabled ? () => cancelHeldAnswers() : undefined), [enabled]);
+  useLayoutEffect(() => (enabled ? () => cancelHeldAnswers("workspace") : undefined), [enabled]);
 }
 
 export function DockProvider({

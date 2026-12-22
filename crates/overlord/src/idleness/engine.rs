@@ -31,6 +31,7 @@ use crate::idleness::local_jobs::{self, JobsVerdict, LocalJobs};
 use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::{self, ChecksVerdict, RunStatus};
 use crate::idleness::records::{covered, open_broken};
+use crate::idleness::wake;
 use crate::merge::attach::repo_auth;
 use crate::node::link::Links;
 use crate::node::offline::ParkReason;
@@ -538,6 +539,7 @@ impl Memory {
 pub struct BlockersPass {
     ops: Arc<dyn EngineOps>,
     memory: Memory,
+    wakes: wake::DispatchPool,
 }
 
 impl BlockersPass {
@@ -549,6 +551,7 @@ impl BlockersPass {
         BlockersPass {
             ops,
             memory: Memory::default(),
+            wakes: wake::DispatchPool::default(),
         }
     }
 }
@@ -556,6 +559,9 @@ impl BlockersPass {
 impl Pass for BlockersPass {
     fn run<'a>(&'a mut self, s: &'a Swarm) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            if let Err(e) = self.wakes.tick(s) {
+                tracing::warn!("task-link wakes: {}", e.message());
+            }
             settle_all(s, self.ops.as_ref(), &mut self.memory, s.now()).await;
             Ok(())
         })
@@ -2891,6 +2897,41 @@ mod tests {
                 params![T0 + 5.0, KEY, slug],
             )
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_panel_task_link_clear_wakes_the_holder_even_when_the_target_is_still_open() {
+        use crate::idleness::records::{Clearer, clear_entry};
+
+        let fx = Fixture::new();
+        let dep =
+            task_deps::declare(&fx.db(), KEY, "a", "b", "b ships the API", "Ann", T0).unwrap();
+        clear_entry(
+            &fx.db(),
+            KEY,
+            dep.card_id,
+            Clearer::User,
+            "user",
+            "cleared",
+            T0,
+        )
+        .unwrap();
+        let mut pass = BlockersPass::with_ops(Arc::new(FakeOps::default()));
+        pass.run(&fx.swarm).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(1), async {
+            while fx.sent().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the panel clear must wake the ticket holder on the blockers pass");
+        assert_eq!(fx.sent()[0].0, "Ann");
+        assert!(
+            fx.sent()[0]
+                .1
+                .starts_with(&format!("[a] B{} cleared by the user", dep.card_id))
+        );
+        assert!(tickets::get(&fx.db(), KEY, "b").unwrap().closed.is_none());
     }
 
     #[tokio::test]

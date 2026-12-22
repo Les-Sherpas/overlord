@@ -1,5 +1,6 @@
 import { RECEIPT_MS, workOf } from "@overlord/core/notify/notify";
 import { useId, useLayoutEffect, useSyncExternalStore } from "react";
+import { HeldAnswerActions } from "@/features/readers/HeldAnswerActions";
 import { createListeners } from "@/lib/listeners";
 import { useNotifications } from "@/lib/notify";
 import type { CountdownMemory } from "./useCountdown";
@@ -31,6 +32,7 @@ function Lines() {
         <ProgressLine entry={entry} key={entry.id} />
       ))}
       {undo === null ? null : <UndoBar entry={undo} key={undo.id} memory={undoClock} />}
+      <HeldAnswerActions place="work" />
       {receipt === null ? null : (
         <Receipt entry={receipt} key={receipt.id} memory={receiptClock} ms={RECEIPT_MS} />
       )}

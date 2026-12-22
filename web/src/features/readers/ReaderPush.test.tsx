@@ -11,8 +11,9 @@ import { Sheet, SheetContent, SheetTitle } from "@/components/molecules/Sheet";
 import { FloatingWork } from "@/features/notify/WorkSlot";
 import { notifications, postNotice } from "@/lib/notify";
 import { stubMatchMedia } from "@/test/matchMedia";
+import { HeldAnswerActions } from "./HeldAnswerActions";
 import { ANSWER_HOLD_MS, holdAnswer, resetHeldAnswers, useHeldFailure } from "./heldAnswers";
-import { HeldAnswerActions, type ReaderEntry, ReaderPush } from "./ReaderPush";
+import { type ReaderEntry, ReaderPush } from "./ReaderPush";
 
 const close = vi.fn();
 
@@ -480,7 +481,7 @@ describe("held answers", () => {
       render(
         <>
           <Harness entries={ENTRIES} />
-          <HeldAnswerActions />
+          <HeldAnswerActions place="dock" />
           <FloatingWork />
         </>,
       );
@@ -522,7 +523,7 @@ describe("held answers", () => {
     render(
       <>
         <Harness entries={ENTRIES} />
-        <HeldAnswerActions />
+        <HeldAnswerActions place="dock" />
         <FloatingWork />
       </>,
     );

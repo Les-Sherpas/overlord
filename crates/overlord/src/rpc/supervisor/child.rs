@@ -18,8 +18,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use super::process::{Exit, Launch, Spawned};
 use super::{
     BRIEF_PROMPT_TIMEOUT, COMMAND_TIMEOUT, CUT_TURN_PROMPT, ChildRef, Entry, LogFn, Mode, Nap,
-    QUIET_EVENTS, READY_TIMEOUT, ReassignTerm, State, Supervisor, TermAdmission, exited_mid_turn,
-    str_of,
+    QUIET_EVENTS, READY_TIMEOUT, ReassignTerm, ReplyKind, State, Supervisor, TermAdmission,
+    exited_mid_turn, str_of,
 };
 use crate::daemon::events::DaemonEvent;
 use crate::locks::lock;
@@ -140,23 +140,40 @@ fn ready_frame(entry: &mut Entry, frame: &Map<String, Value>) {
     }
 }
 
-/// The child's answer to a request: its `data`, or a refusal naming the command, the child's error and its `code`
-/// when it gave one (`… [secrets_disabled]`).
-fn response_frame(entry: &mut Entry, session: &str, frame: &Map<String, Value>) {
-    let Some(reply) = text_of(frame, "id").and_then(|id| entry.pending.remove(&id)) else {
+/// The child's answer: `data`, or its error and optional code. OMP uses the same negative prompt frame for handler
+/// errors and failures after a turn has begun, so neither proves a prompt unsent.
+fn response_frame(entry: &mut Entry, session: &str, current: bool, frame: &Map<String, Value>) {
+    let Some(id) = frame.get("id").and_then(Value::as_str) else {
         return;
     };
-    let answer = if frame.get("success").and_then(Value::as_bool) == Some(true) {
+    let Some((request_id, reply)) = entry.pending.remove_entry(id) else {
+        return;
+    };
+    let command = frame.get("command").and_then(Value::as_str);
+    let success = frame.get("success").and_then(Value::as_bool);
+    if reply.kind == ReplyKind::PromptAck
+        && (!current || command != Some("prompt") || success.is_none())
+    {
+        entry.pending.insert(request_id, reply);
+        return;
+    }
+    let answer = if success == Some(true) {
         Ok(frame.get("data").cloned().unwrap_or(Value::Null))
     } else {
-        Err(Error::refused(format!(
+        Err(reply.kind.after_enqueue_error(format!(
             "rpc {session} {}: {}{}",
-            text_of(frame, "command").unwrap_or_else(|| "?".to_owned()),
-            text_of(frame, "error").unwrap_or_else(|| "failed".to_owned()),
-            text_of(frame, "code").map_or_else(String::new, |code| format!(" [{code}]"))
+            command.unwrap_or("?"),
+            frame
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("failed"),
+            frame
+                .get("code")
+                .and_then(Value::as_str)
+                .map_or_else(String::new, |code| format!(" [{code}]"))
         )))
     };
-    let _ = reply.send(answer);
+    let _ = reply.tx.send(answer);
 }
 
 /// One child, as its tasks and frames name it: the entry it was launched for, its own id, its pid.
@@ -1001,7 +1018,7 @@ impl Supervisor {
                     None
                 }
                 "response" => {
-                    response_frame(entry, session, &frame);
+                    response_frame(entry, session, current, &frame);
                     None
                 }
                 "prompt_result" => {
@@ -1237,12 +1254,14 @@ impl Supervisor {
             // Someone else replaced this child (a relaunch); its exit is not the entry's.
             return;
         };
-        let error = Error::refused(format!("rpc {session}: exited {how}"));
+        let message = format!("rpc {session}: exited {how}");
         for (_, reply) in entry.pending.drain() {
-            let _ = reply.send(Err(error.clone()));
+            let _ = reply
+                .tx
+                .send(Err(reply.kind.after_enqueue_error(message.clone())));
         }
         if let Some(waiter) = entry.ready_waiter.take() {
-            let _ = waiter.send(Err(error));
+            let _ = waiter.send(Err(Error::refused(message)));
         }
         let protocol_interrupted = entry
             .child

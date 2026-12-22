@@ -41,7 +41,7 @@ mod rpc_child;
 mod rpc_hibernate;
 mod rpc_hosting;
 mod rpc_supervisor;
-mod rpc_support;
+pub(crate) mod rpc_support;
 mod rpc_watch;
 mod rule_cli;
 pub(crate) mod slot_support;

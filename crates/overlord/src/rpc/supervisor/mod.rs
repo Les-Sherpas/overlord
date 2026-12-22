@@ -307,7 +307,27 @@ struct Watcher {
     live: bool,
 }
 
-type Reply = oneshot::Sender<Result<Value, Error>>;
+/// Which callers need to distinguish a provably unsent request from a lost acknowledgment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReplyKind {
+    Command,
+    PromptAck,
+}
+
+impl ReplyKind {
+    fn after_enqueue_error(self, message: String) -> Error {
+        match self {
+            Self::Command => Error::refused(message),
+            Self::PromptAck => Error::Unanswered(message),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Reply {
+    kind: ReplyKind,
+    tx: oneshot::Sender<Result<Value, Error>>,
+}
 
 /// The child's configured selector, or its effective level on older OMP releases.
 pub(crate) fn configured_thinking(state: &Value) -> Option<&str> {
@@ -434,6 +454,7 @@ enum Wake {
 struct Pending {
     id: String,
     what: String,
+    kind: ReplyKind,
     rx: oneshot::Receiver<Result<Value, Error>>,
 }
 
@@ -1265,7 +1286,12 @@ impl Supervisor {
             if entry.ready && entry.child.is_some() {
                 Some((
                     entry.id,
-                    self.begin(entry, session, json!({ "type": "get_state" })),
+                    self.begin(
+                        entry,
+                        session,
+                        json!({ "type": "get_state" }),
+                        ReplyKind::Command,
+                    ),
                 ))
             } else {
                 None
@@ -1337,8 +1363,9 @@ impl Supervisor {
         self.persist(&state);
     }
 
-    /// A prompt to the session. `behavior` queues it into a running turn (`steer`, or `followUp` for when the session
-    /// would otherwise stop); without one, the agent refuses it while the session streams.
+    /// Submit a prompt (`behavior` optionally queues it in a running turn). Success is the child's matching RPC
+    /// acknowledgment, not completion of the turn. After enqueue, missing or negative acknowledgments do not prove
+    /// that the prompt did no work.
     pub async fn prompt(
         &self,
         session: &str,
@@ -1346,14 +1373,20 @@ impl Supervisor {
         behavior: Option<StreamingBehavior>,
         images: &[ImageContent],
     ) -> Result<(), Error> {
-        let id = self.ready_awake(session, "a prompt").await?;
-        self.request(
+        let id = self.ready_awake(session, "a prompt").await.map_err(|e| {
+            // A wake handshake can go unanswered, but this prompt was not sent.
+            match e {
+                Error::Unanswered(why) => Error::refused(why),
+                other => other,
+            }
+        })?;
+        let pending = self.begin_request(
             session,
             Some(id),
             prompt_command(text, behavior, images),
-            BRIEF_PROMPT_TIMEOUT,
-        )
-        .await?;
+            ReplyKind::PromptAck,
+        )?;
+        self.finish(session, pending, BRIEF_PROMPT_TIMEOUT).await?;
         Ok(())
     }
 
@@ -1398,7 +1431,7 @@ impl Supervisor {
                         "rpc {session}: the notice's child is no longer ready for a follow-up"
                     ))
                 })?;
-            let pending = self.begin(entry, session, command)?;
+            let pending = self.begin(entry, session, command, ReplyKind::Command)?;
             entry.nap = Nap::Awake;
             entry.idle_since = self.0.opts.clock.now();
             pending
@@ -1662,7 +1695,7 @@ impl Supervisor {
 
     /// Turn the child's event stream back to the quiet events: the line now, the answer awaited on its own.
     fn quiet_filter(&self, entry: &mut Entry, session: &str) {
-        match self.begin(entry, session, quiet_filter()) {
+        match self.begin(entry, session, quiet_filter(), ReplyKind::Command) {
             Ok(pending) => {
                 let sup = self.clone();
                 let session = session.to_owned();
@@ -2073,7 +2106,13 @@ impl Supervisor {
 
     /// Write `command` (plus its id) to the session's child and register for its answer: under the lock, so lines
     /// reach the child in the order the state changed.
-    fn begin(&self, entry: &mut Entry, session: &str, command: Value) -> Result<Pending, Error> {
+    fn begin(
+        &self,
+        entry: &mut Entry,
+        session: &str,
+        command: Value,
+        kind: ReplyKind,
+    ) -> Result<Pending, Error> {
         let what = command
             .get("type")
             .and_then(Value::as_str)
@@ -2103,8 +2142,8 @@ impl Supervisor {
                 "rpc {session} {what}: the child's stdin is closed"
             )));
         }
-        entry.pending.insert(id.clone(), tx);
-        Ok(Pending { id, what, rx })
+        entry.pending.insert(id.clone(), Reply { kind, tx });
+        Ok(Pending { id, what, kind, rx })
     }
 
     /// The answer to a written request, or its timeout on the clock.
@@ -2114,10 +2153,13 @@ impl Supervisor {
         pending: Pending,
         timeout: Duration,
     ) -> Result<Value, Error> {
-        let Pending { id, what, rx } = pending;
+        let Pending { id, what, kind, rx } = pending;
         let sleep = self.0.opts.clock.sleep(timeout);
         tokio::select! {
-            reply = rx => reply.unwrap_or_else(|_| Err(Error::refused(format!("rpc {session} is not running")))),
+            reply = rx => reply.unwrap_or_else(|_| Err(kind.after_enqueue_error(match kind {
+                ReplyKind::Command => format!("rpc {session} is not running"),
+                ReplyKind::PromptAck => format!("rpc {session} {what}: the acknowledgment channel closed"),
+            }))),
             () = sleep => {
                 if let Some(entry) = self.lock().entries.get_mut(session) {
                     entry.pending.remove(&id);
@@ -2138,16 +2180,24 @@ impl Supervisor {
         command: Value,
         timeout: Duration,
     ) -> Result<Value, Error> {
-        let pending = {
-            let mut state = self.lock();
-            let entry = state
-                .entries
-                .get_mut(session)
-                .filter(|e| entry_id.is_none_or(|id| e.id == id))
-                .ok_or_else(|| Error::refused(format!("rpc {session} is not running")))?;
-            self.begin(entry, session, command)?
-        };
+        let pending = self.begin_request(session, entry_id, command, ReplyKind::Command)?;
         self.finish(session, pending, timeout).await
+    }
+
+    fn begin_request(
+        &self,
+        session: &str,
+        entry_id: Option<u64>,
+        command: Value,
+        kind: ReplyKind,
+    ) -> Result<Pending, Error> {
+        let mut state = self.lock();
+        let entry = state
+            .entries
+            .get_mut(session)
+            .filter(|e| entry_id.is_none_or(|id| e.id == id))
+            .ok_or_else(|| Error::refused(format!("rpc {session} is not running")))?;
+        self.begin(entry, session, command, kind)
     }
 
     /// One line to the child that is not a command: no id of ours, no response to wait for.

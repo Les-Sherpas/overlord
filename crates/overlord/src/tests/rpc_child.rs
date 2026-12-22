@@ -4,21 +4,24 @@
 
 use crate::tests::rpc_support as support;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::rpc::agent_commands::AgentCommand;
+use crate::rpc::backend::Backend;
+use crate::rpc::on_runtime::OnRuntime;
 use crate::rpc::supervisor::{
-    COMMAND_TIMEOUT, KILL_TIMEOUT, READY_TIMEOUT, RESTART_CAP, STOP_TIMEOUT,
+    BRIEF_PROMPT_TIMEOUT, COMMAND_TIMEOUT, KILL_TIMEOUT, READY_TIMEOUT, RESTART_CAP, STOP_TIMEOUT,
 };
-use crate::rpc::{Supervisor, WatchFrame};
+use crate::rpc::{BoxFuture, Supervisor, WatchFrame};
 use base64::Engine as _;
-use overlord_core::FakeClock;
+use overlord_core::{Error, FakeClock};
 use overlord_node_proto::session::{ContextUsage, ImageContent, StreamingBehavior};
 use rustix::process::Signal;
 use serde_json::{Value, json};
 use support::{
     AskAnswer, Asks, FAKE_OMP, Fake, Logs, SESSION, T0, argvs, recorded, sleepers_above, spec,
-    supervisor,
+    supervisor, until_logged,
 };
 
 fn clock() -> FakeClock {
@@ -37,6 +40,238 @@ async fn pid_of(sup: &Supervisor) -> u32 {
 async fn synced(sup: &Supervisor) {
     sup.status(SESSION).await.unwrap();
     sup.status(SESSION).await.unwrap();
+}
+
+const HELD_PROMPT: &str = "Start this synthetic ticket";
+
+async fn held_prompt<'a>(sup: &'a Supervisor, fake: &Fake) -> (Value, BoxFuture<'a, ()>) {
+    let mut prompt: BoxFuture<'_, ()> = Box::pin(sup.prompt(SESSION, HELD_PROMPT, None, &[]));
+    let frame = tokio::select! {
+        biased;
+        result = &mut prompt => panic!("the child did not answer this prompt: {result:?}"),
+        frame = until_logged(sup, SESSION, fake, |line| {
+            line["type"] == "prompt" && line["message"] == HELD_PROMPT
+        }) => frame,
+    };
+    (frame, prompt)
+}
+
+#[tokio::test]
+async fn prompt_ack_child_exit_after_reading_the_prompt_is_not_a_refusal() {
+    let fake = Fake::new().with("FAKE_AGENT_EXIT_PROMPT", HELD_PROMPT);
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let error = sup
+        .prompt(SESSION, HELD_PROMPT, None, &[])
+        .await
+        .unwrap_err();
+    assert!(recorded(&fake).iter().any(|e| e["message"] == HELD_PROMPT));
+    assert!(
+        matches!(&error, Error::Unanswered(why) if why.contains("exited 3")),
+        "{error:?}"
+    );
+}
+
+#[tokio::test]
+async fn prompt_ack_forgetting_the_session_after_the_child_reads_it_is_not_a_refusal() {
+    let fake = Fake::new().with("FAKE_AGENT_WITHHOLD_PROMPT", HELD_PROMPT);
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let (_, prompt) = held_prompt(&sup, &fake).await;
+    assert!(sup.forget(SESSION));
+    let error = prompt.await.unwrap_err();
+    assert!(matches!(error, Error::Unanswered(_)), "{error:?}");
+}
+
+#[tokio::test]
+async fn prompt_ack_timeout_after_the_child_reads_it_is_not_a_refusal() {
+    let fake = Fake::new().with("FAKE_AGENT_WITHHOLD_PROMPT", HELD_PROMPT);
+    let clock = clock();
+    let (sup, _, _) = supervisor(&fake, &clock, |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let (_, prompt) = held_prompt(&sup, &fake).await;
+    clock.advance(BRIEF_PROMPT_TIMEOUT);
+    let error = prompt.await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Unanswered(why) if why.contains("no answer")),
+        "{error:?}"
+    );
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn prompt_ack_negative_error_frame_does_not_prove_non_delivery() {
+    let fake = Fake::new().with("FAKE_AGENT_WITHHOLD_PROMPT", HELD_PROMPT);
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let pid = pid_of(&sup).await;
+    let (frame, prompt) = held_prompt(&sup, &fake).await;
+    fake.processes.emit(
+        pid,
+        &json!({
+            "type": "response", "id": frame["id"], "command": "prompt",
+            "success": false, "error": "dispatch outcome unknown"
+        }),
+    );
+    let error = prompt.await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Unanswered(why) if why.contains("dispatch outcome unknown")),
+        "{error:?}"
+    );
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn prompt_ack_ignores_invalid_responses_until_the_matching_ack_arrives() {
+    let fake = Fake::new().with("FAKE_AGENT_WITHHOLD_PROMPT", HELD_PROMPT);
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let pid = pid_of(&sup).await;
+    let (frame, mut prompt) = held_prompt(&sup, &fake).await;
+    for wrong in [
+        json!({ "id": "different", "command": "prompt", "success": true }),
+        json!({ "id": frame["id"], "command": "get_state", "success": true }),
+        json!({ "id": frame["id"], "success": true }),
+        json!({ "id": frame["id"], "command": "prompt", "success": "true" }),
+        json!({ "id": frame["id"], "command": "prompt" }),
+    ] {
+        let mut wrong = wrong;
+        wrong["type"] = json!("response");
+        fake.processes.emit(pid, &wrong);
+        // The child's stdout orders the subsequent get_state replies after the invalid response.
+        synced(&sup).await;
+        tokio::select! {
+            biased;
+            result = &mut prompt => panic!("answered by {wrong}: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+    }
+    fake.processes.emit(
+        pid,
+        &json!({
+            "type": "response", "id": frame["id"], "command": "prompt", "success": true
+        }),
+    );
+    prompt.await.unwrap();
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn prompt_ack_a_missing_session_refuses_before_sending() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    let error = sup
+        .prompt(SESSION, HELD_PROMPT, None, &[])
+        .await
+        .unwrap_err();
+    assert!(matches!(error, Error::Refused { .. }), "{error:?}");
+    assert_eq!(recorded(&fake), Vec::<Value>::new());
+}
+
+#[tokio::test]
+async fn prompt_ack_a_timed_out_wake_handshake_refuses_before_sending_the_prompt() {
+    let fake = Fake::new().with("FAKE_AGENT_HANG_STATE_ON_RESUME", "1");
+    let clock = clock();
+    let idle = Duration::from_mins(10);
+    let (sup, _, _) = supervisor(&fake, &clock, |o| o.hibernate_after = Some(idle));
+    sup.start(&spec(&fake)).await.unwrap();
+    until_logged(&sup, SESSION, &fake, |line| {
+        line["type"] == "get_available_commands"
+    })
+    .await;
+    synced(&sup).await;
+    clock.advance(idle);
+    assert_eq!(sup.hibernate_idle().await, [SESSION]);
+    let mut prompt = Box::pin(sup.prompt(SESSION, HELD_PROMPT, None, &[]));
+    tokio::select! {
+        biased;
+        result = &mut prompt => panic!("the wake handshake did not finish: {result:?}"),
+        read = tokio::time::timeout(ms(3_000), fake.processes.withheld_resume_state()) => {
+            read.expect("the resumed child never read get_state");
+        }
+    }
+    clock.advance(COMMAND_TIMEOUT);
+    let error = prompt.await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Refused { message, .. } if message.contains("get_state: no answer")),
+        "{error:?}"
+    );
+    assert!(!recorded(&fake).iter().any(|e| e["message"] == HELD_PROMPT));
+}
+
+#[tokio::test]
+async fn prompt_ack_does_not_change_an_unrelated_command_refused_on_child_exit() {
+    let fake = Fake::new().with("FAKE_AGENT_HANG_COMMANDS", "1");
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let pid = pid_of(&sup).await;
+    let diagnostic = until_logged(&sup, SESSION, &fake, |line| {
+        line["type"] == "get_available_commands"
+    })
+    .await;
+    let mut command = Box::pin(sup.command(SESSION, &AgentCommand::GetAvailableCommands));
+    tokio::select! {
+        biased;
+        result = &mut command => panic!("the child did not answer this command: {result:?}"),
+        _ = until_logged(&sup, SESSION, &fake, |line| {
+            line["type"] == "get_available_commands" && line["id"] != diagnostic["id"]
+        }) => {}
+    }
+    fake.kill(pid, Signal::KILL);
+    let error = command.await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Refused { message, .. } if message.contains("exited")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn prompt_ack_losing_the_runtime_after_the_child_reads_it_is_not_a_refusal() {
+    let fake = Fake::new()
+        .with("FAKE_AGENT_WITHHOLD_PROMPT", HELD_PROMPT)
+        .with("FAKE_AGENT_HANG_COMMANDS", "1");
+    let worker = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let caller = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    let diagnostic = worker.block_on(async {
+        sup.start(&spec(&fake)).await.unwrap();
+        until_logged(&sup, SESSION, &fake, |line| {
+            line["type"] == "get_available_commands"
+        })
+        .await
+    });
+    let rpc = OnRuntime::new(Arc::new(sup.clone()), worker.handle().clone());
+    let (prompt, command) = caller.block_on(async {
+        let mut prompt = rpc.prompt(SESSION, HELD_PROMPT, None, &[]);
+        let mut command = rpc.command(SESSION, &AgentCommand::GetAvailableCommands);
+        tokio::select! {
+            biased;
+            result = &mut prompt => panic!("the child answered a withheld prompt: {result:?}"),
+            result = &mut command => panic!("the child answered a withheld command: {result:?}"),
+            () = async {
+                until_logged(&sup, SESSION, &fake, |line| {
+                    line["type"] == "prompt" && line["message"] == HELD_PROMPT
+                }).await;
+                until_logged(&sup, SESSION, &fake, |line| {
+                    line["type"] == "get_available_commands" && line["id"] != diagnostic["id"]
+                }).await;
+            } => {}
+        }
+        (prompt, command)
+    });
+    // Both requests were read without an answer; now the runtime cancels their waiting tasks.
+    drop(worker);
+    let (prompt, command) =
+        caller.block_on(async { (prompt.await.unwrap_err(), command.await.unwrap_err()) });
+    assert!(matches!(prompt, Error::Unanswered(_)), "{prompt:?}");
+    assert!(matches!(command, Error::Internal(_)), "{command:?}");
 }
 
 fn responses(fake: &Fake) -> Vec<(String, bool)> {

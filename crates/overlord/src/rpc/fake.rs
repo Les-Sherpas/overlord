@@ -96,8 +96,10 @@ pub struct FakeRpc {
     pub refuse_start: bool,
     /// Every `start` is recorded and never answers, as a session host stuck launching a child.
     pub hang_start: bool,
-    /// Every `prompt` errs with this text, as an agent that took none (a turn began, or no answer came).
+    /// Every `prompt` is refused with this text before the agent takes it.
     pub prompt_error: Option<String>,
+    /// A prompt reaches the agent but its answer is lost. Unlike a refusal, record the prompt before failing.
+    pub lose_prompt_answer: bool,
     /// Each watch of a session's child, by session: what a test sends on one, the watch yields.
     pub watchers: BTreeMap<String, Vec<tokio::sync::mpsc::UnboundedSender<WatchFrame>>>,
     /// The sessions `node_of` reports on a node, as sessions placed there are.
@@ -129,6 +131,7 @@ impl FakeRpc {
             refuse_start: false,
             hang_start: false,
             prompt_error: None,
+            lose_prompt_answer: false,
             watchers: BTreeMap::new(),
             placed: BTreeSet::new(),
             reassign_term_error: None,
@@ -598,6 +601,11 @@ impl Backend for FakeHost {
                 return Err(Error::refused(text.clone()));
             }
             r.calls.push(format!("prompt {session} {text}"));
+            if r.lose_prompt_answer {
+                return Err(Error::Unanswered(format!(
+                    "rpc {session}: lost prompt answer"
+                )));
+            }
             Ok(())
         })
     }
