@@ -4,13 +4,21 @@
 //! ([`open_broken`], [`clear_broken`]) and the spec's "Who clears" table ([`may_clear`]) live here too.
 
 use overlord_core::Error;
+use overlord_core::clock::Clock;
+use overlord_core::jobs::USER_SENDER;
 use overlord_db::Db;
+use rusqlite::Connection;
 
+use super::{autoclose, wake};
+use crate::config::stored::auto_close;
+use crate::daemon::events::{DaemonEvent, publish};
+use crate::notice::Notice;
 use crate::store::asks::pending_asks;
 use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker};
-use crate::store::sessions::main_name;
+use crate::store::sessions::{main_name, read_session};
 use crate::store::task_deps;
 use crate::store::task_links::{LinkRow, LinkState, links_of};
+use crate::store::tickets::{TicketRecord, record_of};
 use crate::swarm::waiting_on::{WaitingKind, waiting_on_one};
 
 /// Who ends a card.
@@ -206,33 +214,259 @@ pub fn clear_entry(
     now: f64,
 ) -> Result<ClearedEntry, Error> {
     if let Some(row) = blockers::get(db, key, id)? {
-        may_clear(db, key, &row, who)?;
-        if !blockers::clear(db, key, id, by, outcome, now)? {
-            return Err(Error::refused(format!("B{id} has already ended")));
-        }
-        return Ok(ClearedEntry {
-            id: format!("B{id}"),
-            slug: row.slug,
-            prose: row.prose,
-        });
+        return clear_blocker(db, key, row, who, by, outcome, now);
     }
-    let dep = task_deps::by_card(db, key, id)?
-        .ok_or_else(|| Error::NotFound(format!("no blocker B{id} in {key}")))?;
-    if let Clearer::Session(name) = who
-        && main_name(db, key)? != name
-    {
-        return Err(Error::refused(format!(
-            "{name} cannot clear B{id}: a task link is ended when the task it waits on closes, or by the main session"
-        )));
-    }
-    if !task_deps::clear_card(db, key, id, by, outcome, now)? {
+    let from = if who == Clearer::User {
+        USER_SENDER
+    } else {
+        by
+    };
+    clear_link_by_id(
+        db,
+        key,
+        id,
+        who,
+        LinkClear {
+            by,
+            from,
+            outcome: Some(outcome),
+            reason: None,
+            delivery: LinkDispatch::Panel,
+            now,
+        },
+    )
+    .map(|cleared| cleared.entry)
+}
+
+pub(crate) fn clear_blocker(
+    db: &Db,
+    key: &str,
+    row: BlockerRow,
+    who: Clearer<'_>,
+    by: &str,
+    outcome: &str,
+    now: f64,
+) -> Result<ClearedEntry, Error> {
+    may_clear(db, key, &row, who)?;
+    let id = row.id;
+    if !blockers::clear(db, key, id, by, outcome, now)? {
         return Err(Error::refused(format!("B{id} has already ended")));
     }
     Ok(ClearedEntry {
         id: format!("B{id}"),
+        slug: row.slug,
+        prose: row.prose,
+    })
+}
+
+/// The warning is about the ticket after the clear, even when nobody can be told.
+pub(crate) fn hand_clear_last_hold(
+    db: &Db,
+    key: &str,
+    record: &TicketRecord,
+    hold: bool,
+    now: f64,
+) -> Result<bool, Error> {
+    match record.session.as_deref() {
+        Some(session) if hold && record.is_open() && auto_close(db, key)? => {
+            autoclose::nothing_holds(db, key, &record.slug, session, now)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// The legacy synchronous clear only needs a verb host when it would have told a live holder.
+pub(crate) fn live_other_holder(
+    db: &Db,
+    key: &str,
+    holder: Option<String>,
+    by: &str,
+) -> Result<Option<String>, Error> {
+    match holder.filter(|s| s.as_str() != by) {
+        Some(s) => Ok(read_session(db, key, &s)?
+            .is_some_and(|r| r.retired_ts.is_none() && r.gone_ts.is_none())
+            .then_some(s)),
+        None => Ok(None),
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct ClearMessage {
+    subject: String,
+    body: String,
+}
+
+impl ClearMessage {
+    pub(crate) fn new(
+        id: &str,
+        prose: &str,
+        from: &str,
+        reason: Option<&str>,
+        last_hold: bool,
+    ) -> Self {
+        let closes = if last_hold {
+            " It was your ticket's last hold and every pull request merged: if you end this turn with nothing declared, \
+             overlord closes your ticket."
+        } else {
+            ""
+        };
+        let (separator, why) = reason.map_or(("", ""), |r| (": ", r));
+        Self {
+            subject: format!("{id} cleared by {from}"),
+            body: format!(
+                "{from} cleared {id} ({prose}){separator}{why}\n\nIf your ticket still waits on it, declare it again (`subject_block` or \
+                 `subject_depend`), then end your turn; otherwise go on with your work.{closes}"
+            ),
+        }
+    }
+
+    pub(crate) fn notice<'a>(&'a self, tag: &'a str, from: &'a str) -> Notice<'a> {
+        Notice {
+            tag,
+            subject: &self.subject,
+            from,
+            body: &self.body,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum LinkDispatch<'a> {
+    Panel,
+    Cli(Option<&'a dyn Clock>),
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct LinkClear<'a> {
+    pub by: &'a str,
+    pub from: &'a str,
+    pub outcome: Option<&'a str>,
+    pub reason: Option<&'a str>,
+    pub delivery: LinkDispatch<'a>,
+    pub now: f64,
+}
+
+#[derive(Debug)]
+pub(crate) struct LinkDelivery {
+    pub claim: Option<wake::Claim>,
+    pub unavailable: bool,
+    pub last_hold: bool,
+}
+
+#[derive(Debug)]
+pub(crate) struct ClearedLink {
+    pub entry: ClearedEntry,
+    pub delivery: LinkDelivery,
+}
+
+fn link_clear_transaction(
+    db: &Db,
+    clear: impl FnOnce(&Connection) -> Result<Option<ClearedLink>, Error>,
+) -> Result<Option<ClearedLink>, Error> {
+    let cleared = db.tx(clear)?;
+    if cleared.is_some() {
+        publish(db, DaemonEvent::BlockerMoved);
+    }
+    Ok(cleared)
+}
+
+pub(crate) fn clear_link_by_id(
+    db: &Db,
+    key: &str,
+    id: i64,
+    who: Clearer<'_>,
+    clear: LinkClear<'_>,
+) -> Result<ClearedLink, Error> {
+    link_clear_transaction(db, |conn| {
+        let dep = task_deps::by_card(db, key, id)?
+            .ok_or_else(|| Error::NotFound(format!("no blocker B{id} in {key}")))?;
+        if let Clearer::Session(name) = who
+            && main_name(db, key)? != name
+        {
+            return Err(Error::refused(format!(
+                "{name} cannot clear B{id}: a task link is ended when the task it waits on closes, or by the main session"
+            )));
+        }
+        end_link(db, conn, key, dep, clear)
+    })?
+    .ok_or_else(|| Error::refused(format!("B{id} has already ended")))
+}
+
+/// `authorize` resolves the original subject CLI actor under the same write lock as the pair lookup and clear.
+pub(crate) fn clear_link_by_pair(
+    db: &Db,
+    key: &str,
+    (slug, on): (&str, &str),
+    delivery: LinkDispatch<'_>,
+    now: f64,
+    authorize: impl FnOnce() -> Result<String, Error>,
+) -> Result<Option<LinkDelivery>, Error> {
+    link_clear_transaction(db, |conn| {
+        let by = authorize()?;
+        let Some(dep) = task_deps::open_pair(conn, key, slug, on)? else {
+            return Ok(None);
+        };
+        end_link(
+            db,
+            conn,
+            key,
+            dep,
+            LinkClear {
+                by: &by,
+                from: &by,
+                outcome: None,
+                reason: None,
+                delivery,
+                now,
+            },
+        )
+    })
+    .map(|cleared| cleared.map(|cleared| cleared.delivery))
+}
+
+fn end_link(
+    db: &Db,
+    conn: &Connection,
+    key: &str,
+    dep: task_deps::DepRow,
+    clear: LinkClear<'_>,
+) -> Result<Option<ClearedLink>, Error> {
+    let id = dep.card_id;
+    if !task_deps::clear_card_on(conn, key, id, clear.by, clear.outcome, clear.now)? {
+        return Ok(None);
+    }
+    let entry = ClearedEntry {
+        id: format!("B{id}"),
         prose: format!("Waits on {}: {}", dep.on_slug, dep.reason),
         slug: dep.slug,
-    })
+    };
+    let record = record_of(db, key, &entry.slug)?;
+    let last_hold = hand_clear_last_hold(db, key, &record, true, clear.now)?;
+    let unavailable = matches!(clear.delivery, LinkDispatch::Cli(None))
+        && live_other_holder(db, key, record.session, clear.by)?.is_some();
+    let dispatch = match clear.delivery {
+        LinkDispatch::Cli(Some(clock)) => wake::Dispatch::Inline(clock),
+        LinkDispatch::Panel | LinkDispatch::Cli(None) => wake::Dispatch::Queue,
+    };
+    let message = ClearMessage::new(&entry.id, &entry.prose, clear.from, clear.reason, last_hold);
+    let claim = wake::enqueue(
+        db,
+        key,
+        &entry.slug,
+        id,
+        clear.by,
+        &message.notice(&entry.slug, clear.from),
+        dispatch,
+        clear.now,
+    )?;
+    Ok(Some(ClearedLink {
+        entry,
+        delivery: LinkDelivery {
+            claim,
+            unavailable,
+            last_hold,
+        },
+    }))
 }
 
 #[cfg(test)]
