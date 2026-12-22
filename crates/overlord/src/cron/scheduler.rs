@@ -76,7 +76,7 @@ async fn fire_row(
             .then(|| ensure_schedule_incarnation(&db, &row))
             .transpose()?;
         if only_if_idle && let Some(id) = in_flight(&db, &row, incarnation)? {
-            return Ok((None, format!("skipped: job {id} still queued")));
+            return Ok((None, format!("skipped: job {id} still queued"), now));
         }
         let (job, status) = match queue_row(&db, &row, incarnation, now) {
             Ok(id) => {
