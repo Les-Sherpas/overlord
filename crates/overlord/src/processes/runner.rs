@@ -476,27 +476,14 @@ enum Admission {
     Unrecorded,
     /// Aborted, past `queued_s`, or cancelled before the admit: never run.
     Cancelled,
-    /// An opted-in runner could not confirm enrollment or claim dispatch: never start on an unknown answer.
+    /// An opted-in runner could not confirm enrollment: never start on an unknown answer.
     Unconfirmed,
+    /// The queue-off claim did not authorize a run; clean up without waiting for its reply.
+    ClaimRefused(&'static str),
 }
 
-async fn queued(
-    deps: &RunnerDeps,
-    params: &Params,
-    abort: Option<&Abort>,
-    on_update: Option<Update<'_>>,
-    queued_s: f64,
-    availability: Availability,
-) -> Outcome {
-    match wait_admission(deps, params, abort, on_update, queued_s, availability).await {
-        Admission::Cancelled => Outcome::Refused("cancelled before admission".to_owned()),
-        Admission::Unconfirmed => Outcome::Refused(
-            "the queue could not confirm admission: command not started".to_owned(),
-        ),
-        Admission::Unrecorded => run_now(deps, params, abort, on_update).await,
-        Admission::Admitted => run_admitted(deps, params, abort, on_update).await,
-    }
-}
+const CANCELLED_ADMISSION: &str = "cancelled before admission";
+const UNCONFIRMED_ADMISSION: &str = "the queue could not confirm admission: command not started";
 
 /// Record the call's request and wait for its admit, reporting `queued, <n>s` through `on_update` on each tick.
 async fn wait_admission(
@@ -532,9 +519,9 @@ async fn wait_admission(
         };
     }
     let since = (deps.now)();
-    let elapsed = || ms_to_s((deps.now)() - since).round();
+    let elapsed_s = || ms_to_s((deps.now)() - since);
     loop {
-        let waited = elapsed();
+        let waited = elapsed_s().round();
         if abort.is_some_and(Abort::is_aborted) || waited >= queued_s {
             return Admission::Cancelled;
         }
@@ -552,25 +539,108 @@ async fn wait_admission(
                 // Older daemons cannot remove queued-only; preserve their direct fallback.
                 return Admission::Admitted;
             }
-            let (queue, id) = (Arc::clone(&deps.queue), deps.id.clone());
-            let dispatch = tokio::task::spawn_blocking(move || queue.claim_dispatch(&id))
-                .await
-                .ok()
-                .flatten();
-            if abort.is_some_and(Abort::is_aborted) || elapsed() >= queued_s {
-                return Admission::Cancelled;
-            }
-            match dispatch {
-                Some(Dispatch::Admitted) => return Admission::Admitted,
-                Some(Dispatch::Cancelled) => return Admission::Cancelled,
-                // The queue recovered; its next pass can admit this request normally.
-                Some(Dispatch::Waiting) => {}
-                Some(Dispatch::Gone) | None => return Admission::Unconfirmed,
+            if let Some(admission) = claim_admission(deps, abort, elapsed_s, queued_s).await {
+                return admission;
             }
         }
         if let Some(update) = on_update {
             update(&format!("queued, {waited}s"));
         }
+    }
+}
+
+/// Race a queue-off claim against the same rounded deadline as the ordinary queue wait. `None` means the queue
+/// recovered and its next pass can admit the request normally.
+async fn claim_admission(
+    deps: &RunnerDeps,
+    abort: Option<&Abort>,
+    elapsed_s: impl Fn() -> f64,
+    queued_s: f64,
+) -> Option<Admission> {
+    let time_left = || {
+        let elapsed = elapsed_s();
+        if elapsed.round() >= queued_s {
+            return Duration::ZERO;
+        }
+        // The first rounded second at or beyond `queued_s` begins half a second before it.
+        Duration::try_from_secs_f64(queued_s.ceil() - 0.5 - elapsed).unwrap_or(Duration::MAX)
+    };
+    let remaining = time_left();
+    if abort.is_some_and(Abort::is_aborted) || remaining.is_zero() {
+        return Some(Admission::ClaimRefused(CANCELLED_ADMISSION));
+    }
+
+    let (queue, id) = (Arc::clone(&deps.queue), deps.id.clone());
+    let started = std::time::Instant::now();
+    let reply = queue_call(move || {
+        queue.claim_dispatch_within(&id, remaining.saturating_sub(started.elapsed()))
+    });
+    let expired = async {
+        loop {
+            let remaining = time_left();
+            if remaining.is_zero() {
+                break;
+            }
+            // The injected clock owns expiry. Recheck it rather than treating a Tokio timer as the deadline.
+            tokio::time::sleep(remaining.min(deps.tick)).await;
+        }
+    };
+    let dispatch = tokio::select! {
+        biased;
+        () = wait_for_abort(abort) => return Some(Admission::ClaimRefused(CANCELLED_ADMISSION)),
+        () = expired => return Some(Admission::ClaimRefused(CANCELLED_ADMISSION)),
+        reply = reply => reply.ok().flatten(),
+    };
+    if abort.is_some_and(Abort::is_aborted) || time_left().is_zero() {
+        return Some(Admission::ClaimRefused(CANCELLED_ADMISSION));
+    }
+    match dispatch {
+        Some(Dispatch::Admitted) => Some(Admission::Admitted),
+        Some(Dispatch::Cancelled) => Some(Admission::ClaimRefused(CANCELLED_ADMISSION)),
+        Some(Dispatch::Waiting) => None,
+        Some(Dispatch::Gone) | None => Some(Admission::ClaimRefused(UNCONFIRMED_ADMISSION)),
+    }
+}
+
+/// Allow one short cleanup round trip, even when the queue wait has already expired.
+const CLAIM_CLEANUP_GRACE: Duration = Duration::from_secs(1);
+
+async fn remove_after_claim(deps: &RunnerDeps) {
+    // Cleanup need not wait for the claim's reply. Both handlers take the same admission lock: removal
+    // deletes any permit already written, and a later claim cannot write one without an existing request.
+    let (queue, id) = (Arc::clone(&deps.queue), deps.id.clone());
+    let started = std::time::Instant::now();
+    let removed = queue_call(move || {
+        queue.remove_after_claim(&id, CLAIM_CLEANUP_GRACE.saturating_sub(started.elapsed()))
+    });
+    if !matches!(
+        tokio::time::timeout(CLAIM_CLEANUP_GRACE, removed).await,
+        Ok(Ok(true))
+    ) {
+        tracing::warn!(id = %deps.id, "could not confirm queue removal after a refused dispatch claim");
+    }
+}
+
+/// Unlike `spawn_blocking`, this thread does not hold up the CLI runtime's shutdown when its result
+/// is no longer needed. Callers give the remote transport its own bound and handle late side effects.
+fn queue_call<T: Send + 'static>(
+    call: impl FnOnce() -> T + Send + 'static,
+) -> tokio::sync::oneshot::Receiver<T> {
+    let (send, receive) = tokio::sync::oneshot::channel();
+    if let Err(e) = std::thread::Builder::new().spawn(move || {
+        if send.send(call()).is_err() {
+            tracing::trace!("queue call finished after the runner stopped waiting");
+        }
+    }) {
+        tracing::warn!("could not start a queue call: {e}");
+    }
+    receive
+}
+
+async fn wait_for_abort(abort: Option<&Abort>) {
+    match abort {
+        Some(abort) => abort.fired().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -645,12 +715,7 @@ async fn settled_or_tick(deps: &RunnerDeps, abort: Option<&Abort>) -> Option<Que
     let asked = tokio::task::spawn_blocking(move || queue.state(&id, tick));
     tokio::select! {
         state = asked => Some(state.unwrap_or_default()),
-        () = async {
-            match abort {
-                Some(abort) => abort.fired().await,
-                None => std::future::pending().await,
-            }
-        } => None,
+        () = wait_for_abort(abort) => None,
     }
 }
 
@@ -691,7 +756,7 @@ mod tests {
 
     use super::{Outcome, Params, RunnerDeps, run_process, system_now_ms};
     use crate::processes::files::{Heartbeat, list_requests, write_cancel, write_heartbeat};
-    use crate::processes::queue::FileQueue;
+    use crate::processes::queue::{FileQueue, Queue};
 
     fn queue_on(dir: &Path) {
         write_heartbeat(
@@ -850,7 +915,7 @@ mod tests {
         fn state(&self, _: &str, _: Duration) -> super::QueueState {
             super::QueueState::default()
         }
-        fn claim_dispatch(&self, _: &str) -> Option<super::Dispatch> {
+        fn claim_dispatch_within(&self, _: &str, _: Duration) -> Option<super::Dispatch> {
             self.advance_clock_on_claim.as_ref().map(|expired| {
                 expired.store(true, Ordering::SeqCst);
                 super::Dispatch::Admitted
@@ -968,7 +1033,7 @@ mod tests {
         fn availability(&self) -> super::Availability {
             super::Availability::Legacy
         }
-        fn claim_dispatch(&self, _: &str) -> Option<super::Dispatch> {
+        fn claim_dispatch_within(&self, _: &str, _: Duration) -> Option<super::Dispatch> {
             None
         }
         fn done(&self, _: &str, _: i32) {

@@ -46,11 +46,17 @@ pub trait Queue: Send + Sync + std::fmt::Debug {
     fn state(&self, id: &str, wait: Duration) -> QueueState;
     /// The capability of a reachable enabled queue. No acknowledgement before enrollment means the caller runs direct.
     fn availability(&self) -> Availability;
-    /// Compare dispatch with queued-only removal when an opted-in runner no longer sees a healthy queue.
-    fn claim_dispatch(&self, id: &str) -> Option<Dispatch>;
+    /// Compare dispatch with queued-only removal, with at most `remaining` time for a remote reply.
+    fn claim_dispatch_within(&self, id: &str, remaining: Duration) -> Option<Dispatch>;
     fn done(&self, id: &str, code: i32);
     fn cancel(&self, id: &str);
     fn remove(&self, id: &str);
+    /// Remove a request whose runner rejected a dispatch claim. A transport uses only the supplied
+    /// grace, rather than waiting for the claim itself or using the ordinary removal allowance.
+    fn remove_after_claim(&self, id: &str, _grace: Duration) -> bool {
+        self.remove(id);
+        true
+    }
     /// The running command's output grew: its last lines, recorded with the time it was reported.
     fn output(&self, id: &str, tail: &[String]);
 }
@@ -66,6 +72,19 @@ impl std::fmt::Debug for FileQueue {
         f.debug_struct("FileQueue")
             .field("dir", &self.dir)
             .finish_non_exhaustive()
+    }
+}
+
+impl FileQueue {
+    /// Arbitrate this claim at the daemon's file lock; there is no remote reply to time out here.
+    pub(crate) fn claim_dispatch(&self, id: &str) -> Option<Dispatch> {
+        match claim_dispatch(&self.dir, id, (self.now_ms)()) {
+            Ok(dispatch) => Some(dispatch),
+            Err(e) => {
+                tracing::info!("processes: dispatch of {id} not claimed: {e}");
+                None
+            }
+        }
     }
 }
 
@@ -107,14 +126,11 @@ impl Queue for FileQueue {
         }
     }
 
-    fn claim_dispatch(&self, id: &str) -> Option<Dispatch> {
-        match claim_dispatch(&self.dir, id, (self.now_ms)()) {
-            Ok(dispatch) => Some(dispatch),
-            Err(e) => {
-                tracing::info!("processes: dispatch of {id} not claimed: {e}");
-                None
-            }
+    fn claim_dispatch_within(&self, id: &str, remaining: Duration) -> Option<Dispatch> {
+        if remaining.is_zero() {
+            return None;
         }
+        self.claim_dispatch(id)
     }
 
     fn done(&self, id: &str, code: i32) {
@@ -148,7 +164,7 @@ pub struct RemoteQueue {
     pub key: String,
 }
 
-/// How long overlordd may take past a state's own wait.
+/// The usual remote allowance, in addition to a state's own wait.
 const SLACK: Duration = Duration::from_secs(10);
 
 impl RemoteQueue {
@@ -163,10 +179,16 @@ impl RemoteQueue {
             argv.extend(["--id".to_owned(), id.to_owned()]);
         }
         argv.extend_from_slice(more);
-        let (code, out) = crate::client::run_remote(&self.env, &argv, wait + SLACK).ok()?;
+        let (code, out) = crate::client::run_remote(&self.env, &argv, timeout).ok()?;
         (code == 0)
             .then(|| serde_json::from_str(&out).ok())
             .flatten()
+    }
+
+    fn mark_removed(&self, id: &str, timeout: Duration) -> bool {
+        self.run("queue-mark", Some(id), &["--remove".to_owned()], timeout)
+            .and_then(|v| v.get("ok").and_then(Value::as_bool))
+            == Some(true)
     }
 }
 
@@ -204,25 +226,28 @@ impl Queue for RemoteQueue {
         if request.claim_dispatch {
             more.push("--claim-dispatch".to_owned());
         }
-        self.run("queue-request", Some(id), &more, Duration::ZERO)
+        self.run("queue-request", Some(id), &more, SLACK)
             .and_then(|v| v.get("ok").and_then(Value::as_bool))
             == Some(true)
     }
 
     fn state(&self, id: &str, wait: Duration) -> QueueState {
         let more = ["--wait-ms".to_owned(), wait.as_millis().to_string()];
-        self.run("queue-state", Some(id), &more, wait)
+        self.run("queue-state", Some(id), &more, wait + SLACK)
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default()
     }
 
     fn availability(&self) -> Availability {
-        let reply = self.run("queue-on", None, &[], Duration::ZERO);
+        let reply = self.run("queue-on", None, &[], SLACK);
         queue_availability(reply.as_ref())
     }
 
-    fn claim_dispatch(&self, id: &str) -> Option<Dispatch> {
-        self.run("queue-claim", Some(id), &[], Duration::ZERO)
+    fn claim_dispatch_within(&self, id: &str, remaining: Duration) -> Option<Dispatch> {
+        if remaining.is_zero() {
+            return None;
+        }
+        self.run("queue-claim", Some(id), &[], remaining.min(SLACK))
             .and_then(|v| serde_json::from_value(v).ok())
     }
 
@@ -231,26 +256,20 @@ impl Queue for RemoteQueue {
             "queue-mark",
             Some(id),
             &["--done".to_owned(), code.to_string()],
-            Duration::ZERO,
+            SLACK,
         );
     }
 
     fn cancel(&self, id: &str) {
-        self.run(
-            "queue-mark",
-            Some(id),
-            &["--cancel".to_owned()],
-            Duration::ZERO,
-        );
+        self.run("queue-mark", Some(id), &["--cancel".to_owned()], SLACK);
     }
 
     fn remove(&self, id: &str) {
-        self.run(
-            "queue-mark",
-            Some(id),
-            &["--remove".to_owned()],
-            Duration::ZERO,
-        );
+        self.mark_removed(id, SLACK);
+    }
+
+    fn remove_after_claim(&self, id: &str, grace: Duration) -> bool {
+        !grace.is_zero() && self.mark_removed(id, grace)
     }
 
     fn output(&self, id: &str, tail: &[String]) {
