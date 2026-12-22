@@ -14,11 +14,12 @@ import { BOX, GoneActions, type ReaderContext } from "./ReaderParts";
 /** The exact call an approval asks to run, in mono with Copy: the one place the reader keeps a monospaced block. */
 function ExactCall({ command }: { readonly command: string }) {
   const { copied, copy } = useCopy("Couldn't copy the call");
+  const label = redacted ? "Redacted call" : "Exact call";
   return (
-    <section aria-label="Exact call" className="flex min-w-0 flex-col gap-1.5">
+    <section aria-label={label} className="flex min-w-0 flex-col gap-1.5">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-2xs font-semibold tracking-wider text-muted-foreground uppercase">
-          Exact call
+          {label}
         </h3>
         <Button onClick={() => copy(command)} size="inline" type="button" variant="ghost">
           {copied ? <CheckIcon aria-hidden="true" /> : <CopyIcon aria-hidden="true" />}
@@ -43,6 +44,7 @@ export function ApprovalBody({
   const failure = useHeldFailure("questions", entry.id);
   const { card } = entry;
   const stale = entry.requested !== null && askIsStale({ created: entry.requested }, context.now);
+  const egress = entry.kind === "user" && entry.card.commandKind === "egress";
   return (
     <div className="flex min-w-0 flex-col gap-4 font-sans text-sm leading-relaxed">
       {stale ? (
@@ -58,7 +60,11 @@ export function ApprovalBody({
         </Alert>
       )}
       {card.why === "" ? null : <p className="max-w-[68ch] text-pretty">{card.why}</p>}
-      <ExactCall command={card.command} />
+      {egress ? (
+        <p className="max-w-[68ch] text-pretty">{card.command}</p>
+      ) : (
+        <ApprovalCall command={card.command} redacted={entry.kind === "user"} />
+      )}
       {entry.kind === "node" && entry.card.outcome !== null ? (
         <p className="max-w-[68ch] text-pretty text-warn">{entry.card.outcome}</p>
       ) : null}

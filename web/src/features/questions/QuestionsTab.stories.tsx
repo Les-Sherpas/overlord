@@ -166,8 +166,22 @@ export const ReaderStaleDark: Story = {
   parameters: { item: askEntryId(23) },
 };
 
-/** An approval: why it asks, the exact call in mono with Copy, Approve and Deny in the bar. */
+/** An approval: the redacted call in mono with Copy, Approve and Deny in the bar. */
 export const ReaderApproval: Story = { parameters: { item: userApprovalEntryId(MERGE.id) } };
+
+export const ReaderApprovalQuoted: Story = {
+  parameters: {
+    api: {
+      ...world([]),
+      "GET /api/approvals": {
+        approvals: [
+          { ...MERGE, argv: ["config", "set", "two words", "", "[secret]"], verb: "config set" },
+        ],
+      },
+    },
+    item: userApprovalEntryId(MERGE.id),
+  },
+};
 
 /** Answered elsewhere while open: the status banner, a locked form, Next question and Copy my draft. */
 export const ReaderResolved: Story = { parameters: { item: askEntryId(21), resolve: 21 } };

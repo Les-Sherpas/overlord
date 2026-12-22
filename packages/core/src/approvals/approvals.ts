@@ -21,8 +21,9 @@ export type UserApprovalCard = {
   readonly title: string;
   /** Who asked, in words: a session's name, "Lens weather", "A client token of yours", "overlordd (the bearer token)". */
   readonly requester: string;
-  /** The exact call, as typed after `overlord`; for a lens's or plugin's secret, the words saying what it sends where. */
+  /** Display text only: redacted CLI arguments or a description of a secret egress request. */
   readonly command: string;
+  readonly commandKind: "cli" | "egress";
   readonly why: string;
   readonly state: UserApprovalState;
   readonly open: boolean;
@@ -38,7 +39,7 @@ const STATUS: Readonly<
   denied: { tone: "neutral", word: "Denied" },
   expired: { tone: "neutral", word: "Expired" },
   pending: { tone: "info", word: "Waiting for you" },
-  used: { tone: "ok", word: "Ran" },
+  used: { tone: "info", word: "Consumed" },
 };
 
 /** Whether a lens or a plugin asked: to use a secret in its external calls, not to run a verb. */
@@ -90,7 +91,7 @@ function outcome(approval: UserApproval, requester: string): string | null {
     case "approved":
       return `${requester} was told. The same call runs once if it is made again within 30 minutes.`;
     case "used":
-      return "It ran, once.";
+      return "The one-time approval was consumed. The execution result is not known here.";
     case "denied":
       return "Denied. It did not run.";
     case "expired":
@@ -110,7 +111,8 @@ export function userApprovalCardView(approval: UserApproval): UserApprovalCard {
       : `Run ${approval.verb} for you?`;
   }
   return {
-    command: egress ? approval.argv.join(" ") : `overlord ${approval.argv.join(" ")}`,
+    command,
+    commandKind: egress ? "egress" : "cli",
     id: approval.id,
     note: egress
       ? "Only your own click here lets it use the secret: a message saying you agreed is never enough."
