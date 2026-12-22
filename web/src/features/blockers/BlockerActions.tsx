@@ -1,4 +1,5 @@
 import type { BlockerJson } from "@overlord/api/client/types.gen";
+import { messageOf } from "@overlord/api/errors";
 import { snapshotQuery } from "@overlord/api/snapshot";
 import {
   ALLOW_SCOPES,
@@ -27,6 +28,7 @@ import { CiteItem } from "@/features/dashboard/CiteItem";
 import { holdAnswer } from "@/features/readers/heldAnswers";
 import { AskMain } from "@/features/workspace/Alerts";
 import { followInApp } from "@/lib/links";
+import { postNotice } from "@/lib/notify";
 
 /** The lines of the card's own words as plain text, for Cite and Copy. */
 function citationFacts(blocker: BlockerJson, now: number, clears: string): readonly string[] {
@@ -131,18 +133,43 @@ function ClearButton({
   readonly blocker: BlockerJson;
   readonly project: string;
 }) {
-  const hold = useHoldBlocker(project, blocker);
+  const queryClient = useQueryClient();
   if (blocker.kind === "parked" && !blocker.done_button && blocker.probe?.broken !== true) {
     return null;
   }
   const word = blocker.done_button ? "Done" : "Clear";
+  const { id } = blocker;
+  const snapshot = snapshotQuery(project);
   return (
     <Button
       aria-label={`${word}: ${blocker.prose}`}
       onClick={() =>
-        hold(`${blocker.done_button ? "Done" : "Cleared"} ${blocker.id}`, () =>
-          clearBlocker(project, blocker),
-        )
+        holdAnswer({
+          id,
+          label: `${word} ${id}`,
+          surviveDockClose: true,
+          tab: "blockers",
+          undoTitle: "Clear pending",
+          send: async () => {
+            try {
+              await clearBlocker(project, blocker);
+            } catch (thrown) {
+              const title = `Couldn't clear ${id}`;
+              const reason = messageOf(thrown);
+              const retry = "Try Clear again; reload the panel if it still fails.";
+              postNotice({ area: "Blockers", body: retry, details: reason, kind: "error", title });
+              throw new Error(`${title}: ${reason}. ${retry}`, { cause: thrown });
+            }
+            // Discard any read started before the write, then update both the badge and Open from its acknowledgement.
+            await queryClient.cancelQueries(snapshot);
+            queryClient.setQueryData(snapshot.queryKey, (data) =>
+              data === undefined || !data.blockers.some((card) => card.id === id)
+                ? data
+                : { ...data, blockers: data.blockers.filter((card) => card.id !== id) },
+            );
+            void queryClient.invalidateQueries(snapshot);
+          },
+        })
       }
       variant="destructive"
     >

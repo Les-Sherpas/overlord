@@ -1608,13 +1608,16 @@ END;",
     &ticket_start_revision,
     // 146: record new manual task-link wake decisions; old terminal links were not queued.
     &task_link_wakes,
-    // 147: distinguish explicit main-session handoffs from a worker's own asks and from other incarnations of a slug.
+    // 147: provider-refusal turns already shown or dismissed, even if the original ticket is deleted.
     &|c: &Connection| {
         c.execute_batch(
-            "ALTER TABLE asks ADD COLUMN handoff_incarnation INTEGER;
-             ALTER TABLE asks ADD COLUMN handoff_sent_ts REAL;
-             CREATE INDEX asks_handoff ON asks(handoff_incarnation, state, answered_ts)
-               WHERE handoff_incarnation IS NOT NULL;",
+            "CREATE TABLE provider_refusal_turns (
+                workspace TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+                session TEXT NOT NULL,
+                entry TEXT NOT NULL,
+                occurred_ts REAL NOT NULL,
+                PRIMARY KEY (workspace, session, entry, occurred_ts)
+             ) WITHOUT ROWID;",
         )
     },
 ];
