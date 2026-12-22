@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test as it } from "bun:test";
 import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -41,6 +41,164 @@ async function runStep(job: string, id: string, env: Record<string, string>) {
   });
 }
 
+it("cuts only the pending release merged by the triggering push", async () => {
+  dir = await mkdtemp(join(tmpdir(), "release-merge-"));
+  const bin = join(dir, "bin");
+  const output = join(dir, "output");
+  const pending = {
+    base: { ref: "main" },
+    labels: [{ name: "autorelease: pending" }],
+    merged_at: "2026-01-01",
+  };
+  const pulls = [
+    { ...pending, merge_commit_sha: "first", number: 7 },
+    { ...pending, merge_commit_sha: "later", number: 9 },
+    { ...pending, merge_commit_sha: "other", number: 10, labels: [] },
+  ];
+  await installShims(bin, {
+    gh: `[[ "$*" == "api --paginate --slurp repos/example/overlord/commits/$GITHUB_SHA/pulls" ]] || exit 2
+      printf '%s' "$PULLS"`,
+  });
+  const env = {
+    CI_REPO: "example/overlord",
+    GITHUB_OUTPUT: output,
+    PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+    PULLS: JSON.stringify([pulls]),
+  };
+  for (const [sha, expected] of [
+    ["first", "cut=true\nrelease_pr=7\n"],
+    ["later", "cut=true\nrelease_pr=9\n"],
+    ["other", "cut=false\n"],
+  ]) {
+    await writeFile(output, "");
+    const result = await runStep("please", "pending", { ...env, GITHUB_SHA: sha });
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(await readFile(output, "utf8")).toBe(expected);
+  }
+  await writeFile(output, "");
+  const ambiguous = await runStep("please", "pending", {
+    ...env,
+    GITHUB_SHA: "first",
+    PULLS: JSON.stringify([pulls, [{ ...pending, merge_commit_sha: "first", number: 8 }]]),
+  });
+  expect(ambiguous.exitCode).toBe(1);
+  expect(await readFile(output, "utf8")).toBe("");
+});
+
+it("creates a prerelease only for the selected PR, tag and commit, not newer candidates", async () => {
+  dir = await mkdtemp(join(tmpdir(), "release-cut-"));
+  const library = join(dir, "node_modules/release-please");
+  await mkdir(library, { recursive: true });
+  const script = join(dir, "cut.cjs");
+  await copyFile(join(ROOT, "scripts/ci/release-please/cut.cjs"), script);
+  await writeFile(
+    join(library, "index.js"),
+    `exports.GitHub = { create: () => ({}) };
+    exports.Manifest = { fromManifest: () => ({
+      buildReleases: async () => JSON.parse(process.env.CANDIDATES).map((candidate) => ({
+        ...candidate, tag: { toString: () => candidate.tag },
+      })),
+      createReleases: async function () {
+        for (const release of await this.buildReleases()) {
+          console.log(JSON.stringify({
+            number: release.pullRequest.number, sha: release.sha, tag: release.tag.toString(),
+            prerelease: release.prerelease, makeLatest: release.makeLatest,
+          }));
+        }
+      },
+    }) };`,
+  );
+  const exact = { pullRequest: { number: 7, sha: "first" }, sha: "first", tag: "v10.6.0" };
+  const newer = { pullRequest: { number: 9, sha: "later" }, sha: "later", tag: "v10.7.0" };
+  const run = (candidates: unknown[], extra: readonly string[] = []) =>
+    Bun.spawnSync(["node", script, exact.tag, ...extra], {
+      env: {
+        CANDIDATES: JSON.stringify(candidates),
+        CI_REPO: "example/overlord",
+        GITHUB_SHA: "first",
+        PATH: process.env["PATH"] ?? "",
+        RELEASE_PR: "7",
+      },
+    });
+  const cut = run([newer, exact]);
+  expect(cut.stderr.toString()).toBe("");
+  expect(cut.exitCode).toBe(0);
+  expect(JSON.parse(cut.stdout.toString())).toEqual({
+    number: 7,
+    sha: "first",
+    tag: exact.tag,
+    prerelease: true,
+    makeLatest: false,
+  });
+  for (const candidates of [[newer], [{ ...exact, sha: "later" }], [exact, exact]]) {
+    const refused = run(candidates);
+    expect(refused.exitCode).toBe(1);
+    expect(refused.stdout.toString()).toBe("");
+  }
+  const dryRun = run([exact], ["--dry-run"]);
+  expect(dryRun.exitCode).toBe(0);
+  expect(dryRun.stdout.toString()).toContain(`would create ${exact.tag}`);
+});
+
+it("exports only a prerelease whose tag resolves to the triggering commit", async () => {
+  dir = await mkdtemp(join(tmpdir(), "release-witness-"));
+  await mkdir(join(dir, "scripts/ci"), { recursive: true });
+  for (const name of ["linux-release-please.sh", "ci-token.sh"]) {
+    await copyFile(join(ROOT, "scripts/ci", name), join(dir, "scripts/ci", name));
+  }
+  await writeFile(join(dir, ".release-please-manifest.json"), '{".":"10.6.0"}');
+  const bin = join(dir, "bin");
+  const witness = join(dir, "created");
+  const output = join(dir, "outputs");
+  await installShims(bin, {
+    node: `[[ "$*" == "scripts/ci/release-please/cut.cjs v10.6.0" ]] || exit 2
+      : >"$WITNESS"
+      exit "\${DUPLICATE:-0}"`,
+    curl: `case "$*" in
+      *"/commits/v10.6.0")
+        if [ -e "$WITNESS" ]; then printf '{"sha":"%s"}\\n200' "$AFTER";
+        elif [ -n "\${BEFORE:-}" ]; then printf '{"sha":"%s"}\\n200' "$BEFORE";
+        else printf '{}\\n404'; fi ;;
+      *"%{http_code}"*"/releases/tags/v10.6.0")
+        if [ -e "$WITNESS" ] || [ -n "\${EXISTING:-}" ]; then printf 200;
+        else printf 404; fi ;;
+      *"/releases/tags/v10.6.0") printf '{"prerelease":%s}' "\${PRERELEASE:-true}" ;;
+      *) exit 2 ;;
+    esac`,
+  });
+  const env = {
+    AFTER: "event",
+    CI_REPO: "example/overlord",
+    CI_WORKSPACE: dir,
+    GITHUB_OUTPUT: output,
+    GITHUB_SHA: "event",
+    PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+    RELEASE_PR: "7",
+    WITNESS: witness,
+  };
+  const tokenDir = join(dir, ".ci-tokens");
+  await mkdir(tokenDir);
+  const run = async (extra: Record<string, string>) => {
+    await rm(witness, { force: true });
+    await writeFile(output, "");
+    await writeFile(join(tokenDir, "release-please-github-release"), "synthetic-token\n");
+    return Bun.spawnSync(["bash", "scripts/ci/linux-release-please.sh", "github-release"], {
+      cwd: dir,
+      env: { ...env, ...extra },
+    });
+  };
+  expect((await run({})).exitCode).toBe(0);
+  expect(await readFile(output, "utf8")).toBe("tag=v10.6.0\n");
+  for (const rejected of [{ BEFORE: "obsolete" }, { AFTER: "obsolete" }, { PRERELEASE: "false" }]) {
+    expect((await run(rejected)).exitCode).toBe(1);
+    expect(await readFile(output, "utf8")).toBe("");
+    if ("BEFORE" in rejected) expect(await Bun.file(witness).exists()).toBe(false);
+  }
+  expect((await run({ BEFORE: "event", EXISTING: "1", DUPLICATE: "3" })).exitCode).toBe(0);
+  expect(await readFile(output, "utf8")).toBe("tag=\n");
+});
+
 it("routes a historical retry through main without switching to its tag workflow", async () => {
   dir = await mkdtemp(join(tmpdir(), "release-dispatch-"));
   const bin = join(dir, "bin");
@@ -79,7 +237,7 @@ it("accepts only the exact published, attested amd64 package for a historical re
   await installShims(bin, {
     "apt-get": `set -eu
       sources=\${1#-oDir::Etc::sourcelist=}
-      [ "$2" = "-oDir::Etc::sourceparts=-" ] &&
+      [ "$2" = "-oDir::Etc::sourceparts=-" ] || exit 1
       grep -Fx "deb [arch=amd64 signed-by=$FIXTURE_DIR/scripts/ci/sherpas-apt.asc] https://apt.sherpas.com overlord main" "$sources"
       case "\${*: -1}" in
         update) [ "$APT_TRUSTED" = yes ] ;;
@@ -121,12 +279,19 @@ it("accepts only the exact published, attested amd64 package for a historical re
   expect(exact.exitCode).toBe(0);
 });
 
-it("selects only this tag's downloaded debs for attestation and attachment", async () => {
+it("selects only new packages from the run's source commit for attestation and attachment", async () => {
   dir = await mkdtemp(join(tmpdir(), "release-packages-"));
+  const bin = join(dir, "bin");
+  await installShims(bin, { git: '[ "$*" = "rev-parse HEAD" ] && echo tagged-commit' });
   await mkdir(join(dir, "dist/deb"), { recursive: true });
   await writeFile(join(dir, "dist/deb/overlord_10.5.0_amd64.deb"), "unrelated");
   const output = join(dir, "output");
-  const env = { CI_COMMIT_TAG: "v10.6.0", GITHUB_OUTPUT: output };
+  const env = {
+    CI_COMMIT_TAG: "v10.6.0",
+    GITHUB_OUTPUT: output,
+    GITHUB_SHA: "other-commit",
+    PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+  };
   const carried = await runStep("publish", "packages", env);
   expect(carried.stderr.toString()).toBe("");
   expect(carried.exitCode).toBe(0);
@@ -134,7 +299,11 @@ it("selects only this tag's downloaded debs for attestation and attachment", asy
 
   await writeFile(join(dir, "dist/deb/overlord_10.6.0_arm64.deb"), "new package");
   await writeFile(output, "");
-  const partial = await runStep("publish", "packages", env);
+  const mismatched = await runStep("publish", "packages", env);
+  expect(mismatched.exitCode).toBe(1);
+  expect(await readFile(output, "utf8")).toBe("");
+
+  const partial = await runStep("publish", "packages", { ...env, GITHUB_SHA: "tagged-commit" });
   expect(partial.stderr.toString()).toBe("");
   expect(partial.exitCode).toBe(0);
   expect(await readFile(output, "utf8")).toBe(

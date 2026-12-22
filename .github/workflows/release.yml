@@ -67,18 +67,28 @@ jobs:
       pull-requests: read
     outputs:
       cut: ${{ steps.pending.outputs.cut }}
+      release_pr: ${{ steps.pending.outputs.release_pr }}
       tag: ${{ steps.tag.outputs.tag }}
       retry: ${{ steps.tag.outputs.retry }}
     steps:
       - id: pending
-        name: is a merged release pull request waiting for its tag
+        name: is this push the merge of a pending release pull request
         if: ${{ github.event_name == 'push' }}
         env:
           GH_TOKEN: ${{ github.token }}
           CI_REPO: ${{ github.repository }}
         run: |
-          pending=$(gh pr list --repo "$CI_REPO" --base main --state merged --label "autorelease: pending" --json number --jq length)
-          if [ "$pending" -gt 0 ]; then echo "cut=true"; else echo "cut=false"; fi | tee -a "$GITHUB_OUTPUT"
+          set -o pipefail
+          pending=$(gh api --paginate --slurp "repos/$CI_REPO/commits/$GITHUB_SHA/pulls" |
+            jq -r --arg sha "$GITHUB_SHA" '.[][] | select(
+              .base.ref == "main" and .merged_at != null and .merge_commit_sha == $sha and
+              any(.labels[]; .name == "autorelease: pending")
+            ) | .number')
+          case "$pending" in
+            '') echo 'cut=false' >>"$GITHUB_OUTPUT" ;;
+            *[!0-9]*) echo "FATAL: several pending release PRs for $GITHUB_SHA" >&2; exit 1 ;;
+            *) printf 'cut=true\nrelease_pr=%s\n' "$pending" >>"$GITHUB_OUTPUT" ;;
+          esac
       # The input names an existing protected tag. Dispatching on main uses this revision's policy and cannot
       # mint provenance or sign apt for another commit. A guarded tag dispatch can build and publish its own tag.
       - id: tag
@@ -145,6 +155,8 @@ jobs:
       # and then no downstream job runs.
       - id: release
         name: release the merged release pull request
+        env:
+          RELEASE_PR: ${{ needs.please.outputs.release_pr }}
         run: bash scripts/ci/linux-release-please.sh github-release
 
   # Opens or updates the next release pull request once cut is done or had nothing to do, as the release GitHub App:
@@ -277,12 +289,18 @@ jobs:
         name: select the new packages to attest and attach
         if: ${{ env.DRY_RUN == '' }}
         run: |
+          debs=()
+          for arch in amd64 arm64; do
+            deb="dist/deb/overlord_${CI_COMMIT_TAG#v}_$arch.deb"
+            if [ -f "$deb" ]; then debs+=("$deb"); fi
+          done
+          if [ "${#debs[@]}" -ne 0 ] && [ "$(git rev-parse HEAD)" != "$GITHUB_SHA" ]; then
+            echo "FATAL: this run cannot attest new packages at $CI_COMMIT_TAG's commit" >&2
+            exit 1
+          fi
           {
             echo 'debs<<DEBS'
-            for arch in amd64 arm64; do
-              deb="dist/deb/overlord_${CI_COMMIT_TAG#v}_$arch.deb"
-              if [ -f "$deb" ]; then printf '%s\n' "$deb"; fi
-            done
+            if [ "${#debs[@]}" -ne 0 ]; then printf '%s\n' "${debs[@]}"; fi
             echo DEBS
           } >>"$GITHUB_OUTPUT"
       - name: attest the build provenance
