@@ -259,6 +259,9 @@ pub async fn answer_ask(
         return Err(Error::NotFound(format!("no ask {}", repr(&id.to_string()))).into());
     };
     refuse_bearer_to_main(deps, &ask.session, caller)?;
+    if ask.state != AskState::Pending {
+        return Err(Error::refused(format!("ask {} is {}", ask.id, ask.state.as_str())).into());
+    }
     // A question's answer is checked before it settles: one that does not fit it (an unknown option, a missing decision,
     // a value of the wrong kind, a long note) leaves it open.
     let question_text = ask
