@@ -59,7 +59,9 @@ export const RunningMixed: Story = {
     ]),
   },
   play: async ({ canvasElement }) => {
-    const element = within(canvasElement).getByRole("button", { name: /^CI 2\/5 done/u });
+    const element = within(canvasElement).getByRole("button", {
+      name: /^branch CI · CI 2\/5 done ·/u,
+    });
     await userEvent.tab();
     await expect(element).toHaveFocus();
   },

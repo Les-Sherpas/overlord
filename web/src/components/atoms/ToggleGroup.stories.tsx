@@ -45,6 +45,21 @@ export const Default: Story = {
   },
 };
 
+/** A vertical group moves focus with the up and down arrow keys. */
+export const Vertical: Story = {
+  args: { orientation: "vertical" },
+  play: async ({ canvas, userEvent }) => {
+    const left = canvas.getByRole("button", { name: "Align left" });
+    const center = canvas.getByRole("button", { name: "Align centre" });
+    await userEvent.tab();
+    await expect(left).toHaveFocus();
+    await userEvent.keyboard("{ArrowDown}");
+    await expect(center).toHaveFocus();
+    await userEvent.keyboard("{ArrowUp}");
+    await expect(left).toHaveFocus();
+  },
+};
+
 /** Joined segments: `spacing={0}` merges the borders. */
 export const Joined: Story = { args: { spacing: 0 } };
 

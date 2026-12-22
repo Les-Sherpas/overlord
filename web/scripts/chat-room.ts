@@ -69,7 +69,8 @@ const FAKE_IOS_VIEWPORT = `(() => {
 async function keyboardUp(page: Page): Promise<string[]> {
   const box = page.locator("[data-composer] textarea");
   await box.tap();
-  await box.fill("Ship it");
+  const draft = "Send from the phone with the keyboard open.";
+  await box.fill(draft);
   // `__keyboard` is FAKE_IOS_VIEWPORT's, in the page: an expression, so no type is claimed for it here.
   await page.evaluate(`window.__keyboard(${KEYBOARD_PX})`);
   await page.waitForTimeout(300);
@@ -106,6 +107,14 @@ async function keyboardUp(page: Page): Promise<string[]> {
     const focused = await box.evaluate((el) => document.activeElement === el);
     if (!focused) {
       out.push("tapping Send took the focus from the message box");
+    }
+    const sent = page.getByRole("log").locator('[data-sent="sent"]').getByText(draft, {
+      exact: true,
+    });
+    try {
+      await sent.waitFor({ timeout: 5_000 });
+    } catch (error) {
+      out.push(`one tap did not send the typed message to the conversation: ${String(error)}`);
     }
   }
   return out;
