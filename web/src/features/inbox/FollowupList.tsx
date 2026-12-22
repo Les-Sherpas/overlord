@@ -85,7 +85,11 @@ export function FollowupList({ todo }: { readonly todo: TodoListed }) {
         ))}
       </ul>
       {opening === null ? null : (
-        <FollowupDialog onClose={() => setOpening(null)} opening={opening} todo={todo} />
+        <FollowupDialog
+          onClose={() => setOpening((current) => (current === opening ? null : current))}
+          opening={opening}
+          todo={todo}
+        />
       )}
     </section>
   );
@@ -152,7 +156,7 @@ function FollowupItem({
       {reply?.state === "failed" && reply.error !== null ? (
         <p className="text-xs text-destructive [overflow-wrap:anywhere]">{reply.error}</p>
       ) : null}
-      {offersDone(todo, followup) && reply?.state !== "sending" ? (
+      {offersDone(todo, followup) ? (
         <div className="flex flex-wrap gap-2">
           <Tip
             slow

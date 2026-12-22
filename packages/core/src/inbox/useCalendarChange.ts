@@ -20,6 +20,10 @@ import {
   stalled,
 } from "./followups";
 
+function canConfirmCreate(state: Followup["state"], canRetry: boolean): boolean {
+  return state === "open" || state === "failed" || canRetry;
+}
+
 /**
  * A calendar change, from the event to Confirm: a create shows the new event; an update or a delete first has overlord
  * find the event (the dialog may close meanwhile: the panel shows when it is found), then shows the change or the event
@@ -50,7 +54,8 @@ export function useCalendarChange(f: Followup, onOrdered: (message: string) => v
   };
 
   // An update or a delete shows the event as it is: overlord finds it as the dialog opens.
-  const needsLookup = op !== "create" && (f.state === "open" || stalled(f, now));
+  const canRetry = stalled(f, now);
+  const needsLookup = op !== "create" && (f.state === "open" || canRetry);
   useEffect(() => {
     if (needsLookup && !asked.current) {
       asked.current = true;
@@ -92,7 +97,7 @@ export function useCalendarChange(f: Followup, onOrdered: (message: string) => v
     lookUp,
     notify,
     op,
-    ready: op === "create" ? f.state === "open" || f.state === "failed" : f.state === "ready",
+    ready: op === "create" ? canConfirmCreate(f.state, canRetry) : f.state === "ready",
     setNotify,
     shown,
   };

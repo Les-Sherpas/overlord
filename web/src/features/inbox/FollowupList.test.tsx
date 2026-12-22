@@ -407,6 +407,29 @@ describe("the row menu", () => {
     ).toBeTruthy();
   });
 
+  it("shows a sending done reply in the panel without offering to resend it in either surface", async () => {
+    calls = serve({});
+    const committed = {
+      commitment: "asked",
+      followups: [
+        { ...COMMITMENT, answer: "yes", state: "done" },
+        followup({ draft: "C'est fait.", id: 8, kind: "done", state: "sending" }),
+      ],
+      state: "done",
+    } satisfies Partial<TodoListed>;
+    render(
+      <Panel>
+        <FollowupList todo={{ ...BASE, ...committed }} />
+      </Panel>,
+    );
+    expect(screen.getByRole("status").textContent).toBe("Sending…");
+    expect(screen.queryByRole("button", { name: "Tell them it's done…" })).toBeNull();
+    cleanup();
+
+    await openMenu(committed);
+    expect(screen.queryByRole("menuitem", { name: "Tell them it's done…" })).toBeNull();
+  });
+
   it("offers nothing to follow up once every follow-up is done", async () => {
     calls = serve({});
     render(

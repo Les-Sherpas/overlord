@@ -1,15 +1,17 @@
-import { type QueryClient, useQueryClient } from "@tanstack/react-query";
-import type { Todo } from "../client/types.gen";
+import { type Query, type QueryClient, useQueryClient } from "@tanstack/react-query";
+import type { Todo, TodosPage } from "../client/types.gen";
 import { todosKey } from "../todos";
 
+type Patch = { level?: Todo["level"] | undefined; state?: Todo["state"] | undefined };
+
 /**
- * Writes a patch into the todo `id` wherever a todos read holds it (every page under `todosKey`), at once, so a pick
- * shows before overlordd answers; the call it returns puts those reads back as they were (a refusal). The order stays
- * the read's: the refetch the action ends with re-sorts the rows, once the menu that made the change has closed.
+ * Shows a pick in each cached page that holds the row, without changing its order. Settling the pick keeps its fields
+ * on acceptance and rolls back only the fields it still owns on refusal.
  */
-export type TodoPatcher = (id: string, patch: Partial<Pick<Todo, "level" | "state">>) => () => void;
+export type TodoPatcher = (id: string, patch: Patch) => (accepted: boolean) => void;
 
 export function todoPatcher(queryClient: QueryClient, project: string): TodoPatcher {
+  const key = todosKey(project);
   return (id, patch) => {
     const key = todosKey(project);
     // A poll landing after the patch would draw the todo as it was until the action's own refetch.
@@ -27,21 +29,4 @@ export function todoPatcher(queryClient: QueryClient, project: string): TodoPatc
 /** `todoPatcher` over the app's query client. */
 export function useTodoPatcher(project: string): TodoPatcher {
   return todoPatcher(useQueryClient(), project);
-}
-
-/** A todos page (`{items, …}`) with the todo `id` patched; any other read as it is. */
-function patchItems(data: unknown, id: string, patch: object): unknown {
-  if (typeof data !== "object" || data === null || !("items" in data)) {
-    return data;
-  }
-  const { items } = data;
-  if (!Array.isArray(items)) {
-    return data;
-  }
-  return {
-    ...data,
-    items: items.map((t: unknown) =>
-      typeof t === "object" && t !== null && "id" in t && t.id === id ? { ...t, ...patch } : t,
-    ),
-  };
 }

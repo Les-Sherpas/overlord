@@ -77,7 +77,11 @@ export function TodoActions({
         </DropdownMenuContent>
       </DropdownMenu>
       {opening === null ? null : (
-        <FollowupDialog onClose={() => setOpening(null)} opening={opening} todo={todo} />
+        <FollowupDialog
+          onClose={() => setOpening((current) => (current === opening ? null : current))}
+          opening={opening}
+          todo={todo}
+        />
       )}
     </>
   );
