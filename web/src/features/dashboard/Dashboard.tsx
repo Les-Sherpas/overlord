@@ -1,10 +1,14 @@
-import { dashboardLayoutQuery, useWriteDashboardLayout } from "@overlord/api/dashboard/layout";
+import {
+  type DashboardCell,
+  dashboardLayoutQuery,
+  useWriteDashboardLayout,
+} from "@overlord/api/dashboard/layout";
 import { type Lens, useRemoveLens } from "@overlord/api/lenses/query";
 import { snapshotQuery } from "@overlord/api/snapshot";
 import { NO_VOCAB, type Vocab } from "@overlord/api/vocab";
 import type { DashboardCard } from "@overlord/core/dashboard/cards";
 import { defaultSize, lensStatus } from "@overlord/core/dashboard/cards";
-import { type Layout, repair, sameLayout, stackOrder } from "@overlord/core/dashboard/layout";
+import { type Layout, repair, stackOrder } from "@overlord/core/dashboard/layout";
 import type { Day, MergeMix, TaskMix } from "@overlord/core/dashboard/metrics";
 import { openCount } from "@overlord/core/dashboard/metrics";
 import { useDashboardCards } from "@overlord/core/dashboard/useCardItems";
@@ -16,12 +20,12 @@ import {
   MOTION_FAST_S,
 } from "@overlord/core/tokens/motion";
 import { word } from "@overlord/core/vocab";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { cn } from "cn";
 import { PanelRightOpenIcon, Trash2Icon } from "lucide-react";
 import { AnimatePresence, m } from "motion/react";
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Legend } from "@/components/atoms/Legend";
 import { ListRow } from "@/components/atoms/ListRow";
@@ -387,7 +391,9 @@ export function Dashboard() {
   const { active, main, mode, project } = useDock();
   const cards = useDashboardCards(project);
   const vocab = useQuery({ ...snapshotQuery(project), select: (s) => s.vocab }).data ?? NO_VOCAB;
-  const stored = useQuery(dashboardLayoutQuery(project));
+  const layoutQuery = dashboardLayoutQuery(project);
+  const stored = useQuery(layoutQuery);
+  const queryClient = useQueryClient();
   const write = useWriteDashboardLayout(project);
   const mainWord = main === null ? word(vocab, "main-session") : main;
   const gridRef = useRef<HTMLDivElement>(null);
@@ -396,22 +402,36 @@ export function Dashboard() {
 
   const byRef = useMemo(() => new Map(cards.map((card) => [card.item.ref, card])), [cards]);
   const refs = useMemo(() => cards.map((card) => card.item.ref), [cards]);
-  const layout: Layout = useMemo(() => {
-    const placed: Record<string, Layout[string]> = {};
-    for (const cell of stored.data?.cards ?? []) {
-      placed[cell.ref] = { col: cell.col, h: cell.h, row: cell.row, w: cell.w };
-    }
-    return repair(placed, refs, (ref) => {
-      const card = byRef.get(ref);
-      return card === undefined ? { h: 2, w: 1 } : defaultSize(card);
-    });
-  }, [stored.data, refs, byRef]);
+  const placeCards = useCallback(
+    (cells: readonly DashboardCell[] | undefined): Layout => {
+      const placed: Record<string, Layout[string]> = {};
+      for (const cell of cells ?? []) {
+        placed[cell.ref] = { col: cell.col, h: cell.h, row: cell.row, w: cell.w };
+      }
+      return repair(placed, refs, (ref) => {
+        const card = byRef.get(ref);
+        return card === undefined ? { h: 2, w: 1 } : defaultSize(card);
+      });
+    },
+    [refs, byRef],
+  );
+  const layout = useMemo(() => placeCards(stored.data?.cards), [placeCards, stored.data]);
 
   const { chromeOf, shown } = useGridGestures({
     commit: (next) => {
-      if (!sameLayout(next, layout)) {
-        write.mutate(Object.entries(next).map(([ref, cell]) => ({ ref, ...cell })));
+      const cells = Object.entries(next).map(([ref, cell]) => ({ ref, ...cell }));
+      // A card can be hidden for now; it still has a saved placement when it returns.
+      for (const cell of queryClient.getQueryData(layoutQuery.queryKey)?.cards ?? []) {
+        if (next[cell.ref] === undefined) {
+          cells.push(cell);
+        }
       }
+      write.mutate(cells);
+    },
+    getLayout: () => {
+      // Successive inputs can arrive before React renders the last optimistic move.
+      const current = queryClient.getQueryData(layoutQuery.queryKey);
+      return current === stored.data ? layout : placeCards(current?.cards);
     },
     gridRef,
     layout,

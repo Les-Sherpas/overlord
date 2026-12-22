@@ -43,6 +43,7 @@ export function useChrome(): CardChrome | null {
 
 type Gesture = {
   readonly kind: "move" | "resize";
+  readonly pointerId: number;
   readonly ref: string;
   readonly start: Layout;
   readonly grab: { readonly col: number; readonly row: number };
@@ -70,9 +71,11 @@ function offsetOf(e: PointerEvent<HTMLElement>, grid: HTMLElement) {
 export function useGridGestures({
   gridRef,
   layout,
+  getLayout,
   commit,
   say,
 }: {
+  readonly getLayout: () => Layout;
   readonly gridRef: RefObject<HTMLElement | null>;
   readonly layout: Layout;
   readonly commit: (next: Layout) => void;
@@ -85,8 +88,12 @@ export function useGridGestures({
   const begin = useCallback(
     (kind: Gesture["kind"], ref: string, e: PointerEvent<HTMLElement>) => {
       const grid = gridRef.current;
-      const cell = layout[ref];
-      if (grid === null || cell === undefined || e.button !== 0) {
+      if (gesture.current !== null || grid === null || e.button !== 0) {
+        return;
+      }
+      const start = getLayout();
+      const cell = start[ref];
+      if (cell === undefined) {
         return;
       }
       const root = Number.parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
@@ -101,14 +108,15 @@ export function useGridGestures({
         grab: { col: at.col - cell.col, row: at.row - cell.row },
         kind,
         metrics,
-        next: layout,
+        next: start,
+        pointerId: e.pointerId,
         ref,
-        start: layout,
+        start,
       };
       e.currentTarget.setPointerCapture(e.pointerId);
       setActive(ref);
     },
-    [gridRef, layout],
+    [getLayout, gridRef],
   );
 
   const move = useCallback(
@@ -116,7 +124,7 @@ export function useGridGestures({
       const g = gesture.current;
       const grid = gridRef.current;
       const cell = g?.start[g.ref];
-      if (g === null || grid === null || cell === undefined) {
+      if (g === null || g.pointerId !== e.pointerId || grid === null || cell === undefined) {
         return;
       }
       const offset = offsetOf(e, grid);
@@ -135,13 +143,16 @@ export function useGridGestures({
   const end = useCallback(
     (e: PointerEvent<HTMLElement>) => {
       const g = gesture.current;
+      if (g === null || g.pointerId !== e.pointerId) {
+        return;
+      }
       gesture.current = null;
       setActive(null);
       setDraft(null);
       if (e.currentTarget.hasPointerCapture(e.pointerId)) {
         e.currentTarget.releasePointerCapture(e.pointerId);
       }
-      if (g !== null && g.next !== g.start && e.type !== "pointercancel") {
+      if (g.next !== g.start && e.type !== "pointercancel") {
         commit(g.next);
       }
     },
@@ -154,14 +165,15 @@ export function useGridGestures({
         return;
       }
       e.preventDefault();
-      const next = keyCard(layout, ref, e.key as Arrow, e.shiftKey);
+      const current = getLayout();
+      const next = keyCard(current, ref, e.key as Arrow, e.shiftKey);
       const cell = next[ref];
-      if (next !== layout && cell !== undefined) {
+      if (next !== current && cell !== undefined) {
         commit(next);
         say(`column ${cell.col + 1}, row ${cell.row + 1}, ${cell.w} by ${cell.h} cells`);
       }
     },
-    [commit, layout, say],
+    [commit, getLayout, say],
   );
 
   const chromeOf = (ref: string, cell: Cell): CardChrome => ({
