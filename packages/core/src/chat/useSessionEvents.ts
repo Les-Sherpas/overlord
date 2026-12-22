@@ -1,8 +1,10 @@
+import { sessionThinkingQuery } from "@overlord/api/chat/query";
 import { joinSessionStream, readTranscript } from "@overlord/api/chat/transcript";
 import type { PromptBody, Transcript } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import type { SessionEventFrame, TranscriptEntry } from "@overlord/api/events";
 import type { EventStream } from "@overlord/api/platform";
+import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { ConversationCache, HeldConversation, Page } from "./conversationCache";
 import { type ChatState, fold, initial, liveEntries, prepend, resync } from "./fold";
@@ -226,6 +228,7 @@ export function useSessionEvents(
   }: { readonly conversations: ConversationCache; readonly depths: TranscriptDepths },
   running?: boolean,
 ): SessionEvents {
+  const queryClient = useQueryClient();
   const shows = showsKey(project, session);
   const [{ chat: state, cursor, outbox, page, shows: shown }, dispatch] = useReducer(
     reduce,
@@ -398,6 +401,17 @@ export function useSessionEvents(
           }
         },
         onFrame: (frame) => {
+          if (stale()) {
+            return;
+          }
+          if (frame.event === "agent" && frame.data?.type === "model_changed") {
+            const scope = { path: { id: session }, query: { project } };
+            void queryClient.invalidateQueries({
+              queryKey: sessionThinkingQuery(scope).queryKey,
+              exact: true,
+            });
+            return;
+          }
           dispatch({ at: Date.now(), frame, type: "frame" });
           if (frame.event === "entry") {
             held = frame.id;
@@ -493,7 +507,7 @@ export function useSessionEvents(
       clearTimeout(timer);
       source?.close();
     };
-  }, [session, project, depths, conversations]);
+  }, [session, project, depths, conversations, queryClient]);
 
   useEffect(() => {
     runs.current = running;
