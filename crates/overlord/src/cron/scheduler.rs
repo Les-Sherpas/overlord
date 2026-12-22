@@ -71,7 +71,11 @@ pub async fn fire(
         )?;
         Ok((job, status))
     })?;
-    tracing::info!(at = now, "cron: {key}#{name} {status}");
+    tracing::info!(
+        at = now,
+        "cron: {key}#{name} {}",
+        slice_utf16(&status, STATUS_MAX)
+    );
     Ok(job)
 }
 

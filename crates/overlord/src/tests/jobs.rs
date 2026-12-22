@@ -415,6 +415,97 @@ async fn a_consumer_whose_claim_was_taken_stops_its_handler_and_never_writes_the
 }
 
 #[tokio::test]
+async fn a_late_handler_cannot_complete_a_new_delivery_with_the_same_consumer_name() {
+    for succeeds in [true, false] {
+        let s = Suite::new();
+        let entered = Arc::new(Notify::new());
+        let finish = Arc::new(Notify::new());
+        let delayed = {
+            let (entered, finish) = (Arc::clone(&entered), Arc::clone(&finish));
+            handler(move |_, _| {
+                let (entered, finish) = (Arc::clone(&entered), Arc::clone(&finish));
+                async move {
+                    entered.notify_one();
+                    finish.notified().await;
+                    if succeeds {
+                        Ok(json!("done"))
+                    } else {
+                        Err(Error::internal("old delivery failed"))
+                    }
+                }
+            })
+        };
+        let tables = JobTables::unchecked(vec![(OK, delayed)]);
+        s.enqueue(OK, json!({}));
+        let runner = async { s.work(&tables).await };
+        let reclaim = async {
+            entered.notified().await;
+            s.db()
+                .conn()
+                .execute(
+                    "UPDATE jobs SET deliveries=2, error='replacement' WHERE claimed_by='c1'",
+                    [],
+                )
+                .unwrap();
+            finish.notify_one();
+        };
+        let (out, ()) = tokio::join!(runner, reclaim);
+        assert!(out.is_empty());
+        assert_eq!(
+            s.count("SELECT COUNT(*) FROM jobs WHERE deliveries=2 AND error='replacement'"),
+            1
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_old_batch_cannot_bury_a_delivery_reclaimed_while_it_waited() {
+    let s = Suite::new();
+    let entered = Arc::new(Notify::new());
+    let finish = Arc::new(Notify::new());
+    let delayed = {
+        let (entered, finish) = (Arc::clone(&entered), Arc::clone(&finish));
+        handler(move |_, _| {
+            let (entered, finish) = (Arc::clone(&entered), Arc::clone(&finish));
+            async move {
+                entered.notify_one();
+                finish.notified().await;
+                Ok(json!("done"))
+            }
+        })
+    };
+    let tables = JobTables::unchecked(vec![(OK, delayed)]);
+    let first = s.enqueue(OK, json!({}));
+    let second = s.enqueue(OK, json!({}));
+    s.db()
+        .conn()
+        .execute(
+            "UPDATE jobs SET claimed_ts=0, deliveries=CASE WHEN id=? THEN ? ELSE 1 END",
+            rusqlite::params![second, MAX_DELIVERIES],
+        )
+        .unwrap();
+    let runner = async { s.work(&tables).await };
+    let reclaim = async {
+        entered.notified().await;
+        s.db()
+            .conn()
+            .execute(
+                "UPDATE jobs SET claimed_by='other', deliveries=deliveries+1 WHERE id=?",
+                [second],
+            )
+            .unwrap();
+        finish.notify_one();
+    };
+    let (out, ()) = tokio::join!(runner, reclaim);
+    assert_eq!(out, outcomes(&[(&first, Outcome::Done)]));
+    assert_eq!(
+        s.count("SELECT COUNT(*) FROM jobs WHERE claimed_by='other'"),
+        1
+    );
+    assert_eq!(dead(&s.db(), 1).unwrap(), Vec::<Value>::new());
+}
+
+#[tokio::test]
 async fn out_of_deliveries_goes_dead_and_requeues() {
     let s = Suite::new();
     let tables = s.tables();
@@ -560,8 +651,10 @@ async fn a_restart_releases_its_previous_runs_claims_and_never_another_consumers
         ])
     );
     assert_eq!(
-        s.count("SELECT COUNT(*) FROM jobs WHERE id=3 AND claimed_by='other-0'"),
-        1
+        s.count(
+            "SELECT COUNT(*) FROM jobs WHERE claimed_by IN ('mac-build-0', 'other-0', 'mac-gate-3')"
+        ),
+        3
     );
     // Released once: a second boot finds nothing of its own left.
     assert_eq!(release_claims(&s.db(), "mac").unwrap(), []);

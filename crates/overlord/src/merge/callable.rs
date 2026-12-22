@@ -178,16 +178,18 @@ async fn tell_one(
     let Some(read) = read.filter(|r| r.head == t.head_sha) else {
         return Ok(asked);
     };
-    // An écluse lane admits a head on its admission checks, not écluse's own check run, and a `ci_override` on this
-    // head covers the red checks it names.
+    // Use the lane's own gating checks. In either lane, an override only covers red checks it names on this head.
+    let slot_ci = slot_ci(&s.db(), key, slot_no)?;
+    let covered = slot_ci
+        .as_ref()
+        .map_or(&[][..], |ci| ci.covered_on(&t.head_sha));
     let checks = match lane.admission() {
-        Some(admission) => {
-            let covered = slot_ci(&s.db(), key, slot_no)?
-                .map_or_else(Vec::new, |c| c.covered_on(&t.head_sha).to_vec());
-            verdict_over(
-                &admission_ci(&read.rollup, &read.ignored, admission),
-                &covered,
-            )
+        Some(admission) => verdict_over(
+            &admission_ci(&read.rollup, &read.ignored, admission),
+            covered,
+        ),
+        None if !covered.is_empty() => {
+            verdict_over(&ci_gating(&read.rollup, &read.ignored), covered)
         }
         None => read.checks,
     };

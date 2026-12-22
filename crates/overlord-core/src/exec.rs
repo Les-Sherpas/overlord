@@ -834,6 +834,69 @@ mod tests {
     }
 
     #[test]
+    fn sync_capture_returns_partial_output_and_closes_pipes_at_drain_grace() {
+        use std::io::{ErrorKind, Read, Write, pipe};
+        use std::os::unix::process::ExitStatusExt;
+        use std::process::ExitStatus;
+
+        let (stdout, mut held_stdout) = pipe().unwrap();
+        let (stderr, mut held_stderr) = pipe().unwrap();
+        held_stdout.write_all(b"partial out").unwrap();
+        held_stderr.write_all(b"partial err").unwrap();
+
+        let (mut held_stdin, mut stdin) = pipe().unwrap();
+        rustix::io::ioctl_fionbio(&stdin, true).unwrap();
+        for chunk in [&[b'x'; 8192][..], b"x"] {
+            loop {
+                if let Err(e) = stdin.write_all(chunk) {
+                    assert_eq!(e.kind(), ErrorKind::WouldBlock);
+                    break;
+                }
+            }
+        }
+
+        // No process is needed: simulate one already reaped with descendants holding all three other ends.
+        // On a blocking regression, timing out and dropping those ends also releases the test thread.
+        let (send, receive) = std::sync::mpsc::channel();
+        let run = std::thread::spawn(move || {
+            let call = Call::new(["synthetic"]).stdin(b"pending".as_slice());
+            let mut stopping = super::Stopping::new(None, false, Some(Instant::now()));
+            let captured = super::collect(
+                &call,
+                &mut stopping,
+                Some(stdin),
+                Some(stdout),
+                Some(stderr),
+                || Ok(Some(ExitStatus::from_raw(0))),
+            )
+            .unwrap();
+            send.send(super::ran(
+                captured.status.unwrap(),
+                stopping.stop(),
+                &call,
+                captured.out,
+                &captured.err,
+            ))
+        });
+
+        let ran = receive.recv_timeout(Duration::from_secs(5)).unwrap();
+        run.join().unwrap().unwrap();
+        assert_eq!((ran.code, ran.timed_out), (0, true));
+        assert_eq!(ran.out, "partial out");
+        assert_eq!(ran.err, "partial err");
+        for mut writer in [held_stdout, held_stderr] {
+            assert_eq!(
+                writer.write(b"x").unwrap_err().kind(),
+                ErrorKind::BrokenPipe
+            );
+        }
+        rustix::io::ioctl_fionbio(&held_stdin, true).unwrap();
+        let mut input = Vec::new();
+        held_stdin.read_to_end(&mut input).unwrap();
+        assert!(!input.is_empty() && input.iter().all(|&byte| byte == b'x'));
+    }
+
+    #[test]
     fn feeds_input_to_the_childs_stdin() {
         for ran in both(&Call::new(["cat"]).stdin("hello\n")) {
             assert_eq!(ran.code, 0);

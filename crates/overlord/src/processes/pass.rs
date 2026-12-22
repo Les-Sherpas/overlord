@@ -1305,6 +1305,51 @@ mod tests {
     }
 
     #[test]
+    fn known_untracked_entries_pass_an_unreadable_tracked_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        for (i, id) in ["unread", "tracked", "skip", "untracked"]
+            .into_iter()
+            .enumerate()
+        {
+            ask_with(
+                dir.path(),
+                id,
+                "bun test",
+                f64::from(u32::try_from(i).unwrap()),
+                |r| {
+                    r.session = Some(id.to_owned());
+                },
+            );
+        }
+        for id in ["skip", "untracked"] {
+            write_untrack(
+                dir.path(),
+                id,
+                &Untrack {
+                    at: 5.0,
+                    by: "user".into(),
+                },
+            )
+            .unwrap();
+        }
+        let known = |_: &str, session: &str| match session {
+            "unread" | "skip" => Err(overlord_core::Error::internal("test store unavailable")),
+            _ => Ok(true),
+        };
+        let view = process_pass(&PassDeps {
+            known: &known,
+            ..world(dir.path())
+        });
+        assert_eq!(
+            view.held,
+            Some(Held::Unread {
+                id: "unread".into()
+            })
+        );
+        assert_eq!(admitted_ids(dir.path()), ["untracked"]);
+    }
+
+    #[test]
     fn a_service_whose_ticket_closed_is_reaped_and_removed() {
         let dir = tempfile::tempdir().unwrap();
         ask_with(dir.path(), "svc", "bun run dev", 1.0, |r| {

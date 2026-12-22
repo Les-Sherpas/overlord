@@ -399,6 +399,23 @@ async fn fire_queues_the_job_and_records_the_run() {
 }
 
 #[tokio::test]
+async fn fire_does_not_publish_a_job_if_it_cannot_record_the_run() {
+    let fx = Fx::new();
+    fx.add("scan", "0 * * * *", "backup.run", &json!({}));
+    fx.apply();
+    fx.db()
+        .conn()
+        .execute_batch(
+            "CREATE TRIGGER refuse_cron_result BEFORE UPDATE OF last_status ON crons
+         BEGIN SELECT RAISE(ABORT, 'cron update refused by test'); END;",
+        )
+        .unwrap();
+    let failure = fire(&fx.db, KEY, "scan", &fx.deps()).await.unwrap_err();
+    assert!(failure.message().contains("cron update refused by test"));
+    assert_eq!(fx.queued(), []);
+}
+
+#[tokio::test]
 async fn a_fire_missed_during_downtime_runs_once_within_the_grace_and_is_skipped_past_it() {
     let fx = Fx::new();
     let schedule = "*/5 * * * *";

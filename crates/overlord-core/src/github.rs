@@ -532,8 +532,13 @@ pub fn branch_pr(
     ]);
     let out = gh_read(exec, call);
     let what = format!("gh pr list {name} {branch}");
-    let out = gh_read(exec, &argv, &what)?;
-    let prs: Vec<PrJson> = serde_json::from_str(&out).map_err(|e| malformed(&what, &e))?;
+    if out.code != 0 {
+        return Err(Error::internal(format!(
+            "{what}: {}",
+            gh_failure_text(&out)
+        )));
+    }
+    let prs: Vec<PrJson> = serde_json::from_str(&out.out).map_err(|e| malformed(&what, &e))?;
     Ok(prs.into_iter().next().map(pull_request_of))
 }
 
@@ -545,6 +550,34 @@ pub struct OpenPr {
     pub head: String,
     pub base: String,
     pub body: String,
+}
+
+/// Match `gh`'s missing PR/repository diagnostics, not arbitrary resolution errors or numbers in a URL.
+fn gh_pr_missing(line: &str) -> bool {
+    let line = js_trim(line);
+    if let Some(reason) = line.strip_prefix("GraphQL: Could not resolve to a ") {
+        return ["PullRequest", "Repository"].into_iter().any(|kind| {
+            reason
+                .strip_prefix(kind)
+                .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with(' '))
+        });
+    }
+    matches!(line, "gh: Not Found (HTTP 404)" | "HTTP 404") || line.starts_with("HTTP 404:")
+}
+
+fn pr_reply(out: &Ran, url: &str) -> Result<PullRequest, Error> {
+    if out.code != 0 {
+        let missing = out.err.lines().chain(out.out.lines()).any(gh_pr_missing);
+        let message = format!("gh pr view {url}: {}", gh_failure_text(out));
+        return Err(if missing {
+            Error::NotFound(message)
+        } else {
+            Error::Internal(message)
+        });
+    }
+    let pr: PrJson =
+        serde_json::from_str(&out.out).map_err(|e| malformed(&format!("gh pr view {url}"), &e))?;
+    Ok(pull_request_of(pr))
 }
 
 /// The pull request at `url`, read once with `env` on top of the runner's (a `GH_TOKEN`): no other account is tried.

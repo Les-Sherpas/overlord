@@ -340,9 +340,11 @@ fn load_dev((id, folder): (String, DevFolder<FolderReport>)) -> LoadedPlugin {
     LoadedPlugin {
         id,
         name,
-        version: report.version.unwrap_or_else(|| DEV_MARKETPLACE.to_owned()),
-        description: report.description,
-        root: root.to_owned(),
+        version: manifest
+            .version
+            .unwrap_or_else(|| DEV_MARKETPLACE.to_owned()),
+        description: manifest.description,
+        root,
         enabled: true,
         dev: true,
         source: PluginSource::Dev,

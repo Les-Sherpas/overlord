@@ -74,9 +74,25 @@ pub fn enqueue(db: &Db, kind: &str, payload: &JobPayload, now: f64) -> Result<St
     Ok(db.conn().last_insert_rowid().to_string())
 }
 
-/// Move a job to the dead letters, keeping the newest [`DEAD_MAXLEN`].
-fn bury(db: &Db, job: &JobRow, error: &str, now: f64) -> Result<(), Error> {
-    db.tx(|conn| {
+/// Complete a delivery only if this consumer still holds it.
+fn delete_claim(
+    conn: &rusqlite::Connection,
+    job: &JobRow,
+    consumer: &str,
+) -> rusqlite::Result<bool> {
+    conn.execute(
+        "DELETE FROM jobs WHERE id=? AND claimed_by=? AND deliveries=?",
+        rusqlite::params![job.id, consumer, job.deliveries],
+    )
+    .map(|rows| rows != 0)
+}
+
+/// Move a delivery still held by `consumer` to the dead letters, keeping the newest [`DEAD_MAXLEN`].
+fn bury(db: &Db, job: &JobRow, consumer: &str, error: &str, now: f64) -> Result<bool, Error> {
+    let buried = db.tx(|conn| {
+        if !delete_claim(conn, job, consumer)? {
+            return Ok(false);
+        }
         conn.execute(
             "INSERT INTO jobs_dead (job_id, type, payload, enqueued, dead, error) VALUES (?, ?, ?, ?, ?, ?)",
             rusqlite::params![
@@ -94,13 +110,15 @@ fn bury(db: &Db, job: &JobRow, error: &str, now: f64) -> Result<(), Error> {
         )?;
         Ok::<bool, Error>(true)
     })?;
-    let kind = if job.kind.is_empty() {
-        "None"
-    } else {
-        &job.kind
-    };
-    tracing::info!("jobs: {kind} {} dead: {}", job.id, slice_utf16(error, 200));
-    Ok(())
+    if buried {
+        let kind = if job.kind.is_empty() {
+            "None"
+        } else {
+            &job.kind
+        };
+        tracing::info!("jobs: {kind} {} dead: {}", job.id, slice_utf16(error, 200));
+    }
+    Ok(buried)
 }
 
 /// What one job's run came to.
@@ -237,8 +255,10 @@ async fn run_handler(
     let msg_id = job.id.to_string();
     let Some(handler) = tables.get(&job.kind) else {
         let error = format!("no handler for type {}", repr(&job.kind));
-        bury(&lock(&deps.db), job, &error, deps.clock.now())?;
-        return Ok(Outcome::Dead);
+        return Ok(
+            bury(&lock(&deps.db), job, consumer, &error, deps.clock.now())?
+                .then_some(Outcome::Dead),
+        );
     };
     let mut payload = JobPayload::new();
     let ran = async {
@@ -255,7 +275,7 @@ async fn run_handler(
                 return Ok(None);
             }
             record_result(
-                &db,
+                conn,
                 &payload,
                 &msg_id,
                 &result_text(&result),
@@ -267,16 +287,21 @@ async fn run_handler(
             let kind = type_word(&e);
             let message = e.message();
             let stored = format!("{kind}: {message}");
-            db.conn().execute(
-                "UPDATE jobs SET error=? WHERE id=?",
-                rusqlite::params![slice_utf16(&stored, ERROR_TEXT_MAX), job.id],
+            let updated = conn.execute(
+                "UPDATE jobs SET error=? WHERE id=? AND claimed_by=? AND deliveries=?",
+                rusqlite::params![
+                    slice_utf16(&stored, ERROR_TEXT_MAX),
+                    job.id,
+                    consumer,
+                    job.deliveries,
+                ],
             )?;
             if updated == 0 {
                 return Ok(None);
             }
             fail_span(span, kind);
             record_result(
-                &db,
+                conn,
                 &payload,
                 &msg_id,
                 &format!("error: {message}"),
@@ -309,7 +334,13 @@ fn result_text(value: &Value) -> String {
 /// slow job never overwrites a later firing. A job not queued by a cron row (no `cron` in its payload) writes nothing.
 /// Never fails: the job's own outcome stands whatever the db says (logged `cron: <key>#<cron> result of <job> not
 /// recorded: …`).
-fn record_result(db: &Db, payload: &JobPayload, job: &str, text: &str, now: f64) {
+fn record_result(
+    conn: &rusqlite::Connection,
+    payload: &JobPayload,
+    job: &str,
+    text: &str,
+    now: f64,
+) {
     let (Some(Value::String(key)), Some(Value::String(cron))) =
         (payload.get("key"), payload.get("cron"))
     else {
