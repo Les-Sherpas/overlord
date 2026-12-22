@@ -24,6 +24,14 @@ describe("titleLines", () => {
     expect(titleLines("x".repeat(COLUMN_CHARS * 2 + 1))).toBe(3);
     expect(titleLines("")).toBe(1);
   });
+
+  it("keeps two words whose combined width exactly fills the column on one line", () => {
+    expect(titleLines(`${"a".repeat(20)} ${"b".repeat(19)}`)).toBe(1);
+  });
+
+  it("wraps an unbroken word of exactly two column widths onto two lines", () => {
+    expect(titleLines("a".repeat(2 * COLUMN_CHARS))).toBe(2);
+  });
 });
 
 const CASES: Case[] = [
@@ -31,6 +39,7 @@ const CASES: Case[] = [
   { request: "r2", must: [["tight"]] },
   { request: "r3", must: [["memory"], ["backend"]] },
 ];
+const SIXTY_CHARS = `${"a".repeat(39)} ${"b".repeat(20)}`;
 
 describe("scoreTitles", () => {
   it("short titles carrying the key terms pass at 100", () => {
@@ -82,6 +91,26 @@ describe("scoreTitles", () => {
   it("no titles, or a title count that differs from the cases, is an error", () => {
     expect(() => scoreTitles([], [])).toThrow("one title per case");
     expect(() => scoreTitles(["a"], CASES)).toThrow("one title per case");
+  });
+});
+
+describe("title length and report boundaries", () => {
+  it.each([
+    ["40 characters are not an overshoot", "x".repeat(40), { hard: [], soft: false }],
+    ["60 characters are an overshoot, not a refusal", SIXTY_CHARS, { hard: [], soft: true }],
+  ] as const)("%s", (_description, title, expected) => {
+    expect(judgeTitle(title, { request: "Fictional request", must: [] })).toMatchObject(expected);
+  });
+
+  it("reports the average and clean rate for mixed one- and two-line titles", () => {
+    const titles = ["Fictional stamp", `${SIXTY_CHARS}!`];
+    const cases: Case[] = [
+      { request: "Fictional stamp request", must: [] },
+      { request: "Fictional long title request", must: [] },
+    ];
+    const output = report({ cases, titles, scored: scoreTitles(titles, cases) });
+    expect(output).toContain("average 1.50 lines");
+    expect(output).toContain("clean 50.0/100: FAIL");
   });
 });
 
