@@ -38,6 +38,7 @@ use overlord_core::clock::Clock;
 use overlord_db::{Db, testdb};
 use overlord_testkit::World;
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 
 mod orchestrator_keep;
 mod placement_guard;
@@ -95,10 +96,17 @@ struct Sessions {
     inner: RpcHost,
     refuse_start: Mutex<Option<String>>,
     refuse_stop: Mutex<Option<String>>,
+    next_prompt: Mutex<Option<PromptGate>>,
     linked: Mutex<Vec<crate::node::link::LiveNode>>,
     db: Arc<Mutex<Db>>,
     env: Env,
     mcp_at_start: Mutex<Vec<BTreeSet<String>>>,
+}
+
+#[derive(Debug)]
+struct PromptGate {
+    entered: oneshot::Sender<String>,
+    result: oneshot::Receiver<Result<(), Error>>,
 }
 
 /// What `/api/mcp`'s `tools/list` answers `token`: the gate's `token_owner`, then the caller's role
@@ -157,6 +165,12 @@ impl SessionHost for Sessions {
     }
 
     fn prompt<'a>(&'a self, pane: &'a str, text: &'a str) -> BoxFuture<'a, ()> {
+        if let Some(gate) = self.next_prompt.lock().unwrap().take() {
+            return Box::pin(async move {
+                gate.entered.send(text.to_owned()).unwrap();
+                gate.result.await.unwrap()
+            });
+        }
         self.inner.prompt(pane, text)
     }
 
@@ -256,6 +270,7 @@ impl Fx {
             ),
             refuse_start: Mutex::new(None),
             refuse_stop: Mutex::new(None),
+            next_prompt: Mutex::new(None),
             linked: Mutex::new(Vec::new()),
             db: Arc::clone(&db),
             env: world.env.clone(),
@@ -449,6 +464,7 @@ async fn a_documentalist_ticket_has_a_scratch_directory_and_no_repository_worktr
     )
     .await
     .unwrap();
+    assert_eq!(out["started"], true, "the direct prompt was acknowledged");
     let name = out["session"].as_str().unwrap().to_owned();
     let ticket = crate::store::tickets::record_of(&fx.db(), KEY, "audit-guard").unwrap();
     assert_eq!(ticket.session.as_deref(), Some(name.as_str()));
@@ -479,6 +495,227 @@ async fn a_documentalist_ticket_has_a_scratch_directory_and_no_repository_worktr
         .unwrap();
     assert!(text.contains("a scratch directory of your own"), "{text}");
     assert!(!text.contains("feat/audit-guard"), "{text}");
+}
+
+#[tokio::test]
+async fn dispatch_pending_brief_failure_rolls_back_the_ticket_before_any_prompt() {
+    let fx = Fx::new();
+    fx.db()
+        .conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_brief BEFORE UPDATE OF pending_brief ON subjects
+             WHEN NEW.pending_brief IS NOT NULL
+             BEGIN SELECT RAISE(ABORT, 'fixture cannot store the brief'); END;",
+        )
+        .unwrap();
+
+    let result = dispatch(
+        &fx.swarm,
+        &overlord_core::exec::FakeExec::new(),
+        KEY,
+        &documentalist_dispatch("audit-guard", None),
+    )
+    .await;
+    assert!(
+        matches!(&result, Err(e) if e.message().contains("fixture cannot store the brief")),
+        "{result:?}"
+    );
+    assert_eq!(
+        fx.count(
+            "SELECT count(*) FROM subjects WHERE workspace=? AND slug='audit-guard'",
+            [KEY],
+        ),
+        0,
+        "an unstartable ticket must not survive the failed dispatch"
+    );
+    assert_eq!(
+        fx.count(
+            "SELECT count(*) FROM starting_tickets WHERE project=?",
+            [KEY]
+        ),
+        0,
+        "rollback cleanup must release the attempt's marker"
+    );
+    assert!(
+        !fx.rpc
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|call| call.contains("[audit-guard]"))
+    );
+}
+
+#[tokio::test]
+async fn dispatch_ticket_readback_failure_rolls_back_the_already_prepared_start() {
+    let fx = Fx::new();
+    fx.db()
+        .conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER unreadable_ticket AFTER UPDATE OF pending_brief ON subjects
+             WHEN NEW.pending_brief IS NOT NULL
+             BEGIN
+                 UPDATE subjects SET placement='!'
+                 WHERE workspace=NEW.workspace AND slug=NEW.slug;
+             END;",
+        )
+        .unwrap();
+
+    let result = dispatch(
+        &fx.swarm,
+        &overlord_core::exec::FakeExec::new(),
+        KEY,
+        &documentalist_dispatch("audit-guard", None),
+    )
+    .await;
+    assert!(
+        matches!(&result, Err(e) if e.message().contains("expected value")),
+        "{result:?}"
+    );
+    assert_eq!(
+        fx.count(
+            "SELECT count(*) FROM subjects WHERE workspace=? AND slug='audit-guard'",
+            [KEY],
+        ),
+        0,
+        "an error that triggers pre-record cleanup must leave nothing for the scheduler"
+    );
+    assert_eq!(
+        fx.count(
+            "SELECT count(*) FROM starting_tickets WHERE project=?",
+            [KEY]
+        ),
+        0,
+        "cleanup must release this attempt's marker even when the ticket cannot be read"
+    );
+    assert!(
+        !fx.rpc
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|call| call.contains("[audit-guard]"))
+    );
+}
+
+#[tokio::test]
+async fn dispatch_not_ready_leaves_the_complete_brief_for_a_reopened_scheduler() {
+    use crate::swarm::start::{pending, settle_sessions};
+
+    const SLUG: &str = "audit-guard";
+    let disk = World::new();
+    let path = overlord_db::path_in(&disk.state_dir());
+    let open = || Db::open(&path, &disk.env).unwrap();
+    let fx = Fx::over(Arc::new(Mutex::new(open())), |local| local);
+    let agent = spawn_ticket_session(&fx.swarm, KEY, None, Profile::Documentalist, None, None)
+        .await
+        .unwrap()
+        .name;
+    fx.rpc
+        .lock()
+        .unwrap()
+        .sessions
+        .get_mut(&agent)
+        .unwrap()
+        .settled = Some(false);
+    let d = documentalist_dispatch(SLUG, Some(&agent));
+    let out = dispatch(&fx.swarm, &overlord_core::exec::FakeExec::new(), KEY, &d)
+        .await
+        .unwrap();
+    assert_eq!(out["started"], false);
+    assert_eq!(out["subject"]["session"], agent);
+
+    let reopened = Mutex::new(open());
+    let brief = pending(&reopened.lock().unwrap(), KEY, SLUG)
+        .unwrap()
+        .unwrap();
+    assert!(brief.starts_with("[audit-guard] Audit the guard"));
+    assert!(brief.contains(d.body));
+    assert!(brief.contains("a scratch directory of your own"));
+    fx.rpc
+        .lock()
+        .unwrap()
+        .sessions
+        .get_mut(&agent)
+        .unwrap()
+        .settled = Some(true);
+    let state = fx.world.state_dir();
+    let settle = || settle_sessions(fx.sessions.as_ref(), &reopened, KEY, &state, T);
+    assert_eq!(settle().await.unwrap(), [format!("{agent} started {SLUG}")]);
+    assert!(settle().await.unwrap().is_empty());
+    assert_eq!(pending(&reopened.lock().unwrap(), KEY, SLUG).unwrap(), None);
+    let prompt = format!("prompt {agent} {brief}");
+    assert_eq!(
+        fx.rpc
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .filter(|call| *call == &prompt)
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn dispatch_definite_refusal_rearms_only_the_assignment_that_sent_it() {
+    use crate::swarm::start::{pending, settle_sessions};
+
+    const SLUG: &str = "audit-guard";
+    for (change, replacement) in [
+        ("", None),
+        (
+            "UPDATE subjects SET session=NULL WHERE slug='audit-guard';
+             UPDATE subjects SET session=(SELECT name FROM sessions WHERE profile='documentalist')
+              WHERE slug='audit-guard';",
+            None,
+        ),
+        (
+            "INSERT OR REPLACE INTO subjects (workspace, slug, session, created_ts, pending_brief)
+             SELECT workspace, slug, session, created_ts, 'different start' FROM subjects WHERE slug='audit-guard';",
+            Some("different start"),
+        ),
+    ] {
+        let fx = Fx::new();
+        let (entered, at_prompt) = oneshot::channel();
+        let (finish, result) = oneshot::channel();
+        *fx.sessions.next_prompt.lock().unwrap() = Some(PromptGate { entered, result });
+        let exec = overlord_core::exec::FakeExec::new();
+        let d = documentalist_dispatch(SLUG, None);
+        let mut running = std::pin::pin!(dispatch(&fx.swarm, &exec, KEY, &d));
+        let brief = tokio::select! {
+            out = &mut running => panic!("dispatch returned without claiming its brief: {out:?}"),
+            text = at_prompt => text.unwrap(),
+        };
+        assert_eq!(pending(&fx.db(), KEY, SLUG).unwrap(), None, "claimed before sending");
+        let state = fx.world.state_dir();
+        let settle = || settle_sessions(fx.sessions.as_ref(), &fx.swarm.db, KEY, &state, T);
+        assert!(settle().await.unwrap().is_empty(), "scheduler cannot claim in flight");
+        fx.db().conn().execute_batch(change).unwrap();
+        finish.send(Err(Error::refused("fixture host did not send"))).unwrap();
+        let out = running.await.unwrap();
+        assert_eq!(out["started"], false);
+        if change.is_empty() {
+            assert_eq!(pending(&fx.db(), KEY, SLUG).unwrap().as_deref(), Some(brief.as_str()));
+            let agent = out["session"].as_str().unwrap();
+            assert_eq!(settle().await.unwrap(), [format!("{agent} started {SLUG}")]);
+            assert_eq!(pending(&fx.db(), KEY, SLUG).unwrap(), None);
+            assert!(settle().await.unwrap().is_empty());
+            let prompt = format!("prompt {agent} {brief}");
+            assert_eq!(
+                fx.rpc.lock().unwrap().calls.iter()
+                    .filter(|call| *call == &prompt)
+                    .count(),
+                1
+            );
+        } else {
+            assert_eq!(pending(&fx.db(), KEY, SLUG).unwrap().as_deref(), replacement, "{change}");
+            assert!(
+                !fx.rpc.lock().unwrap().calls.iter().any(|call| call.starts_with("prompt ")),
+                "{change}"
+            );
+        }
+    }
 }
 
 #[tokio::test]
