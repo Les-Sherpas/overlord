@@ -12,9 +12,11 @@ use super::http::{ApiError, Caller};
 use super::schema::{
     self, Aborted, Answered, AnsweredState, Delivered, Prompted, Removed, Steered, wire_name,
 };
+use crate::notice::{Notice, OVERLORD, tell};
 use crate::rpc::agent_commands::{AgentCommand, QueuedMessageQueue};
 use crate::store::asks::{
-    AskKind, AskState, ask_of, reopen_ask, settle_ask, tool_answer_text, undelivered_ask,
+    AskKind, AskState, HandoffWake, ask_of, claim_user_answer, finish_handoff_dispatch,
+    handoff_answer_sent, handoff_holder, reopen_ask, tool_answer_text, undelivered_ask,
 };
 use crate::store::sessions::find_session;
 use crate::store::sessions::workspace_of_main;
@@ -257,6 +259,9 @@ pub async fn answer_ask(
         return Err(Error::NotFound(format!("no ask {}", repr(&id.to_string()))).into());
     };
     refuse_bearer_to_main(deps, &ask.session, caller)?;
+    if ask.state != AskState::Pending {
+        return Err(Error::refused(format!("ask {} is {}", ask.id, ask.state.as_str())).into());
+    }
     // A question's answer is checked before it settles: one that does not fit it (an unknown option, a missing decision,
     // a value of the wrong kind, a long note) leaves it open.
     let question_text = ask
@@ -282,16 +287,19 @@ pub async fn answer_ask(
     } else {
         "api token"
     };
-    if !settle_ask(
-        &deps.db(),
-        ask.id,
-        state,
-        answer.as_deref(),
-        Some(by),
-        deps.now(),
-    )? {
-        return Err(Error::refused(format!("ask {} is {}", ask.id, ask.state.as_str())).into());
-    }
+    let claimed = claim_user_answer(&deps.db(), &ask, state, answer.as_deref(), by, deps.now())?;
+    let Some(handoff) = claimed else {
+        return Err(Error::refused(format!(
+            "ask {} changed or is no longer pending; refresh it before answering",
+            ask.id
+        ))
+        .into());
+    };
+    let mut dispatch = handoff.then(|| HandoffDispatch {
+        deps,
+        id: ask.id,
+        active: true,
+    });
     if ask.kind != AskKind::Form {
         let data = match reply {
             AskReply::Data(data) => Some(Value::Object(data.clone())),
@@ -300,8 +308,38 @@ pub async fn answer_ask(
         let text =
             question_text.unwrap_or_else(|| tool_answer_text(&ask.request, data.as_ref(), lines));
         if let Err(e) = deps.rpc.steer(&ask.session, &text, &[]).await {
-            reopen_ask(&deps.db(), ask.id)?;
+            reopen_ask(&deps.db(), ask.id, deps.now())?;
+            if let Some(dispatch) = dispatch.as_mut() {
+                dispatch.active = false;
+            }
             return Err(e.into());
+        }
+        if let Some(dispatch) = dispatch.as_mut() {
+            let holder = {
+                let db = deps.db();
+                db.atomically(|| -> Result<_, Error> {
+                    if !handoff_answer_sent(&db, ask.id, deps.now())? {
+                        return Err(Error::refused(format!(
+                            "Main's transport accepted the answer to Q{}, but it was not recorded because the handoff ended during delivery",
+                            ask.id
+                        )));
+                    }
+                    handoff_holder(&db, ask.id)
+                })?
+            };
+            let wake = if let Some((slug, holder)) = holder {
+                match wake_handoff_holder(deps, ask.id, state, &slug, &holder).await {
+                    Ok(()) => HandoffWake::Accepted,
+                    Err(e) => {
+                        tracing::warn!(ask = ask.id, error = %e.message(), "could not wake question's ticket holder");
+                        HandoffWake::Unconfirmed
+                    }
+                }
+            } else {
+                HandoffWake::Unconfirmed
+            };
+            finish_handoff_dispatch(&deps.db(), ask.id, wake, deps.now())?;
+            dispatch.active = false;
         }
         return Ok((
             Answered {
@@ -327,4 +365,52 @@ pub async fn answer_ask(
         },
         state.as_str().to_owned(),
     ))
+}
+
+/// Drop the hold if the request is cancelled while waiting on transport. Daemon restart also retires these claims.
+struct HandoffDispatch<'a> {
+    deps: &'a ApiDeps,
+    id: i64,
+    active: bool,
+}
+
+impl Drop for HandoffDispatch<'_> {
+    fn drop(&mut self) {
+        if self.active
+            && let Err(e) = finish_handoff_dispatch(
+                &self.deps.db(),
+                self.id,
+                HandoffWake::Unconfirmed,
+                self.deps.now(),
+            )
+        {
+            tracing::warn!(ask = self.id, error = %e.message(), "could not abandon interrupted handoff dispatch");
+        }
+    }
+}
+
+async fn wake_handoff_holder(
+    deps: &ApiDeps,
+    id: i64,
+    state: AskState,
+    slug: &str,
+    holder: &str,
+) -> Result<(), Error> {
+    let action = if state == AskState::Answered {
+        "answered"
+    } else {
+        "dismissed"
+    };
+    // Only the main session receives the user's words or authorization.
+    tell(
+        deps.swarm.notify.as_ref(),
+        holder,
+        &Notice {
+            tag: slug,
+            subject: &format!("Main session's question Q{id} {action}"),
+            from: OVERLORD,
+            body: "The linked wait ended. The main session received the result and will relay any details you need. When the ticket is done, close it with `subject_close`; it won't close automatically.",
+        },
+    )
+    .await
 }

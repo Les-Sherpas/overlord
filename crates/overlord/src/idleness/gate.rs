@@ -12,8 +12,9 @@ use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 
 use super::ladder::{LAST_RUNG, LadderOps, alert_prefix, step};
-use super::records::{Covered, clear_broken, covered, open_broken};
+use super::records::{Covered, clear_broken, covered, main_watch_clear_since, open_broken};
 use crate::config::stored::{GATE_GRACE_SECONDS, GATE_GRACE_SETTING};
+use crate::store::asks::handoff_end_since;
 use crate::store::blockers::{self, BlockerKind, BlockerRow};
 use crate::store::host_alerts;
 use crate::store::sessions::{ListOptions, sessions};
@@ -95,6 +96,7 @@ struct Held {
 async fn gate_workspace(s: &Swarm, ops: &dyn LadderOps, key: &str, now: f64) -> Result<(), Error> {
     let (grace, held) = {
         let db = s.db();
+        blockers::sync_handoff_wake_failures(&db, key, now)?;
         let grace = stored_seconds(&db, key, GATE_GRACE_SETTING, GATE_GRACE_SECONDS)?;
         let held: Vec<Held> = sessions(&db, key, ListOptions::default())?
             .into_iter()
@@ -156,11 +158,9 @@ fn pending_start(s: &Swarm, key: &str, slug: &str) -> Result<bool, Error> {
         .unwrap_or(false))
 }
 
-/// When the main session or the user last cleared an `undeclared-stop` card of `slug`, if ever: a stop no later than
-/// that is the one that card covered, and their clear must not reopen it. Overlord's own clears (a declaration, a
-/// closed ticket) never count: a declaration that later lapses leaves the stop undeclared again.
-fn cleared_at(s: &Swarm, key: &str, slug: &str) -> Result<Option<f64>, Error> {
-    Ok(s.db().conn().query_row(
+/// A manual clear covers events through its timestamp; the supervisor's own clears do not acknowledge future alerts.
+fn cleared_at(db: &Db, key: &str, slug: &str) -> Result<Option<f64>, Error> {
+    Ok(db.conn().query_row(
         "SELECT MAX(cleared_ts) FROM blockers WHERE workspace=?1 AND slug=?2 AND name=?3 AND cleared_ts IS NOT NULL
          AND cleared_by <> 'overlord'",
         [key, slug, UNDECLARED_STOP],
@@ -196,8 +196,46 @@ async fn gate_session(
     let Some(last) = h.last_activity.filter(|t| *t >= started) else {
         return Ok(());
     };
-    let settled = (live == Live::Idle).then_some(last);
-    let cov = covered(&s.db(), key, &slug, Some(&h.name), now)?;
+    let idle = live == Live::Idle;
+    let (mut cov, handoff_end, abandoned_watch) = {
+        let db = s.db();
+        let cov = covered(&db, key, &slug, Some(&h.name), now)?;
+        let (end, watch) = if idle && !cov.ask && cov.cards == 0 {
+            (
+                Some(handoff_end_since(&db, key, &slug, last)?),
+                main_watch_clear_since(&db, key, &slug, last, now)?,
+            )
+        } else {
+            (None, None)
+        };
+        (cov, end, watch)
+    };
+    if abandoned_watch
+        .as_ref()
+        .is_some_and(|watch| watch.wake_pending)
+    {
+        return Ok(());
+    }
+    // A handoff that ended since the last turn is a new actionable stop. A delivered wake gets
+    // ordinary grace from acceptance; a quiet clear or withdrawal gets no new grace.
+    let question_stop = handoff_end.as_ref().and_then(|end| end.latest_at);
+    let watch_stop = abandoned_watch.as_ref().map_or(last, |watch| {
+        watch.wake_accepted_at.unwrap_or(last).max(watch.cleared_at)
+    });
+    let stop = question_stop.unwrap_or(last).max(watch_stop);
+    let answer_grace = handoff_end
+        .as_ref()
+        .and_then(|end| end.answer_at)
+        .unwrap_or(last);
+    let watch_grace = abandoned_watch
+        .as_ref()
+        .and_then(|watch| watch.wake_accepted_at)
+        .unwrap_or(last);
+    let grace_from = answer_grace.max(watch_grace);
+    if question_stop.is_some() || abandoned_watch.is_some() {
+        cov.merge_closes = false;
+    }
+    let settled = idle.then_some(grace_from);
     match verdict(&cov, settled, grace, now) {
         // The hung pass clears `hung` when the session recovers.
         GateVerdict::Busy => recovered(s, ops, key, &slug, &h.name, last, now).await?,
@@ -210,7 +248,15 @@ async fn gate_session(
             forget_carried_rung(&db, key, &slug)?;
         }
         GateVerdict::Undeclared => {
-            if cleared_at(s, key, &slug)?.is_some_and(|cleared| last <= cleared) {
+            {
+                let db = s.db();
+                if blockers::handoff_wake_explains_stop(&db, key, &slug, last)? {
+                    clear_broken(&db, key, &slug, UNDECLARED_STOP, now)?;
+                    forget_carried_rung(&db, key, &slug)?;
+                    return Ok(());
+                }
+            }
+            if cleared_at(&s.db(), key, &slug)?.is_some_and(|cleared| stop <= cleared) {
                 return Ok(());
             }
             let prose = format!("{} stopped without declaring what it waits on", h.name);
@@ -228,9 +274,8 @@ async fn gate_session(
                 return Ok(());
             };
             let card = carry_rung(&s.db(), key, card)?;
-            // One rung per undeclared stop: the first at the card's opening, each next on a turn the session took
-            // after the previous rung and settled again.
-            let new_stop = card.last_ts.is_none_or(|ran| last > ran);
+            // One rung per undeclared stop, including a handoff that ended since the previous rung.
+            let new_stop = card.last_ts.is_none_or(|ran| stop > ran);
             if card.rung < LAST_RUNG && new_stop {
                 step(s, ops, key, &card, &h.name, now).await?;
             }

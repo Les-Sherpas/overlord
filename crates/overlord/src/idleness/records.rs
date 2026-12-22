@@ -13,12 +13,12 @@ use super::{autoclose, wake};
 use crate::config::stored::auto_close;
 use crate::daemon::events::{DaemonEvent, publish};
 use crate::notice::Notice;
-use crate::store::asks::pending_asks;
+use crate::store::asks::{pending_asks, pending_handoff};
 use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker};
 use crate::store::sessions::{main_name, read_session};
 use crate::store::task_deps;
 use crate::store::task_links::{LinkRow, LinkState, links_of};
-use crate::store::tickets::{TicketRecord, record_of};
+use crate::store::tickets::{TicketRecord, needs_handoff_close, record_of, require_handoff_close};
 use crate::swarm::waiting_on::{WaitingKind, waiting_on_one};
 
 /// Who ends a card.
@@ -36,7 +36,7 @@ pub enum Clearer<'a> {
     reason = "one independent flag per record source"
 )]
 pub struct Covered {
-    /// The session has an open ask.
+    /// The session has an open ask, or main has an open question for this ticket.
     pub ask: bool,
     /// Open task links the ticket holds.
     pub deps: usize,
@@ -64,7 +64,7 @@ impl Covered {
     }
 }
 
-/// What records `slug`'s stop. `session` is the asker whose open ask counts (the ticket's holder). `derived` is true
+/// What records `slug`'s stop. `session` is the holder whose own open ask counts. `derived` is true
 /// when `waiting_on` gives `CiRunning`, `MergePreparing`, `MergeCall`, `MergeCalled` or `BaseBusy`; never on
 /// `MergeNeedsReview`: a green slot with no clean review on its head and none of overlord's in flight waits on its
 /// holder alone.
@@ -76,7 +76,9 @@ pub fn covered(
     now: f64,
 ) -> Result<Covered, Error> {
     let ask = match session {
-        Some(s) => !pending_asks(db, &[s.to_owned()])?.is_empty(),
+        Some(s) => {
+            !pending_asks(db, &[s.to_owned()])?.is_empty() || pending_handoff(db, key, slug)?
+        }
         None => false,
     };
     let cards = blockers::open_of(db, key, slug)?
@@ -102,8 +104,47 @@ pub fn covered(
         cards,
         derived,
         all_merged,
-        merge_closes: crate::config::stored::auto_close(db, key)?,
+        merge_closes: crate::config::stored::auto_close(db, key)?
+            && !needs_handoff_close(db, key, slug)?,
     })
+}
+
+/// A terminal probe with a tracked wake; only its exact holder assignment can inherit the stop or wake.
+pub(crate) struct ManagedWatchClear {
+    pub cleared_at: f64,
+    pub wake_pending: bool,
+    pub wake_accepted_at: Option<f64>,
+}
+
+pub(crate) fn main_watch_clear_since(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    since: f64,
+    now: f64,
+) -> Result<Option<ManagedWatchClear>, Error> {
+    let (cleared_at, wake_pending, wake_accepted_at) = db.conn().query_row(
+        "WITH clears AS (
+           SELECT b.cleared_ts, w.deadline>?4 AS wake_pending,
+                  CASE WHEN b.woken_incarnation=a.incarnation AND b.woken_epoch=a.epoch
+                       THEN b.woken_ts END AS accepted_at
+             FROM blockers b
+             JOIN ticket_assignments a ON a.workspace=b.workspace AND a.slug=b.slug AND a.epoch=b.managed_clear_epoch
+             LEFT JOIN task_link_wakes w ON w.card_id=b.id AND w.workspace=b.workspace
+               AND w.incarnation=a.incarnation AND w.epoch=a.epoch
+            WHERE b.workspace=?1 AND b.slug=?2 AND b.cleared_ts IS NOT NULL
+              AND b.tracked_probe_wake
+         )
+         SELECT MAX(cleared_ts), COALESCE(MAX(wake_pending), 0), MAX(accepted_at)
+           FROM clears WHERE cleared_ts>=?3 OR accepted_at>=?3 OR wake_pending",
+        (key, slug, since, now),
+        |r| Ok((r.get::<_, Option<f64>>(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    Ok(cleared_at.map(|cleared_at| ManagedWatchClear {
+        cleared_at,
+        wake_pending,
+        wake_accepted_at,
+    }))
 }
 
 /// Open the broken-infra or broken-agent card `cause` on `slug`, raised by Overlord. Idempotent on
@@ -259,6 +300,81 @@ pub(crate) fn clear_blocker(
     })
 }
 
+/// End a Main-managed probe and record its actual wake in the same transaction. Quiet panel clears don't call this.
+pub(crate) fn clear_managed_watch(
+    db: &Db,
+    key: &str,
+    row: &BlockerRow,
+    who: Clearer<'_>,
+    clear: LinkClear<'_>,
+) -> Result<Option<ClearedLink>, Error> {
+    if !row.tracked_probe_wake {
+        return Ok(None);
+    }
+    may_clear(db, key, row, who)?;
+    publish_clear_transaction(db, |conn| {
+        if blockers::clear_on(
+            conn,
+            key,
+            row.id,
+            clear.by,
+            clear.outcome.unwrap_or("cleared"),
+            clear.now,
+        )? == 0
+        {
+            return Ok(None);
+        }
+        let entry = ClearedEntry {
+            id: format!("B{}", row.id),
+            slug: row.slug.clone(),
+            prose: row.prose.clone(),
+        };
+        Ok(Some(prepare_notice(db, key, row.id, entry, clear, true)?))
+    })
+}
+
+pub(crate) enum ProbeEnd {
+    AlreadyEnded,
+    Ordinary,
+    Handoff(Option<wake::Claim>),
+}
+
+/// A managed probe's terminal result, explicit close and wake decision land in one transaction.
+pub(crate) fn end_probe_for_wake(
+    db: &Db,
+    key: &str,
+    row: &BlockerRow,
+    outcome: &str,
+    notice: &Notice<'_>,
+    clock: &dyn Clock,
+    now: f64,
+) -> Result<ProbeEnd, Error> {
+    let end = db.tx(|conn| -> Result<_, Error> {
+        if blockers::clear_on(conn, key, row.id, "overlord", outcome, now)? == 0 {
+            return Ok(ProbeEnd::AlreadyEnded);
+        }
+        if !row.tracked_probe_wake {
+            return Ok(ProbeEnd::Ordinary);
+        }
+        require_handoff_close(db, key, &row.slug)?;
+        let claim = wake::enqueue(
+            db,
+            key,
+            &row.slug,
+            row.id,
+            "overlord",
+            notice,
+            wake::Dispatch::Inline(clock),
+            now,
+        )?;
+        Ok(ProbeEnd::Handoff(claim))
+    })?;
+    if !matches!(end, ProbeEnd::AlreadyEnded) {
+        publish(db, DaemonEvent::BlockerMoved);
+    }
+    Ok(end)
+}
+
 /// The warning is about the ticket after the clear, even when nobody can be told.
 pub(crate) fn hand_clear_last_hold(
     db: &Db,
@@ -359,7 +475,7 @@ pub(crate) struct ClearedLink {
     pub delivery: LinkDelivery,
 }
 
-fn link_clear_transaction(
+fn publish_clear_transaction(
     db: &Db,
     clear: impl FnOnce(&Connection) -> Result<Option<ClearedLink>, Error>,
 ) -> Result<Option<ClearedLink>, Error> {
@@ -377,7 +493,7 @@ pub(crate) fn clear_link_by_id(
     who: Clearer<'_>,
     clear: LinkClear<'_>,
 ) -> Result<ClearedLink, Error> {
-    link_clear_transaction(db, |conn| {
+    publish_clear_transaction(db, |conn| {
         let dep = task_deps::by_card(db, key, id)?
             .ok_or_else(|| Error::NotFound(format!("no blocker B{id} in {key}")))?;
         if let Clearer::Session(name) = who
@@ -401,7 +517,7 @@ pub(crate) fn clear_link_by_pair(
     now: f64,
     authorize: impl FnOnce() -> Result<String, Error>,
 ) -> Result<Option<LinkDelivery>, Error> {
-    link_clear_transaction(db, |conn| {
+    publish_clear_transaction(db, |conn| {
         let by = authorize()?;
         let Some(dep) = task_deps::open_pair(conn, key, slug, on)? else {
             return Ok(None);
@@ -440,7 +556,27 @@ fn end_link(
         prose: format!("Waits on {}: {}", dep.on_slug, dep.reason),
         slug: dep.slug,
     };
+    prepare_notice(db, key, id, entry, clear, false).map(Some)
+}
+
+fn prepare_notice(
+    db: &Db,
+    key: &str,
+    id: i64,
+    entry: ClearedEntry,
+    clear: LinkClear<'_>,
+    managed: bool,
+) -> Result<ClearedLink, Error> {
     let record = record_of(db, key, &entry.slug)?;
+    let explicit = managed
+        && record.is_open()
+        && record
+            .session
+            .as_deref()
+            .is_some_and(|holder| holder != clear.by);
+    if explicit {
+        require_handoff_close(db, key, &entry.slug)?;
+    }
     let last_hold = hand_clear_last_hold(db, key, &record, true, clear.now)?;
     let unavailable = matches!(clear.delivery, LinkDispatch::Cli(None))
         && live_other_holder(db, key, record.session, clear.by)?.is_some();
@@ -448,7 +584,11 @@ fn end_link(
         LinkDispatch::Cli(Some(clock)) => wake::Dispatch::Inline(clock),
         LinkDispatch::Panel | LinkDispatch::Cli(None) => wake::Dispatch::Queue,
     };
-    let message = ClearMessage::new(&entry.id, &entry.prose, clear.from, clear.reason, last_hold);
+    let mut message =
+        ClearMessage::new(&entry.id, &entry.prose, clear.from, clear.reason, last_hold);
+    if explicit {
+        message.body.push_str("\n\nWhen the ticket is done, close it with `subject_close`; it won't close automatically.");
+    }
     let claim = wake::enqueue(
         db,
         key,
@@ -459,14 +599,14 @@ fn end_link(
         dispatch,
         clear.now,
     )?;
-    Ok(Some(ClearedLink {
+    Ok(ClearedLink {
         entry,
         delivery: LinkDelivery {
             claim,
             unavailable,
             last_hold,
         },
-    }))
+    })
 }
 
 #[cfg(test)]

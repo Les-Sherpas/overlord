@@ -8,6 +8,60 @@ use rusqlite::{OptionalExtension as _, Row, params};
 
 use crate::daemon::events::{DaemonEvent, publish};
 
+const HANDOFF_WAKE_UNCONFIRMED: &str = "handoff-wake-unconfirmed";
+
+/// One infrastructure alert per failed question dispatch of the current assignment, even if its worker is
+/// busy or no longer reachable. Acknowledging a card cannot acknowledge a different question or assignment.
+pub(crate) fn sync_handoff_wake_failures(db: &Db, key: &str, now: f64) -> Result<(), Error> {
+    let changed = db.tx(|conn| -> rusqlite::Result<usize> {
+        let retired = conn.execute(
+            "UPDATE blockers AS b SET cleared_ts=?3, cleared_by='overlord', outcome='ticket assignment ended'
+               WHERE b.workspace=?1 AND b.name=?2 AND b.cleared_ts IS NULL AND NOT EXISTS (
+                 SELECT 1 FROM unconfirmed_handoff_wakes f WHERE f.workspace=b.workspace
+                   AND f.slug=b.slug AND CAST(f.ask_id AS TEXT)=b.target)",
+            (key, HANDOFF_WAKE_UNCONFIRMED, now),
+        )?;
+        let opened = conn.execute(
+            "INSERT INTO blockers (workspace, slug, kind, name, target, prose, raised_by, raised_ts)
+             SELECT f.workspace, f.slug, 'broken-infra', ?2, CAST(f.ask_id AS TEXT),
+               printf('Main received the answer to Q%d, but the ticket holder''s wake was not confirmed', f.ask_id),
+               'overlord', f.failed_at
+             FROM unconfirmed_handoff_wakes f WHERE f.workspace=?1 AND NOT EXISTS (
+               SELECT 1 FROM blockers b WHERE b.workspace=f.workspace AND b.slug=f.slug
+                 AND b.name=?2 AND b.target=CAST(f.ask_id AS TEXT))",
+            (key, HANDOFF_WAKE_UNCONFIRMED),
+        )?;
+        Ok(retired + opened)
+    })?;
+    if changed != 0 {
+        publish(db, DaemonEvent::BlockerMoved);
+    }
+    Ok(())
+}
+
+/// A failed wake already explains this stop until its exact alert is acknowledged and the worker takes
+/// another turn, or new handoff evidence supersedes it. Unrelated activity is not a wake receipt.
+pub(crate) fn handoff_wake_explains_stop(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    last: f64,
+) -> Result<bool, Error> {
+    Ok(db.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM unconfirmed_handoff_wakes f
+          WHERE f.workspace=?1 AND f.slug=?2
+            AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace=f.workspace
+                  AND b.slug=f.slug AND b.name=?3 AND b.target=CAST(f.ask_id AS TEXT) AND b.cleared_ts<?4)
+            AND NOT EXISTS (SELECT 1 FROM asks n WHERE n.handoff_incarnation=f.incarnation
+                  AND n.handoff_epoch=f.epoch AND n.answered_ts>f.failed_at
+                  AND (n.handoff_sent_ts IS NULL OR n.handoff_wake_accepted_ts IS NOT NULL))
+            AND NOT EXISTS (SELECT 1 FROM blockers n WHERE n.workspace=f.workspace AND n.slug=f.slug
+                  AND n.tracked_probe_wake AND n.managed_clear_epoch=f.epoch AND n.cleared_ts>f.failed_at))",
+        (key, slug, HANDOFF_WAKE_UNCONFIRMED, last),
+        |r| r.get(0),
+    )?)
+}
+
 /// What kind of record a card is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockerKind {
@@ -65,6 +119,7 @@ pub struct BlockerRow {
     pub cleared_by: Option<String>,
     pub outcome: Option<String>,
     pub woken_ts: Option<f64>,
+    pub(crate) tracked_probe_wake: bool,
 }
 
 /// What [`raise`] records.
@@ -83,7 +138,7 @@ pub struct NewBlocker<'a> {
 }
 
 const COLUMNS: &str = "id, slug, kind, name, target, prose, detail, owner, raised_by, raised_ts, next_ts, every_s, \
-                       checks, broken_runs, last_ts, rung, cleared_ts, cleared_by, outcome, woken_ts";
+                       checks, broken_runs, last_ts, rung, cleared_ts, cleared_by, outcome, woken_ts, tracked_probe_wake";
 
 fn row_of(r: &Row<'_>) -> rusqlite::Result<BlockerRow> {
     let kind: String = r.get(2)?;
@@ -114,6 +169,7 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<BlockerRow> {
         cleared_by: r.get(17)?,
         outcome: r.get(18)?,
         woken_ts: r.get(19)?,
+        tracked_probe_wake: r.get(20)?,
     })
 }
 
@@ -249,8 +305,10 @@ fn insert(
 ) -> rusqlite::Result<i64> {
     conn.execute(
         "INSERT INTO blockers (workspace, slug, kind, name, target, prose, detail, owner, raised_by, raised_ts,
-                               next_ts, every_s)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                               next_ts, every_s, tracked_probe_wake)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
+            ?3 IN ('wait','parked') AND ?4 LIKE 'probe:%' AND EXISTS (
+                SELECT 1 FROM sessions WHERE workspace=?1 AND main=1 AND name IN (?8,?9)))",
         params![
             key,
             b.slug,
@@ -294,17 +352,29 @@ pub fn clear(
     outcome: &str,
     now: f64,
 ) -> Result<bool, Error> {
-    let n = db.tx(|conn| {
-        conn.execute(
-            "UPDATE blockers SET cleared_ts=?3, cleared_by=?4, outcome=?5
-             WHERE workspace=?1 AND id=?2 AND cleared_ts IS NULL",
-            params![key, id, now, by, outcome],
-        )
-    })?;
+    let n = db.tx(|conn| clear_on(conn, key, id, by, outcome, now))?;
     if n > 0 {
         publish(db, DaemonEvent::BlockerMoved);
     }
     Ok(n > 0)
+}
+
+/// End a card within the caller's transaction; the caller publishes after committing.
+pub(crate) fn clear_on(
+    conn: &rusqlite::Connection,
+    key: &str,
+    id: i64,
+    by: &str,
+    outcome: &str,
+    now: f64,
+) -> Result<usize, rusqlite::Error> {
+    conn.execute(
+        "UPDATE blockers SET cleared_ts=?3, cleared_by=?4, outcome=?5,
+             managed_clear_epoch=CASE WHEN tracked_probe_wake THEN (
+                SELECT epoch FROM ticket_assignments a WHERE a.workspace=?1 AND a.slug=blockers.slug) END
+         WHERE workspace=?1 AND id=?2 AND cleared_ts IS NULL",
+        params![key, id, now, by, outcome],
+    )
 }
 
 /// One card, open or ended.

@@ -1628,6 +1628,53 @@ END;",
              ALTER TABLE model_overrides ADD COLUMN back_effort TEXT;",
         )
     },
+    // 149: track main-session handoffs, their wake assignment, and the explicit close that assignment owes.
+    &|c: &Connection| {
+        c.execute_batch(
+            "ALTER TABLE asks ADD COLUMN handoff_incarnation INTEGER;
+             ALTER TABLE asks ADD COLUMN handoff_sent_ts REAL;
+             ALTER TABLE asks ADD COLUMN handoff_epoch INTEGER;
+             ALTER TABLE asks ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE asks ADD COLUMN handoff_wake_accepted_ts REAL;
+             -- Old clients may have queued an answer to a version that used this same numeric id. Retire
+             -- every mutable pending question id before serving the first snapshot with immutable ids.
+             CREATE TEMP TABLE handoff_legacy_question_ids AS
+               SELECT id FROM asks WHERE kind='question' AND state='pending';
+             UPDATE asks SET state='superseded' WHERE id IN (SELECT id FROM handoff_legacy_question_ids);
+             INSERT INTO asks (session, pid, request, html, created_ts, kind, slug, urgent)
+               SELECT session, pid, request, html, created_ts, kind, slug, urgent
+               FROM asks WHERE id IN (SELECT id FROM handoff_legacy_question_ids) ORDER BY id;
+             DROP TABLE handoff_legacy_question_ids;
+             ALTER TABLE blockers ADD COLUMN tracked_probe_wake INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE blockers ADD COLUMN managed_clear_epoch INTEGER;
+             ALTER TABLE blockers ADD COLUMN woken_incarnation INTEGER;
+             ALTER TABLE blockers ADD COLUMN woken_epoch INTEGER;
+             ALTER TABLE ticket_assignments ADD COLUMN handoff_close_epoch INTEGER;
+             -- Old session names were overwritten on rename. Where neither current roles nor a user attribution
+             -- establish an ordinary probe, track its next wake conservatively. Never backfill any past clear.
+             UPDATE blockers SET tracked_probe_wake=1
+               WHERE cleared_ts IS NULL AND kind IN ('wait','parked') AND name LIKE 'probe:%'
+                 AND (
+                   EXISTS (SELECT 1 FROM sessions s WHERE s.workspace=blockers.workspace AND s.main=1
+                           AND s.name IN (blockers.raised_by, blockers.owner))
+                   OR (raised_by<>'the user' AND NOT EXISTS (
+                      SELECT 1 FROM sessions s WHERE s.workspace=blockers.workspace AND s.name=blockers.raised_by
+                        AND s.created_ts<=blockers.raised_ts))
+                   OR (owner IS NOT NULL AND owner<>'user' AND NOT EXISTS (
+                      SELECT 1 FROM sessions s WHERE s.workspace=blockers.workspace AND s.name=blockers.owner
+                        AND s.created_ts<=blockers.raised_ts))
+                 );
+             CREATE INDEX asks_handoff ON asks(handoff_incarnation, state, answered_ts)
+               WHERE handoff_incarnation IS NOT NULL;
+             CREATE VIEW unconfirmed_handoff_wakes AS
+               SELECT i.workspace, i.slug, i.incarnation, i.epoch, a.id AS ask_id, a.answered_ts AS failed_at
+                 FROM asks a JOIN ticket_assignments i
+                   ON i.incarnation=a.handoff_incarnation AND i.epoch=a.handoff_epoch
+                 JOIN subjects t ON t.workspace=i.workspace AND t.slug=i.slug
+                WHERE t.closed_ts IS NULL AND a.answered_ts IS NOT NULL
+                  AND a.handoff_sent_ts IS NOT NULL AND a.handoff_wake_accepted_ts IS NULL;",
+        )
+    },
 ];
 
 fn task_link_wakes(c: &Connection) -> rusqlite::Result<()> {

@@ -328,7 +328,7 @@ async fn the_main_session_reads_its_asks_by_their_tool_call_id_and_no_one_else_d
 }
 
 /// A lens may carry controls (`lens_set` `actions`), one that breaks the rule is refused with the fix; a question is asked
-/// with `question` alone, kept as an ask for the Questions panel (no chat lens), the same id revises it in place, and a
+/// with `question` alone, kept as an ask for the Questions panel (no chat lens), one open card per logical id, and a
 /// session holding no ticket is refused.
 #[tokio::test]
 async fn a_lens_takes_actions_and_a_question_is_asked_with_question_alone() {
@@ -373,7 +373,7 @@ async fn a_lens_takes_actions_and_a_question_is_asked_with_question_alone() {
     let open: i64 = db
         .conn()
         .query_row(
-            "SELECT count(*) FROM asks WHERE kind='question' AND request='ship'",
+            "SELECT count(*) FROM asks WHERE kind='question' AND request='ship' AND state='pending'",
             [],
             |r| r.get(0),
         )
@@ -385,6 +385,91 @@ async fn a_lens_takes_actions_and_a_question_is_asked_with_question_alone() {
     assert!(
         is_error && texts[0].contains("holds no open ticket"),
         "{texts:?}"
+    );
+}
+
+#[tokio::test]
+async fn only_main_can_link_a_question_to_a_worker_ticket_and_revision_keeps_the_link() {
+    use crate::store::asks::{ask_of, pending_handoff};
+    use crate::store::tickets::{self, NewTicket};
+
+    let a = api();
+    let db = a.f.open_db();
+    for (slug, session) in [("first", "Ann"), ("second", "Bob")] {
+        tickets::add(
+            &db,
+            KEY,
+            &NewTicket {
+                slug,
+                title: slug,
+                session: Some(session),
+                ..NewTicket::default()
+            },
+            T0,
+        )
+        .unwrap();
+    }
+    let question = json!({"id": "result", "template": "done", "title": "Pass?",
+                          "command": "Report the synthetic result"});
+    let main = a.session("Lead");
+    let mut linked = question.clone();
+    linked["for_ticket"] = json!("first");
+    let (texts, refused) = a.call(&a.session("Ann"), "question", linked.clone()).await;
+    assert!(
+        refused && texts[0].contains("only the main session sets"),
+        "{texts:?}"
+    );
+    let (texts, refused) = a.call(&main, "question", linked).await;
+    assert!(!refused, "{texts:?}");
+    let id = serde_json::from_str::<Value>(&texts[0]).unwrap()["ask"]
+        .as_i64()
+        .unwrap();
+    let (texts, refused) = a.call(&main, "question", question.clone()).await;
+    assert!(!refused, "{texts:?}");
+    let mut retargeted = question;
+    retargeted["for_ticket"] = json!("second");
+    let (texts, refused) = a.call(&main, "question", retargeted).await;
+    assert!(
+        refused && texts[0].contains("already waits for ticket `first`"),
+        "{texts:?}"
+    );
+    assert_eq!(
+        ask_of(&db, id).unwrap().unwrap().slug.as_deref(),
+        Some("first")
+    );
+    assert!(pending_handoff(&db, KEY, "first").unwrap());
+    assert!(!pending_handoff(&db, KEY, "second").unwrap());
+    tickets::close(
+        &db,
+        KEY,
+        "first",
+        "Lead",
+        "synthetic result recorded",
+        T0 + 1.0,
+    )
+    .unwrap();
+    assert_eq!(
+        ask_of(&db, id).unwrap().unwrap().state,
+        crate::store::asks::AskState::Gone
+    );
+    let (texts, refused) = a
+        .call(
+            &main,
+            "question",
+            json!({
+                "id": "result", "template": "done", "title": "Pass?",
+                "command": "Report the synthetic result", "for_ticket": "second"
+            }),
+        )
+        .await;
+    assert!(!refused, "{texts:?}");
+    let id = serde_json::from_str::<Value>(&texts[0]).unwrap()["ask"]
+        .as_i64()
+        .unwrap();
+    tickets::remove_deallocating(&db, KEY, "second", T0 + 2.0).unwrap();
+    assert_eq!(
+        ask_of(&db, id).unwrap().unwrap().state,
+        crate::store::asks::AskState::Gone
     );
 }
 

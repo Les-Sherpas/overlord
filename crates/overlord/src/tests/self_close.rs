@@ -39,8 +39,8 @@ use crate::swarm::self_close::{
     close_all, close_documentalist, close_pass, documentalist_candidates,
 };
 use crate::swarm::tickets::TicketHooks;
-use overlord_core::FakeClock;
 use overlord_core::state::StateDir;
+use overlord_core::{Clock, FakeClock};
 use overlord_db::testdb;
 use overlord_testkit::World;
 
@@ -453,6 +453,135 @@ async fn a_merged_ticket_whose_last_hold_was_cleared_by_hand_waits_for_its_sessi
     assert_eq!(fx.close(T0 + 260.0).await, ["held"]);
 }
 
+#[tokio::test]
+async fn merged_and_documentalist_tickets_require_explicit_close_after_main_handoff() {
+    use crate::lenses::questions::{Question, QuestionKind};
+    use crate::store::asks::{
+        AskState, HandoffWake, claim_user_answer, finish_handoff_dispatch, handoff_answer_sent,
+        raise_handoff_question,
+    };
+
+    let fx = Fx::new();
+    fx.merged("held", "Les-Sherpas/app", 924);
+    fx.documentalist();
+    fx.ticket("research", "Doc", T0 - DOCUMENTALIST_IDLE);
+    let mut q = Question {
+        id: "handoff".to_owned(),
+        title: "Did the synthetic check pass?".to_owned(),
+        context: Vec::new(),
+        recommendation: None,
+        kind: QuestionKind::Done {
+            command: "Report the synthetic result".to_owned(),
+        },
+    };
+    let held = raise_handoff_question(&fx.swarm.db(), KEY, "Lead", &q, None, "held", T0).unwrap();
+    q.id = "research-result".to_owned();
+    let research =
+        raise_handoff_question(&fx.swarm.db(), KEY, "Lead", &q, None, "research", T0).unwrap();
+    assert_eq!(fx.close(T0 + 5.0).await, NONE);
+    for id in [held, research] {
+        let ask = crate::store::asks::ask_of(&fx.swarm.db(), id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            claim_user_answer(
+                &fx.swarm.db(),
+                &ask,
+                AskState::Answered,
+                Some("{}"),
+                "user",
+                T0 + 10.0
+            )
+            .unwrap(),
+            Some(true)
+        );
+        assert!(handoff_answer_sent(&fx.swarm.db(), id, T0 + 11.0).unwrap());
+    }
+    // Doc consumed its wake and finished before the sender received the receipt.
+    fx.sql(
+        "UPDATE sessions SET last_activity_ts=? WHERE workspace=? AND name='Doc'",
+        rusqlite::params![T0 + 12.0, KEY],
+    );
+    for id in [held, research] {
+        finish_handoff_dispatch(&fx.swarm.db(), id, HandoffWake::Accepted, T0 + 15.0).unwrap();
+    }
+    // Ann's already-running turn writes after the receipt; its follow-up is still queued.
+    fx.sql(
+        "UPDATE sessions SET last_activity_ts=? WHERE workspace=? AND name='Ann'",
+        rusqlite::params![T0 + 20.0, KEY],
+    );
+    assert_eq!(fx.close(T0 + 25.0 + DOCUMENTALIST_IDLE).await, NONE);
+    for (slug, holder) in [("held", "Ann"), ("research", "Doc")] {
+        tickets::close(
+            &fx.swarm.db(),
+            KEY,
+            slug,
+            holder,
+            "result handled",
+            T0 + 30.0 + DOCUMENTALIST_IDLE,
+        )
+        .unwrap();
+    }
+    assert_eq!(fx.closed(&["held", "research"]), [true, true]);
+}
+
+#[tokio::test]
+async fn activity_in_an_existing_turn_during_a_handoff_wake_cannot_autoclose() {
+    use crate::lenses::questions::{Question, QuestionKind};
+    use crate::store::asks::{
+        AskState, HandoffWake, claim_user_answer, finish_handoff_dispatch, handoff_answer_sent,
+        raise_handoff_question,
+    };
+
+    let fx = Fx::new();
+    fx.merged("held", "Les-Sherpas/app", 924);
+    let q = Question {
+        id: "handoff".to_owned(),
+        title: "Did the synthetic check pass?".to_owned(),
+        context: Vec::new(),
+        recommendation: None,
+        kind: QuestionKind::Done {
+            command: "Report the synthetic result".to_owned(),
+        },
+    };
+    let id = raise_handoff_question(&fx.swarm.db(), KEY, "Lead", &q, None, "held", T0).unwrap();
+    let ask = crate::store::asks::ask_of(&fx.swarm.db(), id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        claim_user_answer(
+            &fx.swarm.db(),
+            &ask,
+            AskState::Cancelled,
+            None,
+            "user",
+            T0 + 1.0
+        )
+        .unwrap(),
+        Some(true)
+    );
+    assert!(handoff_answer_sent(&fx.swarm.db(), id, T0 + 2.0).unwrap());
+    // The existing turn wrote while transport was waiting. That turn has now stopped, with the
+    // notice queued but its follow-up not yet started.
+    fx.sql(
+        "UPDATE sessions SET last_activity_ts=? WHERE workspace=? AND name='Ann'",
+        rusqlite::params![T0 + 12.0, KEY],
+    );
+    finish_handoff_dispatch(&fx.swarm.db(), id, HandoffWake::Accepted, T0 + 20.0).unwrap();
+    assert_eq!(fx.close(T0 + 21.0).await, NONE);
+    fx.sql(
+        "UPDATE sessions SET last_activity_ts=? WHERE workspace=? AND name='Ann'",
+        rusqlite::params![T0 + 25.0, KEY],
+    );
+    assert_eq!(fx.close(T0 + 30.0).await, NONE);
+    fx.gone.store(true, Ordering::SeqCst);
+    assert_eq!(
+        fx.close(T0 + 40.0).await,
+        NONE,
+        "transport does not prove a gone holder handled it"
+    );
+}
+
 /// A task link the main session dropped by hand holds the ticket the same way; one its target's close ended does not.
 #[tokio::test]
 async fn a_task_link_dropped_by_hand_waits_for_the_next_turn_and_one_the_engine_ended_does_not() {
@@ -670,7 +799,11 @@ enum ReassignAt {
 
 /// Keep a started ticket's idle pane observable across assignment changes. A session file with a known mtime
 /// records completed activity before the transport acknowledges the notice.
-async fn reconcile_after_manual_wake(activity: bool, reassign_at: ReassignAt) -> Vec<String> {
+async fn reconcile_after_manual_wake(
+    activity: bool,
+    reassign_at: ReassignAt,
+    managed_probe: bool,
+) -> Vec<String> {
     let mut fx = Fx::new();
     let clock = FakeClock::new(T0);
     fx.swarm.clock = Arc::new(clock.clone());
@@ -681,9 +814,54 @@ async fn reconcile_after_manual_wake(activity: bool, reassign_at: ReassignAt) ->
         "UPDATE sessions SET pane=name, home=name WHERE workspace=?1 AND name IN ('Ann', 'Bob')",
         [KEY],
     );
-    let id = fx.task_link("work", "Ann");
-    fx.clear_link(id);
-    let claim = fx.claim(id);
+    let claim = if managed_probe {
+        use crate::idleness::records::{Clearer, LinkClear, LinkDispatch, clear_managed_watch};
+        use crate::store::blockers::{self, BlockerKind, NewBlocker};
+
+        let db = fx.swarm.db();
+        let (id, _) = blockers::raise(
+            &db,
+            KEY,
+            &NewBlocker {
+                slug: "work",
+                kind: BlockerKind::Parked,
+                name: "probe:synthetic-result-reported",
+                target: None,
+                prose: "Wait for a synthetic result",
+                detail: None,
+                owner: Some("Lead"),
+                raised_by: "Lead",
+                next_ts: Some(T0),
+                every_s: Some(300.0),
+            },
+            T0,
+        )
+        .unwrap();
+        let row = blockers::get(&db, KEY, id).unwrap().unwrap();
+        clear_managed_watch(
+            &db,
+            KEY,
+            &row,
+            Clearer::Session("Lead"),
+            LinkClear {
+                by: "Lead",
+                from: "Lead",
+                outcome: Some("cleared"),
+                reason: None,
+                delivery: LinkDispatch::Cli(Some(&clock)),
+                now: T0,
+            },
+        )
+        .unwrap()
+        .unwrap()
+        .delivery
+        .claim
+        .unwrap()
+    } else {
+        let id = fx.task_link("work", "Ann");
+        fx.clear_link(id);
+        fx.claim(id)
+    };
     let (entered, waiting) = oneshot::channel();
     let (release, resume) = oneshot::channel();
     let gate = AckGate(Mutex::new(Some(StatusGate { entered, resume })));
@@ -717,22 +895,73 @@ async fn reconcile_after_manual_wake(activity: bool, reassign_at: ReassignAt) ->
     if matches!(reassign_at, ReassignAt::AfterReceipt) {
         change_assignment();
     }
+    if managed_probe {
+        let db = fx.swarm.db();
+        let same_assignment = matches!(reassign_at, ReassignAt::Never);
+        let clear = crate::idleness::records::main_watch_clear_since(
+            &db,
+            KEY,
+            "work",
+            T0 - 1.0,
+            clock.now(),
+        )
+        .unwrap();
+        assert_eq!(
+            clear.is_some(),
+            same_assignment,
+            "a stale clear is not a successor's stop"
+        );
+        assert_eq!(
+            clear.and_then(|c| c.wake_accepted_at).is_some(),
+            same_assignment
+        );
+        assert_eq!(
+            tickets::needs_handoff_close(&db, KEY, "work").unwrap(),
+            same_assignment
+        );
+    }
     clock.advance(Duration::from_secs(181));
     let out = crate::swarm::reconcile::reconcile(&fx.swarm, KEY)
         .await
         .unwrap();
     assert!(out.live.iter().any(|slug| slug == "work"));
+    if managed_probe {
+        fx.sql(
+            "UPDATE sessions SET last_activity_ts=?, pane=NULL, home=NULL WHERE workspace=? AND name='Ann'",
+            rusqlite::params![T0 - 1.0, KEY],
+        );
+        let closes = fx.close(T0 + 320.0).await;
+        if matches!(reassign_at, ReassignAt::Never) {
+            assert!(closes.is_empty());
+            tickets::close(
+                &fx.swarm.db(),
+                KEY,
+                "work",
+                "Ann",
+                "result handled",
+                T0 + 321.0,
+            )
+            .unwrap();
+            assert_eq!(fx.closed(&["work"]), [true]);
+        } else {
+            assert_eq!(
+                closes,
+                ["work"],
+                "a prior assignment cannot prevent the successor's ordinary autoclose"
+            );
+        }
+    }
     out.opened
 }
 
 #[tokio::test]
 async fn manual_link_wake_watchdog_compares_activity_to_dispatch_not_delayed_ack() {
     assert_eq!(
-        reconcile_after_manual_wake(true, ReassignAt::Never).await,
+        reconcile_after_manual_wake(true, ReassignAt::Never, false).await,
         NONE
     );
     assert_eq!(
-        reconcile_after_manual_wake(false, ReassignAt::Never).await,
+        reconcile_after_manual_wake(false, ReassignAt::Never, false).await,
         ["work:lost-wake"],
     );
 }
@@ -740,7 +969,18 @@ async fn manual_link_wake_watchdog_compares_activity_to_dispatch_not_delayed_ack
 #[tokio::test]
 async fn manual_link_wake_watchdog_ignores_old_assignment_before_and_after_ack() {
     for at in [ReassignAt::BeforeReceipt, ReassignAt::AfterReceipt] {
-        assert_eq!(reconcile_after_manual_wake(false, at).await, NONE);
+        assert_eq!(reconcile_after_manual_wake(false, at, false).await, NONE);
+    }
+}
+
+#[tokio::test]
+async fn a_managed_probe_receipt_never_counts_as_the_successor_assignments_wake() {
+    for at in [
+        ReassignAt::Never,
+        ReassignAt::BeforeReceipt,
+        ReassignAt::AfterReceipt,
+    ] {
+        assert_eq!(reconcile_after_manual_wake(false, at, true).await, NONE);
     }
 }
 

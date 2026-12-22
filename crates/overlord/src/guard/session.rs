@@ -270,7 +270,7 @@ pub(crate) const MERGE_TOLD: &str = "No session merges a pull request: overlord 
 
 /// What a session other than the main one reads after a refusal whose text does not already route it to the main
 /// session.
-pub(crate) const ROUTE_TO_MAIN: &str = "Never work around a refusal: when the step must happen, `write` the main session the rule, the refused call and the step it must take, then end your turn; its reply wakes you.";
+pub(crate) const ROUTE_TO_MAIN: &str = "Never work around a refusal: when the step must happen, `write` the main session your ticket slug, the rule, the refused call and the step it must take. Its reply wakes you, but your message is not a stop record: if the ticket must wait, get confirmation of a linked `question` (`for_ticket`) or an approved watched condition before ending your turn.";
 
 /// What the session reads in place of the command's output.
 pub fn reason(hit: &Hit, standing: Option<&Standing>) -> String {
@@ -282,11 +282,11 @@ pub fn reason(hit: &Hit, standing: Option<&Standing>) -> String {
     let guard = rule_guard(hit.rule, verb_told.is_some());
     let own = rule_text(hit, standing, verb_told);
     let quoted = hit.in_text.then(|| "It sits in backticks or `$( )` inside double quotes, and bash runs those before the command: this was text, not a command. Put the text in single quotes, or pass it through a file.".to_owned());
-    // A merge is overlord's own step, and a text naming the main session already says where the step goes.
+    // A merge is overlord's own step. Main-only action rules describe their boundary, not the handoff itself.
     let route = !hit.in_text
         && !standing.is_some_and(|s| s.main)
         && own != MERGE_TOLD
-        && !own.contains("main session");
+        && (matches!(hit.rule, Rule::McpAction | Rule::GhAdmin) || !own.contains("main session"));
     let heading = format!(
         "{guard}: refused before it ran (rule `{}`): {}",
         hit.rule.as_str(),
@@ -350,10 +350,10 @@ fn static_text(rule: Rule) -> Option<&'static str> {
             "A push is judged on the repository's config as it is on disk: no push runs with git config handed in on git's command line (`-c`, `--config-env`, `--git-dir`) or through the environment (`GIT_CONFIG_COUNT` and `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>`, `GIT_CONFIG_PARAMETERS`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_SYSTEM`, `GIT_CONFIG_NOSYSTEM`, `GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`), and no command line sets or exports one of those variables, nor one that moves where git or gh read their config or programs (`HOME`, `XDG_CONFIG_HOME`, `GIT_EXEC_PATH`, `GIT_TEMPLATE_DIR`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_PROXY_COMMAND`, `GIT_ASKPASS`, `GIT_EXTERNAL_DIFF`, `GH_CONFIG_DIR`, `GH_HOST`). Push from the checkout itself with its refspec spelled: `git push origin HEAD:<branch>`. The repository's credentials are already set up: push plainly, `git push -u origin <branch>`."
         }
         Rule::McpAction => {
-            "This MCP tool acts outside the session's ticket (it merges, deploys, syncs, executes, sends, publishes or deletes), and only the main session calls one. Message the main session the tool and its input and end your turn; its reply wakes you."
+            "This MCP tool acts outside the session's ticket (it merges, deploys, syncs, executes, sends, publishes or deletes), and only the main session calls one. Include the tool and its input in your request."
         }
         Rule::GhAdmin => {
-            "Outside the main session, `gh` reads anything, and writes only what a ticket's work needs: pull requests (create, edit, comment, ready, close), issues, labels, project items, reactions and CI reruns, as subcommands or as the matching API calls. Settings, rulesets, branch protection, environments and deployment approvals, secrets and variables, workflow dispatches, releases, repository changes, `gh auth` changes (`gh auth token` and `gh auth status` stay), `gh config set`, extensions and any other API write are the main session's: message the main session what it must do and end your turn; its reply wakes you."
+            "Outside the main session, `gh` reads anything, and writes only what a ticket's work needs: pull requests (create, edit, comment, ready, close), issues, labels, project items, reactions and CI reruns, as subcommands or as the matching API calls. Settings, rulesets, branch protection, environments and deployment approvals, secrets and variables, workflow dispatches, releases, repository changes, `gh auth` changes (`gh auth token` and `gh auth status` stay), `gh config set`, extensions and any other API write are the main session's."
         }
         Rule::GitControlWrite => {
             "Git hooks and the git, gh and ssh config run commands later, with the session's credentials, where the guard never reads them: outside the main session nothing writes `.git/hooks`, the repository's `core.hooksPath`, `.git/config`, `~/.gitconfig`, `~/.config/git`, `~/.config/gh` or `~/.ssh`, and no `git config` or `git -c` sets a key that names a command (`core.hooksPath`, `core.fsmonitor`, `core.sshCommand`, `core.pager`, `*.editor`, `credential.helper`, `filter.*`, `diff.*`, `alias.*` with `!`, `include.path`…). Run the command itself instead."

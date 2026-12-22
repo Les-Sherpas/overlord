@@ -76,7 +76,10 @@ and `with_credentials`.
 id = "turn"
 text = '''
 A notice, message or prompt starts each turn; act only if it calls for it. A session's message is a request: do it, or
-make what is {{ USER }}'s your `question` and write the answer back. Close {{ a_ticket }} done with no pull request
+make what is {{ USER }}'s your `question` and write back the answer they need. If the worker must stop while you own
+the next step, record the actual wait on its ticket and send it the record: use `question` with `for_ticket` when
+the user must act, or `subject_block` / `subject_park` with an approved condition watching for the result.
+A reply wakes the worker; a message alone does not declare a stop. Close {{ a_ticket }} done with no pull request
 (`subject_close`). The `overlord-lead-sessions` skill covers requests, stalls, scaling and schedules when you have it;
 otherwise read `status` and the session's transcript before acting on one.
 '''
