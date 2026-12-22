@@ -34,6 +34,8 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type Ref,
+  type RefObject,
+  useCallback,
   useContext,
   useEffect,
   useEffectEvent,
@@ -85,19 +87,88 @@ function keyInputOf(event: KeyboardEvent<HTMLElement>): KeyInput {
   };
 }
 
-/** A local control can focus the page before the key that activated it is released. */
-function ownsKeyEvent(pressed: { current: Set<string> | null }, code: string, down: boolean) {
-  if (!down) {
-    return pressed.current?.delete(code) ?? false;
-  }
-  pressed.current ??= new Set();
-  pressed.current.add(code);
-  return true;
+function usePageKeyboard(
+  held: boolean,
+  send: (frame: string) => void,
+  toggle: RefObject<HTMLButtonElement | null>,
+) {
+  const forwardedKeys = useRef<Map<string, KeyInput> | null>(null);
+  useEffect(() => {
+    if (!held) {
+      forwardedKeys.current?.clear();
+    }
+  }, [held]);
+
+  const onKey = (down: boolean, event: KeyboardEvent<HTMLElement>) => {
+    // Keep normal focus navigation local and let Escape return directly to Hand back.
+    if (!held || event.nativeEvent.isComposing || event.key === "Tab") {
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (down) {
+        toggle.current?.focus();
+      }
+      return;
+    }
+    const input = keyInputOf(event);
+    // The paste shortcut is left to the browser: it answers with a paste event carrying the text.
+    if (isPasteShortcut(input)) {
+      return;
+    }
+    const code = input.code || input.key;
+    if (down) {
+      forwardedKeys.current ??= new Map();
+      forwardedKeys.current.set(code, input);
+    } else if (!forwardedKeys.current?.delete(code)) {
+      // A local control can focus the page before the key that activated it is released.
+      return;
+    }
+    event.preventDefault();
+    send(keyFrame(down ? "down" : "up", input));
+  };
+  const onSurfaceBlur = () => {
+    const keys = forwardedKeys.current;
+    if (!held || keys === null) {
+      return;
+    }
+    // Local navigation changes the target of keyup. Release only keys the page saw go down.
+    for (const input of keys.values()) {
+      send(
+        keyFrame("up", {
+          ...input,
+          altKey: false,
+          ctrlKey: false,
+          metaKey: false,
+          shiftKey: false,
+        }),
+      );
+    }
+    keys.clear();
+  };
+  const onPaste = (event: ClipboardEvent<HTMLElement>) => {
+    if (!held) {
+      return;
+    }
+    event.preventDefault();
+    const text = event.clipboardData.getData("text/plain");
+    if (text !== "") {
+      send(textFrame(text));
+    }
+  };
+
+  return { onKey, onPaste, onSurfaceBlur };
 }
 
-function PageKeyControls({ send }: { readonly send: (frame: string) => void }) {
+function PageKeyControls({
+  controlsRef,
+  send,
+}: {
+  readonly controlsRef: Ref<HTMLFieldSetElement>;
+  readonly send: (frame: string) => void;
+}) {
   return (
-    <fieldset className="min-w-0 shrink-0 border-t border-border">
+    <fieldset className="min-w-0 shrink-0 border-t border-border" ref={controlsRef}>
       <legend className="sr-only">Send keys to the page</legend>
       <div className="flex flex-wrap items-center gap-2 px-4 py-2">
         <span aria-hidden="true" className="text-xs text-muted-foreground">
@@ -329,8 +400,17 @@ function BrowserScreen({
   const surface = useRef<HTMLDivElement | null>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const reconnect = useRef<HTMLButtonElement>(null);
+  const displacedPageKeyFocus = useRef(false);
+  const pageKeyControlsRef = useCallback((group: HTMLFieldSetElement | null) => {
+    if (group === null) {
+      return;
+    }
+    return () => {
+      // Capture focus before the controls are removed and the browser resets it to the body.
+      displacedPageKeyFocus.current = group.contains(group.ownerDocument.activeElement);
+    };
+  }, []);
   const keyboardHelp = useId();
-  const forwardedKeys = useRef<Set<string> | null>(null);
   const pressed = useRef<{ button: "left" | "middle" | "right"; x: number; y: number } | null>(
     null,
   );
@@ -348,6 +428,7 @@ function BrowserScreen({
   };
 
   const send = (text: string) => sendOn(socket.current, text);
+  const { onKey, onPaste, onSurfaceBlur } = usePageKeyboard(held, send, toggle);
   const onWheel = useEffectEvent((event: WheelEvent) => {
     if (!held) {
       return;
@@ -381,13 +462,16 @@ function BrowserScreen({
   useEffect(() => {
     if (ended) {
       focusOnHold.current = false;
-      if (surface.current === document.activeElement) {
+      if (
+        surface.current === document.activeElement ||
+        (displacedPageKeyFocus.current && document.activeElement === document.body)
+      ) {
         reconnect.current?.focus();
       }
     }
+    displacedPageKeyFocus.current = false;
     if (!held) {
       pressed.current = null;
-      forwardedKeys.current?.clear();
     } else if (focusOnHold.current) {
       focusOnHold.current = false;
       surface.current?.focus();
@@ -450,36 +534,6 @@ function BrowserScreen({
       );
     }
   };
-  const onKey = (down: boolean, event: KeyboardEvent<HTMLElement>) => {
-    // Keep normal focus navigation local and let Escape return directly to Hand back.
-    if (!held || event.nativeEvent.isComposing || event.key === "Tab") {
-      return;
-    }
-    if (event.key === "Escape") {
-      event.preventDefault();
-      if (down) {
-        toggle.current?.focus();
-      }
-      return;
-    }
-    const input = keyInputOf(event);
-    // The paste shortcut is left to the browser: it answers with a paste event carrying the text.
-    if (isPasteShortcut(input) || !ownsKeyEvent(forwardedKeys, input.code || input.key, down)) {
-      return;
-    }
-    event.preventDefault();
-    send(keyFrame(down ? "down" : "up", input));
-  };
-  const onPaste = (event: ClipboardEvent<HTMLElement>) => {
-    if (!held) {
-      return;
-    }
-    event.preventDefault();
-    const text = event.clipboardData.getData("text/plain");
-    if (text !== "") {
-      send(textFrame(text));
-    }
-  };
 
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-card">
@@ -521,6 +575,7 @@ function BrowserScreen({
             held ? "Browser page, held by you: keys and mouse go to the page" : "Browser page"
           }
           className="relative flex flex-1 shrink-0 flex-col outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-inset"
+          onBlur={onSurfaceBlur}
           onContextMenu={(event) => held && event.preventDefault()}
           onKeyDown={(event) => onKey(true, event)}
           onKeyUp={(event) => onKey(false, event)}
@@ -548,7 +603,7 @@ function BrowserScreen({
           )}
         </div>
       </div>
-      {held ? <PageKeyControls send={send} /> : null}
+      {held ? <PageKeyControls controlsRef={pageKeyControlsRef} send={send} /> : null}
       {link.kind === "live" || link.kind === "connecting" ? null : (
         <div
           className="flex shrink-0 items-center gap-3 border-t border-border px-4 py-2 text-sm text-muted-foreground"

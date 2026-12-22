@@ -218,7 +218,7 @@ describe("the live view of a server-browser tab", () => {
     expect(document.activeElement).toBe(screen.getByRole("application"));
   });
 
-  it("lets Tab and Shift+Tab leave the remote page without forwarding either key", async () => {
+  it("lets Tab and Shift+Tab leave the remote page without forwarding Tab or stranding Shift", async () => {
     const user = userEvent.setup();
     const socket = openView(tab({ held: true }));
     const handBack = screen.getByRole("button", { name: "Hand back" });
@@ -237,7 +237,15 @@ describe("the live view of a server-browser tab", () => {
     await user.tab();
     await user.tab();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "After browser" }));
-    expect(socket.sent.filter(({ key }) => key === "Tab")).toEqual([]);
+    expect(socket.sent).toEqual([
+      expect.objectContaining({
+        code: "ShiftLeft",
+        event: "rawKeyDown",
+        key: "Shift",
+        modifiers: 8,
+      }),
+      expect.objectContaining({ code: "ShiftLeft", event: "keyUp", key: "Shift", modifiers: 0 }),
+    ]);
   });
 
   it.each([
@@ -302,6 +310,39 @@ describe("the live view of a server-browser tab", () => {
     expect(fireEvent.paste(page, { clipboardData: { getData: () => "local" } })).toBe(true);
     fireEvent.mouseLeave(page);
     expect(socket.sent).toEqual([]);
+  });
+
+  it.each(["gone", "closed"])(
+    "focuses Reconnect when the %s stream removes the focused Send keys control",
+    async (end) => {
+      const user = userEvent.setup();
+      const socket = openView(tab({ held: true }));
+      screen.getByRole("application").focus();
+      await user.tab();
+      const sendTab = screen.getByRole("button", { name: "Send Tab to the page" });
+      expect(document.activeElement).toBe(sendTab);
+
+      if (end === "gone") {
+        say(socket, { reason: "the tab was closed", type: "gone" });
+      } else {
+        act(() => socket.close());
+      }
+
+      expect(document.activeElement).toBe(screen.getByRole("button", { name: "Reconnect" }));
+    },
+  );
+
+  it("leaves focus alone on disconnect after the user tabs out of the Send keys controls", async () => {
+    const user = userEvent.setup();
+    const socket = openView(tab({ held: true }));
+    screen.getByRole("button", { name: "Send Escape to the page" }).focus();
+    await user.tab();
+    const outside = screen.getByRole("button", { name: "After browser" });
+    expect(document.activeElement).toBe(outside);
+
+    act(() => socket.close());
+
+    expect(document.activeElement).toBe(outside);
   });
 
   it("says why a tab is gone and opens the socket again on Reconnect", async () => {

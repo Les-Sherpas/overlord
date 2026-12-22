@@ -49,7 +49,8 @@ export function lastReloadTarget(): string | null {
 
 /** Stores the complete handoff before allowing the reload. A failed write leaves drafts on this page. */
 export async function carryAcrossReload(build: string): Promise<boolean> {
-  const composer = await composerDrafts.carry();
+  // A build identifier does not tell us whether the page we land on understands a carried base.
+  const composer = await composerDrafts.carry("legacy");
   if (composer === null) {
     return false;
   }
@@ -70,8 +71,9 @@ export function restoreAfterReload(): void {
   const asks = tabStore.read(ASK_CARRY);
   const composer = tabStore.read(COMPOSER_CARRY);
   clearCarry();
-  // Both writers put asks after the composer, even when there are no ask drafts.
-  if (asks !== null && lastReloadTarget() !== null) {
+  // Both writers put asks after the composer, even when there are no ask drafts. The old writer could then reload
+  // without successfully storing the separate loop-prevention marker.
+  if (asks !== null) {
     composerDrafts.restoreCarried(readJson(composer));
     restoreAskDrafts(readJson(asks));
   }

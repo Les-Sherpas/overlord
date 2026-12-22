@@ -661,48 +661,59 @@ describe("Settings → Roles", () => {
       );
     });
 
-    it("preserves an example edited while an older rule save settles", async () => {
-      const first = holdResponse();
-      written = async ({ body }) => {
-        await first.promise;
-        if (
-          typeof body === "object" &&
-          body !== null &&
-          "text" in body &&
-          typeof body.text === "string"
-        ) {
-          savedElsewhere(body.text);
-        }
-        return answered("worker");
-      };
-      await pickRole("Worker");
-      await openPart("Worker");
-      await userEvent.click(await screen.findByRole("button", { name: "Edit rule ask" }));
-      fireEvent.change(screen.getByRole("textbox", { name: "Rule ask: text" }), {
-        target: { value: "First version of the rule." },
-      });
-      await userEvent.click(screen.getByRole("button", { name: "Save" }));
-      await vi.waitFor(() => expect(writes()).toHaveLength(1));
-      const example = screen.getByRole("textbox", {
-        name: "Pass: the rule followed",
-      }) as HTMLTextAreaElement;
-      const newer = `${example.value} More.`;
-      fireEvent.change(example, { target: { value: newer } });
-      await act(async () => first.release());
+    it.each([{ reopened: false }, { reopened: true }])(
+      "preserves a newer example without reverting an acknowledged rule edit (reopened: $reopened)",
+      async ({ reopened }) => {
+        const first = holdResponse();
+        written = async ({ body }) => {
+          await first.promise;
+          if (
+            typeof body === "object" &&
+            body !== null &&
+            "text" in body &&
+            typeof body.text === "string"
+          ) {
+            savedElsewhere(body.text);
+          }
+          return answered("worker");
+        };
+        await pickRole("Worker");
+        await openPart("Worker");
+        await userEvent.click(await screen.findByRole("button", { name: "Edit rule ask" }));
+        const submitted = "First version of the rule.";
+        fireEvent.change(screen.getByRole("textbox", { name: "Rule ask: text" }), {
+          target: { value: submitted },
+        });
+        await userEvent.click(screen.getByRole("button", { name: "Save" }));
+        await vi.waitFor(() => expect(writes().at(0)?.body).toMatchObject({ text: submitted }));
 
-      const save = screen.getByRole("button", { name: "Save" });
-      await vi.waitFor(() => expect((save as HTMLButtonElement).disabled).toBe(false));
-      expect(
-        (screen.getByRole("textbox", { name: "Pass: the rule followed" }) as HTMLTextAreaElement)
-          .value,
-      ).toBe(newer);
-      await userEvent.click(save);
-      await vi.waitFor(() =>
-        expect(writes().at(1)?.body).toMatchObject({
-          examples: expect.arrayContaining([expect.objectContaining({ text: newer.trim() })]),
-        }),
-      );
-    });
+        if (reopened) {
+          await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+          await userEvent.click(screen.getByRole("button", { name: "Edit rule ask" }));
+        }
+        const example = screen.getByRole<HTMLTextAreaElement>("textbox", {
+          name: "Pass: the rule followed",
+        });
+        const newer = `${example.value} More.`;
+        fireEvent.change(example, { target: { value: newer } });
+        await act(async () => first.release());
+
+        const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+        await vi.waitFor(() => expect(save.disabled).toBe(false));
+        expect(screen.getByRole("textbox", { name: "Rule ask: text" })).toHaveProperty(
+          "value",
+          submitted,
+        );
+        expect(example.value).toBe(newer);
+        await userEvent.click(save);
+        await vi.waitFor(() =>
+          expect(writes().at(1)?.body).toMatchObject({
+            examples: expect.arrayContaining([expect.objectContaining({ text: newer })]),
+          }),
+        );
+        expect(writes().at(1)?.body).not.toHaveProperty("text");
+      },
+    );
 
     it("keeps a move back to the original position picked during a save", async () => {
       const first = holdResponse();

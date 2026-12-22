@@ -38,8 +38,11 @@ export type DraftStore = {
   readonly clearVisit: () => void;
   /** Whether anything in this visit would be lost if the page were reloaded without carrying it. */
   readonly unkept: () => boolean;
-  /** A snapshot for the next page; null if an image could not be read or a draft changed during encoding. */
-  readonly carry: () => Promise<readonly CarriedDraft[] | null>;
+  /**
+   * A snapshot for the next page. Legacy readers only understand images and citations, so the base must be durable.
+   * Null if the requested format cannot keep the current drafts or a draft changed during encoding.
+   */
+  readonly carry: (format?: "current" | "legacy") => Promise<readonly CarriedDraft[] | null>;
   /** Restores the validated parts of a snapshot resolved by the caller. */
   readonly restoreCarried: (value: unknown) => void;
 };
@@ -284,6 +287,24 @@ export function createDraftStore(store: StringStore): DraftStore {
     visit.set(key, { base, draft });
   };
 
+  const flushLegacyBases = (): boolean => {
+    for (const [key, { base, draft }] of visit) {
+      if (base === "saved") {
+        continue;
+      }
+      if (draft === null) {
+        forget(key, true);
+      } else {
+        save(key, draft);
+      }
+      const remaining = visit.get(key);
+      if (remaining !== undefined && remaining.base !== "saved") {
+        return false;
+      }
+    }
+    return true;
+  };
+
   const restoreDraft = (entry: unknown): void => {
     const parsed = zCarried.safeParse(entry);
     if (!parsed.success) {
@@ -327,7 +348,10 @@ export function createDraftStore(store: StringStore): DraftStore {
       }
       return false;
     },
-    carry: async () => {
+    carry: async (format = "current") => {
+      if (format === "legacy" && !flushLegacyBases()) {
+        return null;
+      }
       const started = revision;
       try {
         const entries: Promise<CarriedDraft>[] = [];

@@ -254,7 +254,7 @@ describe("plugin settings", () => {
 
   it("opens a blank GitHub token field after Cancel and after a successful save", async () => {
     let token = UNSET_TOKEN;
-    renderPane(settingPlugin([], true), {
+    const calls = renderPane(settingPlugin([], true), {
       "GET /api/plugins/:id/settings": () => ({ values: {} }),
       "GET /api/plugins/:id/github-token": () => token,
       "PUT /api/plugins/:id/github-token": () => {
@@ -270,6 +270,7 @@ describe("plugin settings", () => {
     expect(field.type).toBe("password");
     await userEvent.type(field, "example only");
     await userEvent.click(first.getByRole("button", { name: "Cancel" }));
+    expect(calls.filter((c) => c.method === "PUT")).toEqual([]);
 
     await userEvent.click(screen.getByRole("button", { name: "Set token" }));
     const second = within(await screen.findByRole("dialog"));
@@ -277,9 +278,16 @@ describe("plugin settings", () => {
     const save = second.getByRole<HTMLButtonElement>("button", { name: "Save" });
     expect(input.value).toBe("");
     expect(save.disabled).toBe(true);
-    await userEvent.type(input, "another example only");
+    const submitted = "another example only";
+    await userEvent.type(input, submitted);
     await userEvent.click(save);
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls.filter((c) => c.method === "PUT")).toEqual([
+      expect.objectContaining({
+        body: { token: submitted },
+        path: "/api/plugins/reference%40overlord/github-token",
+      }),
+    ]);
 
     await userEvent.click(screen.getByRole("button", { name: "Replace" }));
     const third = within(await screen.findByRole("dialog"));

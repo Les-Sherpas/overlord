@@ -114,6 +114,12 @@ export function RuleRow({
       ) {
         return current;
       }
+      // Edits in the same editor keep its base object. A reopened editor started from
+      // the old rule, so untouched fields must take the acknowledged values instead.
+      const reopened = current.base !== submitted.base;
+      const keepExamples = !reopened || current.examples !== current.base.examples;
+      const examples = change.change.examples ?? submitted.base.examples;
+      const text = change.change.text ?? submitted.base.template;
       const writtenPlace = change.change.place;
       const picked = current.place ?? current.returnedTo;
       const place =
@@ -128,12 +134,14 @@ export function RuleRow({
         ...current,
         base: {
           ...submitted.base,
-          examples: change.change.examples ?? submitted.base.examples,
+          examples,
           revision: written.revision,
-          template: change.change.text ?? submitted.base.template,
+          template: text,
         },
+        examples: keepExamples ? current.examples : examples,
         place,
         returnedTo: null,
+        text: reopened && current.text === current.base.template ? text : current.text,
       };
     },
   });

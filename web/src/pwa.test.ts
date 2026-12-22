@@ -134,6 +134,48 @@ describe("the update reload", () => {
     });
   });
 
+  it("does not reload a requested update while the new composer text cannot be read by an older build", async () => {
+    const reload = vi.fn();
+    vi.stubGlobal("location", { reload });
+    serve(upgrade(Math.ceil(performance.timeOrigin / 1000)));
+    composerDrafts.save(chat, draft);
+    const setItem = Storage.prototype.setItem;
+    const reject = vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (
+      this: Storage,
+      key,
+      value,
+    ) {
+      if (this === window.localStorage && key === `overlord.composer-draft:${chat}`) {
+        throw new DOMException("Storage full", "QuotaExceededError");
+      }
+      setItem.call(this, key, value);
+    });
+    const updated = { ...draft, text: "edited since the last save" };
+    composerDrafts.save(chat, updated);
+    offerReload("a1", queryClient)(activated("b2"));
+
+    await vi.waitFor(() =>
+      expect(lastNotice()).toMatchObject({
+        action: { label: "Reload" },
+        body: "Reload paused to protect your drafts. Try Reload again.",
+      }),
+    );
+    expect(reload).not.toHaveBeenCalled();
+    expect(lastReloadTarget()).toBeNull();
+    expect(composerDrafts.load(chat)).toEqual(updated);
+
+    reject.mockRestore();
+    lastNotice()?.action?.run();
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    expect(lastReloadTarget()).toBe("b2");
+    composerDrafts.clearVisit();
+    restoreAfterReload();
+    expect(composerDrafts.load(chat)).toMatchObject({
+      cited: [{ excerpt: "quoted" }],
+      text: updated.text,
+    });
+  });
+
   it("stays on this page when the tab refuses a requested update, then carries the draft on retry", async () => {
     const reload = vi.fn();
     vi.stubGlobal("location", { reload });
