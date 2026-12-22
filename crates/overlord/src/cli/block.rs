@@ -26,8 +26,7 @@ use crate::conditions::catalog::CATALOG;
 use crate::conditions::watch::{
     Condition, Review, check_params, lookup, park_refusal, parse_args, run_with_token, target_of,
 };
-use crate::config::stored::{PROBE_TIMEOUT_SECONDS, PROBE_TIMEOUT_SETTING, auto_close};
-use crate::idleness::autoclose;
+use crate::config::stored::{PROBE_TIMEOUT_SECONDS, PROBE_TIMEOUT_SETTING};
 use crate::idleness::cases::{
     Case, Interpreter, TargetRule, check_probe, check_target, parse_datetime, parse_every,
     parse_timeout, parse_window,
@@ -35,12 +34,16 @@ use crate::idleness::cases::{
 use crate::idleness::local_jobs::{self, LocalJobs};
 use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::sha_in_overlord;
-use crate::idleness::records::{Clearer, clear_entry, may_clear};
-use crate::notice::{Notice, RpcNotify, tell};
+use crate::idleness::records::{
+    ClearMessage, Clearer, LinkClear, LinkDelivery, LinkDispatch, clear_blocker, clear_link_by_id,
+    clear_link_by_pair, hand_clear_last_hold, live_other_holder, may_clear,
+};
+use crate::idleness::wake;
+use crate::notice::{RpcNotify, tell};
 use crate::rpc::backend::Backend;
 use crate::store::blockers::{self, BlockerKind, NewBlocker, NewProbe};
 use crate::store::nudges::{Nudge, nudge_once};
-use crate::store::sessions::{find_session, main_name, read_session};
+use crate::store::sessions::{find_session, main_name};
 use crate::store::stored::stored_int;
 use crate::store::task_deps;
 use crate::store::task_links;
@@ -131,54 +134,70 @@ fn dep_json(d: &task_deps::DepRow) -> Value {
 
 /// `subject depend`: link `--slug` to the task it waits on, or with `--clear` drop the link (the main session's or the
 /// user's: the live holder is told, as by `blocker clear`).
-async fn depend(ctx: Ctx) -> Result<Output, Error> {
-    let (out, cleared) = depend_now(&ctx)?;
-    if let Some(cleared) = cleared.filter(|c| c.holder.is_some()) {
-        let rpc = ctx.rpc()?;
-        let key = ctx.key()?;
-        cleared.tell(rpc, key).await;
+async fn depend(mut ctx: Ctx) -> Result<Output, Error> {
+    if !ctx.args.flag("clear") {
+        return declare_dep(&ctx);
     }
-    Ok(out)
+    let k = Keyed::of(&mut ctx)?;
+    let cleared = {
+        let (slug, on) = (ctx.required("slug")?, ctx.required("on")?);
+        let db = k.db();
+        clear_link_by_pair(
+            &db,
+            &k.key,
+            (slug, on),
+            link_dispatch(&ctx),
+            ctx.now,
+            || {
+                let who = actor(&db, &k.key, ctx.args.str("session"), &k.caller)?;
+                if !who.any_slug {
+                    return Err(Error::refused(format!(
+                        "{} cannot drop a task link: only the main session does. Ask it to run `subject_depend --clear` for {slug} --on {on}",
+                        who.name
+                    )));
+                }
+                Ok(who.name)
+            },
+        )?
+    };
+    let resolved = cleared.is_some();
+    if let Some(cleared) = cleared {
+        deliver_link(&mut ctx, &k, cleared).await?;
+    }
+    Ok(Output::Json(json!({ "resolved": resolved })))
 }
 
-/// [`depend`]'s store work: its output, and the hand clear to tell when `--clear` dropped an open link.
-fn depend_now(ctx: &Ctx) -> Result<(Output, Option<HandClear>), Error> {
+fn declare_dep(ctx: &Ctx) -> Result<Output, Error> {
     let (db, key, slug) = (ctx.db()?, ctx.key()?, ctx.required("slug")?);
     let who = actor(db, key, ctx.args.str("session"), &ctx.caller())?;
     let on = ctx.required("on")?;
-    if ctx.args.flag("clear") {
-        if !who.any_slug {
-            return Err(Error::refused(format!(
-                "{} cannot drop a task link: only the main session does. Ask it to run `subject_depend --clear` for {slug} --on {on}",
-                who.name
-            )));
-        }
-        let link = task_deps::open_of(db, key, slug)?
-            .into_iter()
-            .find(|d| d.on_slug == on);
-        let resolved = task_deps::resolve(db, key, slug, on, &who.name, ctx.now)?;
-        let cleared = match link.filter(|_| resolved) {
-            Some(link) => Some(HandClear::read(
-                db,
-                key,
-                &HandClearOf {
-                    slug,
-                    id: &format!("B{}", link.card_id),
-                    prose: &format!("Waits on {}: {}", link.on_slug, link.reason),
-                    hold: true,
-                },
-                (&who.name, &who.name),
-                None,
-                ctx.now,
-            )?),
-            None => None,
-        };
-        return Ok((Output::Json(json!({ "resolved": resolved })), cleared));
-    }
     require_declarer(db, key, slug, &who)?;
     let reason = ctx.args.str("reason").unwrap_or("");
     let dep = task_deps::declare(db, key, slug, on, reason, &who.name, ctx.now)?;
-    Ok((Output::Json(json!({ "dep": dep_json(&dep) })), None))
+    Ok(Output::Json(json!({ "dep": dep_json(&dep) })))
+}
+
+fn link_dispatch(ctx: &Ctx) -> LinkDispatch<'_> {
+    LinkDispatch::Cli(ctx.rpc.as_ref().map(|_| ctx.clock.as_ref()))
+}
+
+async fn deliver_link(
+    ctx: &mut Ctx,
+    k: &Keyed,
+    delivery: LinkDelivery,
+) -> Result<(Option<String>, bool), Error> {
+    let told = if delivery.unavailable || delivery.claim.is_some() {
+        let rpc = ctx.rpc()?;
+        match delivery.claim {
+            Some(claim) => {
+                wake::deliver(&k.db, ctx.clock.as_ref(), &RpcNotify::new(rpc), claim).await?
+            }
+            None => None,
+        }
+    } else {
+        None
+    };
+    Ok((told, delivery.last_hold))
 }
 
 /// The entry a hand clear ended, as [`HandClear::read`] reads it.
@@ -202,9 +221,7 @@ struct HandClear {
     id: String,
     /// Who cleared it, as the notice's sender.
     from: String,
-    /// The notice's subject and body.
-    subject: String,
-    body: String,
+    message: ClearMessage,
     /// The entry was a hold and nothing holds the open ticket now: every pull request merged, no other hold.
     last_hold: bool,
 }
@@ -220,36 +237,14 @@ impl HandClear {
         now: f64,
     ) -> Result<HandClear, Error> {
         let record = record_of(db, key, entry.slug)?;
-        let last_hold = match record.session.as_deref() {
-            Some(session) if entry.hold && record.is_open() && auto_close(db, key)? => {
-                autoclose::nothing_holds(db, key, entry.slug, session, now)?
-            }
-            _ => false,
-        };
-        let holder = match record.session.filter(|s| s.as_str() != by) {
-            Some(s) => read_session(db, key, &s)?
-                .is_some_and(|r| r.retired_ts.is_none() && r.gone_ts.is_none())
-                .then_some(s),
-            None => None,
-        };
-        let closes = if last_hold {
-            " It was your ticket's last hold and every pull request merged: if you end this turn with nothing declared, \
-             overlord closes your ticket."
-        } else {
-            ""
-        };
-        let why = reason.map_or_else(String::new, |r| format!(": {r}"));
+        let last_hold = hand_clear_last_hold(db, key, &record, entry.hold, now)?;
+        let holder = live_other_holder(db, key, record.session, by)?;
         Ok(HandClear {
             holder,
             slug: entry.slug.to_owned(),
             id: entry.id.to_owned(),
             from: from.to_owned(),
-            subject: format!("{} cleared by {from}", entry.id),
-            body: format!(
-                "{from} cleared {} ({}){why}\n\nIf your ticket still waits on it, declare it again (`subject_block` or \
-                 `subject_depend`), then end your turn; otherwise go on with your work.{closes}",
-                entry.id, entry.prose
-            ),
+            message: ClearMessage::new(entry.id, entry.prose, from, reason, last_hold),
             last_hold,
         })
     }
@@ -258,12 +253,7 @@ impl HandClear {
     /// or the tell failed (logged: the clear stands).
     async fn tell(&self, rpc: std::sync::Arc<dyn Backend>, key: &str) -> Option<String> {
         let session = self.holder.as_deref()?;
-        let notice = Notice {
-            tag: &self.slug,
-            subject: &self.subject,
-            from: &self.from,
-            body: &self.body,
-        };
+        let notice = self.message.notice(&self.slug, &self.from);
         match tell(&RpcNotify::new(rpc), session, &notice).await {
             Ok(()) => Some(session.to_owned()),
             Err(e) => {
@@ -1133,11 +1123,16 @@ fn last_hold_warning(told: bool) -> String {
     )
 }
 
+enum ClearDelivery {
+    Card(HandClear),
+    Link(LinkDelivery),
+}
+
 /// `blocker clear`: the main session (or the user) ends any open card or task link of the workspace, recording who and
 /// `cleared: <reason>`, then tells the live session holding its ticket, so it declares again if it still waits. When
 /// the entry was a hold (a wait or parked card, a task link), `subjects.auto-close` is on and nothing holds the ticket
-/// after it ([`autoclose::nothing_holds`]: every PR merged, no other hold), the output carries a `warning`: autoclose
-/// closes the ticket once its session took a turn after this clear with nothing declared.
+/// after it ([`nothing_holds`](crate::idleness::autoclose::nothing_holds): every PR merged, no other hold), the output
+/// carries a `warning`: autoclose closes the ticket once its session took a turn with nothing declared.
 async fn blocker_clear(mut ctx: Ctx) -> Result<Output, Error> {
     let now = ctx.clock.now();
     let id = card_id(ctx.required("id")?)?;
@@ -1153,35 +1148,56 @@ async fn blocker_clear(mut ctx: Ctx) -> Result<Output, Error> {
         Some(name) => (name, Clearer::Session(name), name),
         None => ("user", Clearer::User, USER_SENDER),
     };
-    let (entry, cleared) = {
+    let (entry, delivery) = {
         let db = k.db();
-        // A card id names a card; any other is a task link's, which is a hold too.
-        let hold = blockers::get(&db, &k.key, id)?
-            .is_none_or(|r| matches!(r.kind, BlockerKind::Wait | BlockerKind::Parked));
-        let entry = clear_entry(&db, &k.key, id, who, by, &format!("cleared: {reason}"), now)?;
-        let cleared = HandClear::read(
-            &db,
-            &k.key,
-            &HandClearOf {
-                slug: &entry.slug,
-                id: &entry.id,
-                prose: &entry.prose,
-                hold,
-            },
-            (by, from),
-            Some(&reason),
-            now,
-        )?;
-        (entry, cleared)
-    };
-    let told = match &cleared.holder {
-        Some(_) => {
-            let rpc = ctx.rpc()?;
-            cleared.tell(rpc, &k.key).await
+        let outcome = format!("cleared: {reason}");
+        if let Some(row) = blockers::get(&db, &k.key, id)? {
+            let hold = matches!(row.kind, BlockerKind::Wait | BlockerKind::Parked);
+            let entry = clear_blocker(&db, &k.key, row, who, by, &outcome, now)?;
+            let cleared = HandClear::read(
+                &db,
+                &k.key,
+                &HandClearOf {
+                    slug: &entry.slug,
+                    id: &entry.id,
+                    prose: &entry.prose,
+                    hold,
+                },
+                (by, from),
+                Some(&reason),
+                now,
+            )?;
+            (entry, ClearDelivery::Card(cleared))
+        } else {
+            let cleared = clear_link_by_id(
+                &db,
+                &k.key,
+                id,
+                who,
+                LinkClear {
+                    by,
+                    from,
+                    outcome: Some(&outcome),
+                    reason: Some(&reason),
+                    delivery: link_dispatch(&ctx),
+                    now,
+                },
+            )?;
+            (cleared.entry, ClearDelivery::Link(cleared.delivery))
         }
-        None => None,
     };
-    let warning = cleared.last_hold.then(|| last_hold_warning(told.is_some()));
+    let (told, last_hold) = match delivery {
+        ClearDelivery::Card(cleared) => {
+            let told = if cleared.holder.is_some() {
+                cleared.tell(ctx.rpc()?, &k.key).await
+            } else {
+                None
+            };
+            (told, cleared.last_hold)
+        }
+        ClearDelivery::Link(delivery) => deliver_link(&mut ctx, &k, delivery).await?,
+    };
+    let warning = last_hold.then(|| last_hold_warning(told.is_some()));
     let mut out = serde_json::Map::new();
     out.insert("id".to_owned(), json!(entry.id));
     out.insert("cleared".to_owned(), json!(true));
@@ -1506,9 +1522,21 @@ mod tests {
         assert!(again.error().contains("already ended"), "{}", again.out);
     }
 
+    fn wake_states(db: &overlord_db::Db, card_id: i64) -> Vec<String> {
+        db.conn()
+            .prepare("SELECT state FROM task_link_wakes WHERE card_id=?1")
+            .unwrap()
+            .query_map([card_id], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
     #[test]
     fn the_main_session_clears_a_task_link_by_its_number() {
         let s = Suite::new();
+        s.auto_close_on();
+        s.link("ann-work", "merged", 7);
         let dep = task_deps::declare(
             &open_db(&s),
             KEY,
@@ -1520,23 +1548,144 @@ mod tests {
         )
         .unwrap();
         let id = format!("B{}", dep.card_id);
+        let worker = blocker_clear(&s, "Ann", &id, "not allowed");
+        assert!(worker.error().contains("main session"), "{}", worker.out);
+        let db = open_db(&s);
+        assert_eq!(wake_states(&db, dep.card_id), Vec::<String>::new());
         let r = blocker_clear(&s, "Q", &id, "bob-work shipped its api already");
         assert_eq!(r.code, 0, "{}{}", r.out, r.err);
-        let row = task_deps::by_card(&open_db(&s), KEY, dep.card_id)
-            .unwrap()
-            .unwrap();
+        let out = r.json();
+        assert_eq!(out["told"], "Ann");
+        assert!(out["warning"].as_str().unwrap().contains("last hold"));
+        let row = task_deps::by_card(&db, KEY, dep.card_id).unwrap().unwrap();
         assert!(row.resolved_ts.is_some());
         assert_eq!(
             (row.resolved_by.as_deref(), row.outcome.as_deref()),
             (Some("Q"), Some("cleared: bob-work shipped its api already"))
         );
+        assert_eq!(wake_states(&db, dep.card_id), ["accepted"]);
+        let duplicate = blocker_clear(&s, "Q", &id, "already ended");
+        assert!(
+            duplicate.error().contains("has already ended"),
+            "{}",
+            duplicate.out
+        );
+        let reopened =
+            task_deps::declare(&db, KEY, "ann-work", "bob-work", "another need", "Ann", 2.0)
+                .unwrap();
+        let stale = blocker_clear(&s, "Q", &id, "don't clear the next declaration");
+        assert_ne!(stale.code, 0, "{}", stale.out);
+        assert_eq!(
+            task_deps::open_of(&db, KEY, "ann-work").unwrap(),
+            [reopened]
+        );
         let told = notices_to(&s, "Ann");
         assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains(&format!("{id} cleared by Q")));
         assert!(
-            told[0].contains(&format!("{id} cleared by Q")),
-            "{}",
-            told[0]
+            told[0].contains("Waits on bob-work: needs its api): bob-work shipped its api already")
         );
+        assert!(told[0].contains("overlord closes your ticket"));
+    }
+
+    #[test]
+    fn failing_to_record_a_link_wake_rolls_back_both_cli_clears() {
+        let s = Suite::new();
+        let db = open_db(&s);
+        let dep =
+            task_deps::declare(&db, KEY, "ann-work", "bob-work", "order", "Ann", 1.0).unwrap();
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER reject_link_wake BEFORE INSERT ON task_link_wakes
+                 BEGIN SELECT RAISE(ABORT, 'link wake insert refused'); END;",
+            )
+            .unwrap();
+        let moves = || -> i64 {
+            db.conn()
+                .query_row(
+                    "SELECT count(*) FROM daemon_events WHERE event='blocker_moved'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        let before = moves();
+        let by_id = blocker_clear(&s, "Q", &format!("B{}", dep.card_id), "stale");
+        let by_pair = s.verb(
+            "Q",
+            "depend",
+            &["--slug", "ann-work", "--on", "bob-work", "--clear"],
+        );
+        for failed in [by_id, by_pair] {
+            assert_ne!(failed.code, 0, "{}", failed.out);
+            assert!(
+                failed.err.contains("link wake insert refused"),
+                "{}{}",
+                failed.out,
+                failed.err
+            );
+        }
+        assert_eq!(
+            task_deps::by_card(&db, KEY, dep.card_id).unwrap(),
+            Some(dep)
+        );
+        assert_eq!(moves(), before, "neither failed clear moved a blocker");
+        assert!(
+            notices_to(&s, "Ann").is_empty(),
+            "nothing committed to tell"
+        );
+    }
+
+    #[test]
+    fn both_local_cli_clears_queue_the_wake_before_reporting_no_host() {
+        let s = Suite::new();
+        let db = open_db(&s);
+        let exact =
+            task_deps::declare(&db, KEY, "ann-work", "bob-work", "api", "Ann", 1.0).unwrap();
+        let pair = task_deps::declare(&db, KEY, "ann-work", "loose", "order", "Ann", 1.0).unwrap();
+        let registry = crate::cli::registry(&s.world.env).unwrap();
+        let id = format!("B{}", exact.card_id);
+        let by_id = [
+            "blocker",
+            "clear",
+            "--project",
+            KEY,
+            "--id",
+            &id,
+            "--reason",
+            "released",
+        ];
+        let by_pair = [
+            "subject",
+            "depend",
+            "--project",
+            KEY,
+            "--slug",
+            "ann-work",
+            "--on",
+            "loose",
+            "--clear",
+        ];
+        for (command, dep) in [(by_id.as_slice(), exact), (by_pair.as_slice(), pair)] {
+            let argv: Vec<_> = command.iter().map(|&s| s.to_owned()).collect();
+            let (mut out, mut err) = (Vec::new(), Vec::new());
+            let code = registry.run(&argv, &s.world.env, &mut out, &mut err);
+            let r = Ran {
+                code,
+                out: String::from_utf8(out).unwrap(),
+                err: String::from_utf8(err).unwrap(),
+            };
+            assert!(r.error().contains("no session host"), "{}{}", r.out, r.err);
+            assert_eq!(wake_states(&db, dep.card_id), ["pending"]);
+            assert!(
+                task_deps::by_card(&db, KEY, dep.card_id)
+                    .unwrap()
+                    .unwrap()
+                    .resolved_ts
+                    .is_some()
+            );
+        }
+        assert_eq!(notices_to(&s, "Ann"), Vec::<String>::new());
     }
 
     #[test]
@@ -1803,12 +1952,44 @@ mod tests {
             "{}",
             worker.out
         );
-        let main = s.verb(
-            "Q",
+        let impersonation = s.verb(
+            "Ann",
             "depend",
-            &["--slug", "ann-work", "--on", "loose", "--clear"],
+            &[
+                "--slug",
+                "ann-work",
+                "--on",
+                "loose",
+                "--session",
+                "Q",
+                "--clear",
+            ],
         );
-        assert_eq!(main.json()["resolved"], true);
+        assert!(
+            impersonation
+                .error()
+                .contains("declares only for its own ticket")
+        );
+        let db = open_db(&s);
+        let dep = task_deps::open_of(&db, KEY, "ann-work").unwrap().remove(0);
+        assert_eq!(wake_states(&db, dep.card_id), Vec::<String>::new());
+
+        let clear = || {
+            s.verb(
+                "Q",
+                "depend",
+                &["--slug", "ann-work", "--on", "loose", "--clear"],
+            )
+        };
+        assert_eq!(clear().json(), serde_json::json!({ "resolved": true }));
+        assert_eq!(clear().json(), serde_json::json!({ "resolved": false }));
+        assert_eq!(wake_states(&db, dep.card_id), ["accepted"]);
+        let ended = task_deps::by_card(&db, KEY, dep.card_id).unwrap().unwrap();
+        assert_eq!(ended.resolved_by.as_deref(), Some("Q"));
+        assert_eq!(ended.outcome, None);
+        let told = notices_to(&s, "Ann");
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(told[0].contains("(Waits on loose: order)\n\n"));
     }
 
     #[test]

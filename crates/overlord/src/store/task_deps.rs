@@ -210,7 +210,7 @@ pub fn declare(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (workspace, slug, on_slug) DO UPDATE SET
                reason=?4, declared_by=?5, declared_ts=?6, card_id=?7,
-               resolved_ts=NULL, resolved_by=NULL, outcome=NULL, woken_ts=NULL",
+               resolved_ts=NULL, resolved_by=NULL, outcome=NULL, woken_ts=NULL, woken_incarnation=NULL, woken_epoch=NULL",
             params![key, slug, on_slug, reason, by, now, card_id],
         )?;
         Ok(card_id)
@@ -253,27 +253,39 @@ pub fn resolve(
     Ok(n > 0)
 }
 
-/// End the open link numbered `card_id` by hand, by `by` (a session or `user`), saying why in `outcome`. False when no
-/// such open link exists.
-pub fn clear_card(
-    db: &Db,
+/// End this exact open declaration inside the caller's transaction, after it has authorized the clear.
+pub(crate) fn clear_card_on(
+    conn: &Connection,
     key: &str,
     card_id: i64,
     by: &str,
-    outcome: &str,
+    outcome: Option<&str>,
     now: f64,
 ) -> Result<bool, Error> {
-    let n = db.tx(|conn| {
-        conn.execute(
-            "UPDATE task_deps SET resolved_ts=?3, resolved_by=?4, outcome=?5
-             WHERE workspace=?1 AND card_id=?2 AND resolved_ts IS NULL",
-            params![key, card_id, now, by, outcome],
+    Ok(conn.execute(
+        "UPDATE task_deps SET resolved_ts=?3, resolved_by=?4, outcome=?5
+         WHERE workspace=?1 AND card_id=?2 AND resolved_ts IS NULL",
+        params![key, card_id, now, by, outcome],
+    )? > 0)
+}
+
+/// Find the exact open declaration for a pair in the transaction that will clear it.
+pub(crate) fn open_pair(
+    conn: &Connection,
+    key: &str,
+    slug: &str,
+    on_slug: &str,
+) -> Result<Option<DepRow>, Error> {
+    Ok(conn
+        .query_row(
+            &format!(
+                "SELECT {COLUMNS} FROM task_deps
+                 WHERE workspace=?1 AND slug=?2 AND on_slug=?3 AND resolved_ts IS NULL"
+            ),
+            params![key, slug, on_slug],
+            row_of,
         )
-    })?;
-    if n > 0 {
-        publish(db, DaemonEvent::BlockerMoved);
-    }
-    Ok(n > 0)
+        .optional()?)
 }
 
 /// The link numbered `card_id`, open or ended.

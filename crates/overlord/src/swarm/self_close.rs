@@ -1,5 +1,5 @@
-//! A ticket that closes itself, on its own loop with no network call before the close, so one stalled pass elsewhere (a
-//! GitHub read, the session host asleep) never holds it back. Only while the workspace's `subjects.auto-close` is on
+//! A ticket that closes itself, on its own loop so a stalled pass elsewhere never holds it back. Only while the
+//! workspace's `subjects.auto-close` is on
 //! ([`crate::config::stored::auto_close`]); off (the default), nothing closes here: a merge wakes the session through its
 //! task-link notice and the session closes its own ticket (`subject close`). Two kinds close here:
 //! - a ticket whose every pull request link merged, whose session settled and that has no open ask, task link or card
@@ -28,9 +28,10 @@ use crate::config::stored::{
 use crate::daemon::Loop;
 use crate::daemon::boot::OpenSwarm;
 use crate::idleness::autoclose::{self, Holder};
+use crate::idleness::wake::{self, Recipient};
 use crate::merge::slots::ticket_live_slot_sql;
 use crate::store::stored::stored_int;
-use crate::store::tickets::{self, OPEN_TICKET_SQL};
+use crate::store::tickets::{self, Closed, OPEN_TICKET_SQL};
 use crate::store::workspaces::workspace_keys;
 
 /// How often the loop looks: a close lands at most this late after its idle wait ran out.
@@ -42,8 +43,8 @@ const CLOSER: &str = "overlord";
 /// The open tickets of `key` held by a documentalist session, which opened no pull request and no merge slot, whose
 /// session was idle for `idle` seconds (it never acted: since its ticket opened), and which records no stop: no open ask
 /// of its session, no open wait or parked card, no open task link.
-fn closable_documentalist(db: &Db, key: &str, now: f64, idle: f64) -> Result<Vec<String>, Error> {
-    let mut stmt = db.conn().prepare(&format!(
+fn closable_documentalist_sql() -> String {
+    format!(
         "SELECT s.slug
            FROM subjects s JOIN sessions a ON a.workspace=s.workspace AND a.name=s.session
           WHERE s.workspace=?1 AND {OPEN_TICKET_SQL} AND a.profile='documentalist'
@@ -55,13 +56,73 @@ fn closable_documentalist(db: &Db, key: &str, now: f64, idle: f64) -> Result<Vec
                               AND b.kind IN ('wait', 'parked') AND b.cleared_ts IS NULL)
             AND NOT EXISTS (SELECT 1 FROM task_deps d WHERE d.workspace=s.workspace AND d.slug=s.slug
                               AND d.resolved_ts IS NULL)
+            AND (?4 IS NULL OR s.slug=?4)
           ORDER BY s.slug",
         live_slot = ticket_live_slot_sql()
-    ))?;
-    let slugs = stmt
-        .query_map(rusqlite::params![key, now, idle], |r| r.get(0))?
-        .collect::<rusqlite::Result<Vec<String>>>()?;
-    Ok(slugs)
+    )
+}
+
+fn documentalist_idle_minutes(db: &Db, key: &str) -> Result<i64, Error> {
+    stored_int(
+        db,
+        key,
+        DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING,
+        DOCUMENTALIST_CLOSE_AFTER_IDLE_MINUTES,
+    )
+}
+
+fn idle_seconds(minutes: i64) -> f64 {
+    f64::from(i32::try_from(minutes).unwrap_or(i32::MAX)) * 60.0
+}
+
+pub(crate) fn documentalist_candidates(
+    db: &Db,
+    key: &str,
+    now: f64,
+) -> Result<Vec<(String, Recipient)>, Error> {
+    if !auto_close(db, key)? {
+        return Ok(Vec::new());
+    }
+    let idle = idle_seconds(documentalist_idle_minutes(db, key)?);
+    let mut stmt = db.conn().prepare(&closable_documentalist_sql())?;
+    let mut out = Vec::new();
+    for slug in stmt.query_map(rusqlite::params![key, now, idle, None::<&str>], |r| {
+        r.get::<_, String>(0)
+    })? {
+        let slug = slug?;
+        if let Some(recipient) = wake::recipient(db, key, &slug)?
+            && !wake::held(db, key, &slug, &recipient, now)?
+        {
+            out.push((slug, recipient));
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn close_documentalist(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    recipient: &Recipient,
+    now: f64,
+) -> Result<Option<Closed>, Error> {
+    db.tx(|_| {
+        if !auto_close(db, key)?
+            || wake::recipient(db, key, slug)?.as_ref() != Some(recipient)
+            || wake::held(db, key, slug, recipient, now)?
+        {
+            return Ok(None);
+        }
+        let minutes = documentalist_idle_minutes(db, key)?;
+        let mut stmt = db.conn().prepare(&closable_documentalist_sql())?;
+        if !stmt.exists(rusqlite::params![key, now, idle_seconds(minutes), slug])? {
+            return Ok(None);
+        }
+        let why = format!(
+            "closed by {CLOSER}: no pull request, and its documentalist session idle for {minutes} min"
+        );
+        Ok(Some(tickets::close(db, key, slug, CLOSER, &why, now)?))
+    })
 }
 
 /// Close every ticket of `key` whose pull requests all merged and whose session settled or is gone (`idleness::autoclose`), and
@@ -74,35 +135,27 @@ pub async fn close_pass(swarm: &Swarm, key: &str, now: f64) -> Result<Vec<String
         return Ok(closed);
     }
     let done = autoclose::candidates(&swarm.db(), key, now)?;
-    for (slug, session) in done {
+    for (slug, recipient) in done {
         // Settled: its agent is idle, or gone (the host knows no such home). A host that cannot answer, and an agent whose
         // state is not known yet (starting, restarting), settle nothing.
-        let holder = match swarm.host.status(&session).await {
+        let holder = match swarm.host.status(&recipient.session).await {
             Ok(None) => Holder::Gone,
             Ok(Some(pane)) if pane.status.as_deref() == Some("idle") => Holder::Idle,
             Ok(Some(_)) | Err(_) => Holder::Busy,
         };
-        let closed_now = autoclose::autoclose(&swarm.db(), key, &slug, holder, now)?;
+        let closed_now = autoclose::autoclose(&swarm.db(), key, &slug, &recipient, holder, now)?;
         if let Some(c) = closed_now {
             swarm.tickets.closed(swarm, key, &c).await;
             closed.push(slug);
         }
     }
-    let minutes = stored_int(
-        &swarm.db(),
-        key,
-        DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING,
-        DOCUMENTALIST_CLOSE_AFTER_IDLE_MINUTES,
-    )?;
-    let idle = f64::from(i32::try_from(minutes).unwrap_or(i32::MAX)) * 60.0;
-    let slugs = closable_documentalist(&swarm.db(), key, now, idle)?;
-    for slug in slugs {
-        let why = format!(
-            "closed by {CLOSER}: no pull request, and its documentalist session idle for {minutes} min"
-        );
-        let done = tickets::close(&swarm.db(), key, &slug, CLOSER, &why, now)?;
-        swarm.tickets.closed(swarm, key, &done).await;
-        closed.push(slug);
+    let docs = documentalist_candidates(&swarm.db(), key, now)?;
+    for (slug, recipient) in docs {
+        let closed_now = close_documentalist(&swarm.db(), key, &slug, &recipient, now)?;
+        if let Some(c) = closed_now {
+            swarm.tickets.closed(swarm, key, &c).await;
+            closed.push(slug);
+        }
     }
     Ok(closed)
 }
