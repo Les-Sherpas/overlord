@@ -74,23 +74,76 @@ export function SettingsPage({
   );
 }
 
-/** Opens the fold of the row `row` in the shown pane of `section`, scrolls it to the middle and focuses its control. */
-function openRow(section: string, row: string): void {
-  const el = document
-    .getElementById(`settings-pane-${section}`)
-    ?.querySelector<HTMLElement>(`[data-setting="${CSS.escape(row)}"]`);
+/** Opens the row's fold, focuses its control and scrolls the row into view. */
+function openRow(section: string, row: string): (() => void) | undefined {
+  const pane = document.getElementById(`settings-pane-${section}`);
+  if (pane === null || pane.hidden) {
+    return;
+  }
+  const el = pane.querySelector<HTMLElement>(`[data-setting="${CSS.escape(row)}"]`);
+  if (el === null) {
+    return;
+  }
   const fold = el
-    ?.closest('[data-slot="collapsible"]')
+    .closest('[data-slot="collapsible"]')
     ?.querySelector<HTMLElement>(':scope > [data-slot="collapsible-trigger"]');
-  // Drawn open now, so the control below can take the focus.
   if (fold?.getAttribute("aria-expanded") === "false") {
     flushSync(() => fold.click());
   }
-  el?.scrollIntoView?.({ block: "center" });
   // The row's own control box, the first in it: a lane's rows follow its own, and its name is a button too.
-  el?.querySelector("[data-control]")
+  el.querySelector("[data-control]")
     ?.querySelector<HTMLElement>(FOCUSABLE)
     ?.focus({ preventScroll: true });
+  const panel = el.closest<HTMLElement>('[data-slot="collapsible-content"]');
+  const scroll = () => {
+    if (!pane.hidden) {
+      el.scrollIntoView?.({ block: "center" });
+    }
+  };
+  if (
+    panel === null ||
+    panel.clientHeight >= panel.scrollHeight ||
+    typeof ResizeObserver === "undefined"
+  ) {
+    scroll();
+    return;
+  }
+  // Scrolling into an expanding fold can clamp to the old scroll range, leaving the focused row offscreen.
+  const resized = new ResizeObserver(() => {
+    if (pane.hidden || panel.clientHeight >= panel.scrollHeight) {
+      resized.disconnect();
+      scroll();
+    }
+  });
+  resized.observe(panel);
+  return () => resized.disconnect();
+}
+
+/** Commits any tab change (Roles) before opening, scrolling and focusing the requested row. */
+function useRowReveal() {
+  const [revealed, setRevealed] = useState<(Reveal & { readonly section: string }) | null>(null);
+  const reveal = useCallback((section: string, row: string) => {
+    setRevealed((last) => ({ row, section, seq: (last?.seq ?? 0) + 1 }));
+  }, []);
+  useEffect(() => {
+    if (revealed === null) {
+      return;
+    }
+    // Finish after screen focus, outside React's commit, so opening a fold can flush its contents
+    // before we scroll and focus the destination.
+    let active = true;
+    let stop: (() => void) | undefined;
+    queueMicrotask(() => {
+      if (active) {
+        stop = openRow(revealed.section, revealed.row);
+      }
+    });
+    return () => {
+      active = false;
+      stop?.();
+    };
+  }, [revealed]);
+  return { reveal, revealed };
 }
 
 /**
@@ -135,13 +188,7 @@ function Body({
   const phone = useIsMobile();
   const searchRef = useRef<HTMLInputElement>(null);
   const [status, announce] = useAnnouncer();
-  // The row a search opens, told to the panes first: one that draws rows behind its own tabs (Roles) shows the row's
-  // tab before `openRow` looks for it.
-  const [revealed, setRevealed] = useState<Reveal | null>(null);
-  const reveal = useCallback((at: string, row: string) => {
-    flushSync(() => setRevealed((last) => ({ row, seq: (last?.seq ?? 0) + 1 })));
-    openRow(at, row);
-  }, []);
+  const { reveal, revealed } = useRowReveal();
   const page = useSettingsPage({
     clearQuery,
     onSection,
