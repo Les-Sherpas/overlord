@@ -506,15 +506,11 @@ export function initial(entries: readonly TranscriptEntry[]): ChatState {
 
 /**
  * `state` with `entries`, what the session wrote after the last entry it holds, drawn after: nothing already drawn is
- * touched, and a message the stream drew live goes once all of its persisted entries are in (`foldEntry`'s rule, with
- * the read as the origin), so the re-join that reads what the stream missed keeps `busy`, the queue and the prediction.
+ * touched, and a message the stream drew live goes once all of its persisted entries are in. The re-join that reads
+ * what the stream missed keeps `busy`, the queue and the prediction.
  */
 export function resync(state: ChatState, entries: readonly TranscriptEntry[]): ChatState {
-  let at = state;
-  for (const entry of entries) {
-    at = foldEntry(at, HISTORY, entry);
-  }
-  return at;
+  return appendEntries(state, HISTORY, entries);
 }
 
 /** `state` with `entries`, a page read above the conversation it holds, drawn first: the transcript read's own. */
@@ -545,40 +541,81 @@ export function fold(state: ChatState, frame: SessionEventFrame, at: number): Ch
         : // The conversation stays drawn until the transcript read again replaces it.
           { ...state, reset: frame.data.reason };
     case "entry":
-      return foldEntry(state, frame.id, frame.data);
+      return appendEntries(state, frame.id, [frame.data]);
     case "agent":
       return frame.data === null ? state : foldAgent(state, frame.data, at);
   }
 }
 
 /**
- * A persisted entry. Every entry of one message shares its key and its frame id, so a key is a repeat only when it
- * was drawn from somewhere else: the transcript read, or another frame. An injected notice has no key and no repeat.
+ * Every entry of one message shares its key and source id, so a key repeats only from a different source (the
+ * transcript read or an entry frame). Notices and compactions have no key. Copy held entries and origins at most
+ * once, and count only accepted arrivals so a catch-up read is linear in what the page held and what it read.
  */
-function foldEntry(state: ChatState, id: string, entry: TranscriptEntry): ChatState {
-  // A committed compaction's line replaces the live pass that drew it: its own line draws the pass. Its line carries
-  // no key, so it never joins through the key path below.
-  const compactions =
-    entry.role === "compaction" ? dropCommittedCompaction(state.compactions) : state.compactions;
-  if (entry.key === null) {
-    return { ...state, compactions, entries: [...state.entries, entry] };
+function appendEntries(
+  state: ChatState,
+  id: string,
+  incoming: readonly TranscriptEntry[],
+): ChatState {
+  let entries: TranscriptEntry[] | undefined;
+  let origins: Map<string, string> | undefined;
+  let arrived: Map<string, number> | undefined;
+  let commits = 0;
+  for (const entry of incoming) {
+    const key = entry.key;
+    const origin = key === null ? id : (origins ?? state.origins).get(key);
+    if (origin !== undefined && origin !== id) {
+      continue;
+    }
+    entries ??= state.entries.slice();
+    entries.push(entry);
+    if (entry.role === "compaction") {
+      commits += 1;
+    }
+    if (key === null) {
+      continue;
+    }
+    if (origin === undefined) {
+      origins ??= new Map(state.origins);
+      origins.set(key, id);
+    }
+    if (state.live.length > 0) {
+      arrived ??= new Map();
+      arrived.set(key, (arrived.get(key) ?? 0) + 1);
+    }
   }
-  const origin = state.origins.get(entry.key);
-  if (origin !== undefined && origin !== id) {
+  if (entries === undefined) {
     return state;
   }
-  const entries = [...state.entries, entry];
-  const arrived = entries.filter((e) => e.key === entry.key).length;
   return {
     ...state,
-    compactions,
+    compactions: dropCommittedCompactions(state.compactions, commits),
     entries,
-    // The live message goes once all its entries are in: its rows never blink out between two `entry` frames.
-    live: state.live.filter(
-      (m) => m.key !== entry.key || arrived < messageEntries(m.message).length,
-    ),
-    origins: new Map(state.origins).set(entry.key, id),
+    live: afterPersisting(state, arrived),
+    origins: origins ?? state.origins,
   };
+}
+
+/** A live message goes once all its entries are in, including parts already held before this append. */
+function afterPersisting(
+  state: ChatState,
+  arrived: Map<string, number> | undefined,
+): readonly LiveMessage[] {
+  if (arrived === undefined) {
+    return state.live;
+  }
+  if (state.live.some(({ key }) => key !== null && arrived.has(key) && state.origins.has(key))) {
+    for (const { key } of state.entries) {
+      const count = key === null ? undefined : arrived.get(key);
+      if (key !== null && count !== undefined) {
+        arrived.set(key, count + 1);
+      }
+    }
+  }
+  return state.live.filter(({ key, message }) => {
+    const count = key === null ? undefined : arrived.get(key);
+    return count === undefined || count < messageEntries(message).length;
+  });
 }
 
 /**
@@ -592,15 +629,29 @@ export function needsCompactionStandIn(state: ChatState, compacting: boolean): b
   return compacting && state.compactionSeq === 0;
 }
 
-/**
- * The live passes a committed `compaction` line leaves: that line draws the pass it records, so the oldest done live
- * pass drops with it. One line, one pass — the count is the line just read, never the lines already drawn — else a
- * later pass's end would drop a done row whose own line has not arrived. An aborted, skipped or failed pass writes no
- * line and always stays.
- */
-function dropCommittedCompaction(live: readonly LiveCompaction[]): readonly LiveCompaction[] {
-  const at = live.findIndex((pass) => pass.outcome === "done");
-  return at === -1 ? live : live.toSpliced(at, 1);
+/** Drop one oldest done live pass for each newly read compaction line. Other outcomes write no line. */
+function dropCommittedCompactions(
+  live: readonly LiveCompaction[],
+  count: number,
+): readonly LiveCompaction[] {
+  if (count === 0) {
+    return live;
+  }
+  const first = live.findIndex((pass) => pass.outcome === "done");
+  if (first === -1) {
+    return live;
+  }
+  if (count === 1) {
+    return live.toSpliced(first, 1);
+  }
+  let remaining = count;
+  return live.filter((pass) => {
+    if (pass.outcome === "done" && remaining > 0) {
+      remaining -= 1;
+      return false;
+    }
+    return true;
+  });
 }
 
 function foldAgent(state: ChatState, event: AgentEvent, arrived: number): ChatState {

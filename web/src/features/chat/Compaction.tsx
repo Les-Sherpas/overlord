@@ -46,8 +46,7 @@ export const CompactionRow = memo(function CompactionRow({
     openKey: entry.key ?? entry.id ?? undefined,
     time: entry.at == null ? undefined : <When at={entry.at} />,
   };
-  // The running row reads the clock from the entry's own time: the wire carries no start, and the stream stamps the
-  // `entry` frame with it when the pass began.
+  // The running row times the pass only if the fold observed its start.
   return compaction.outcome === undefined ? (
     <RunningCompaction {...shared} since={entry.at ?? null} project={project} session={session} />
   ) : (

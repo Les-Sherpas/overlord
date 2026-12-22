@@ -19,6 +19,7 @@ import {
   liveEntries,
   messageEntries,
   needsCompactionStandIn,
+  resync,
   type ShownRow,
   type Spoken,
   span,
@@ -1529,6 +1530,82 @@ describe("messageEntries", () => {
       }),
     ).toEqual([`toolResult:${AT}:c1`]);
     expect(keys({ content: "hi", role: "user" })).toEqual([null]);
+  });
+});
+
+describe("catching up from a transcript read", () => {
+  it("preserves entry order, different origins, and a live message until all its parts arrive", () => {
+    const history = entry({ key: "user:1", role: "user", text: "hello" });
+    const fromStream = entry({ key: "assistant:2", text: "already streamed" });
+    const thinking = entry({ role: "thinking", text: "first part" });
+    const reply = entry({ text: "second part" });
+    const notice = entry({ key: null, role: "notice", text: "between parts" });
+    const before = fold(
+      fold(initial([history]), entryFrame("2:2:stream", fromStream), AT),
+      agentFrame(1, {
+        type: "message_end",
+        messageId: "msg",
+        message: {
+          ...message,
+          content: [
+            { type: "thinking", thinking: thinking.text },
+            { type: "text", text: reply.text },
+          ],
+        },
+      }),
+      AT,
+    );
+
+    const partial = resync(before, [thinking, fromStream, notice]);
+    expect(partial.entries).toEqual([history, fromStream, thinking, notice]);
+    expect(drawnRows(partial).at(-1)).toMatchObject({
+      kind: "message",
+      entry: { text: reply.text },
+    });
+
+    const finished = resync(partial, [reply, fromStream]);
+    expect(finished.entries).toEqual([history, fromStream, thinking, notice, reply]);
+    expect(liveEntries(finished)).toEqual([]);
+    expect(before.entries).toEqual([history, fromStream]);
+    expect(resync(finished, [fromStream])).toBe(finished);
+  });
+
+  it("replaces only the committed live passes covered by the catch-up lines", () => {
+    const finished = (seq: number, errorMessage?: string) =>
+      agentFrame(seq, { type: "manual_compaction_end", aborted: false, errorMessage });
+    const before = [finished(1), finished(2, "Timed out"), finished(3), finished(4)].reduce(
+      (chat, frame) => fold(chat, frame, AT),
+      initial([]),
+    );
+    const recorded = (id: string) =>
+      entry({ id, role: "compaction", key: null, compaction: { outcome: "done" } });
+    const read = resync(before, [recorded("e1"), recorded("e2")]);
+    expect(read.entries.map((row) => row.id)).toEqual(["e1", "e2"]);
+    expect(read.compactions.map(({ key, outcome }) => [key, outcome])).toEqual([
+      ["compaction:2", "failed"],
+      ["compaction:4", "done"],
+    ]);
+  });
+
+  it("does not revisit the held transcript for every accepted entry", () => {
+    const visitCount = (size: number) => {
+      let visits = 0;
+      const chat = initial(
+        Array.from({ length: size }, (_, i) => ({
+          ...entry(),
+          get key() {
+            visits += 1;
+            return `held:${i}`;
+          },
+        })),
+      );
+      visits = 0;
+      const read = Array.from({ length: size }, (_, i) => entry({ key: `read:${i}` }));
+      expect(resync(chat, read).entries).toHaveLength(size * 2);
+      return visits;
+    };
+    expect(visitCount(32)).toBeLessThanOrEqual(32);
+    expect(visitCount(64)).toBeLessThanOrEqual(64);
   });
 });
 

@@ -58,8 +58,24 @@ export const Running: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
     await expect(await canvas.findByText(/Compacting the conversation/u)).toBeVisible();
-    await expect(canvas.getByText(/running/u)).toBeVisible();
-    await expect(await canvas.findByText(/context 88% used/u)).toBeVisible();
+    await expect(await canvas.findByText("context 88% used")).toBeVisible();
+    await expect(canvas.queryByText("running")).not.toBeInTheDocument();
+  },
+};
+
+/** A running pass that this page joined mid-pass, with no context reading or known start. */
+export const RunningWithoutReading: Story = {
+  args: {
+    entry: { ...entry({}), at: null, ts: null },
+  },
+  parameters: {
+    api: { [`GET /api/sessions/${SESSION}/status`]: { ...status(88), context: null } },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement);
+    await expect(await canvas.findByText("running")).toBeVisible();
+    await expect(canvas.queryByText(/context \d+% used/u)).not.toBeInTheDocument();
+    await expect(canvas.queryByText(/^\d+s$/u)).not.toBeInTheDocument();
   },
 };
 

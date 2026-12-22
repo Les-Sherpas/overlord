@@ -1,6 +1,13 @@
 import { parseFrame } from "@overlord/api/events";
 import { describe, expect, it } from "vitest";
-import { assumedRunning, methodLabel, methodOfAction, reasonLabel } from "./compaction";
+import {
+  assumedRunning,
+  foldCompaction,
+  liveEntry,
+  methodLabel,
+  methodOfAction,
+  reasonLabel,
+} from "./compaction";
 
 /** One `agent` SSE frame parsed as the chat's boundary does: the event, or null when it is dropped. */
 function parsed(event: unknown): { type: string } | null {
@@ -72,6 +79,23 @@ describe("the web's compaction event shapes", () => {
       JSON.stringify({ type: "auto_compaction_start", reason: "threshold" }),
     );
     expect(frame.ok).toBe(false);
+  });
+});
+
+it("does not turn a skipped pass's observed end into an unobserved start", () => {
+  const at = 1_700_000_000_000;
+  const pass = foldCompaction(
+    [],
+    { type: "manual_compaction_end", aborted: false, skipped: true },
+    at,
+    () => 1,
+  )?.[0];
+  expect(pass?.endedAt).toBe(at);
+  expect(pass?.startedAt).toBeNull();
+  expect(pass && liveEntry(pass)).toMatchObject({
+    at: null,
+    ts: null,
+    compaction: { outcome: "skipped" },
   });
 });
 

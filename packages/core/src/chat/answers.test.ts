@@ -52,9 +52,23 @@ describe("answerWords", () => {
     );
   });
 
-  it("says a dismissal of an ask, and of a card by its title", () => {
+  it("says a dismissal of an ask, card, or question, with its title when named", () => {
     expect(answerWords(DISMISSED)).toBe("Dismissed your ask without answering it.");
     expect(answerWords(CARD_DISMISSED)).toBe('Dismissed your card "Tasks v2" without choosing.');
+    expect(
+      answerWords(
+        '[ask ready] the user dismissed your question "Ready?" without answering it. Don\'t ask it again unless something changed.',
+      ),
+    ).toBe('Dismissed your question "Ready?" without answering it.');
+  });
+
+  it("displays an answer even if the question title contains dismissal wording", () => {
+    const text =
+      '[ask follow-up] the user answered "Who dismissed your ask without answering it?":\n- None of us.\n\n```json\n{}\n```';
+    expect(answeredCall(text)).toBe("follow-up");
+    expect(answerWords(text)).toBe(
+      'Answered "Who dismissed your ask without answering it?":\n- None of us.',
+    );
   });
 
   it("says a form's answer lines without its data", () => {

@@ -253,7 +253,7 @@ function close(
     mode: prior?.mode ?? null,
     outcome,
     reason: prior?.reason ?? end.reason,
-    startedAt: prior?.startedAt ?? at,
+    startedAt: prior?.startedAt ?? null,
     summary: summary ?? prior?.summary ?? null,
     tokensBefore: before ?? prior?.tokensBefore ?? null,
     willRetry: end.willRetry,
