@@ -15,8 +15,8 @@ type Search = Record<string, unknown>;
 
 /**
  * A row's panel in the URL's search param `param`, so a row's panel is a link and Back closes it. Opening pushes an
- * entry; another row's panel replaces it; closing steps back over the push, so Back never lands on a copy of the page,
- * or replaces when the page was entered with the panel open (a link).
+ * entry; another row's panel replaces it. Closing steps back over that push only if the underlying list has not
+ * changed. Otherwise it removes the panel from the current URL, keeping the later list edits.
  */
 export function usePanelSearch(param: string): PanelRoute {
   const router = useRouter();
@@ -24,24 +24,33 @@ export function usePanelSearch(param: string): PanelRoute {
   const search: Search = useSearch({ strict: false });
   const raw = search[param];
   const shown = typeof raw === "string" ? raw : null;
-  // Whether this visit pushed the open panel's entry.
-  const pushed = useRef(false);
+  const openedFrom = useRef<{ readonly href: string; readonly panelIndex: number } | null>(null);
   useEffect(() => {
     if (shown === null) {
-      pushed.current = false;
+      openedFrom.current = null;
     }
   }, [shown]);
   const at = (key: string | null) => (prev: Search) => ({ ...prev, [param]: key ?? undefined });
   return {
     hrefOf: (key) => router.buildLocation({ search: at(key), to: "." }).href,
     show: (key) => {
-      if (key === null && pushed.current) {
-        pushed.current = false;
-        router.history.back();
-        return;
-      }
-      if (key !== null && shown === null) {
-        pushed.current = true;
+      const index = router.history.location.state.__TSR_index;
+      if (key === null) {
+        const from = openedFrom.current;
+        openedFrom.current = null;
+        if (
+          from !== null &&
+          index === from.panelIndex &&
+          router.buildLocation({ search: at(null), to: "." }).href === from.href
+        ) {
+          router.history.back();
+          return;
+        }
+      } else if (shown === null) {
+        openedFrom.current = {
+          href: router.buildLocation({ search: at(null), to: "." }).href,
+          panelIndex: index + 1,
+        };
       }
       void navigate({ replace: key === null || shown !== null, search: at(key), to: "." });
     },

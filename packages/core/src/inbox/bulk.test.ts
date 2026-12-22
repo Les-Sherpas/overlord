@@ -1,0 +1,46 @@
+// @vitest-environment jsdom
+import { NO_VOCAB } from "@overlord/api/vocab";
+import { renderHook } from "@testing-library/react";
+import { createElement, type ReactNode } from "react";
+import { expect, it, vi } from "vitest";
+import { Ctx } from "../panel/context";
+import { useBulkTodoActions } from "./bulk";
+import { INBOX_VIEW } from "./view";
+
+it("does not dispatch or clear for a matching action whose selection was revoked", () => {
+  const dispatch = vi.fn();
+  const clear = vi.fn();
+  let authorized = true;
+  const wrapper = ({ children }: { readonly children: ReactNode }) =>
+    createElement(Ctx.Provider, {
+      children,
+      value: {
+        act: dispatch,
+        hrefOf: () => "#",
+        open: vi.fn(),
+        openAsk: vi.fn(),
+        project: "/test/workspace",
+        prompt: vi.fn(),
+        vocab: NO_VOCAB,
+      },
+    });
+  const { result } = renderHook(
+    () =>
+      useBulkTodoActions({
+        all: { canDispatch: () => authorized, total: 3, view: INBOX_VIEW },
+        clear,
+        motion: undefined,
+        todos: [],
+      }),
+    { wrapper },
+  );
+  const { setState } = result.current;
+  authorized = false;
+  setState("done");
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(clear).not.toHaveBeenCalled();
+  authorized = true;
+  setState("done");
+  expect(dispatch).toHaveBeenCalledOnce();
+  expect(clear).toHaveBeenCalledOnce();
+});

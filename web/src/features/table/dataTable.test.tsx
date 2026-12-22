@@ -364,6 +364,20 @@ describe("DataTable column widths", () => {
     expect(width("id")).toBe("94px");
   });
 
+  it("restores and remembers the starting width when a drag returns to its origin", () => {
+    vi.stubGlobal("innerWidth", 1280);
+    Element.prototype.setPointerCapture = () => undefined;
+    renderTable({ columns: SIZED });
+    const handle = screen.getByRole("separator", { name: "Resize ID" });
+    fireEvent.pointerDown(handle, { button: 0, clientX: 100 });
+    fireEvent.pointerMove(handle, { clientX: 130 });
+    expect(width("id")).toBe("94px");
+    fireEvent.pointerMove(handle, { clientX: 100 });
+    fireEvent.pointerUp(handle, { clientX: 100 });
+    expect(width("id")).toBe("64px");
+    expect(JSON.parse(localStorage.getItem(WIDTHS_KEY) ?? "null")).toEqual({ id: 64 });
+  });
+
   it("draws the widths remembered from a last visit", () => {
     vi.stubGlobal("innerWidth", 1280);
     localStorage.setItem(WIDTHS_KEY, JSON.stringify({ status: 150 }));
@@ -789,6 +803,18 @@ describe("DataTable on a phone, selecting", () => {
     await userEvent.click(screen.getByRole("button", { name: "View" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Select all 2" }));
     expect(screen.getByRole("toolbar", { name: "Selection" }).textContent).toContain("2 chosen");
+  });
+
+  it("tabs directly to the first row checkbox, never to the clipped phone header", async () => {
+    vi.stubGlobal("innerWidth", 390);
+    renderSelectable();
+    const table = screen.getByRole("table", { name: "Things" });
+    table.tabIndex = -1;
+    table.focus();
+    await userEvent.tab();
+    expect(document.activeElement).toBe(
+      within(table).getByRole("checkbox", { name: "Select Fix the login" }),
+    );
   });
 
   it("offers Select all N in the selection bar once a row is chosen, until every row is", async () => {

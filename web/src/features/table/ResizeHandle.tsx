@@ -78,7 +78,7 @@ export function ResizeHandle({
 }: ResizeProps & {
   readonly label: string;
 }) {
-  const from = useRef<{ readonly x: number; readonly width: number } | null>(null);
+  const from = useRef<{ readonly x: number; readonly width: number; lastX: number } | null>(null);
   const [dragging, setDragging] = useState(false);
   const sign = edge === "end" ? 1 : -1;
   const stop = () => {
@@ -128,13 +128,14 @@ export function ResizeHandle({
           // No text selection, no scroll: the pointer is the edge's until it lets go.
           event.preventDefault();
           event.currentTarget.setPointerCapture(event.pointerId);
-          from.current = { width, x: event.clientX };
+          from.current = { lastX: event.clientX, width, x: event.clientX };
           setDragging(true);
           onDrag(true);
         }}
         onPointerMove={(event) => {
           const start = from.current;
-          if (start !== null && event.clientX !== start.x) {
+          if (start !== null && event.clientX !== start.lastX) {
+            start.lastX = event.clientX;
             onWidth(start.width + sign * (event.clientX - start.x));
           }
         }}

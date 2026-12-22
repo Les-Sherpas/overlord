@@ -103,7 +103,11 @@ export type BulkTarget = {
   /** The list's marks: the rows these actions change leave it, and come back on Undo, in motion. */
   readonly motion: RowMotion | undefined;
   /** Set once the reader chose every todo the view matches, `total` of them, read from overlordd when the action runs. */
-  readonly all: { readonly view: View; readonly total: number } | null;
+  readonly all: {
+    readonly view: View;
+    readonly total: number;
+    readonly canDispatch: () => boolean;
+  } | null;
   /** Ends the selection once an action is sent. */
   readonly clear: () => void;
 };
@@ -122,6 +126,7 @@ export function useBulkTodoActions({ todos, all, motion, clear }: BulkTarget): {
   const count = all === null ? todos.length : all.total;
   const targets = all === null ? todos : () => matchingTodos(project, all.view);
   const run = (a: Act) => {
+    if (all !== null && !all.canDispatch()) return;
     act(a);
     clear();
   };

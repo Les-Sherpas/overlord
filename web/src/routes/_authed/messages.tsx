@@ -88,7 +88,7 @@ function Messages() {
         counts: answer.data?.counts,
         error: answer.isError ? messageOf(answer.error) : null,
         paging: {
-          loading: answer.isPlaceholderData,
+          loading: answer.isPending || answer.isPlaceholderData,
           onPage: (to) =>
             void navigate({
               search: (prev) => ({ ...prev, page: to === 1 ? undefined : to, todo: undefined }),

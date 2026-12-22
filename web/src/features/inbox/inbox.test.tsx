@@ -499,6 +499,34 @@ describe("the Inbox", () => {
     expect(calls.some((c) => c.path === "/api/todos/ids")).toBe(true);
   });
 
+  it.each(["untick", "Escape"])(
+    "requires a new opt-in after %s and reselecting the page",
+    async (edit) => {
+      const rows = FEW.filter((t) => t.state !== "done").slice(0, 2);
+      renderInbox(rows, SNAPSHOT, { total: rows.length + 1 });
+      await userEvent.click(within(table()).getByRole("checkbox", { name: "Select all" }));
+      const bar = screen.getByRole("toolbar", { name: "Selection" });
+      await userEvent.click(within(bar).getByRole("button", { name: "Select all 3 todos" }));
+      if (edit === "untick") {
+        const [box] = rowBoxes();
+        if (box === undefined) throw new Error("Missing row");
+        await userEvent.click(box);
+        await userEvent.click(box);
+      } else {
+        await userEvent.keyboard("{Escape}");
+        for (const box of rowBoxes()) await userEvent.click(box);
+      }
+      const selected = screen.getByRole("toolbar", { name: "Selection" });
+      expect(within(selected).getByRole("button", { name: "Select all 3 todos" })).toBeTruthy();
+      await userEvent.click(within(selected).getByRole("button", { name: "Done" }));
+      await waitFor(() => expect(bulked()).toHaveLength(1));
+      expect(bulked().map((c) => c.body)).toEqual([
+        { action: "state", ids: rows.map((t) => t.id), state: "done" },
+      ]);
+      expect(calls.some((c) => c.path === "/api/todos/ids")).toBe(false);
+    },
+  );
+
   it("opens a todo's panel in place of the dock, Escape closes it, and its Postpone acts by a day", async () => {
     renderInbox();
     await userEvent.click(within(table()).getByText("Answer billing thread"));
