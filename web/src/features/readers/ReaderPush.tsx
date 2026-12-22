@@ -159,14 +159,15 @@ function PresentList<E extends ReaderEntry>(props: ReaderListProps<E>) {
   return <ReaderList {...props} filterRef={filterRef} scrollRef={scrollRef} />;
 }
 
-function LocalAnswerActions({ tab }: { readonly tab: ReaderPushProps<ReaderEntry>["tab"] }) {
-  const answer = useLocalHeldAnswer(tab);
+/** Secondary answer actions, hosted outside the dock's tab panels while the main Undo slot is occupied. */
+export function HeldAnswerActions(): ReactNode {
+  const answer = useLocalHeldAnswer();
   if (answer === null) {
     return null;
   }
   return (
-    <div className="flex flex-wrap items-center gap-2 border-border border-t bg-card px-3 py-2">
-      <p className="min-w-0 flex-1 text-muted-foreground text-xs" role="status">
+    <div className="flex shrink-0 flex-wrap items-center gap-2 border-border border-t bg-card px-3 py-2">
+      <p className="min-w-0 flex-1 wrap-anywhere text-muted-foreground text-xs" role="status">
         Answer pending · {answer.label}
       </p>
       <Button
@@ -248,7 +249,6 @@ function Frame<E extends ReaderEntry>(props: ReaderPushProps<E> & { readonly pla
           </Surface>
         )}
       </AnimatePresence>
-      <LocalAnswerActions tab={tab} />
     </div>
   );
 }

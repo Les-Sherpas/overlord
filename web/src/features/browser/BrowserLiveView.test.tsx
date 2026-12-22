@@ -196,6 +196,7 @@ describe("the live view of a server-browser tab", () => {
     fireEvent.keyUp(page, { code: "KeyA", key: "a", keyCode: 65 });
     expect(fireEvent.keyDown(page, { code: "KeyV", ctrlKey: true, key: "v" })).toBe(true);
     fireEvent.paste(page, { clipboardData: { getData: () => "pasted" } });
+    expect(fireEvent.keyUp(page, { code: "KeyV", key: "v" })).toBe(true);
     expect(socket.sent).toEqual([
       {
         code: "KeyA",
@@ -209,6 +210,38 @@ describe("the live view of a server-browser tab", () => {
       { code: "KeyA", event: "keyUp", key: "a", keyCode: 65, modifiers: 0, type: "key" },
       { text: "pasted", type: "text" },
     ]);
+  });
+
+  it("releases a forwarded V even when Control was pressed before V came up", () => {
+    const socket = openView(tab({ held: true }));
+    const page = screen.getByRole("application");
+    const v = { code: "KeyV", key: "v", keyCode: 86 };
+    const control = { code: "ControlLeft", key: "Control", keyCode: 17 };
+
+    fireEvent.keyDown(page, v);
+    fireEvent.keyDown(page, { ...control, ctrlKey: true });
+    expect(fireEvent.keyUp(page, { ...v, ctrlKey: true })).toBe(false);
+    fireEvent.keyUp(page, control);
+
+    expect(socket.sent).toEqual([
+      expect.objectContaining({ code: "KeyV", event: "keyDown", text: "v" }),
+      expect.objectContaining({ code: "ControlLeft", event: "rawKeyDown" }),
+      expect.objectContaining({ code: "KeyV", event: "keyUp" }),
+      expect.objectContaining({ code: "ControlLeft", event: "keyUp" }),
+    ]);
+  });
+
+  it("does not forward a key release when the press started on a local control", () => {
+    const socket = openView(tab({ held: true }));
+    const local = screen.getByRole("button", { name: "After browser" });
+    const page = screen.getByRole("application");
+    const space = { code: "Space", key: " ", keyCode: 32 };
+
+    local.focus();
+    fireEvent.keyDown(local, space);
+    page.focus();
+    expect(fireEvent.keyUp(page, space)).toBe(true);
+    expect(socket.sent).toEqual([]);
   });
 
   it("puts the keyboard on the picture once the tab is held", async () => {

@@ -237,16 +237,20 @@ describe("annotations on boolean schema replacements", () => {
     ]) {
       expect(check(...roots(true, { description: "A value", ...keyword }, false)).code).toBe(1);
     }
-    const ref = { ["$ref"]: "#/$defs/value" };
-    for (const value of [true, { description: "A value" }]) {
-      const referenced = { ...ref, ["$defs"]: { value }, minLength: 1 };
-      expect(check(...roots(true, referenced, false)).code).toBe(1);
-    }
-    expect(
-      check(...roots(true, { ...ref, ["$defs"]: { value: true }, description: "A value" }, false))
-        .code,
-    ).toBe(0);
   });
+
+  it.each([[true], [{}], [{ description: "A value" }]] as const)(
+    "distinguishes a ref to %j from the assertions beside it",
+    (value) => {
+      const referenced = { ["$defs"]: { value }, ["$ref"]: "#/$defs/value" };
+      expect(check(...roots(true, { ...referenced, description: "A value" }, false)).code).toBe(0);
+      const rejected = check(...roots(true, { ...referenced, minLength: 1 }, false));
+      expect(rejected.code).toBe(1);
+      expect(rejected.lines).toContain(
+        "contract/plugin/v1/x.schema.json: a schema that accepted anything now does not",
+      );
+    },
+  );
 });
 
 describe("other contracts", () => {

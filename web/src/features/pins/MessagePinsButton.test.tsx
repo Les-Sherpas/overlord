@@ -298,8 +298,13 @@ describe("the pin toggle on a message", () => {
       await user.click(within(row).getByRole("button", { name: "Pin this message" }));
     }
     await waitFor(() => expect(requests).toBe(3));
-    for (const [index, saved] of incoming.entries()) {
-      reps[index]?.resolve({
+    for (const [count, index] of [2, 1, 0].entries()) {
+      const saved = incoming[index];
+      const rep = reps[index];
+      if (saved === undefined || rep === undefined) {
+        throw new Error("Missing synthetic pin");
+      }
+      rep.resolve({
         author: message.author,
         entry_key: saved.id,
         id: saved.id,
@@ -309,7 +314,7 @@ describe("the pin toggle on a message", () => {
         session: message.session,
         text: saved.text,
       });
-      await screen.findByRole("button", { name: index === 0 ? "1 pin" : `${index + 1} pins` });
+      await screen.findByRole("button", { name: count === 0 ? "1 pin" : `${count + 1} pins` });
     }
     const list = await openList();
     expect(

@@ -112,12 +112,12 @@ function usePageKeyboard(
       return;
     }
     const input = keyInputOf(event);
-    // The paste shortcut is left to the browser: it answers with a paste event carrying the text.
-    if (isPasteShortcut(input)) {
-      return;
-    }
     const code = input.code || input.key;
     if (down) {
+      // Leave paste to the browser on keydown; keyup still belongs to any earlier forwarded press.
+      if (isPasteShortcut(input)) {
+        return;
+      }
       forwardedKeys.current ??= new Map();
       forwardedKeys.current.set(code, input);
     } else if (!forwardedKeys.current?.delete(code)) {

@@ -346,13 +346,13 @@ export function useTicketHistory(
     }
   }, [fetchNextPage, hasNextPage, head, idle, isError, project, refetch, slug]);
   const older = useCallback(() => {
-    if (!enabled || !hasNextPage || isError || isFetchingNextPage) {
+    if (!enabled || isFetchingNextPage) {
       return;
     }
-    if (idle && readAt.current === head) {
-      void fetchNextPage({ cancelRefetch: false });
-    } else {
+    if (!idle || readAt.current !== head) {
       olderAfterRefresh.current = { project, slug };
+    } else if (hasNextPage && !isError) {
+      void fetchNextPage({ cancelRefetch: false });
     }
   }, [enabled, fetchNextPage, hasNextPage, head, idle, isError, isFetchingNextPage, project, slug]);
   const { entries, atStart } = useMemo(() => historyEntries(query.data), [query.data]);

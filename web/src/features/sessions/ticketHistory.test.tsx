@@ -392,9 +392,14 @@ describe("the ticket's history", () => {
     expect(list.scrollTop).toBe(0);
   });
 
-  it.each(["a moved head", "invalidation"])(
-    "keeps the live and older entries when the reader reaches the end during a refresh from %s",
-    async (trigger) => {
+  it.each([
+    { hadOlder: true, trigger: "a moved head" },
+    { hadOlder: true, trigger: "invalidation" },
+    { hadOlder: false, trigger: "a moved head" },
+    { hadOlder: false, trigger: "invalidation" },
+  ])(
+    "keeps the live and older entries when the reader reaches the end during $trigger (had older: $hadOlder)",
+    async ({ hadOlder, trigger }) => {
       const refreshing = vi.fn();
       let releaseRefresh: () => void = () => {
         throw new Error("Missing history fixture resolver");
@@ -423,7 +428,11 @@ describe("the ticket's history", () => {
               next_before: "3",
             };
           }
-          return { entries: [original], head, next_before: "2" };
+          return {
+            entries: hadOlder ? [original] : [original, first],
+            head,
+            next_before: hadOlder ? "2" : null,
+          };
         },
       });
       const { client, moveHead } = drawPanel(head);
@@ -441,10 +450,12 @@ describe("the ticket's history", () => {
       fireEvent.scroll(list);
       fireEvent.scroll(list);
       releaseRefresh();
-      await within(list).findByText("First entry.");
+      await waitFor(() => {
+        expect(calls.map(({ query }) => query.before)).toEqual([undefined, undefined, "3"]);
+      });
+      expect(await within(list).findByText("First entry.")).toBeTruthy();
       expect(within(list).getByText("Arrived while reading.")).toBeTruthy();
       expect(within(list).getByText("Previously newest.")).toBeTruthy();
-      expect(calls.map(({ query }) => query.before)).toEqual([undefined, undefined, "3"]);
     },
   );
 

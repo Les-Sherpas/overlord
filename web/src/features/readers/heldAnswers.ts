@@ -1,6 +1,6 @@
 /**
  * The Undo hold of an answer. overlordd has no un-answer endpoint, so "Undo while not delivered" is kept on this side:
- * each answer takes a timed turn, using the work slot's Undo bar when free or controls inside the reader otherwise.
+ * each answer takes a timed turn, using the work slot's Undo bar when free or the dock's shared footer otherwise.
  * Until dispatch, Undo drops the send and brings the entry back.
  */
 
@@ -142,7 +142,7 @@ function offerUndo(): void {
     if (undo?.id === hold.noticeId) {
       return;
     }
-    // A replacement transfers this hold to the reader; an explicit dismiss lets the answer stand.
+    // A replacement transfers this hold to the dock footer; an explicit dismiss lets the answer stand.
     if (undo === undefined) {
       const current = entries.find((entry) => entry.id === hold.noticeId);
       finish(hold, current === undefined ? "cancel" : "accept");
@@ -224,10 +224,10 @@ export function cancelHeldAnswers(tab?: ReaderTab): void {
   }
 }
 
-export function useLocalHeldAnswer(tab: ReaderTab): HeldAnswer | null {
+export function useLocalHeldAnswer(): HeldAnswer | null {
   return useSyncExternalStore(
     subscribe,
-    () => (snapshot.local?.tab === tab ? snapshot.local : null),
+    () => snapshot.local,
     () => null,
   );
 }

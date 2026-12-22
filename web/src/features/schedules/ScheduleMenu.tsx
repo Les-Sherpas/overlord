@@ -24,7 +24,10 @@ export type ScheduleActions = {
 };
 
 /** `schedule`'s verbs in `project`: Run now, Pause/Resume (Enable for a proposal), Delete after a confirmation. */
-export function useScheduleActions(schedule: UserSchedule): ScheduleActions {
+export function useScheduleActions(
+  schedule: UserSchedule,
+  onDeleted?: () => void,
+): ScheduleActions {
   const { act, prompt, project } = usePanel();
   const writes = useScheduleWrites(project);
   const { name, title } = schedule;
@@ -36,7 +39,7 @@ export function useScheduleActions(schedule: UserSchedule): ScheduleActions {
         act: () => ({
           failed: `delete ${title}`,
           label: `Deleted ${title}`,
-          run: () => writes.remove(name),
+          run: () => writes.remove(name, onDeleted),
         }),
         confirm: "Delete",
         description:

@@ -105,7 +105,7 @@ it("restores valid old ask drafts even when the previous composer carry is malfo
   expect(peekAskDraft("test", 2)).toBeUndefined();
 });
 
-it("does not revive a partial carry from an older page that stopped before committing the reload", () => {
+it("recovers attachments an older page stored even if the later ask handoff was refused", () => {
   tabStore.write(RELOADED_FOR_KEY, "earlier");
   composerDrafts.save(CHAT, DRAFT);
   tabStore.write(COMPOSER_CARRY_KEY, JSON.stringify([{ cited: [EXCERPT], images: [], key: CHAT }]));
@@ -113,7 +113,7 @@ it("does not revive a partial carry from an older page that stopped before commi
 
   restoreAfterReload();
 
-  expect(composerDrafts.load(CHAT)).toMatchObject({ cited: [], text: "kept" });
+  expect(composerDrafts.load(CHAT)).toMatchObject({ cited: [{ excerpt: "quoted" }], text: "kept" });
   expect(lastReloadTarget()).toBe("earlier");
   expect(tabStore.read(COMPOSER_CARRY_KEY)).toBeNull();
 });
@@ -203,6 +203,21 @@ it("waits for the newest composer base to become durable before handing off to a
     text: "kept",
   });
   expect(JSON.parse(tabStore.read(ASK_CARRY_KEY) ?? "null")).toEqual([ASK]);
+});
+
+it("hands only citations to an old reader even if local base writes are refused", async () => {
+  const setItem = Storage.prototype.setItem;
+  vi.spyOn(Storage.prototype, "setItem").mockImplementation(function (this: Storage, key, value) {
+    if (this === window.localStorage) {
+      throw new DOMException("Storage full", "QuotaExceededError");
+    }
+    setItem.call(this, key, value);
+  });
+  composerDrafts.save(CHAT, { ...DRAFT, caret: 0, text: "" });
+
+  await expect(carryAcrossReload("older-build")).resolves.toBe(true);
+  expect(loadAsRollback()).toMatchObject({ caret: 0, cited: [{ excerpt: "quoted" }], text: "" });
+  expect(browserStore.read(CHAT_STORAGE_KEY)).toBeNull();
 });
 
 it("does not reload an old reader onto a sent draft whose deletion was refused", async () => {

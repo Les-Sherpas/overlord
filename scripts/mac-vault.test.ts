@@ -213,6 +213,35 @@ function writePreviousVault(): void {
   }
 }
 
+it("rejects capabilities while an existing provider is locked without losing its records", () => {
+  writePreviousVault();
+  rmSync(join(fakes, "age-plugin-se"));
+  fake(
+    "age",
+    `"$HOME/tools/bash" "$VAULT_UNDER_TEST" capabilities 9>&- >"$HOME/caps.out" 2>"$HOME/caps.err"
+echo "$?" >"$HOME/caps.status"
+echo "synthetic seal failure" >&2
+exit 1`,
+  );
+
+  const failed = vault(["seal", "1password", "--from-stdin"], { VAULT_UNDER_TEST: VAULT }, "pw");
+  expect(failed.code).toBe(6);
+  expect(failed.stderr).toContain("synthetic seal failure");
+  expect(lines("caps.status")).toEqual(["6"]);
+  expect(readFileSync(join(home, "caps.out"), "utf8")).toBe("");
+  expect(lines("caps.err")).toContain("failed: another vault operation for 1password is running");
+
+  const released = vault(["capabilities"], { FAKE_BIO: "previous-biometry" });
+  expect(released.code).toBe(0);
+  expect(JSON.parse(released.stdout).providers).toEqual({
+    "1password": { identity: true, sealed: true, rekey: false },
+    bitwarden: { identity: false, sealed: false, rekey: false },
+  });
+  for (const [file, bytes] of PREVIOUS_VAULT) {
+    expect(readFileSync(join(dir, `1password.${file}`), "utf8")).toBe(bytes);
+  }
+});
+
 describe("failed keygen", () => {
   beforeEach(writePreviousVault);
 

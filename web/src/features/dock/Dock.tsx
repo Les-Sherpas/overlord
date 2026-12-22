@@ -46,6 +46,7 @@ import { PluginFrame } from "@/features/plugins/PluginFrame";
 import { SessionPromptTab } from "@/features/prompts/SessionPromptTab";
 import { QuestionsTab } from "@/features/questions/QuestionsTab";
 import { useHeldIds } from "@/features/readers/heldAnswers";
+import { HeldAnswerActions } from "@/features/readers/ReaderPush";
 import { TerminalView } from "@/features/terminal/TerminalView";
 import { useReducedMotion } from "@/lib/motion";
 import { useDock } from "./DockProvider";
@@ -303,6 +304,7 @@ function DockContent({ edge }: { readonly edge: "fold" | "close" }) {
           </div>
         ))}
       </div>
+      <HeldAnswerActions />
     </>
   );
 }

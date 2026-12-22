@@ -29,7 +29,7 @@ export function RuleFields({
   readonly rules: readonly RuleV1[];
   readonly draft: RuleDraft;
   readonly onPlace: (place: RulePlaceV1) => void;
-  readonly setDraft: (d: RuleDraft) => void;
+  readonly setDraft: (d: RuleDraft, reshaped?: true) => void;
   readonly describedBy: string | undefined;
 }) {
   const placeId = useId();
@@ -37,7 +37,7 @@ export function RuleFields({
   const setExample = (i: number, text: string) =>
     setDraft({ ...draft, examples: draft.examples.map((e, j) => (j === i ? { ...e, text } : e)) });
   const add = (kind: ExampleKindV1) =>
-    setDraft({ ...draft, examples: [...draft.examples, { kind, text: "" }] });
+    setDraft({ ...draft, examples: [...draft.examples, { kind, text: "" }] }, true);
   return (
     <div className="flex flex-col gap-2">
       <Textarea
@@ -94,7 +94,7 @@ export function RuleFields({
               aria-label={`Remove the ${example.kind} example ${i + 1}`}
               className="mt-5"
               onClick={() =>
-                setDraft({ ...draft, examples: draft.examples.filter((_, j) => j !== i) })
+                setDraft({ ...draft, examples: draft.examples.filter((_, j) => j !== i) }, true)
               }
               size="dense"
               variant="ghost"

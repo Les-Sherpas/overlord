@@ -90,7 +90,10 @@ describe("release candidate selection", () => {
   const exact = { pullRequest: { number: 7, sha: "first" }, sha: "first", tag: "v10.6.0" };
   const newer = { pullRequest: { number: 9, sha: "later" }, sha: "later", tag: "v10.7.0" };
 
-  async function cut(candidates: readonly (typeof exact)[], extra: readonly string[] = []) {
+  async function cut(
+    candidates: readonly (typeof exact)[],
+    { args = [], createError = "" }: { args?: readonly string[]; createError?: string } = {},
+  ) {
     dir = await mkdtemp(join(tmpdir(), "release-cut-"));
     const library = join(dir, "node_modules/release-please");
     await mkdir(library, { recursive: true });
@@ -98,12 +101,16 @@ describe("release candidate selection", () => {
     await copyFile(join(ROOT, "scripts/ci/release-please/cut.cjs"), script);
     await writeFile(
       join(library, "index.js"),
-      `exports.GitHub = { create: () => ({}) };
+      `class DuplicateReleaseError extends Error {}
+      exports.Errors = { DuplicateReleaseError };
+      exports.GitHub = { create: () => ({}) };
       exports.Manifest = { fromManifest: () => ({
         buildReleases: async () => JSON.parse(process.env.CANDIDATES).map((candidate) => ({
           ...candidate, tag: { toString: () => candidate.tag },
         })),
         createReleases: async function () {
+          if (process.env.CREATE_ERROR === "duplicate") throw new DuplicateReleaseError("already released");
+          if (process.env.CREATE_ERROR) throw new Error(process.env.CREATE_ERROR);
           for (const release of await this.buildReleases()) {
             console.log(JSON.stringify({
               pullRequest: release.pullRequest, sha: release.sha, tag: release.tag.toString(),
@@ -113,10 +120,11 @@ describe("release candidate selection", () => {
         },
       }) };`,
     );
-    return Bun.spawnSync(["node", script, exact.tag, ...extra], {
+    return Bun.spawnSync(["node", script, exact.tag, ...args], {
       env: {
         CANDIDATES: JSON.stringify(candidates),
         CI_REPO: "example/overlord",
+        CREATE_ERROR: createError,
         GITHUB_SHA: "first",
         PATH: process.env["PATH"] ?? "",
         RELEASE_PR: "7",
@@ -152,8 +160,20 @@ describe("release candidate selection", () => {
     expect(result.stdout.toString()).toBe("");
   });
 
+  it("returns status 3 when createReleases reports a duplicate", async () => {
+    const result = await cut([exact], { createError: "duplicate" });
+    expect(result.exitCode).toBe(3);
+    expect(result.stderr.toString()).toBe("");
+  });
+
+  it("does not mistake another createReleases error for a duplicate", async () => {
+    const result = await cut([exact], { createError: "already released" });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toBe("already released\n");
+  });
+
   it("reports the exact candidate without creating it in a dry run", async () => {
-    const result = await cut([exact], ["--dry-run"]);
+    const result = await cut([exact], { args: ["--dry-run"] });
     expect(result.exitCode).toBe(0);
     expect(result.stdout.toString()).toBe(`would create ${exact.tag} from PR #7 at first\n`);
   });

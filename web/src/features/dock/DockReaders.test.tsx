@@ -36,9 +36,14 @@ let calls: Call[];
 function OpenQuestion() {
   const { open } = useDockReaders();
   return (
-    <button onClick={() => open("questions", askEntryId(ASK.id))} type="button">
-      Open question
-    </button>
+    <>
+      <button onClick={() => open("questions", askEntryId(ASK.id))} type="button">
+        Open question
+      </button>
+      <button onClick={() => open("questions")} type="button">
+        Open questions list
+      </button>
+    </>
   );
 }
 
@@ -226,7 +231,48 @@ describe("dock reader answers", () => {
     expect(screen.queryByRole("toolbar", { name: "Sent" })).toBeNull();
     await passHold();
     expect(answers()).toEqual([]);
+
+    if (action === "dispose the workspace") {
+      renderDock(800);
+    }
+    await user().click(await screen.findByRole("button", { name: "Open questions list" }));
+    const list = await screen.findByRole("list", { name: "Questions" });
+    expect(within(list).getByRole("button", { name: new RegExp(TITLE, "u") })).toBeTruthy();
+    expect(within(list).getByRole("button", { name: new RegExp(QUEUED_TITLE, "u") })).toBeTruthy();
   });
+
+  it.each([800, 1200])(
+    "keeps Undo answer reachable after selecting Dashboard at %i px",
+    async (width) => {
+      renderDock(width);
+      const { send } = await openForm();
+      act(() => {
+        postNotice({
+          area: "Tests",
+          kind: "success",
+          title: "Another change",
+          undo: { ms: Infinity, run: vi.fn() },
+        });
+      });
+      const questions = screen.getByRole("tabpanel", { name: /Questions/u });
+      await user().click(send);
+      const dashboard = screen.getByRole("tab", { name: "Dashboard" });
+      await user().click(dashboard);
+      expect(dashboard.getAttribute("aria-selected")).toBe("true");
+      const undoAnswer = screen.getByRole("button", { name: "Undo answer" });
+      // The test DOM does not load Tailwind's `hidden` rule; the old control stayed inside this hidden tab.
+      expect(questions.contains(undoAnswer)).toBe(false);
+      expect(screen.getByRole("toolbar", { name: "Another change" })).toBeTruthy();
+      await user().click(undoAnswer);
+      await passHold();
+      expect(answers()).toEqual([]);
+
+      await user().click(screen.getByRole("tab", { name: /Questions/u }));
+      expect(screen.getByRole("toolbar", { name: "Another change" })).toBeTruthy();
+      await user().click(screen.getByRole("button", { name: "Back to Questions" }));
+      expect(await screen.findByRole("button", { name: new RegExp(TITLE, "u") })).toBeTruthy();
+    },
+  );
 
   it.each(["closes", "stays open"] as const)(
     "handles the waiting answer after its dock %s and unrelated Undo frees the slot",

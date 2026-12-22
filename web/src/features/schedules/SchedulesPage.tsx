@@ -49,15 +49,15 @@ function scheduleTab(id: string, title: string): DockItem {
 
 type OpenEditor = {
   readonly editor?: ScheduleEditor;
-  /** A confirmed create, independent of the edit draft, until the list includes it. */
+  /** The latest acknowledged value of a new schedule, until it appears in the list. */
   readonly awaitingList: UserSchedule | null;
 };
 
 function openDraft(
   schedule: UserSchedule | null,
-  adopt: Parameters<typeof createScheduleEditor>[1],
+  acknowledge: Parameters<typeof createScheduleEditor>[1],
 ): OpenEditor {
-  return { awaitingList: null, editor: createScheduleEditor(schedule, adopt) };
+  return { awaitingList: null, editor: createScheduleEditor(schedule, acknowledge) };
 }
 
 function awaitingCreatedRow(entry: OpenEditor | undefined) {
@@ -151,32 +151,47 @@ export function SchedulesPage({
   } | null>(null);
   // Bridge the render between the dock changing identities and the route committing the new URL.
   const [promoted, setPromoted] = useState<string | null>(null);
-  const adopt = useCallback((saved: UserSchedule, editor: ScheduleEditor) => {
-    const active = current.current;
-    const key = itemTabOf("schedule", NEW_SCHEDULE_ID);
-    if (
-      active?.editors.get(NEW_SCHEDULE_ID)?.editor !== editor ||
-      (active.dock !== null && !active.dock.state.items.some((item) => item.key === key))
-    ) {
-      return;
-    }
-    const id = scheduleId("user", saved.name);
-    setEditors((was) => {
-      if (was.get(NEW_SCHEDULE_ID)?.editor !== editor) {
-        return was;
+  const acknowledge = useCallback(
+    (saved: UserSchedule, editor: ScheduleEditor, created: boolean) => {
+      const id = scheduleId("user", saved.name);
+      if (!created) {
+        setEditors((was) => {
+          const entry = was.get(id);
+          if (entry === undefined || entry.awaitingList === null) {
+            return was;
+          }
+          return new Map(was).set(id, { ...entry, awaitingList: saved });
+        });
+        return;
       }
-      const next = new Map(was);
-      next.delete(NEW_SCHEDULE_ID);
-      return next.set(id, { awaitingList: saved, editor });
-    });
-    active.dock?.items.replace(key, scheduleTab(id, saved.title));
-    if (active.selected === NEW_SCHEDULE_ID) {
-      setPromoted(id);
-      active.show(id);
-    }
-  }, []);
+      const active = current.current;
+      const key = itemTabOf("schedule", NEW_SCHEDULE_ID);
+      if (
+        active?.editors.get(NEW_SCHEDULE_ID)?.editor !== editor ||
+        (active.dock !== null && !active.dock.state.items.some((item) => item.key === key))
+      ) {
+        return;
+      }
+      setEditors((was) => {
+        if (was.get(NEW_SCHEDULE_ID)?.editor !== editor) {
+          return was;
+        }
+        const next = new Map(was);
+        next.delete(NEW_SCHEDULE_ID);
+        return next.set(id, { awaitingList: saved, editor });
+      });
+      active.dock?.items.replace(key, scheduleTab(id, saved.title));
+      if (active.selected === NEW_SCHEDULE_ID) {
+        setPromoted(id);
+        active.show(id);
+      }
+    },
+    [],
+  );
   const [editors, setEditors] = useState<ReadonlyMap<string, OpenEditor>>(() =>
-    shown === NEW_SCHEDULE_ID ? new Map([[NEW_SCHEDULE_ID, openDraft(null, adopt)]]) : new Map(),
+    shown === NEW_SCHEDULE_ID
+      ? new Map([[NEW_SCHEDULE_ID, openDraft(null, acknowledge)]])
+      : new Map(),
   );
   const rows = scheduleRows(snapshot.crons, mine.schedules);
   const none = mine.schedules.length === 0 && mine.error === null && rows.length > 0;
@@ -224,11 +239,11 @@ export function SchedulesPage({
       }
       if (selected === NEW_SCHEDULE_ID && !was.has(NEW_SCHEDULE_ID)) {
         next ??= new Map(was);
-        next.set(NEW_SCHEDULE_ID, openDraft(null, adopt));
+        next.set(NEW_SCHEDULE_ID, openDraft(null, acknowledge));
       }
       return next ?? was;
     });
-  }, [adopt, dockItems, mine.schedules, selected]);
+  }, [acknowledge, dockItems, mine.schedules, selected]);
   const heading = useRef<HTMLHeadingElement>(null);
   const peek = usePanelFocus({
     drawn: openRow !== null || adding,
@@ -244,7 +259,7 @@ export function SchedulesPage({
         return was;
       }
       return new Map(was).set(id, {
-        ...openDraft(schedule, adopt),
+        ...openDraft(schedule, acknowledge),
         awaitingList: currentEntry?.awaitingList ?? null,
       });
     });
@@ -265,7 +280,7 @@ export function SchedulesPage({
       openEditor(id, row.schedule);
     }
   };
-  const discard = (id: string, expected: ScheduleEditor | undefined, saved?: UserSchedule) => {
+  const discard = (id: string, expected: ScheduleEditor | undefined) => {
     setEditors((was) => {
       const entry = was.get(id);
       if (expected === undefined || entry?.editor !== expected) {
@@ -275,23 +290,38 @@ export function SchedulesPage({
       if (entry.awaitingList === null) {
         next.delete(id);
       } else {
-        next.set(id, { awaitingList: saved ?? entry.awaitingList });
+        next.set(id, { awaitingList: entry.awaitingList });
       }
+      return next;
+    });
+  };
+  const forgetEditor = (id: string) => {
+    setEditors((was) => {
+      if (!was.has(id)) {
+        return was;
+      }
+      const next = new Map(was);
+      next.delete(id);
       return next;
     });
   };
   const close = () => {
     if (selected !== null) {
-      setEditors((was) => {
-        if (!was.has(selected)) {
-          return was;
-        }
-        const next = new Map(was);
-        next.delete(selected);
-        return next;
-      });
+      forgetEditor(selected);
     }
     show(null);
+  };
+  const closeDeleted = (id: string) => {
+    const active = current.current;
+    if (active === null) {
+      return;
+    }
+    forgetEditor(id);
+    if (active.dock !== null) {
+      active.dock.items.close(itemTabOf("schedule", id));
+    } else if (active.selected === id) {
+      active.show(null);
+    }
   };
   const ticket = (slug: string): InAppLink => {
     const link = ticketLink(slug, project);
@@ -352,9 +382,10 @@ export function SchedulesPage({
                 key={`${selected}:${editor !== undefined}`}
                 now={now}
                 onClose={close}
+                onDeleted={() => closeDeleted(selected)}
                 onEdit={() => edit(selected)}
                 onLeaveEdit={() => discard(selected, editor)}
-                onSaved={(saved) => discard(scheduleId("user", saved.name), editor, saved)}
+                onSaved={(saved) => discard(scheduleId("user", saved.name), editor)}
                 ref={peek}
                 roles={mine.roles}
                 row={openRow}

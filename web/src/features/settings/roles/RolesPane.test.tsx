@@ -10,7 +10,7 @@ import type {
   SettingRow,
   Settings,
 } from "@overlord/api/client/types.gen";
-import { zRulePlaceV1 } from "@overlord/api/client/zod.gen";
+import { zExampleV1, zRulePlaceV1 } from "@overlord/api/client/zod.gen";
 import { type Call, type Handler, serve } from "@overlord/api/testing/fakeOverlordd";
 import { SAMPLE_ASSEMBLY } from "@overlord/api/testing/prompts";
 import {
@@ -714,6 +714,122 @@ describe("Settings → Roles", () => {
         expect(writes().at(1)?.body).not.toHaveProperty("text");
       },
     );
+
+    it.each([
+      { advance: false, conflict: false, edit: "fail", scenario: "reopened" },
+      { advance: true, conflict: false, edit: "fail", scenario: "reopened on a newer revision" },
+      { advance: false, conflict: true, edit: "pass", scenario: "reopened with an overlap" },
+      { advance: false, conflict: true, edit: "replace", scenario: "reopened with a replaced row" },
+      { advance: false, conflict: false, edit: "undo", scenario: "undone in the same editor" },
+    ])("settles acknowledged examples ($scenario)", async ({ advance, edit, conflict }) => {
+      const first = holdResponse();
+      written = async ({ body }) => {
+        await first.promise;
+        const worker = texts.worker as PartV1;
+        if (typeof body !== "object" || body === null || !("examples" in body)) {
+          throw new Error("Expected an examples edit");
+        }
+        const examples = zExampleV1.array().parse(body.examples);
+        const text = "text" in body && typeof body.text === "string" ? body.text : undefined;
+        const revision = worker.part.revision + 1;
+        texts = {
+          ...texts,
+          worker: {
+            ...worker,
+            part: { ...worker.part, revision },
+            rules: worker.rules.map((r) =>
+              r.id === "ask" ? { ...r, examples, template: text ?? r.template } : r,
+            ),
+          },
+        };
+        return answered("worker", revision);
+      };
+      await pickRole("Worker");
+      await openPart("Worker");
+      const open = () => userEvent.click(screen.getByRole("button", { name: "Edit rule ask" }));
+      const pass = () =>
+        screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Pass: the rule followed" });
+      const fail = () =>
+        screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Fail: the rule broken" });
+      const text = () => screen.getByRole("textbox", { name: "Rule ask: text" });
+      await open();
+      const originalPass = pass().value;
+      const originalFail = fail().value;
+      const submittedPass = "The spec leaves the limit open: choose a safe value.";
+      const submittedText = "Decide reversible choices and record them.";
+      fireEvent.change(pass(), { target: { value: submittedPass } });
+      fireEvent.change(text(), { target: { value: submittedText } });
+      if (advance) {
+        const worker = texts.worker as PartV1;
+        texts = {
+          ...texts,
+          worker: {
+            ...worker,
+            part: { ...worker.part, revision: worker.part.revision + 1 },
+            rules: worker.rules.map((r) =>
+              r.id === "ticket" ? { ...r, template: "An unrelated rule changed." } : r,
+            ),
+          },
+        };
+      }
+      await userEvent.click(screen.getByRole("button", { name: "Save" }));
+      await vi.waitFor(() =>
+        expect(writes()[0]?.body).toMatchObject({
+          confirm: { revision: advance ? 4 : 3 },
+          examples: [
+            { kind: "pass", text: submittedPass },
+            { kind: "fail", text: originalFail },
+          ],
+        }),
+      );
+      if (advance) {
+        await screen.findByText("An unrelated rule changed.");
+      }
+
+      if (edit !== "undo") {
+        await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        await open();
+        expect(pass().value).toBe(originalPass);
+      }
+      const newer = "The second edit.";
+      if (edit === "replace") {
+        await userEvent.click(screen.getByRole("button", { name: "Remove the fail example 2" }));
+        await userEvent.click(screen.getByRole("button", { name: "Add a fail example" }));
+      }
+      if (edit === "undo" || edit === "pass") {
+        fireEvent.change(pass(), { target: { value: edit === "undo" ? originalPass : newer } });
+      } else {
+        fireEvent.change(fail(), { target: { value: newer } });
+      }
+      await act(async () => first.release());
+      await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+      const save = screen.getByRole<HTMLButtonElement>("button", { name: "Save" });
+      if (conflict) {
+        await vi.waitFor(() => expect(text()).toHaveProperty("value", submittedText));
+        expect(screen.getByText("Changed since you opened it")).toBeTruthy();
+        expect(save.disabled).toBe(true);
+        expect(edit === "pass" ? pass().value : fail().value).toBe(newer);
+        expect(writes()).toHaveLength(1);
+        return;
+      }
+
+      await vi.waitFor(() => expect(save.disabled).toBe(false));
+      expect(text()).toHaveProperty("value", submittedText);
+      const expected = [
+        { kind: "pass", text: edit === "undo" ? originalPass : submittedPass },
+        { kind: "fail", text: edit === "undo" ? originalFail : newer },
+      ];
+      expect([pass().value, fail().value]).toEqual(expected.map((example) => example.text));
+      await userEvent.click(save);
+      await vi.waitFor(() =>
+        expect(writes()[1]?.body).toMatchObject({
+          confirm: { revision: advance ? 5 : 4 },
+          examples: expected,
+        }),
+      );
+      expect(writes()[1]?.body).not.toHaveProperty("text");
+    });
 
     it("keeps a move back to the original position picked during a save", async () => {
       const first = holdResponse();

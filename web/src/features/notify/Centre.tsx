@@ -6,7 +6,7 @@ import type { PanelLink } from "@overlord/core/panel/context";
 import { agoPast } from "@overlord/core/time";
 import { useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
-import { type ReactNode, useCallback, useLayoutEffect, useState } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { SectionHeading } from "@/components/atoms/SectionHeading";
 import { AskPointerRow } from "@/features/asks/AskPointerRow";
@@ -25,15 +25,18 @@ const SECTION = "flex items-center gap-1.5 px-3 pt-3 pb-1";
 const GROUP = "mx-2 mt-1.5 overflow-hidden rounded-xl border border-border bg-card";
 
 type Interact = (source: "pointer" | "focus", id: number, active: boolean) => void;
+type MarkRead = (id: number, focusedTrigger: HTMLElement | null) => void;
 
 /** One notification: its mark, title, age, two lines of body, Details and buttons. */
 function Row({
   entry,
   interact,
+  markRead,
   now,
 }: {
   readonly entry: NoticeEntry;
   readonly interact: Interact;
+  readonly markRead: MarkRead;
   readonly now: number;
 }) {
   const { id, notice } = entry;
@@ -107,7 +110,16 @@ function Row({
         <div className="col-span-2 col-start-2 pt-1.5">
           <Button
             aria-label={`Mark as read: ${notice.title}`}
-            onClick={() => notifications.markRead(id)}
+            onClick={(event) => {
+              const trigger = event.currentTarget;
+              // Native keyboard activation clicks without a pointer click count.
+              markRead(
+                id,
+                event.detail === 0 && trigger.ownerDocument.activeElement === trigger
+                  ? trigger
+                  : null,
+              );
+            }}
             size="inline"
             variant="ghost"
           >
@@ -141,10 +153,12 @@ function Row({
 function Group({
   group,
   interact,
+  markRead,
   now,
 }: {
   readonly group: CentreGroup;
   readonly interact: Interact;
+  readonly markRead: MarkRead;
   readonly now: number;
 }) {
   return (
@@ -159,7 +173,7 @@ function Group({
       </header>
       <ul>
         {group.entries.map((entry) => (
-          <Row entry={entry} interact={interact} key={entry.id} now={now} />
+          <Row entry={entry} interact={interact} key={entry.id} markRead={markRead} now={now} />
         ))}
       </ul>
     </section>
@@ -216,6 +230,21 @@ export function Centre({ project }: { readonly project: string }) {
   const state = useNotifications();
   const now = useNowEvery(AGE_STEP_MS);
   const [filter, setFilter] = useState<CentreFilter>("all");
+  const selectedFilter = useRef<HTMLButtonElement>(null);
+  const displacedTrigger = useRef<HTMLElement | null>(null);
+  const markRead = useCallback<MarkRead>((id, focusedTrigger) => {
+    displacedTrigger.current = focusedTrigger;
+    notifications.markRead(id);
+  }, []);
+  useLayoutEffect(() => {
+    const trigger = displacedTrigger.current;
+    displacedTrigger.current = null;
+    // All drops only the button; Unread drops the row. Don't override another focus target.
+    if (trigger !== null && !trigger.isConnected) {
+      const doc = trigger.ownerDocument;
+      if (doc.activeElement === doc.body) selectedFilter.current?.focus();
+    }
+  });
   const engagement = useRowEngagement();
   const read = useNeeds(project);
   const asks = read?.needs.asks ?? [];
@@ -253,6 +282,7 @@ export function Centre({ project }: { readonly project: string }) {
               setFilter(value);
               engagement.reset();
             }}
+            ref={filter === value ? selectedFilter : undefined}
             size="inline"
             variant="quiet"
           >
@@ -276,6 +306,7 @@ export function Centre({ project }: { readonly project: string }) {
                 group={group}
                 interact={engagement.interact}
                 key={`${group.session}\n${group.ticket}`}
+                markRead={markRead}
                 now={now}
               />
             ))}

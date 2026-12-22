@@ -1,4 +1,4 @@
-import type { PartV1, RulePlaceV1, RuleV1 } from "@overlord/api/client/types.gen";
+import type { ExampleV1, PartV1, RulePlaceV1, RuleV1 } from "@overlord/api/client/types.gen";
 import type { PartEdit } from "@overlord/api/prompts/roles";
 import {
   draftPlace,
@@ -22,9 +22,49 @@ import { DraftMoved, type Readers, SharedPanel, useDraftField, useField } from "
 import { RuleFields } from "./RuleFields";
 
 type RuleRowDraft = RuleEditDraft & {
+  /** Without example IDs, a remove or add invalidates the original rows' positional correspondence. */
+  readonly examplesReshaped: boolean;
   /** An explicit pick of the current position may undo a move that has not settled yet. */
   readonly returnedTo: RulePlaceV1 | null;
 };
+
+function reconcileReopenedExamples(
+  current: RuleRowDraft,
+  submitted: RuleRowDraft,
+  acknowledged: readonly ExampleV1[],
+): { readonly examples: readonly ExampleV1[]; readonly conflicted: boolean } {
+  const base = current.base;
+  const local = { examples: current.examples, template: base.template };
+  if (!ruleMoved(base, local) || !ruleMoved({ ...base, examples: acknowledged }, local)) {
+    return { conflicted: false, examples: acknowledged };
+  }
+  if (
+    current.examplesReshaped ||
+    submitted.examplesReshaped ||
+    acknowledged.length !== base.examples.length
+  ) {
+    return { conflicted: true, examples: current.examples };
+  }
+
+  let conflicted = false;
+  let merged: ExampleV1[] | undefined;
+  for (const [i, example] of current.examples.entries()) {
+    const before = base.examples[i];
+    const after = acknowledged[i];
+    if (before?.kind !== example.kind || after?.kind !== example.kind) {
+      return { conflicted: true, examples: current.examples };
+    }
+    if (example.text === before.text) {
+      if (after.text !== before.text) {
+        merged ??= current.examples.slice();
+        merged[i] = after;
+      }
+    } else if (after.text !== before.text && example.text.trim() !== after.text) {
+      conflicted = true;
+    }
+  }
+  return { conflicted, examples: merged ?? current.examples };
+}
 
 /**
  * A rule Overlord writes (the peers text): its id, where it comes from and its text, never edited. An edit saved over
@@ -108,18 +148,24 @@ export function RuleRow({
       if (
         change.on !== "part" ||
         change.change.op !== "editRule" ||
-        current.base.revision !== submitted.base.revision ||
+        current.base.revision >= written.revision ||
         current.base.origin !== submitted.base.origin ||
         ruleMoved(submitted.base, current.base)
       ) {
         return current;
       }
-      // Edits in the same editor keep its base object. A reopened editor started from
-      // the old rule, so untouched fields must take the acknowledged values instead.
+      // Same-editor edits can intentionally undo what was submitted. A reopened editor
+      // instead edited the old rule: preserve its changes without restoring untouched values.
       const reopened = current.base !== submitted.base;
-      const keepExamples = !reopened || current.examples !== current.base.examples;
-      const examples = change.change.examples ?? submitted.base.examples;
-      const text = change.change.text ?? submitted.base.template;
+      const acknowledgedExamples = change.change.examples ?? current.base.examples;
+      const { examples, conflicted: examplesConflicted } =
+        reopened && change.change.examples !== undefined
+          ? reconcileReopenedExamples(current, submitted, acknowledgedExamples)
+          : { conflicted: false, examples: current.examples };
+      const text = change.change.text ?? current.base.template;
+      const keepText = !reopened || current.text.trim() !== current.base.template.trim();
+      const textConflicted =
+        reopened && keepText && change.change.text !== undefined && current.text.trim() !== text;
       const writtenPlace = change.change.place;
       const picked = current.place ?? current.returnedTo;
       const place =
@@ -132,16 +178,23 @@ export function RuleRow({
             : picked;
       return {
         ...current,
+        // Keep a conflicted field's old base so DraftMoved still requires an explicit decision.
         base: {
-          ...submitted.base,
-          examples,
+          ...current.base,
+          examples: examplesConflicted ? current.base.examples : acknowledgedExamples,
           revision: written.revision,
-          template: text,
+          template: textConflicted ? current.base.template : text,
         },
-        examples: keepExamples ? current.examples : examples,
+        examples,
+        examplesReshaped:
+          current.examplesReshaped &&
+          examples !== acknowledgedExamples &&
+          (change.change.examples === undefined ||
+            current.examples !== submitted.examples ||
+            current.examples.length !== acknowledgedExamples.length),
         place,
         returnedTo: null,
-        text: reopened && current.text === current.base.template ? text : current.text,
+        text: keepText ? current.text : text,
       };
     },
   });
@@ -197,6 +250,7 @@ export function RuleRow({
                 setDraft({
                   base: ruleBase(rule, part.revision),
                   examples: rule.examples,
+                  examplesReshaped: false,
                   place: null,
                   returnedTo: null,
                   text: rule.template,
@@ -283,7 +337,15 @@ function RuleEditor({
         }}
         rule={rule}
         rules={rules}
-        setDraft={({ examples, place, text }) => setDraft({ ...draft, examples, place, text })}
+        setDraft={({ examples, place, text }, reshaped) =>
+          setDraft({
+            ...draft,
+            examples,
+            examplesReshaped: reshaped ?? draft.examplesReshaped,
+            place,
+            text,
+          })
+        }
       />
       {moved ? (
         <DraftMoved

@@ -67,30 +67,11 @@ class Walk {
       if (b !== true) {
         return [];
       }
-      // Draft 2020-12 applies sibling assertions even when the referenced target accepts anything.
-      const siblingRestriction =
-        h === true &&
-        isObject(head) &&
-        Object.keys(head).some(
-          (key) =>
-            key !== "$ref" &&
-            key !== "$defs" &&
-            !Object.hasOwn(ANNOTATIONS, key) &&
-            !(head === this.#head && key === "$schema" && head[key] === CONTRACT_DIALECT),
-        );
+      // Draft 2020-12 applies both the referenced schema and the assertions beside its $ref.
       const restricts =
-        siblingRestriction ||
         h === false ||
-        (isObject(h) &&
-          Object.keys(h).some(
-            (key) =>
-              !(
-                h === head &&
-                (key === "$defs" ||
-                  Object.hasOwn(ANNOTATIONS, key) ||
-                  (h === this.#head && key === "$schema" && h[key] === CONTRACT_DIALECT))
-              ),
-          ));
+        (isObject(h) && this.#hasAssertions(h)) ||
+        (h !== head && isObject(head) && this.#hasAssertions(head, true));
       return restricts ? [`${at}: a schema that accepted anything now does not`] : [];
     }
     if (!isObject(h)) {
@@ -112,6 +93,16 @@ class Walk {
     } finally {
       heads.delete(h);
     }
+  }
+
+  #hasAssertions(schema: Json, resolvedRef = false): boolean {
+    return Object.keys(schema).some(
+      (key) =>
+        !(resolvedRef && key === "$ref") &&
+        key !== "$defs" &&
+        !Object.hasOwn(ANNOTATIONS, key) &&
+        !(schema === this.#head && key === "$schema" && schema[key] === CONTRACT_DIALECT),
+    );
   }
 
   #compareObjects(b: Json, h: Json, at: string): string[] {

@@ -23,7 +23,8 @@
 #       when that script is missing. biometric: an unlock without the sheet can run now
 #       (age and age-plugin-se on PATH, a finger enrolled and Touch ID reachable). pq: age-plugin-se makes a
 #       post-quantum key here and age encrypts to it (macOS 26+, a plugin built with Swift 6.2+, age 1.3+). rekey: the
-#       fingers changed since keygen, so the identity no longer opens <p>.age.
+#       fingers changed since keygen, so the identity no longer opens <p>.age. If either provider's records
+#       cannot be read under its lock, exit 6 with no JSON.
 #   keygen <p>
 #       a new identity for <p> (`age-plugin-se keygen --access-control=current-biometry`, `--pq` when capabilities'
 #       pq), and <p>.age removed since the new identity cannot open it: exit 0, stdout
@@ -192,7 +193,9 @@ host_exec_floor() {
 
 provider_capabilities() (
   local p=$1 state=$2 identity=false sealed=false rekey=false
-  if [ -d "$dir" ] && try_lock_provider && recover_keygen; then
+  if [ -e "$dir" ] || [ -L "$dir" ]; then
+    lock_provider
+    recover_keygen || exit 6
     [ -s "$dir/$p.identity" ] && identity=true
     [ -s "$dir/$p.age" ] && sealed=true
     [ $identity = true ] && [ -n "$state" ] && rekey_needed "$p" "$state" && rekey=true
@@ -201,7 +204,7 @@ provider_capabilities() (
 )
 
 capabilities() {
-  local age=false plugin=false biometric=false pq=false state='' q sep=''
+  local age=false plugin=false biometric=false pq=false state='' op bw
   has age && age=true
   has age-plugin-se && plugin=true
   if state=$(biometry_state); then
@@ -209,14 +212,11 @@ capabilities() {
   else
     state=
   fi
+  op=$(provider_capabilities 1password "$state") || return $?
+  bw=$(provider_capabilities bitwarden "$state") || return $?
   pq_supported && pq=true
-  printf '{"biometric":%s,"age":%s,"plugin":%s,"pq":%s,"host_exec":"%s","create":true,"providers":{' $biometric $age $plugin $pq \
-    "$(host_exec_floor)"
-  for q in 1password bitwarden; do
-    printf '%s"%s":%s' "$sep" "$q" "$(provider_capabilities "$q" "$state")"
-    sep=,
-  done
-  printf '}}\n'
+  printf '{"biometric":%s,"age":%s,"plugin":%s,"pq":%s,"host_exec":"%s","create":true,"providers":{"1password":%s,"bitwarden":%s}}\n' \
+    "$biometric" "$age" "$plugin" "$pq" "$(host_exec_floor)" "$op" "$bw"
 }
 
 key_records=(recipient biometry identity)
@@ -382,7 +382,7 @@ case $subcommand in
   capabilities)
     [ $# -eq 0 ] || usage "capabilities takes no argument"
     capabilities
-    exit 0
+    exit $?
     ;;
   keygen | seal | unlock | forget) ;;
   *) usage "unknown subcommand '$subcommand' (capabilities, keygen, seal, unlock, forget)" ;;

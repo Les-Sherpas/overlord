@@ -58,7 +58,7 @@ export type ScheduleEditor = {
 
 export function createScheduleEditor(
   schedule: UserSchedule | null,
-  onCreated?: (saved: UserSchedule, editor: ScheduleEditor) => void,
+  onAcknowledged?: (saved: UserSchedule, editor: ScheduleEditor, created: boolean) => void,
 ): ScheduleEditor {
   let state: EditorState = {
     draft: draftOf(schedule),
@@ -74,9 +74,7 @@ export function createScheduleEditor(
     acknowledge: (saved) => {
       const created = state.schedule === null;
       editor.update({ schedule: saved });
-      if (created) {
-        onCreated?.(saved, editor);
-      }
+      onAcknowledged?.(saved, editor, created);
     },
     read: () => state,
     subscribe: (listener) => {

@@ -39,7 +39,7 @@ export type DraftStore = {
   /** Whether anything in this visit would be lost if the page were reloaded without carrying it. */
   readonly unkept: () => boolean;
   /**
-   * A snapshot for the next page. Legacy readers only understand images and citations, so the base must be durable.
+   * A snapshot for the next page. Legacy readers carry images and citations but require a durable nonempty base.
    * Null if the requested format cannot keep the current drafts or a draft changed during encoding.
    */
   readonly carry: (format?: "current" | "legacy") => Promise<readonly CarriedDraft[] | null>;
@@ -52,7 +52,7 @@ const EMPTY_DRAFT: Draft = { caret: 0, cited: [], files: [], images: [], refs: [
 const zCarriedImage = z.object({ data: z.base64(), type: z.string() });
 type CarriedImage = z.infer<typeof zCarriedImage>;
 type CarriedDraft = {
-  /** Absent when the base is durable; null when deletion of that base was refused. */
+  /** Omitted when the next reader already has the base or needs none; null when deletion was refused. */
   readonly base?: string | null;
   readonly cited: readonly Omit<PendingCitation, "id">[];
   readonly images: readonly CarriedImage[];
@@ -215,14 +215,27 @@ function needsCarry({ draft, base }: VisitEntry): boolean {
   );
 }
 
-async function carryDraft(key: string, { draft, base }: VisitEntry): Promise<CarriedDraft> {
+function emptyLocalBase({ draft, base }: VisitEntry): boolean {
+  return (
+    base === "absent" &&
+    draft !== null &&
+    draft.text === "" &&
+    draft.refs.length === 0 &&
+    !draft.files.some((file) => file.path !== null)
+  );
+}
+
+async function carryDraft(key: string, entry: VisitEntry, legacy: boolean): Promise<CarriedDraft> {
+  const { draft, base } = entry;
   const cited = draft?.cited.map(({ id: _id, ...citation }) => citation) ?? [];
   const images = draft === null ? [] : await Promise.all(draft.images.map(encodeImage));
   return {
     cited,
     images,
     key,
-    ...(base === "saved" ? {} : { base: draft === null ? null : serializeDraft(draft) }),
+    ...(base === "saved" || (legacy && emptyLocalBase(entry))
+      ? {}
+      : { base: draft === null ? null : serializeDraft(draft) }),
   };
 }
 
@@ -288,8 +301,9 @@ export function createDraftStore(store: StringStore): DraftStore {
   };
 
   const flushLegacyBases = (): boolean => {
-    for (const [key, { base, draft }] of visit) {
-      if (base === "saved") {
+    for (const [key, entry] of visit) {
+      const { base, draft } = entry;
+      if (base === "saved" || emptyLocalBase(entry)) {
         continue;
       }
       if (draft === null) {
@@ -357,7 +371,7 @@ export function createDraftStore(store: StringStore): DraftStore {
         const entries: Promise<CarriedDraft>[] = [];
         for (const [key, entry] of visit) {
           if (needsCarry(entry)) {
-            entries.push(carryDraft(key, entry));
+            entries.push(carryDraft(key, entry, format === "legacy"));
           }
         }
         const carried = await Promise.all(entries);

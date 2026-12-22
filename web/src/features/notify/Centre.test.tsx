@@ -10,7 +10,7 @@ import {
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { postFailure, postNotice } from "@/lib/notify";
+import { notifications, postFailure, postNotice } from "@/lib/notify";
 import { stubMatchMedia } from "@/test/matchMedia";
 import { Centre } from "./Centre";
 
@@ -171,12 +171,55 @@ describe("the notification centre", () => {
       }
 
       expect(screen.queryByText("Merged PR #1203")).toBeNull();
+      if (input === "touch") expect(document.activeElement).not.toBe(unread);
       expect(screen.getByRole("button", { name: "Mark as read: Opened PR #1204" })).toBeTruthy();
       await user.click(screen.getByRole("button", { name: "All" }));
       expect(screen.getByText("Merged PR #1203")).toBeTruthy();
       expect(screen.queryByRole("button", { name: "Mark as read: Merged PR #1203" })).toBeNull();
     },
   );
+
+  it.each([
+    { filter: "All", key: "{Enter}", rowRemains: true },
+    { filter: "Unread", key: " ", rowRemains: false },
+  ])(
+    "returns keyboard focus to $filter when marking a plain notice read",
+    async ({ filter, key, rowRemains }) => {
+      const user = userEvent.setup();
+      renderCentre();
+      act(() => void fyi("FlimsyFranklin", undefined, "Opened PR #1204"));
+      const selectedFilter = await screen.findByRole("button", { name: filter });
+      await user.tab();
+      if (filter === "Unread") {
+        await user.tab();
+        await user.keyboard("{Enter}");
+      }
+      expect(document.activeElement).toBe(selectedFilter);
+      if (filter === "All") await user.tab();
+      await user.tab();
+      await user.tab();
+      await user.tab();
+
+      const markRead = screen.getByRole("button", { name: "Mark as read: Opened PR #1204" });
+      expect(document.activeElement).toBe(markRead);
+      await user.keyboard(key);
+      expect(markRead.isConnected).toBe(false);
+      expect(screen.queryByText("Opened PR #1204") !== null).toBe(rowRemains);
+      expect(document.activeElement).toBe(selectedFilter);
+    },
+  );
+
+  it("does not restore focus when an external update removes a focused mark-as-read control", async () => {
+    const user = userEvent.setup();
+    renderCentre();
+    act(() => void fyi("FlimsyFranklin", undefined, "Opened PR #1204"));
+    const markRead = await screen.findByRole("button", { name: "Mark as read: Opened PR #1204" });
+    for (let i = 0; i < 5; i++) await user.tab();
+    expect(document.activeElement).toBe(markRead);
+    act(() => notifications.markAllRead());
+    expect(markRead.isConnected).toBe(false);
+    expect(document.activeElement).toBe(document.body);
+  });
 
   it("keeps a row in Needs you while tabbing between its Details and Retry", async () => {
     const user = userEvent.setup();
@@ -203,6 +246,7 @@ describe("the notification centre", () => {
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "Retry upload" }));
     await user.keyboard("{Enter}");
     expect(retry).toHaveBeenCalledOnce();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Retry upload" }));
     await user.tab();
     expect(screen.queryByText("Upload failed")).toBeNull();
   });

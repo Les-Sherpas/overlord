@@ -142,17 +142,19 @@ function UserView({
   schedule,
   roles,
   now,
+  onDeleted,
   onEdit,
   ticketLink,
 }: {
   readonly schedule: UserSchedule;
   readonly roles: readonly ScheduleRole[];
   readonly now: number;
+  readonly onDeleted: () => void;
   readonly onEdit: () => void;
   readonly ticketLink: (slug: string) => InAppLink;
 }) {
   const { project, hrefOf, open } = usePanel();
-  const actions = useScheduleActions(schedule);
+  const actions = useScheduleActions(schedule, onDeleted);
   const proposal = schedule.proposed_by !== null;
   const role = roles.find((r) => r.id === schedule.profile);
   const sessionLink = (name: string): InAppLink => {
@@ -316,6 +318,7 @@ export function SchedulePanel({
   settings,
   ticketLink,
   onClose,
+  onDeleted,
   onEdit,
   onLeaveEdit,
   onSaved,
@@ -328,6 +331,7 @@ export function SchedulePanel({
   readonly settings: PanelLink;
   readonly ticketLink: (slug: string) => InAppLink;
   readonly onClose: () => void;
+  readonly onDeleted: () => void;
   readonly onEdit: () => void;
   readonly onLeaveEdit: () => void;
   readonly onSaved: (saved: UserSchedule) => void;
@@ -365,6 +369,7 @@ export function SchedulePanel({
       ) : row.kind === "user" ? (
         <UserView
           now={now}
+          onDeleted={onDeleted}
           onEdit={onEdit}
           roles={roles}
           schedule={row.schedule}

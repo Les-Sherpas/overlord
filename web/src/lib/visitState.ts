@@ -71,10 +71,8 @@ export function restoreAfterReload(): void {
   const asks = tabStore.read(ASK_CARRY);
   const composer = tabStore.read(COMPOSER_CARRY);
   clearCarry();
-  // Both writers put asks after the composer, even when there are no ask drafts. The old writer could then reload
-  // without successfully storing the separate loop-prevention marker.
-  if (asks !== null) {
-    composerDrafts.restoreCarried(readJson(composer));
-    restoreAskDrafts(readJson(asks));
-  }
+  // The old writer could leave a valid composer payload when the later ask write failed. The current writer clears
+  // both parts when a write fails; after an interruption, independently recover what actually reached the tab store.
+  composerDrafts.restoreCarried(readJson(composer));
+  restoreAskDrafts(readJson(asks));
 }

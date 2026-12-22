@@ -38,7 +38,8 @@ export type ScheduleWrites = {
   readonly pause: (name: string) => Promise<UserSchedule>;
   readonly resume: (name: string) => Promise<UserSchedule>;
   readonly runNow: (name: string) => Promise<unknown>;
-  readonly remove: (name: string) => Promise<unknown>;
+  /** Acknowledges a successful deletion before the list refresh. */
+  readonly remove: (name: string, onConfirmed?: () => void) => Promise<unknown>;
 };
 
 /**
@@ -47,9 +48,14 @@ export type ScheduleWrites = {
  */
 export function useScheduleWrites(project: string): ScheduleWrites {
   const invalidate = useInvalidateSchedules(project);
-  const settled = async <T>(write: Promise<{ readonly data: T }>): Promise<T> => {
+  const settled = async <T>(
+    write: Promise<{ readonly data: T }>,
+    onConfirmed?: () => void,
+  ): Promise<T> => {
     try {
-      return (await write).data;
+      const { data } = await write;
+      onConfirmed?.();
+      return data;
     } finally {
       await invalidate();
     }
@@ -58,8 +64,8 @@ export function useScheduleWrites(project: string): ScheduleWrites {
   return {
     pause: (name) =>
       settled(postApiSchedulesByNamePause({ path: { name }, query, throwOnError: true })),
-    remove: (name) =>
-      settled(deleteApiSchedulesByName({ path: { name }, query, throwOnError: true })),
+    remove: (name, onConfirmed) =>
+      settled(deleteApiSchedulesByName({ path: { name }, query, throwOnError: true }), onConfirmed),
     resume: (name) =>
       settled(postApiSchedulesByNameResume({ path: { name }, query, throwOnError: true })),
     runNow: (name) =>
