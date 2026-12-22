@@ -99,7 +99,7 @@ fn master(conn: &Connection) -> Vec<(String, String, Option<String>)> {
 #[test]
 fn open_legacy_probes_with_missing_attribution_get_a_tracked_wake() {
     let conn = enforcing();
-    migrate(&conn, &MIGRATIONS[..147]).unwrap();
+    migrate(&conn, &MIGRATIONS[..148]).unwrap();
     conn.execute_batch(
         "INSERT INTO workspaces(key, created_ts, updated_ts) VALUES ('/test/legacy-probes', 0, 0);
          INSERT INTO sessions(workspace, name, profile, main, created_ts) VALUES
