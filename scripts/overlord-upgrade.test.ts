@@ -24,12 +24,19 @@ function upgrade(list: string, sources: string) {
       join(bin, "apt-get"),
       `#!/bin/bash
 set -eu
+source_list=
 for arg in "$@"; do
   case $arg in
+    Dir::Etc::SourceList=*) source_list=\${arg#*=} ;;
     Dir::Etc::SourceParts=*) parts=\${arg#*=} ;;
-    update|install) printf '%s\\n' "$arg" ;;
+    update|install) operation=$arg ;;
   esac
 done
+if [ "$source_list" != /dev/null ]; then
+  printf '%s must disable the primary APT sources list\\n' "$operation" >&2
+  exit 1
+fi
+printf '%s\\n' "$operation"
 for f in "$parts"/*; do cat "$f"; done
 `,
       { mode: 0o755 },

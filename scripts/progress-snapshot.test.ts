@@ -10,7 +10,7 @@ function executable(path: string, body: string): void {
   writeFileSync(path, `#!/bin/sh\n${body}\n`, { mode: 0o700 });
 }
 
-it("progress extraction includes a commit held in the live database's WAL", () => {
+it("both progress extractors use the WAL-inclusive backup without changing live state", () => {
   const root = mkdtempSync(join(tmpdir(), "progress snapshot 'test'-"));
   try {
     const state = "live state 'test'";
@@ -19,14 +19,19 @@ it("progress extraction includes a commit held in the live database's WAL", () =
     mkdirSync(join(root, state));
     mkdirSync(bin);
     mkdirSync(examples, { recursive: true });
-    // Exercise the recipe and SQLite CLI, without building Rust or running the report generators.
-    executable(join(bin, "cargo"), "exit 0");
+    // The recipe builds after the real backup. Commit another live row at that boundary.
+    executable(
+      join(bin, "cargo"),
+      `exec sqlite3 -batch -bail "$OVERLORD_STATE_DIR/state.db" "INSERT INTO entries VALUES ('after backup')"`,
+    );
     executable(join(bin, "bun"), "exit 0");
-    const readRows = `sqlite3 "$1" 'SELECT message FROM entries ORDER BY rowid'`;
+    const readRows = `sqlite3 -batch -bail "$1" 'SELECT message FROM entries ORDER BY rowid'`;
     executable(join(examples, "progress_extract"), `exec ${readRows}`);
     executable(
       join(examples, "progress_fixtures"),
-      `mkdir -p "$3" && ${readRows} > "$3/fixtures.json"`,
+      `mkdir -p "$3" &&
+        ${readRows} > "$3/fixtures.json" &&
+        exec sqlite3 -batch -bail "$1" "INSERT INTO entries VALUES ('fixture migration')"`,
     );
     using writer = new Database(join(root, state, "state.db"));
     writer.exec(`
@@ -49,6 +54,11 @@ it("progress extraction includes a commit held in the live database's WAL", () =
     expect(readFileSync(join(root, "target/progress-calibration/fixtures.json"), "utf8")).toBe(
       rows,
     );
+    expect(writer.query("SELECT message FROM entries ORDER BY rowid").values()).toEqual([
+      ["checkpointed"],
+      ["committed in WAL"],
+      ["after backup"],
+    ]);
   } finally {
     rmSync(root, { force: true, recursive: true });
   }

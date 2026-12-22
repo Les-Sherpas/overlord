@@ -12,6 +12,17 @@ const isObject = (value: unknown): value is Json =>
 
 const LOWER_BOUNDS: readonly string[] = ["minimum", "minLength", "minItems", "exclusiveMinimum"];
 const UPPER_BOUNDS: readonly string[] = ["maximum", "maxLength", "maxItems", "exclusiveMaximum"];
+const ANNOTATIONS: Readonly<Record<string, true>> = {
+  ["$comment"]: true,
+  default: true,
+  deprecated: true,
+  description: true,
+  examples: true,
+  readOnly: true,
+  title: true,
+  writeOnly: true,
+};
+const CONTRACT_DIALECT = "https://json-schema.org/draft/2020-12/schema";
 
 /** The schema `$ref` names in `root`, as `#/$defs/<name>`; anything else is left as it is. */
 function resolve(root: Schema, schema: unknown): unknown {
@@ -53,9 +64,22 @@ class Walk {
     const b = resolve(this.#base, base);
     const h = resolve(this.#head, head);
     if (!isObject(b)) {
-      return b === true && (h === false || (isObject(h) && Object.keys(h).length > 0))
-        ? [`${at}: a schema that accepted anything now does not`]
-        : [];
+      if (b !== true) {
+        return [];
+      }
+      // Resolution can hide assertions alongside a $ref. Only exempt annotations on direct schemas.
+      const restricts =
+        h === false ||
+        (isObject(h) &&
+          Object.keys(h).some(
+            (key) =>
+              !(
+                h === head &&
+                (Object.hasOwn(ANNOTATIONS, key) ||
+                  (h === this.#head && key === "$schema" && h[key] === CONTRACT_DIALECT))
+              ),
+          ));
+      return restricts ? [`${at}: a schema that accepted anything now does not`] : [];
     }
     if (!isObject(h)) {
       return h === false ? [`${at}: the schema now accepts nothing`] : [];

@@ -196,6 +196,49 @@ describe("boolean schema files", () => {
   });
 });
 
+describe("annotations on boolean schema replacements", () => {
+  it("accepts annotation-only roots in place of true under the contract dialect", () => {
+    const annotations = {
+      ["$comment"]: "For readers",
+      default: "example",
+      deprecated: true,
+      description: "An arbitrary value",
+      examples: ["example"],
+      readOnly: true,
+      title: "Any value",
+      writeOnly: false,
+    };
+    expect(check(...roots(true, annotations, false)).code).toBe(0);
+    expect(
+      check(
+        ...roots(
+          true,
+          { ["$schema"]: "https://json-schema.org/draft/2020-12/schema", ...annotations },
+          false,
+        ),
+      ).code,
+    ).toBe(0);
+  });
+
+  it("still rejects assertions, unknown keywords, and unknown dialects added to true", () => {
+    for (const keyword of [
+      { minLength: 1 },
+      { format: "email" },
+      { customValidation: true },
+      { ["$schema"]: "https://example.test/custom-dialect" },
+      { ["$ref"]: "https://example.test/value.schema.json" },
+    ]) {
+      expect(check(...roots(true, { description: "A value", ...keyword }, false)).code).toBe(1);
+    }
+    const referenced = {
+      ["$defs"]: { value: { description: "A value" } },
+      ["$ref"]: "#/$defs/value",
+      minLength: 1,
+    };
+    expect(check(...roots(true, referenced, false)).code).toBe(1);
+  });
+});
+
 describe("other contracts", () => {
   it("holds the node protocol's v1 the same way, naming its contract", () => {
     const base = object({ t: { type: "string" } }, ["t"]);
