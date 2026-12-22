@@ -551,9 +551,8 @@ export function TaskGraphView({
         litIds.length > 0 &&
         (ev.key === "ArrowRight" || ev.key === "ArrowLeft")
       ) {
-        const next =
-          (litIndex + (ev.key === "ArrowRight" ? 1 : -1) + litIds.length) % litIds.length;
-        setLitIndex(next);
+        const index = litCursor.current === null ? 0 : litIds.indexOf(litCursor.current);
+        const next = (index + (ev.key === "ArrowRight" ? 1 : -1) + litIds.length) % litIds.length;
         const id = litIds[next];
         if (id !== undefined) {
           litCursor.current = id;

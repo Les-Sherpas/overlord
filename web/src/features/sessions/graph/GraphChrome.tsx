@@ -18,7 +18,14 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/atoms/Popo
 import { ToggleGroup, ToggleGroupItem } from "@/components/atoms/ToggleGroup";
 import { TaskStatusChip } from "../TaskStatusChip";
 import { reasonOf } from "./GraphCard";
-import { type DotLook, EDGE_DASH, LOOK_FILL, LOOK_STROKE, lookOf } from "./graphLook";
+import {
+  ATTENTION_RINGS,
+  type DotLook,
+  EDGE_DASH,
+  LOOK_FILL,
+  LOOK_STROKE,
+  lookOf,
+} from "./graphLook";
 
 const LOOKS: readonly DotLook[] = ["danger", "warn", "ok", "info", "muted", "hollow"];
 

@@ -31,4 +31,27 @@ describe("GraphLegend", () => {
     expect(screen.getByText("merges after")).toBeTruthy();
     expect(screen.queryByText("blocked by")).toBeNull();
   });
+
+  it("explains all three attention rings in their graph colors and strokes", async () => {
+    render(<GraphLegend vocab={{}} />);
+    fireEvent.click(screen.getByRole("button", { name: "Legend" }));
+    const legend = await screen.findByText("asking you");
+    const rings = [...(legend.closest("ul")?.querySelectorAll("li") ?? [])].flatMap((key) => {
+      const ring = key.querySelector("circle + circle");
+      return ring === null
+        ? []
+        : [
+            {
+              dash: ring.getAttribute("stroke-dasharray"),
+              label: key.textContent,
+              stroke: ring.getAttribute("stroke"),
+            },
+          ];
+    });
+    expect(rings).toEqual([
+      { dash: null, label: "down", stroke: "var(--destructive)" },
+      { dash: null, label: "stuck", stroke: "var(--warn)" },
+      { dash: "3 2", label: "asking you", stroke: "var(--info)" },
+    ]);
+  });
 });
