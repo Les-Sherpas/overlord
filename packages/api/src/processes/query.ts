@@ -4,6 +4,7 @@ import {
   getApiProcesses,
   postApiProcessesByIdCancel,
   postApiProcessesByIdForce,
+  postApiProcessesByIdRemoveQueued,
   postApiProcessesByIdUntrack,
 } from "../client/sdk.gen";
 import type { ProcessEntry } from "../client/types.gen";
@@ -34,7 +35,7 @@ export type EntryVerbCallbacks = {
  */
 function useEntryVerb(
   project: string,
-  call: typeof postApiProcessesByIdCancel,
+  call: (options: Parameters<typeof postApiProcessesByIdCancel<true>>[0]) => Promise<unknown>,
   callbacks: EntryVerbCallbacks,
 ): (entry: ProcessEntry) => Promise<void> {
   const queryClient = useQueryClient();
@@ -49,12 +50,20 @@ function useEntryVerb(
   };
 }
 
-/** Cancel one entry. */
+/** Stop a service or kill a running entry. */
 export function useCancelEntry(
   project: string,
   callbacks: EntryVerbCallbacks,
 ): (entry: ProcessEntry) => Promise<void> {
   return useEntryVerb(project, postApiProcessesByIdCancel, callbacks);
+}
+
+/** Remove an entry only if it is still queued; never stop it once it has started. */
+export function useRemoveQueuedEntry(
+  project: string,
+  callbacks: EntryVerbCallbacks,
+): (entry: ProcessEntry) => Promise<void> {
+  return useEntryVerb(project, postApiProcessesByIdRemoveQueued, callbacks);
 }
 
 /** Run one waiting entry now, past the pool's pricing. */

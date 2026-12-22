@@ -74,6 +74,7 @@ function Harness({
   fallbacks,
   force,
   initial,
+  removeQueued,
   untrack,
 }: {
   readonly data: ProcessesView;
@@ -81,6 +82,7 @@ function Harness({
   readonly fallbacks: ReadonlyMap<string, ModelOverrideView>;
   readonly force: (e: ProcessEntry) => void;
   readonly initial: View;
+  readonly removeQueued: (e: ProcessEntry) => void;
   readonly untrack: (e: ProcessEntry) => void;
 }) {
   const [view, setView] = useState(initial);
@@ -95,6 +97,7 @@ function Harness({
       onView={setView}
       open={() => undefined}
       project={PROJECT}
+      removeQueued={removeQueued}
       untrack={untrack}
       view={view}
     />
@@ -111,24 +114,34 @@ function renderPage(
   window.localStorage.clear();
   const cancel = vi.fn();
   const force = vi.fn();
+  const removeQueued = vi.fn();
   const untrack = vi.fn();
-  render(
-    <QueryClientProvider client={new QueryClient()}>
+  const client = new QueryClient();
+  const page = (current: ProcessesView) => (
+    <QueryClientProvider client={client}>
       <TooltipProvider delay={0}>
         <SidebarProvider>
           <Harness
             cancel={cancel}
-            data={data}
+            data={current}
             fallbacks={fallbacks}
             force={force}
             initial={view}
+            removeQueued={removeQueued}
             untrack={untrack}
           />
         </SidebarProvider>
       </TooltipProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   );
-  return { cancel, force, untrack };
+  const { rerender } = render(page(data));
+  return {
+    cancel,
+    force,
+    removeQueued,
+    untrack,
+    update: (next: ProcessesView) => rerender(page(next)),
+  };
 }
 
 describe("the Processes page", () => {
@@ -243,7 +256,7 @@ describe("the Processes page", () => {
   });
 
   it("groups services and uncounted rows, and stops counting without killing, once asked", async () => {
-    const { untrack } = renderPage({
+    const { cancel, removeQueued, untrack } = renderPage({
       ...BUSY,
       entries: [
         entry({ command: "bun run dev", id: "srv", load: "none", running: false, service: true }),
@@ -255,9 +268,14 @@ describe("the Processes page", () => {
     expect(screen.getByText("Uncounted")).toBeTruthy();
     // A service's stop is the kill; it offers no "stop counting" (it holds no slot).
     await userEvent.click(screen.getByRole("button", { name: "Actions for bun run dev" }));
-    expect(await screen.findByRole("menuitem", { name: "Stop service" })).toBeTruthy();
+    const stop = await screen.findByRole("menuitem", { name: "Stop service" });
     expect(screen.queryByRole("menuitem", { name: /^Stop counting/u })).toBeNull();
-    await userEvent.keyboard("{Escape}");
+    await userEvent.click(stop);
+    const dialog = await screen.findByRole("alertdialog", { name: "Stop the service?" });
+    expect(cancel).not.toHaveBeenCalled();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Stop service" }));
+    expect(cancel).toHaveBeenCalledWith(expect.objectContaining({ id: "srv" }));
+    expect(removeQueued).not.toHaveBeenCalled();
     // A running build offers "stop counting", and asks first: the next build may start in its slot.
     await userEvent.click(screen.getByRole("button", { name: "Actions for cargo build" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: /^Stop counting/u }));
@@ -351,15 +369,23 @@ describe("the Processes page", () => {
     expect(screen.getAllByText("estimate")).toHaveLength(2);
   });
 
-  it("cancels a queued entry as Remove from queue, saying it never started; Kill process only for a running one", async () => {
-    const { cancel } = renderPage();
+  it("keeps queued removal open when the entry moves to the Running group", async () => {
+    const { cancel, removeQueued, update } = renderPage();
     await userEvent.click(screen.getByRole("button", { name: "Actions for biome check" }));
     expect(screen.queryByRole("menuitem", { name: "Kill process" })).toBeNull();
     await userEvent.click(await screen.findByRole("menuitem", { name: "Remove from queue" }));
-    expect(screen.getByText("Take it out of the queue?")).toBeTruthy();
-    expect(screen.getByText(/never started/u)).toBeTruthy();
-    await userEvent.click(screen.getByRole("button", { name: "Remove from queue" }));
-    expect(cancel).toHaveBeenCalledWith(expect.objectContaining({ id: "b" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Take it out of the queue?" });
+    expect(within(dialog).getByText(/only if it is still queued/u)).toBeTruthy();
+    update({
+      ...BUSY,
+      entries: BUSY.entries.map((row) =>
+        row.id === "b" ? { ...row, position: 0, running: true } : row,
+      ),
+    });
+    expect(screen.getByText("2 running · 1 queued")).toBeTruthy();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Remove from queue" }));
+    expect(removeQueued).toHaveBeenCalledWith(expect.objectContaining({ id: "b", running: false }));
+    expect(cancel).not.toHaveBeenCalled();
   });
 
   it("offers Stop counting on a running process only: on a queued one it would start it outside the budget", async () => {

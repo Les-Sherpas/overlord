@@ -7,7 +7,12 @@ import { useQuery } from "@tanstack/react-query";
 import { createFileRoute } from "@tanstack/react-router";
 import { QueryWait } from "@/components/organisms/RouteError";
 import { PROCESSES_VIEW, ProcessesPage } from "@/features/processes/ProcessesPage";
-import { useCancelProcess, useForceProcess, useUntrackProcess } from "@/features/processes/verbs";
+import {
+  useCancelProcess,
+  useForceProcess,
+  useRemoveQueuedProcess,
+  useUntrackProcess,
+} from "@/features/processes/verbs";
 import { useTableRoute } from "@/features/table/route";
 
 /** The table's view in the URL, so a view is a link. */
@@ -27,6 +32,7 @@ function Processes() {
   const table = useTableRoute(search, PROCESSES_VIEW);
   const cancel = useCancelProcess(project);
   const force = useForceProcess(project);
+  const removeQueued = useRemoveQueuedProcess(project);
   const untrack = useUntrackProcess(project);
   const now = useNowEvery(1000);
   const processes = useQuery(processesQuery(project));
@@ -44,6 +50,7 @@ function Processes() {
       force={force}
       now={now}
       project={project}
+      removeQueued={removeQueued}
       untrack={untrack}
     />
   );

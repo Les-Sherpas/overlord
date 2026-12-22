@@ -17,7 +17,7 @@ import { Tip } from "@/components/atoms/Tooltip";
 import { COL } from "@/features/table/columnScale";
 import { type Col, oneOf } from "@/features/table/features";
 import type { InAppLink } from "@/lib/links";
-import { RowActions } from "./RowActions";
+import { type RowActionHandlers, RowActions } from "./RowActions";
 
 const LOAD_VARIANT = {
   heavy: "warn",
@@ -126,21 +126,18 @@ function LoadCell({ entry }: { readonly entry: ProcessEntry }) {
 
 /**
  * The Processes table's columns: state (grouping only), place, who asked, the command, the ticket, the load, how long,
- * and a cancel. `project` is the page's workspace: a session of another one is named, never linked (its chat lives under
+ * and its actions. `project` is the page's workspace: a session of another one is named, never linked (its chat lives under
  * its own workspace); one of this workspace is the row's link (the page's `rowLink`), so its name is plain text here. On
  * a phone the place and how long fold under who asked, each said with its word ("queue #2", "waiting 1m").
  */
 export function processColumns(
   now: number,
   project: string,
-  actions: {
-    readonly cancel: (entry: ProcessEntry) => void;
+  actions: RowActionHandlers & {
     /** Where a row's chat is: the session's, when it is this workspace's. */
     readonly chatOf: (entry: ProcessEntry) => InAppLink | null;
     /** Where a row's ticket opens: its panel on the Tasks page, when it is this workspace's. */
     readonly taskOf: (entry: ProcessEntry) => InAppLink | null;
-    readonly force: (entry: ProcessEntry) => void;
-    readonly untrack: (entry: ProcessEntry) => void;
     /** The sessions on the provider fallback right now, by name: a row says so under the one that asked. */
     readonly fallbacks: ReadonlyMap<string, ModelOverrideView>;
   },
