@@ -121,11 +121,12 @@ export function NumberedLines({
   readonly blocks?: TokenBlocks | null;
 }) {
   const target = useRef<HTMLDivElement | null>(null);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: replacement text can move or introduce the requested line.
   useEffect(() => {
     if (line !== null) {
       target.current?.scrollIntoView?.({ block: "center" });
     }
-  }, [line]);
+  }, [line, text]);
   const chunks = useMemo(() => {
     const lines = linesOf(text);
     return Array.from({ length: Math.ceil(lines.length / BLOCK) }, (_, b) =>
@@ -235,13 +236,20 @@ export function FileBody({
     );
   }
   if (file.kind === "json" && file.text !== null) {
-    return <Code lang="json" line={line} text={line === null ? pretty(file.text) : file.text} />;
+    return (
+      <Code
+        key={path}
+        lang="json"
+        line={line}
+        text={line === null ? pretty(file.text) : file.text}
+      />
+    );
   }
   if (file.kind === "code" && file.text !== null) {
-    return <Code lang={langOfPath(path)} line={line} text={file.text} />;
+    return <Code key={path} lang={langOfPath(path)} line={line} text={file.text} />;
   }
   if (file.text !== null) {
-    return <NumberedLines line={line} text={file.text} />;
+    return <NumberedLines key={path} line={line} text={file.text} />;
   }
   if (file.kind === "image") {
     return <Picture blob={file.blob} name={name} />;

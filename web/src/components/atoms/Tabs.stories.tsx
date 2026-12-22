@@ -38,7 +38,22 @@ export const Default: Story = {
 };
 
 /** Tabs stacked beside their panel, for many tabs or long names. */
-export const Vertical: Story = { args: { orientation: "vertical" } };
+export const Vertical: Story = {
+  args: { orientation: "vertical" },
+  play: async ({ args, canvas, userEvent }) => {
+    const vertical = args.orientation === "vertical";
+    const overview = canvas.getByRole("tab", { name: "Overview" });
+    const usage = canvas.getByRole("tab", { name: "Usage" });
+    await userEvent.click(overview);
+    await userEvent.keyboard(vertical ? "{ArrowDown}" : "{ArrowRight}");
+    await expect(usage).toHaveFocus();
+    const list = canvas.getByRole("tablist");
+    await expect(list.getAttribute("aria-orientation")).toBe(vertical ? "vertical" : null);
+    await expect(getComputedStyle(list).flexDirection).toBe(vertical ? "column" : "row");
+    await userEvent.keyboard("{Enter}");
+    await expect(canvas.getByText("1,204 requests this week.")).toBeVisible();
+  },
+};
 
 /** The underline style, for tabs that head a page section. */
 export const Line: Story = {
