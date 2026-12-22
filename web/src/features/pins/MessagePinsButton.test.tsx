@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { type ReactNode, useState } from "react";
+import { type ComponentProps, type ReactNode, useState } from "react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DockProvider } from "@/features/dock/DockProvider";
 import { lensDocumentOf } from "@/test/lensFrame";
@@ -61,6 +61,19 @@ function renderIn(ui: ReactNode) {
         })}
       />
     </QueryClientProvider>,
+  );
+}
+
+function Transcript({ entry }: { entry: ComponentProps<typeof PinMessageButton> }) {
+  const [show, setShow] = useState(true);
+  return (
+    <>
+      <MessagePinsButton />
+      <button onClick={() => setShow(!show)} type="button">
+        {show ? "Leave transcript" : "Return to transcript"}
+      </button>
+      {show ? <PinMessageButton {...entry} /> : null}
+    </>
   );
 }
 
@@ -202,19 +215,7 @@ describe("the pin toggle on a message", () => {
         return { removed: true };
       },
     });
-    function Transcript() {
-      const [show, setShow] = useState(true);
-      return (
-        <>
-          <MessagePinsButton />
-          <button onClick={() => setShow(!show)} type="button">
-            {show ? "Leave transcript" : "Return to transcript"}
-          </button>
-          {show ? <PinMessageButton {...message} /> : null}
-        </>
-      );
-    }
-    renderIn(<Transcript />);
+    renderIn(<Transcript entry={message} />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Pin this message" }));
 

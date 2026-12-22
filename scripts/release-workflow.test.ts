@@ -69,7 +69,7 @@ it("cuts only the pending release merged by the triggering push", async () => {
     ["first", "cut=true\nrelease_pr=7\n"],
     ["later", "cut=true\nrelease_pr=9\n"],
     ["other", "cut=false\n"],
-  ]) {
+  ] as const) {
     await writeFile(output, "");
     const result = await runStep("please", "pending", { ...env, GITHUB_SHA: sha });
     expect(result.stderr.toString()).toBe("");

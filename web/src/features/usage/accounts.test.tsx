@@ -78,6 +78,20 @@ function hold(): () => void {
   return release;
 }
 
+function StartSignIn({ prepare }: { prepare: Parameters<typeof useMimicSignIn>[1] }) {
+  const flow = useMimicSignIn(PROJECT, prepare);
+  return (
+    <button onClick={flow.startSignIn} type="button">
+      Start sign-in
+    </button>
+  );
+}
+
+function NextPage({ onCommit }: { onCommit: () => void }) {
+  useLayoutEffect(onCommit, [onCommit]);
+  return <h1>Next page</h1>;
+}
+
 function refused(): Response | null {
   return refuse === null ? null : Response.json({ error: refuse }, { status: 502 });
 }
@@ -293,26 +307,15 @@ describe("the Usage panel's accounts", () => {
     const target = { cancel: vi.fn(), show: vi.fn() };
     const client = new QueryClient();
 
-    function SignIn() {
-      const flow = useMimicSignIn(PROJECT, () => target);
-      return (
-        <button onClick={flow.startSignIn} type="button">
-          Start sign-in
-        </button>
-      );
-    }
     const canceledAtCommit = vi.fn();
-    function NextPage() {
-      useLayoutEffect(() => {
-        canceledAtCommit(target.cancel.mock.calls.length);
-        start.release();
-      }, []);
-      return <h1>Next page</h1>;
-    }
-
+    const onCommit = () => {
+      canceledAtCommit(target.cancel.mock.calls.length);
+      start.release();
+    };
+    const prepare = () => target;
     const wrap = (signingIn: boolean) => (
       <QueryClientProvider client={client}>
-        {signingIn ? <SignIn /> : <NextPage />}
+        {signingIn ? <StartSignIn prepare={prepare} /> : <NextPage onCommit={onCommit} />}
       </QueryClientProvider>
     );
     const { rerender } = render(wrap(true));
