@@ -43,16 +43,58 @@ pub fn mark_starting(db: &Db, key: &str, session: &str, slug: &str, now: f64) ->
 
 /// End [`mark_starting`]: the start prompt was tried, or the ticket waits for the pass, or the start failed.
 pub fn clear_starting(db: &Db, key: &str, session: &str, slug: &str) -> Result<(), Error> {
-    db.conn().execute(
+    clear_marker(db.conn(), key, session, slug)
+}
+
+fn clear_marker(
+    conn: &Connection,
+    key: &str,
+    session: &str,
+    marker: impl rusqlite::ToSql,
+) -> Result<(), Error> {
+    conn.execute(
         "DELETE FROM starting_tickets WHERE project=? AND session=? AND slug=?",
-        [key, session, slug],
+        rusqlite::params![key, session, marker],
     )?;
     Ok(())
 }
 
+/// Keep the scheduler off the session during pre-record moves. The marker expires like a reassignment's,
+/// but concurrent attempts own different rows. The BLOB key cannot alias a legacy TEXT slug.
+#[derive(Debug)]
+pub(super) struct DispatchMarker<'a> {
+    key: &'a str,
+    session: &'a str,
+    marker: Vec<u8>,
+}
+
+impl<'a> DispatchMarker<'a> {
+    pub(super) fn insert(db: &Db, key: &'a str, session: &'a str, now: f64) -> Result<Self, Error> {
+        let marker = db.conn().query_row(
+            "INSERT INTO starting_tickets (project, session, slug, ts)
+             VALUES (?, ?, randomblob(16), ?) RETURNING slug",
+            rusqlite::params![key, session, now],
+            |r| r.get(0),
+        )?;
+        Ok(Self {
+            key,
+            session,
+            marker,
+        })
+    }
+
+    pub(super) fn clear(&self, conn: &Connection) -> Result<(), Error> {
+        clear_marker(conn, self.key, self.session, &self.marker)
+    }
+}
+
 /// Store the text that starts `slug` once its session is free (its [`start_prompt`]).
 pub fn set_pending(db: &Db, key: &str, slug: &str, prompt: &str) -> Result<(), Error> {
-    db.conn().execute(
+    write_pending(db.conn(), key, slug, prompt)
+}
+
+fn write_pending(conn: &Connection, key: &str, slug: &str, prompt: &str) -> Result<(), Error> {
+    conn.execute(
         "UPDATE subjects SET pending_brief=? WHERE workspace=? AND slug=?",
         rusqlite::params![prompt, key, slug],
     )?;
@@ -155,8 +197,7 @@ pub async fn start_ticket(
     host.prompt(pane, prompt).await.map_err(StartError::Prompt)
 }
 
-/// Whether `session` is starting a ticket right now: a dispatch or a reassignment marked it ([`mark_starting`]) less
-/// than `STARTING_FOR` seconds before `now` and has not cleared it. The pass leaves such a session where it is.
+/// Whether `session` has a live dispatch or reassign marker. The pass leaves such a session where it is.
 pub fn starting(db: &Db, key: &str, session: &str, now: f64) -> Result<bool, Error> {
     Ok(db
         .conn()
@@ -223,10 +264,36 @@ pub async fn settle_sessions(
 
 /// The expected version of a live ticket's start checkpoint. None of the three identities may be reused.
 #[derive(Debug, Clone, Copy)]
-struct Checkpoint {
+pub(super) struct Checkpoint {
     incarnation: i64,
     epoch: i64,
     revision: i64,
+}
+
+impl Checkpoint {
+    /// Set the start brief and take its version on the connection that is inserting the ticket.
+    pub(super) fn queue_new(
+        conn: &Connection,
+        key: &str,
+        slug: &str,
+        prompt: &str,
+    ) -> Result<Self, Error> {
+        write_pending(conn, key, slug, prompt)?;
+        Ok(conn.query_row(
+            "SELECT incarnation, epoch, start_revision FROM ticket_assignments
+             WHERE workspace=? AND slug=?",
+            [key, slug],
+            |r| Self::read(r, 0),
+        )?)
+    }
+
+    fn read(row: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<Self> {
+        Ok(Self {
+            incarnation: row.get(offset)?,
+            epoch: row.get(offset + 1)?,
+            revision: row.get(offset + 2)?,
+        })
+    }
 }
 
 struct Head {
@@ -254,11 +321,7 @@ fn read_head(conn: &Connection, key: &str, name: &str) -> Result<Option<Head>, E
                     slug: r.get(0)?,
                     worktree: r.get(1)?,
                     brief: r.get(2)?,
-                    checkpoint: Checkpoint {
-                        incarnation: r.get(3)?,
-                        epoch: r.get(4)?,
-                        revision: r.get(5)?,
-                    },
+                    checkpoint: Checkpoint::read(r, 3)?,
                     other_started: r.get(6)?,
                 })
             },
@@ -266,7 +329,8 @@ fn read_head(conn: &Connection, key: &str, name: &str) -> Result<Option<Head>, E
         .optional()?)
 }
 
-struct PendingStart<'a> {
+#[derive(Debug)]
+pub(super) struct PendingStart<'a> {
     key: &'a str,
     name: &'a str,
     slug: &'a str,
@@ -278,7 +342,52 @@ struct PendingStart<'a> {
 #[derive(Clone, Copy)]
 struct Consumed(i64);
 
-impl PendingStart<'_> {
+impl<'a> PendingStart<'a> {
+    pub(super) fn new(
+        key: &'a str,
+        name: &'a str,
+        slug: &'a str,
+        text: &'a str,
+        checkpoint: Checkpoint,
+    ) -> Self {
+        Self {
+            key,
+            name,
+            slug,
+            text,
+            checkpoint,
+        }
+    }
+
+    /// The dispatch already prepared the session. Contend with the scheduler for the same queued start.
+    pub(super) async fn prompt(
+        &self,
+        host: &dyn SessionHost,
+        db: &Mutex<Db>,
+        pane: &str,
+        now: f64,
+    ) -> Result<bool, Error> {
+        let Some(consumed) = self.consume(&lock(db), now)? else {
+            return Ok(false);
+        };
+        let Err(e) = host.prompt(pane, self.text).await else {
+            return Ok(true);
+        };
+        let retry = undelivered(&e);
+        tracing::info!(
+            "dispatch {} {}: {}: the start {}: {}",
+            self.key,
+            self.slug,
+            self.name,
+            if retry { "waits" } else { "may have taken" },
+            e.message()
+        );
+        if retry {
+            self.rearm(&lock(db), consumed)?;
+        }
+        Ok(false)
+    }
+
     /// Claim before touching the host. A stale selection neither writes history nor consumes a replacement brief.
     fn consume(&self, db: &Db, now: f64) -> Result<Option<Consumed>, Error> {
         db.tx(|conn| {
@@ -424,13 +533,7 @@ async fn settle_one(
                 );
                 home.clone()
             });
-            let pending = PendingStart {
-                key,
-                name,
-                slug: &ticket.slug,
-                text: &text,
-                checkpoint: ticket.checkpoint,
-            };
+            let pending = PendingStart::new(key, name, &ticket.slug, &text, ticket.checkpoint);
             start_selected(
                 host,
                 db,
@@ -549,6 +652,69 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn direct_and_periodic_start_contend_after_the_last_owned_marker_is_cleared() {
+        for direct_first in [false, true] {
+            let (db, backend, host) = fixture();
+            let head = snapshot(&db);
+            let pending = claim(&head);
+            let (ours, other) = {
+                let db = lock(&db);
+                let ours = DispatchMarker::insert(&db, KEY, "Ann", NOW).unwrap();
+                let other = DispatchMarker::insert(&db, KEY, "Ann", NOW).unwrap();
+                mark_starting(&db, KEY, "Ann", "fix", NOW).unwrap();
+                ours.clear(db.conn()).unwrap();
+                clear_starting(&db, KEY, "Ann", "fix").unwrap();
+                (ours, other)
+            };
+            assert!(!pending.prompt(&host, &db, "Ann", NOW).await.unwrap());
+            assert!(
+                start_selected(&host, &db, "Ann", None, &pending, NOW)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(snapshot(&db).brief.as_deref(), Some(TEXT));
+            assert_eq!(backend.rpc().calls, Vec::<String>::new());
+
+            {
+                let db = lock(&db);
+                other.clear(db.conn()).unwrap();
+                // A late cleanup does not create a marker or change the next admission.
+                ours.clear(db.conn()).unwrap();
+            }
+            if direct_first {
+                assert!(pending.prompt(&host, &db, "Ann", NOW).await.unwrap());
+                assert!(
+                    start_selected(&host, &db, "Ann", None, &pending, NOW)
+                        .await
+                        .unwrap()
+                        .is_none()
+                );
+            } else {
+                assert_eq!(
+                    start_selected(&host, &db, "Ann", None, &pending, NOW)
+                        .await
+                        .unwrap()
+                        .as_deref(),
+                    Some("Ann started fix")
+                );
+                assert!(!pending.prompt(&host, &db, "Ann", NOW).await.unwrap());
+            }
+            assert_eq!(
+                backend
+                    .rpc()
+                    .calls
+                    .iter()
+                    .filter(|call| call.starts_with("prompt "))
+                    .count(),
+                1
+            );
+            assert_eq!(started_count(&db), 1);
+            assert!(snapshot(&db).brief.is_none());
+        }
+    }
+
+    #[tokio::test]
     async fn stale_selection_with_same_brief_never_touches_the_actor() {
         for write in [
             // Same assignment, same text and timestamp, but a different pending write.
@@ -567,6 +733,7 @@ mod tests {
             let (db, backend, host) = fixture();
             let old = snapshot(&db);
             lock(&db).conn().execute_batch(write).unwrap();
+            assert!(!claim(&old).prompt(&host, &db, "Ann", NOW).await.unwrap());
             assert!(
                 start_selected(&host, &db, "Ann", Some("/unused"), &claim(&old), NOW)
                     .await
