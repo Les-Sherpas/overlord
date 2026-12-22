@@ -1065,12 +1065,15 @@ async fn a_failed_main_session_is_tried_once_and_shown_on_the_panel_until_it_run
         alerts[0].what,
         format!("Lead, the main session of {KEY}, is not restarted")
     );
-    assert!(alerts[0].why.contains(why), "{}", alerts[0].why);
+    let guidance = &alerts[0].why;
+    assert!(guidance.contains(why), "{guidance}");
     assert!(
-        alerts[0].why.contains("overlord restart"),
-        "{}",
-        alerts[0].why
+        guidance.contains("Settings → Roles") && guidance.contains("Model tab"),
+        "{guidance}"
     );
+    assert!(guidance.contains("overlord main restart"), "{guidance}");
+    assert!(guidance.contains("resume this conversation"), "{guidance}");
+    assert!(!guidance.contains("overlord restart --model"), "{guidance}");
     assert_eq!(alerts[0].since, T0 + 100.0, "one episode, renewed");
     // Renewed each pass: it outlives a pass's gap, and lapses a few rounds after overlordd stops renewing it.
     assert_eq!(alerts[0].expires, Some(T0 + 220.0 + 180.0));

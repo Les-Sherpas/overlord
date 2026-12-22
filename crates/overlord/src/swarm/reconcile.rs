@@ -648,9 +648,10 @@ fn show_main_failed(s: &Swarm, f: &FailedSession) -> Result<(), Error> {
         f.session, f.workspace
     );
     let why = format!(
-        "The session host stopped restarting it: {}. It takes no work and answers no messages. From the Terminal, \
-         overlord restart --model <model> starts it on a fresh session; overlordd's log holds its last stderr lines \
-         (rpc: {} stderr:).",
+        "The session host stopped restarting it: {}. It takes no work and answers no messages. If the model is \
+         unavailable, choose an available one in Settings → Roles, on the main role's Model tab. To resume this \
+         conversation, run overlord main restart from the workspace directory on the Overlord host. Overlordd's log \
+         holds its last stderr lines (rpc: {} stderr:).",
         f.why, f.session
     );
     crate::store::host_alerts::put(

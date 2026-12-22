@@ -66,10 +66,13 @@ describe("a stopped session's chat warning", () => {
     );
   });
 
-  it("never asks the main session to restart itself: its remedy is the Terminal's", async () => {
+  it("guides the user to resume the lead's existing conversation", async () => {
     renderStopped("Lead", BOB_DOWN);
     expect(await screen.findByText("Lead stopped")).toBeTruthy();
-    expect(screen.getByText("overlord restart --model <model>")).toBeTruthy();
+    expect(screen.getByText(/Settings → Roles → Lead → Model/u)).toBeTruthy();
+    expect(screen.getByText("overlord main restart")).toBeTruthy();
+    expect(screen.getByText(/resume this conversation/u)).toBeTruthy();
+    expect(screen.queryByText("overlord restart --model <model>")).toBeNull();
     expect(screen.queryByRole("button", { name: /^Ask the lead/u })).toBeNull();
   });
 
