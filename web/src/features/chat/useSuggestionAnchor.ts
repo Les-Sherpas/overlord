@@ -58,11 +58,31 @@ export function useSuggestionAnchor(
     const point = caretPoint(input, trigger);
     const left = Math.max(0, Math.min(point.left, input.clientWidth - POPUP_WIDTH));
     const lineBottom = input.getBoundingClientRect().top + point.top + point.height;
-    setAnchor(
-      window.innerHeight - lineBottom >= POPUP_ROOM
-        ? { left, top: point.top + point.height + 4 }
-        : { bottom: input.offsetHeight - point.top + 4, left },
-    );
-  }, [box, trigger, text, caret]);
+    const viewport = window.visualViewport;
+    const visibleBottom =
+      viewport === null || viewport === undefined
+        ? window.innerHeight
+        : viewport.offsetTop + viewport.height;
+    if (visibleBottom - lineBottom >= POPUP_ROOM) {
+      const top = point.top + point.height + 4;
+      setAnchor((was) =>
+        was?.left === left && "top" in was && was.top === top ? was : { left, top },
+      );
+    } else {
+      const bottom = input.offsetHeight - point.top + 4;
+      setAnchor((was) =>
+        was?.left === left && "bottom" in was && was.bottom === bottom ? was : { bottom, left },
+      );
+    }
+  }, [box, trigger]);
+
+  // A text edit or selection can move the trigger to another rendered line.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: text and caret invalidate the DOM measurement.
+  useLayoutEffect(measure, [measure, text, caret]);
+
+  useEffect(() => {
+    const input = box.current;
+    return trigger === null || input === null ? undefined : watchAnchor(input, measure);
+  }, [box, measure, trigger]);
   return anchor;
 }

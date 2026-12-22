@@ -39,3 +39,37 @@ export const Compact: Story = {
 
 /** The dark theme. */
 export const OutlineDark: Story = { globals: { theme: "dark" } };
+
+/** Even a single section of a thousand moments draws only the joins around the view. */
+export const LongSection: Story = {
+  args: {
+    className: "h-full",
+    current: 0,
+    jump: fn(),
+    lines: Array.from(
+      { length: 1_000 },
+      (_, i): NavLine => ({
+        key: `line-${i}`,
+        kind: i === 0 ? "user" : "done",
+        level: i === 0 ? 0 : 1,
+        ref: null,
+        section: 0,
+        title: i === 0 ? "A long conversation" : `Moment ${i}`,
+      }),
+    ),
+  },
+  play: async ({ args, canvas }) => {
+    const list = canvas.getByRole("list");
+    const start = canvas.getByRole("button", { current: "location" });
+    start.focus();
+    await userEvent.keyboard("{End}");
+    const end = canvas.getByRole("button", { name: /Moment 999/u });
+    await expect(end).toHaveFocus();
+    const joins = list.parentElement?.querySelectorAll('[data-span="spine"] > span');
+    await expect(joins?.length).toBeLessThan(40);
+    await userEvent.keyboard("{Enter}");
+    await expect(args.jump).toHaveBeenLastCalledWith("line-999");
+    await userEvent.keyboard("{Home}");
+    await expect(canvas.getByRole("button", { current: "location" })).toHaveFocus();
+  },
+};
