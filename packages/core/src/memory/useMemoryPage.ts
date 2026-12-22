@@ -136,7 +136,7 @@ export function useMemoryPage(
         void read.fetchNextPage();
       }
     },
-    loading: read.isFetching && !read.isFetchingNextPage,
+    loading: read.isPlaceholderData || (read.isFetching && !read.isFetchingNextPage),
     loadingMore: read.isFetchingNextPage,
     notice,
     page: pages.at(-1),

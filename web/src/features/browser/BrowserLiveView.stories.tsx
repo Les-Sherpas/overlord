@@ -1,12 +1,14 @@
 import type { BrowserTab } from "@overlord/api/browser/browser";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { type ReactNode, useEffect, useMemo } from "react";
+import { type ReactNode, useEffect, useMemo, useState } from "react";
 import { expect, screen, userEvent } from "storybook/test";
+import { Button } from "@/components/atoms/Button";
 import { useDock } from "@/features/dock/DockProvider";
 import { withDock, withDockFrame, withDockTab } from "../../../.storybook/dock";
 import { BrowserLiveSocket, BrowserLiveView } from "./BrowserLiveView";
 
 const PAGE = { height: 540, width: 960 };
+const previewWebSocket = globalThis.WebSocket;
 
 /** A page's picture, drawn on a canvas so the story ships no image. */
 function picture(): string {
@@ -131,10 +133,38 @@ export const Streaming: Story = {
   play: async () => {
     await expect(await screen.findByRole("img", { name: "Overlord docs" })).toBeVisible();
     await expect(screen.getByText("Driven by Quill-7c1e")).toBeVisible();
+    await expect(globalThis.WebSocket).toBe(previewWebSocket);
   },
 };
 
 export const StreamingDark: Story = { ...Streaming, globals: { theme: "dark" } };
+
+function RemountExample({ id }: { readonly id: string }) {
+  const [shown, setShown] = useState(true);
+  return (
+    <>
+      <Button onClick={() => setShown(!shown)} variant="outline">
+        {shown ? "Unmount live view" : "Mount live view"}
+      </Button>
+      {shown ? <BrowserLiveView id={id} /> : null}
+    </>
+  );
+}
+
+/** Closing the viewer and reopening it still uses a fresh scripted socket without touching the browser's constructor. */
+export const Remount: Story = {
+  play: async () => {
+    await expect(await screen.findByRole("img", { name: "Overlord docs" })).toBeVisible();
+    await expect(globalThis.WebSocket).toBe(previewWebSocket);
+    await userEvent.click(screen.getByRole("button", { name: "Unmount live view" }));
+    await expect(screen.queryByRole("img", { name: "Overlord docs" })).not.toBeInTheDocument();
+    await expect(globalThis.WebSocket).toBe(previewWebSocket);
+    await userEvent.click(screen.getByRole("button", { name: "Mount live view" }));
+    await expect(await screen.findByRole("img", { name: "Overlord docs" })).toBeVisible();
+    await expect(globalThis.WebSocket).toBe(previewWebSocket);
+  },
+  render: ({ id }) => <RemountExample id={id} />,
+};
 
 /** Take over holds the tab, and Hand back lets its session go on. */
 export const TakeOverAndHandBack: Story = {
