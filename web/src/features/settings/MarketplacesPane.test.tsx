@@ -1,5 +1,5 @@
 import type { SettingRow, Settings, Skill } from "@overlord/api/client/types.gen";
-import type { MarketplacesView } from "@overlord/api/plugins/query";
+import type { MarketplacesView, PluginActionOutcome } from "@overlord/api/plugins/query";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
 import { MARKETPLACES_VIEW } from "@overlord/api/testing/plugins";
 import { STORY_SETTINGS } from "@overlord/core/settings/story-fixture";

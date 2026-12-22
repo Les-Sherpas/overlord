@@ -305,9 +305,10 @@ export function useSetPluginGithubToken(project: string, id: string) {
   });
 }
 
-/** Sets setting `key` of plugin `id` in `project` to `value`, or back to its default with null; the settings are read again after. */
+/** Sets a setting (null restores the default) and publishes the acknowledged values before refreshing the settings. */
 export function useSetPluginSetting(project: string, id: string) {
   const queryClient = useQueryClient();
+  const queryKey = pluginSettingsKey(project, id);
   return useMutation({
     mutationFn: async (change: { readonly key: string; readonly value: unknown }) => {
       const { data } = await putApiPluginsByIdSettingsByKey({
@@ -318,6 +319,7 @@ export function useSetPluginSetting(project: string, id: string) {
       });
       return data;
     },
-    onSettled: () => queryClient.invalidateQueries({ queryKey: pluginSettingsKey(project, id) }),
+    onSuccess: (view) => queryClient.setQueryData(queryKey, view),
+    onSettled: () => queryClient.invalidateQueries({ queryKey }),
   });
 }

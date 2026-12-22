@@ -19,17 +19,21 @@ const number: SettingDecl = {
 };
 
 describe("parseDraft", () => {
-  it("writes a text that fits its pattern and length, and null for an empty field", () => {
+  it("parses text within the length limit and null for an empty field", () => {
     expect(parseDraft(text, "org/9")).toEqual({ ok: true, value: "org/9" });
     expect(parseDraft(text, "")).toEqual({ ok: true, value: null });
-    expect(parseDraft(text, "no slash")).toMatchObject({
-      message: expect.stringContaining("Must match"),
-      ok: false,
-    });
     expect(parseDraft(text, "organisation/99")).toMatchObject({
       message: "At most 12 characters.",
       ok: false,
     });
+  });
+
+  it("leaves Rust pattern validation to the daemon without blocking the draft", () => {
+    expect(parseDraft({ ...text, pattern: "(?i)^org/[0-9]+$" }, "ORG/9")).toEqual({
+      ok: true,
+      value: "ORG/9",
+    });
+    expect(parseDraft(text, "no slash")).toEqual({ ok: true, value: "no slash" });
   });
 
   it("writes a number inside its bounds and steps", () => {

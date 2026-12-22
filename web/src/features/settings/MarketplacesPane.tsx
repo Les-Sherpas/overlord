@@ -72,12 +72,15 @@ function AddMarketplace({
       className="flex flex-wrap items-center gap-2"
       onSubmit={(event) => {
         event.preventDefault();
-        void onAdd(source.trim(), token).then((done) => {
-          if (done) {
-            setSource("");
-            setToken(null);
-          }
-        });
+        const submitted = source.trim();
+        if (!busy && submitted !== "") {
+          void onAdd(submitted, token).then((done) => {
+            if (done) {
+              setSource((current) => (current === source ? "" : current));
+              setToken(null);
+            }
+          });
+        }
       }}
     >
       {/* On a phone the source takes its line; the token and Add share the next. */}

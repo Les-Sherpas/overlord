@@ -1,6 +1,6 @@
 /**
  * The draft of a plugin setting in Settings (README section 7): the text a field holds for a declared setting, and the
- * value it writes. The server checks the same declaration again; this is the immediate reason a field shows.
+ * value it writes. The browser checks length and number bounds; the daemon alone checks text patterns in its regex dialect.
  */
 import type { SettingDecl, SettingSuggestion } from "@overlord/api/client/types.gen";
 import { matchSorter, rankings } from "match-sorter";
@@ -27,9 +27,6 @@ export function parseDraft(decl: SettingDecl, draft: string): Parsed {
     }
     if (decl.max != null && [...draft].length > decl.max) {
       return { message: `At most ${decl.max} characters.`, ok: false };
-    }
-    if (decl.pattern != null && !new RegExp(decl.pattern).test(draft)) {
-      return { message: `Must match ${decl.pattern}.`, ok: false };
     }
     return { ok: true, value: draft };
   }

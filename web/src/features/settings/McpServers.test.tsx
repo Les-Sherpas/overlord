@@ -412,12 +412,17 @@ describe("the MCP servers section", () => {
     await userEvent.type(within(dialog).getByLabelText("Command"), "npx");
     await userEvent.type(within(dialog).getByLabelText("Arguments"), "-y pkg");
     refusal = "mcp.json already has a server named “docs”";
-    await userEvent.click(within(dialog).getByRole("button", { name: "Add server" }));
-    expect(await within(dialog).findByText(/already has a server/u)).toBeTruthy();
+    await userEvent.click(within(reopened).getByRole("button", { name: "Add server" }));
+    expect(await within(reopened).findByText(/already has a server/u)).toBeTruthy();
     refusal = null;
-    await userEvent.click(within(dialog).getByRole("button", { name: "Add server" }));
+    await userEvent.click(within(reopened).getByRole("button", { name: "Add server" }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(await item("docs")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Add server" }));
+    const fresh = within(await screen.findByRole("dialog"));
+    expect(fresh.getByLabelText<HTMLInputElement>("Name").value).toBe("");
+    expect(fresh.getByLabelText<HTMLInputElement>("Command").value).toBe("");
+    expect(fresh.getByLabelText<HTMLInputElement>("Arguments").value).toBe("");
     const posted = calls.filter((c) => c.method === "POST" && c.path === "/api/mcp-servers");
     expect(posted.at(-1)?.body).toEqual({
       args: ["-y", "pkg"],
