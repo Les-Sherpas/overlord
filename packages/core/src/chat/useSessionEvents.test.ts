@@ -1,10 +1,18 @@
 // @vitest-environment jsdom
+import { useSessionThinking } from "@overlord/api/chat/writes";
 import { setPlatform } from "@overlord/api/platform";
 import { fakeEventStreams } from "@overlord/api/testing/fakeEventStream";
 import { serve } from "@overlord/api/testing/fakeOverlordd";
 import { testPlatform } from "@overlord/api/testing/platform";
-import { act, render, renderHook, waitFor } from "@testing-library/react";
-import { createElement, useLayoutEffect, useState } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  act,
+  type RenderHookOptions,
+  render as renderReact,
+  renderHook as renderReactHook,
+  waitFor,
+} from "@testing-library/react";
+import { createElement, type ReactNode, useLayoutEffect, useState } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { StringStore } from "../stringStore";
 import { type ConversationCache, createConversationCache } from "./conversationCache";
@@ -95,8 +103,25 @@ let streams = fakeEventStreams();
 let tab = memoryStore();
 let depths: TranscriptDepths = createTranscriptDepths(tab);
 let conversations: ConversationCache = createConversationCache(4);
+let queryClient: QueryClient;
+
+function wrapper({ children }: { readonly children: ReactNode }) {
+  return createElement(QueryClientProvider, { client: queryClient }, children);
+}
+
+function render(ui: ReactNode) {
+  return renderReact(ui, { wrapper });
+}
+
+function renderHook<Result, Props>(
+  callback: (props: Props) => Result,
+  options?: RenderHookOptions<Props>,
+) {
+  return renderReactHook(callback, { ...options, wrapper });
+}
 
 beforeEach(() => {
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   streams = fakeEventStreams();
   tab = memoryStore();
   depths = createTranscriptDepths(tab);
@@ -143,6 +168,42 @@ describe("useSessionEvents", () => {
     expect(result.current.state.entries[0]?.text).toBe("hi");
     unmount();
     expect(source?.closed).toBe(true);
+  });
+
+  it("rereads native thinking only for the session whose live model changed", async () => {
+    let current = "medium";
+    const calls = serve({
+      "GET /api/sessions/:id/transcript": () => PAGE,
+      "GET /api/sessions/:id/thinking": () => ({ current, levels: ["low", "medium"], model: null }),
+    });
+    const { result, rerender } = renderHook(
+      ({ session }) => {
+        useSessionEvents(session, "workspace", { conversations, depths });
+        const ann = useSessionThinking("Ann", "workspace", true);
+        const bob = useSessionThinking("Bob", "workspace", true);
+        const otherProject = useSessionThinking("Ann", "other-workspace", true);
+        return [ann.data?.current, bob.data?.current, otherProject.data?.current];
+      },
+      { initialProps: { session: "Ann" } },
+    );
+    await waitFor(() => expect(result.current).toEqual(["medium", "medium", "medium"]));
+    await waitFor(() => expect(streams.all).toHaveLength(1));
+    const annStream = streams.last();
+    const changed = JSON.stringify({ type: "model_changed" });
+    current = "low";
+    act(() => annStream.emit("agent", changed, "1.1"));
+    await waitFor(() => expect(result.current).toEqual(["low", "medium", "medium"]));
+
+    rerender({ session: "Bob" });
+    await waitFor(() => expect(streams.all).toHaveLength(2));
+    expect(annStream.closed).toBe(true);
+    current = "off";
+    act(() => {
+      annStream.emit("agent", changed, "1.2");
+      streams.last().emit("agent", changed, "2.1");
+    });
+    await waitFor(() => expect(result.current).toEqual(["low", "off", "medium"]));
+    expect(calls.filter(({ path }) => path.endsWith("/thinking"))).toHaveLength(5);
   });
 
   it("reads the transcript again and joins anew after a reset", async () => {

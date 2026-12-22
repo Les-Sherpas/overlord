@@ -77,6 +77,7 @@ const zCompactionResult = z.looseObject({
 const zAgentEvent = z.discriminatedUnion("type", [
   z.looseObject({ type: z.literal("agent_start") }),
   z.looseObject({ type: z.literal("agent_end") }),
+  z.looseObject({ type: z.literal("model_changed") }),
   z.looseObject({
     type: z.literal("queue_update"),
     steering: z.array(z.string()),
@@ -139,13 +140,13 @@ const zAgentEvent = z.discriminatedUnion("type", [
 ]);
 export type AgentEvent = z.infer<typeof zAgentEvent>;
 
-const FOLDED: ReadonlySet<string> = new Set(zAgentEvent.options.map((o) => o.shape.type.value));
+const HANDLED: ReadonlySet<string> = new Set(zAgentEvent.options.map((o) => o.shape.type.value));
 
 /** One transcript entry, as `/transcript` returns it and an `entry` frame carries it. */
 export type TranscriptEntry = z.output<typeof entryFrame>["data"];
 const zAgentFrame = agentFrame.extend({
   data: agentFrame.shape.data.loose().transform((data, ctx): AgentEvent | null => {
-    if (!FOLDED.has(data.type)) {
+    if (!HANDLED.has(data.type)) {
       return null;
     }
     const parsed = zAgentEvent.safeParse(data);
