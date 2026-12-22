@@ -67,8 +67,19 @@ class Walk {
       if (b !== true) {
         return [];
       }
-      // Resolution can hide assertions alongside a $ref. Only exempt annotations on direct schemas.
+      // Draft 2020-12 applies sibling assertions even when the referenced target accepts anything.
+      const siblingRestriction =
+        h === true &&
+        isObject(head) &&
+        Object.keys(head).some(
+          (key) =>
+            key !== "$ref" &&
+            key !== "$defs" &&
+            !Object.hasOwn(ANNOTATIONS, key) &&
+            !(head === this.#head && key === "$schema" && head[key] === CONTRACT_DIALECT),
+        );
       const restricts =
+        siblingRestriction ||
         h === false ||
         (isObject(h) &&
           Object.keys(h).some(
