@@ -270,7 +270,7 @@ pub(super) struct RemovedQueuedProcess {
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "No such process is queued", body = schema::Error),
-        (status = 409, description = "A panel user session is required, the process is already admitted, or this runner does not support queued-only removal", body = schema::Error),
+        (status = 409, description = "The workspace is unknown, a panel user session is required, the process is already admitted, or this runner does not support queued-only removal", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )

@@ -958,6 +958,15 @@ mod processes {
         assert_eq!(refused.status, StatusCode::CONFLICT);
         assert!(!is_cancelled(&dir(&t), "a.queued"));
 
+        let unknown = t
+            .as_user(
+                "/processes/a.queued/remove-queued?project=unknown",
+                &empty(),
+            )
+            .await;
+        assert_eq!(unknown.status, StatusCode::CONFLICT);
+        assert!(!is_cancelled(&dir(&t), "a.queued"));
+
         let running = t
             .as_user(&format!("/processes/a.running/remove-queued?{P}"), &empty())
             .await;
