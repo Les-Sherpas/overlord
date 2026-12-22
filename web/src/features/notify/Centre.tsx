@@ -6,7 +6,7 @@ import type { PanelLink } from "@overlord/core/panel/context";
 import { agoPast } from "@overlord/core/time";
 import { useRouter } from "@tanstack/react-router";
 import { cn } from "cn";
-import { type ReactNode, useLayoutEffect, useState } from "react";
+import { type ReactNode, useCallback, useLayoutEffect, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { SectionHeading } from "@/components/atoms/SectionHeading";
 import { AskPointerRow } from "@/features/asks/AskPointerRow";
@@ -37,8 +37,17 @@ function Row({
   readonly now: number;
 }) {
   const { id, notice } = entry;
+  // Moving to a different age section replaces this row without necessarily firing blur or pointer leave.
+  const rowRef = useCallback(
+    () => () => {
+      interact("focus", id, false);
+      interact("pointer", id, false);
+    },
+    [id, interact],
+  );
   return (
     <li
+      ref={rowRef}
       className="relative grid grid-cols-[1rem_minmax(0,1fr)_auto] gap-x-2 gap-y-px border-t border-border-faint py-2 pr-2 pl-2.5 text-sm first:border-t-0"
       data-kind={notice.kind}
       data-unread={entry.read ? undefined : ""}
@@ -156,10 +165,10 @@ function NeedsYouSection({ asks }: { readonly asks: ReactNode }) {
 function useRowEngagement() {
   const [hovered, setHovered] = useState<number | null>(null);
   const [focused, setFocused] = useState<number | null>(null);
-  const interact: Interact = (source, id, active) => {
+  const interact = useCallback<Interact>((source, id, active) => {
     const set = source === "pointer" ? setHovered : setFocused;
     set((current) => (active ? id : current === id ? null : current));
-  };
+  }, []);
   // Commit visibility before updating the external store's unread filter.
   useLayoutEffect(() => {
     if (hovered !== null) {

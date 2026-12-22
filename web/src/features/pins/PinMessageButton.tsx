@@ -1,4 +1,4 @@
-import { usePinMessage } from "@overlord/core/chat/useMessagePins";
+import { usePinMessage, useUnpinMessage } from "@overlord/core/chat/useMessagePins";
 import { cn } from "cn";
 import { LoaderCircleIcon, PinIcon, PinOffIcon } from "lucide-react";
 import { Button } from "@/components/atoms/Button";
@@ -59,8 +59,8 @@ function PinToggle({
   readonly className?: string | undefined;
   readonly project: string;
 }) {
-  const { pinOf, pin, isPinning, unpin } = usePinMessage(project);
-  const pinned = pinOf(session, entryKey);
+  const { isPinning, pin, pinned } = usePinMessage(project, session, entryKey);
+  const unpin = useUnpinMessage(project);
   const label = isPinning
     ? "Pinning this message"
     : pinned === undefined
@@ -82,10 +82,8 @@ function PinToggle({
         pinned === undefined
           ? pin({
               author,
-              entry_key: entryKey,
               lens_id: lensId ?? null,
               said_ts: at,
-              session,
               text,
             })
           : unpin(pinned.id)

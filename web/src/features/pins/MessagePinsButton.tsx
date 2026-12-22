@@ -1,5 +1,5 @@
 import { snapshotQuery } from "@overlord/api/snapshot";
-import { useMessagePins, usePinMessage } from "@overlord/core/chat/useMessagePins";
+import { useMessagePins, useUnpinMessage } from "@overlord/core/chat/useMessagePins";
 import type { PanelLink } from "@overlord/core/panel/context";
 import { useQuery } from "@tanstack/react-query";
 import { useRouter } from "@tanstack/react-router";
@@ -34,7 +34,7 @@ function MessagePinsMenu({
 }) {
   const router = useRouter();
   const pins = useMessagePins(project);
-  const { unpin } = usePinMessage(project);
+  const unpin = useUnpinMessage(project);
   const panel = useQuery(snapshotQuery(project)).data;
   const [open, setOpen] = useState(false);
   const count = pins?.length ?? 0;

@@ -10,7 +10,7 @@ import {
 } from "@tanstack/react-router";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { beforeEach, describe, expect, it } from "vitest";
 import { DockProvider } from "@/features/dock/DockProvider";
 import { lensDocumentOf } from "@/test/lensFrame";
@@ -185,7 +185,7 @@ describe("the pin toggle on a message", () => {
     );
   });
 
-  it("only lets the user unpin once the pending pin has a server ID", async () => {
+  it("keeps a pending pin disabled across a transcript remount until it has a server ID", async () => {
     let finishPin: (pin: MessagePin) => void = () => {
       throw new Error("The pin request has no response resolver");
     };
@@ -195,21 +195,41 @@ describe("the pin toggle on a message", () => {
     pins = [];
     calls = serve({
       "GET /api/message-pins": () => pins,
+      "GET /api/snapshot": () => fixture,
       "POST /api/message-pins": () => pending,
       "POST /api/message-pins/:id/unpin": ({ params: { id } }) => {
         pins = pins.filter((pin) => pin.id !== id);
         return { removed: true };
       },
     });
-    renderIn(<PinMessageButton {...message} />);
+    function Transcript() {
+      const [show, setShow] = useState(true);
+      return (
+        <>
+          <MessagePinsButton />
+          <button onClick={() => setShow(!show)} type="button">
+            {show ? "Leave transcript" : "Return to transcript"}
+          </button>
+          {show ? <PinMessageButton {...message} /> : null}
+        </>
+      );
+    }
+    renderIn(<Transcript />);
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Pin this message" }));
 
     await waitFor(() => expect(calls.some((call) => call.method === "POST")).toBe(true));
+    await user.click(screen.getByRole("button", { name: "Leave transcript" }));
+    expect(screen.queryByRole("button", { name: "Pinning this message" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Return to transcript" }));
+
+    expect(screen.queryByRole("button", { name: /pins?$/u })).toBeNull();
     expect(screen.queryByRole("button", { name: "Unpin this message" })).toBeNull();
-    expect(
-      screen.getByRole<HTMLButtonElement>("button", { name: "Pinning this message" }).disabled,
-    ).toBe(true);
+    const pendingButton = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Pinning this message",
+    });
+    expect(pendingButton.disabled).toBe(true);
+    await user.click(pendingButton);
 
     const saved: MessagePin = {
       author: message.author,
@@ -223,6 +243,7 @@ describe("the pin toggle on a message", () => {
     };
     pins = [saved];
     finishPin(saved);
+    await screen.findByRole("button", { name: "1 pin" });
     await user.click(await screen.findByRole("button", { name: "Unpin this message" }));
     await screen.findByRole("button", { name: "Pin this message" });
     expect(calls.filter((call) => call.method === "POST").map((call) => call.path)).toEqual([

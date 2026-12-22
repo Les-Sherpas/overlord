@@ -167,6 +167,46 @@ describe("the notification centre", () => {
     expect(screen.queryByText("Upload failed")).toBeNull();
   });
 
+  it("drops a read row from Unread when the age boundary detaches its focused control", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+    vi.setSystemTime(new Date("2026-01-01T12:00:00Z"));
+    const user = userEvent.setup();
+    const view = renderCentre();
+    try {
+      act(() => {
+        postFailure("Upload failed", "", {
+          action: { label: "Retry upload", run: vi.fn() },
+          area: "Files",
+          cause: "system",
+        });
+      });
+      await user.click(await screen.findByRole("button", { name: "Unread" }));
+      await user.tab();
+      await user.tab();
+      await user.tab();
+      const retry = screen.getByRole("button", { name: "Retry upload" });
+      expect(document.activeElement).toBe(retry);
+      expect(screen.queryByText("Failed, unread:")).toBeNull();
+
+      // The display clock rounds forward to the next ten-second step.
+      act(() => vi.advanceTimersByTime(589_999));
+      expect(screen.getByText("Last 10 minutes")).toBeTruthy();
+      expect(document.activeElement).toBe(retry);
+
+      act(() => vi.advanceTimersByTime(1));
+      expect(retry.isConnected).toBe(false);
+      expect(screen.queryByRole("button", { name: "Retry upload" })).toBeNull();
+      expect(screen.getByText("All caught up")).toBeTruthy();
+
+      await user.click(screen.getByRole("button", { name: "All" }));
+      expect(screen.getByText("Earlier")).toBeTruthy();
+      expect(screen.getByRole("button", { name: "Retry upload" })).toBeTruthy();
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it("lists the open asks from the snapshot as the home does, each only pointing at its Questions row", async () => {
     serve({
       "GET /api/snapshot": () => fixture,

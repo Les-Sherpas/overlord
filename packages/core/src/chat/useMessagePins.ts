@@ -5,33 +5,42 @@ import {
   unpinMessage,
 } from "@overlord/api/chat/messagePins";
 import type { MessagePin, PinBody } from "@overlord/api/client/types.gen";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 
 /** The workspace's pinned messages, newest pinned first; null until the first read has answered. */
 export function useMessagePins(project: string): readonly MessagePin[] | null {
   return useQuery(messagePinsQuery(project)).data ?? null;
 }
 
-/**
- * Pins and unpins one workspace's messages. Only confirmed pins enter the list: their IDs are needed to unpin them.
- * An unpin disappears at once; a refused request puts the list back as it was.
- */
-export function usePinMessage(project: string) {
+/** Only confirmed pins enter the list. Pending pins are tracked across mounts by message identity. */
+export function usePinMessage(project: string, session: string, entryKey: string) {
   const queryClient = useQueryClient();
   const key = messagePinsKey(project);
-  const pins = useMessagePins(project) ?? [];
-  const settle = () => queryClient.invalidateQueries({ queryKey: key });
-  const pinning = useMutation({
-    mutationFn: async (body: PinBody) => (await pinMessage(project, body)).data,
+  const mutationKey = [...key, "pin", session, entryKey];
+  const pinned = useMessagePins(project)?.find(
+    (p) => p.session === session && p.entry_key === entryKey,
+  );
+  const isPinning = useIsMutating({ mutationKey, exact: true }) > 0;
+  const { mutate: pin } = useMutation({
+    mutationKey,
+    mutationFn: async (body: Omit<PinBody, "session" | "entry_key">) =>
+      (await pinMessage(project, { ...body, session, entry_key: entryKey })).data,
     onSuccess: async (saved) => {
       await queryClient.cancelQueries({ queryKey: key });
       queryClient.setQueryData<readonly MessagePin[]>(key, (before) =>
         before?.some((pin) => pin.id === saved.id) ? before : [saved, ...(before ?? [])],
       );
     },
-    onSettled: () => void settle(),
+    onSettled: () => void queryClient.invalidateQueries({ queryKey: key }),
   });
-  const unpinning = useMutation({
+  return { isPinning, pin, pinned };
+}
+
+/** An unpin disappears at once; a refused request puts the list back as it was. */
+export function useUnpinMessage(project: string) {
+  const queryClient = useQueryClient();
+  const key = messagePinsKey(project);
+  const { mutate } = useMutation({
     mutationFn: async (id: string) => (await unpinMessage(project, id)).data,
     onError: (_error, _id, before) => queryClient.setQueryData(key, before),
     onMutate: async (id) => {
@@ -43,21 +52,7 @@ export function usePinMessage(project: string) {
       );
       return before;
     },
-    onSettled: settle,
+    onSettled: () => queryClient.invalidateQueries({ queryKey: key }),
   });
-  return {
-    isPinned: (session: string, entryKey: string) => pinOf(pins, session, entryKey) !== undefined,
-    pinOf: (session: string, entryKey: string) => pinOf(pins, session, entryKey),
-    pin: (body: PinBody) => pinning.mutate(body),
-    isPinning: pinning.isPending,
-    unpin: (id: string) => unpinning.mutate(id),
-  };
-}
-
-function pinOf(
-  pins: readonly MessagePin[],
-  session: string,
-  entryKey: string,
-): MessagePin | undefined {
-  return pins.find((p) => p.session === session && p.entry_key === entryKey);
+  return mutate;
 }
