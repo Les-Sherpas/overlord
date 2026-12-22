@@ -6,8 +6,8 @@
 #     `mcp_json`): a header that runs Overlord's `mcp-auth token` is dropped, `oauth.clientId` is dropped but for Slack
 #     (Vigie registers its own client for the others), `oauth.callbackPort` is dropped. `!cmd` headers (`sops -d …`) are
 #     kept: they run as the same user, with the same ~/.config/sops/age/keys.txt.
-#   - the age identity Vigie seals its secrets to: when vigie.json's `age.recipient` is no identity of keys.txt (keys.txt
-#     made when absent), the recipient becomes keys.txt's first identity.
+#   - An unset age recipient, or the default from a fresh init marked by setup, is initialized from the shared keys.txt
+#     (made when absent). An established explicit recipient is left alone.
 # Prints one line per file it wrote, nothing else; never a value.
 #
 # Usage: vigie-seed.py <vigie config dir> <overlord agent mcp.json> <age keys.txt>
@@ -18,14 +18,22 @@ import sys
 
 SERVERS = ["google-workspace", "google-perso", "whatsapp", "imessage", "slack"]
 FIXED_CLIENT_SERVERS = ["slack"]
+# vigie init's vigie_core::config::DEFAULT_RECIPIENT in the shipped Vigie.
+INIT_RECIPIENT = "age1a83ee8atea5gq7mu7mjvjazwnyuy26aejtcfm37ffayepkzjkamstur93z"
 
 
-def write_private(path, text):
+def write_private(path: str, text: str) -> None:
     tmp = f"{path}.{os.getpid()}.tmp"
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(text)
-    os.replace(tmp, path)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
 
 
 def vigie_mcp(host):
@@ -59,14 +67,31 @@ if not os.path.exists(keys):
     os.makedirs(os.path.dirname(keys), mode=0o700, exist_ok=True)
     subprocess.run(["age-keygen", "-o", keys], check=True, capture_output=True)
     print("keys.txt")
-recipients = subprocess.run(["age-keygen", "-y", keys], check=True, capture_output=True, text=True).stdout.split()
 vigie_json = os.path.join(config, "vigie.json")
+pending_age = os.path.join(config, ".overlord-age-seed.pending")
+fresh = os.path.exists(pending_age)
 with open(vigie_json, encoding="utf-8") as handle:
     settings = json.load(handle)
-if settings.get("age", {}).get("recipient") not in recipients:
-    settings.setdefault("age", {})["recipient"] = recipients[0]
-    write_private(vigie_json, json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
-    print("vigie.json: age.recipient")
+age = settings.setdefault("age", {})
+recipient = age.get("recipient")
+# Even with a pending init, don't overwrite a recipient the operator has since supplied.
+if not recipient or (fresh and recipient == INIT_RECIPIENT):
+    recipients = subprocess.run(["age-keygen", "-y", keys], check=True, capture_output=True, text=True).stdout.split()
+    if not recipients:
+        sys.exit("vigie-seed.py: age-keygen returned no recipients")
+    if recipient not in recipients:
+        age["recipient"] = recipients[0]
+        write_private(vigie_json, json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
+        print("vigie.json: age.recipient")
+if fresh:
+    # Don't clear the marker until the new vigie.json directory entry is durable.
+    fd = os.open(config, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+        os.unlink(pending_age)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 mcp = os.path.join(config, "mcp.json")
 if not os.path.exists(mcp) and os.path.exists(host_mcp):

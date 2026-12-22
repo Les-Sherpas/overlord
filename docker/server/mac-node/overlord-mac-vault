@@ -38,7 +38,9 @@
 #       4 unavailable (Touch ID not reachable, no age or age-plugin-se, nothing sealed); 5 rekey (the fingers changed:
 #       sign in from the sheet, then keygen and seal --from-stdin); 6 failed (stderr carries age's words)
 #   forget <p>
-#       <p>.age deleted (absent is fine): exit 0
+#       <p>.age deleted (absent is fine): exit 0; 6 failed
+#
+# A vault operation already holding a provider's records makes overlapping requests for those records fail with 6.
 #
 # The password moves only through pipes and shell variables (printf is a builtin): never in an argument, never on disk.
 # age-plugin-se's own failures are CryptoKit's words relayed by age as `age: se plugin: <words>`; a cancelled Touch ID
@@ -64,14 +66,30 @@ usage() { die 64 "overlord-mac-vault: $1"; }
 
 [ -n "$helper" ] && [ -x "$helper" ] || usage "OVERLORD_MAC_HELPER_BIN names no helper: overlord-mac-helper runs this script"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/overlord-mac-vault.XXXXXX") || die 6 "failed: cannot make a temp directory"
-keygen_cleanup=
+staging_cleanup=
 # The EXIT trap is the main process's alone: decrypt's watchdog, TERMed just after it forked, can take the signal before
 # bash has reset the traps it inherited and would run this one, deleting $tmp under the main process. $$ is the main
 # process in every subshell, and bash 3.2 has no $BASHPID, so the trap asks a child for its parent's pid.
 in_main_process() { [ "$(exec sh -c 'echo "$PPID"')" = "$$" ]; }
-trap 'in_main_process && rm -rf "$tmp" ${keygen_cleanup:+"$keygen_cleanup"}' EXIT
+trap 'in_main_process && rm -rf "$tmp" ${staging_cleanup:+"$staging_cleanup"}' EXIT
 
 has() { command -v "$1" >/dev/null 2>&1; }
+
+# Hold a stable, provider-local lock through publication or rollback. Don't queue a new operation
+# behind an interactive prompt; contention is a failure, not a cancellation or a lost identity.
+lock_provider() {
+  local status=0
+  exec 9>>"$dir/.$p.lock" || die 6 "failed: cannot open the vault lock for $p"
+  case $OSTYPE in
+    darwin*) lockf -s -t 0 9 || status=$? ;;
+    *) flock -n -E 75 9 || status=$? ;;
+  esac
+  case $status in
+    0) ;;
+    75) die 6 "failed: another vault operation for $p is running" ;;
+    *) die 6 "failed: cannot lock the vault for $p" ;;
+  esac
+}
 
 display_name() { case $1 in 1password) echo 1Password ;; bitwarden) echo Bitwarden ;; esac; }
 
@@ -199,7 +217,7 @@ restore_keygen() {
     fi
   done
   if [ "$failed" = 0 ]; then
-    keygen_cleanup=$stage
+    staging_cleanup=$stage
   else
     say "failed: could not restore all key records; recovery directory: $stage/previous"
   fi
@@ -209,11 +227,12 @@ keygen() {
   local state pq=false recipient out stage record target
   has age-plugin-se || die 4 "unavailable: age-plugin-se is not on PATH ($PATH): brew install age age-plugin-se"
   state=$(biometry_state) || die 4 "$(cat "$tmp/bio.err")"
-  pq_supported && pq=true
   mkdir -p "$dir" || die 6 "failed: cannot create $dir"
   chmod 0700 "$dir" || die 6 "failed: cannot secure $dir"
+  lock_provider
+  pq_supported && pq=true
   stage=$(mktemp -d "$dir/.$p.keygen.XXXXXX") || die 6 "failed: cannot stage key records for $p"
-  keygen_cleanup=$stage
+  staging_cleanup=$stage
   if [ $pq = true ]; then
     out=$(age-plugin-se keygen --access-control=current-biometry --pq -o "$stage/identity.new" 2>&1)
   else
@@ -235,7 +254,7 @@ keygen() {
 
   # The flat layout needs separate renames. Keep the saved records through the installation,
   # even on interruption, and don't remove the old sealed file until all records are installed.
-  keygen_cleanup=
+  staging_cleanup=
   for record in "${key_records[@]}"; do
     if ! mv -f "$stage/$record.new" "$dir/$p.$record"; then
       restore_keygen "$stage" "$record"
@@ -246,7 +265,7 @@ keygen() {
     restore_keygen "$stage" age
     die 6 "failed: cannot remove previous sealed file for $p"
   fi
-  keygen_cleanup=$stage
+  staging_cleanup=$stage
   printf '{"provider":"%s","recipient":"%s","pq":%s}\n' "$p" "$recipient" $pq
 }
 
@@ -254,8 +273,10 @@ seal() {
   local recipient secret rc name
   name=$(display_name "$p")
   has age || die 4 "unavailable: age is not on PATH ($PATH): brew install age age-plugin-se"
+  [ -d "$dir" ] || die 4 "unavailable: no identity for $p: keygen $p first"
+  lock_provider
   [ -s "$dir/$p.identity" ] && [ -s "$dir/$p.recipient" ] || die 4 "unavailable: no identity for $p: keygen $p first"
-  recipient=$(cat "$dir/$p.recipient")
+  recipient=$(cat "$dir/$p.recipient") || die 6 "failed: cannot read the recipient for $p"
   # The x keeps the password's trailing newlines from command substitution.
   case $from in
     sheet)
@@ -281,9 +302,11 @@ seal() {
     case $rc in 1 | 2) exit "$rc" ;; *) exit 6 ;; esac
   fi
   [ -n "$secret" ] || die 6 "failed: no password to seal"
-  printf '%s' "$secret" | age -r "$recipient" -o "$dir/.$p.age.new" 2>"$tmp/age.err" \
+  staging_cleanup=$(mktemp -d "$dir/.$p.seal.XXXXXX") || die 6 "failed: cannot stage sealed file for $p"
+  printf '%s' "$secret" | age -r "$recipient" -o "$staging_cleanup/age" 2>"$tmp/age.err" \
     || die 6 "failed: age could not seal: $(tr '\n' ' ' <"$tmp/age.err")"
-  mv -f "$dir/.$p.age.new" "$dir/$p.age"
+  [ ! -d "$dir/$p.age" ] && mv -f "$staging_cleanup/age" "$dir/$p.age" \
+    || die 6 "failed: cannot install sealed file for $p"
 }
 
 unlock() {
@@ -296,6 +319,8 @@ unlock() {
     case $rc in 0 | 1 | 2) exit "$rc" ;; *) exit 6 ;; esac
   fi
   has age && has age-plugin-se || die 4 "unavailable: age or age-plugin-se is not on PATH ($PATH)"
+  [ -d "$dir" ] || die 4 "unavailable: nothing sealed for $p: keygen $p, then seal $p"
+  lock_provider
   [ -s "$dir/$p.identity" ] && [ -s "$dir/$p.age" ] || die 4 "unavailable: nothing sealed for $p: keygen $p, then seal $p"
   state=$(biometry_state) || die 4 "$(cat "$tmp/bio.err")"
   rekey_needed "$p" "$state" \
@@ -349,5 +374,9 @@ case $subcommand in
     [ -n "$timeout" ] || usage "unlock needs --timeout"
     unlock
     ;;
-  forget) rm -f "$dir/$p.age" || die 6 "failed: cannot delete $dir/$p.age" ;;
+  forget)
+    [ -e "$dir" ] || [ -L "$dir" ] || exit 0
+    lock_provider
+    rm -f "$dir/$p.age" || die 6 "failed: cannot delete $dir/$p.age"
+    ;;
 esac

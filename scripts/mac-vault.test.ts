@@ -1,5 +1,5 @@
 // `bun test scripts/mac-vault.test.ts`: the vault's subcommands of the Mac helper (docker/server/mac-node/overlord-mac-vault),
-// on Linux, each subcommand's contract (arguments, exit codes, stdout, files) against fakes: the compiled Swift helper
+// each subcommand's contract (arguments, exit codes, stdout, files) against fakes: the compiled Swift helper
 // (OVERLORD_MAC_HELPER_BIN: ask, biometry-state), `age` and `age-plugin-se`. PATH holds only the
 // fakes and the system tools the script uses, so a test removes `age` by not writing its fake.
 import { afterEach, beforeEach, describe, expect, test as it } from "bun:test";
@@ -14,7 +14,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
+import { platform, tmpdir } from "node:os";
 import { join } from "node:path";
 
 const VAULT = join(import.meta.dir, "../docker/server/mac-node/overlord-mac-vault");
@@ -33,8 +33,10 @@ const TOOLS = [
   "pgrep",
   "rm",
   "sed",
+  "sh",
   "sleep",
   "tr",
+  platform() === "darwin" ? "lockf" : "flock",
 ];
 
 let home = "";
@@ -199,13 +201,15 @@ const PREVIOUS_VAULT = [
   ["age", "previous-sealed-bytes\n"],
 ] as const;
 
+function writePreviousVault(): void {
+  mkdirSync(dir);
+  for (const [file, bytes] of PREVIOUS_VAULT) {
+    writeFileSync(join(dir, `1password.${file}`), bytes);
+  }
+}
+
 describe("failed keygen", () => {
-  beforeEach(() => {
-    mkdirSync(dir);
-    for (const [file, bytes] of PREVIOUS_VAULT) {
-      writeFileSync(join(dir, `1password.${file}`), bytes);
-    }
-  });
+  beforeEach(writePreviousVault);
 
   it.each(["record write", "identity rename", "sealed-file removal"])(
     "reports a failed %s without losing the previous vault",
@@ -264,6 +268,36 @@ exec "$HOME/tools/mv" "$@"`,
     expect(readFileSync(join(dir, "1password.age"), "utf8")).toBe("previous-sealed-bytes\n");
   });
 });
+
+it("isolates a faulting rotation from other commands for the same provider", () => {
+  writePreviousVault();
+  fake(
+    "mv",
+    `if [ "\${FAULTING:-}" = yes ] && [[ "$2" = */biometry.new ]]; then
+  # The pending rotation has published its recipient, but not its identity.
+  FAULTING= "$HOME/tools/bash" "$VAULT_UNDER_TEST" keygen 1password 9>&-; echo "$?" >>"$HOME/overlap.log"
+  printf 'new password' | "$HOME/tools/bash" "$VAULT_UNDER_TEST" seal 1password --from-stdin 9>&-
+  echo "$?" >>"$HOME/overlap.log"
+  "$HOME/tools/bash" "$VAULT_UNDER_TEST" forget 1password 9>&-; echo "$?" >>"$HOME/overlap.log"
+  FAULTING= "$HOME/tools/bash" "$VAULT_UNDER_TEST" keygen bitwarden 9>&-; echo "$?" >>"$HOME/overlap.log"
+  exit 1
+fi
+exec "$HOME/tools/mv" "$@"`,
+  );
+
+  const failed = vault(["keygen", "1password"], { FAULTING: "yes", VAULT_UNDER_TEST: VAULT });
+  expect(failed.code).toBe(6);
+  expect(failed.stderr).toContain("cannot install biometry");
+  expect(lines("overlap.log")).toEqual(["6", "6", "6", "0"]);
+  for (const [file, bytes] of PREVIOUS_VAULT) {
+    expect(readFileSync(join(dir, `1password.${file}`), "utf8")).toBe(bytes);
+  }
+
+  sealed("1password", "new password");
+  expect(vault(["unlock", "1password", "--reason", "r", "--timeout", "5"]).stdout).toBe(
+    "new password",
+  );
+}, 15_000);
 
 describe("keygen", () => {
   it("makes a current-biometry post-quantum identity when supported, and drops the old sealed file", () => {
@@ -327,6 +361,17 @@ describe("seal", () => {
     expect(vault(["seal", "1password", "--from-stdin"], {}, "pw").code).toBe(4);
     vault(["keygen", "1password"]);
     expect(vault(["seal", "1password", "--from-stdin"], {}, "").code).toBe(6);
+  });
+
+  it("reports 6 rather than cancellation if the new sealed file cannot be installed", () => {
+    sealed("1password", "old password");
+    fake("mv", `echo 'install failed' >&2; exit 1`);
+    const result = vault(["seal", "1password", "--from-stdin"], {}, "new password");
+    expect(result.code).toBe(6);
+    expect(result.stderr).toContain("install failed");
+    expect(vault(["unlock", "1password", "--reason", "r", "--timeout", "5"]).stdout).toBe(
+      "old password",
+    );
   });
 });
 

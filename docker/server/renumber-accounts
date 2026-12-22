@@ -66,8 +66,13 @@ for m in "${gid_moves[@]}"; do IFS=: read -r n a b <<<"$m"; echo "group $n: $a -
 
 # The groups first (usermod -u re-owns only the home), then every file on the local filesystems: find -xdev per mount.
 # Container storage is skipped twice: as a mount of its own (the mount list) and as a directory of a mount (-prune).
-mounts=$(findmnt -rn -o TARGET -t ext4,xfs,btrfs,zfs,tmpfs \
+mount_targets=$(findmnt -rn -o TARGET -t ext4,xfs,btrfs,zfs,tmpfs \
   | grep -v -E '^/(proc|sys|dev|run/user)(/|$)|^/var/lib/(docker|containerd)(/|$)')
+mounts=()
+while IFS= read -r mp; do
+  printf -v mp '%b' "$mp" # findmnt --raw hex-escapes unsafe path characters.
+  mounts+=("$mp")
+done <<<"$mount_targets"
 
 # Once an account changes, its original number can no longer be recovered from the account database.
 if [ ! -e "$pending" ]; then
@@ -92,13 +97,12 @@ check_id() {
 skip=(\( -path /var/lib/docker -o -path /var/lib/containerd \) -prune -o)
 rewrite_owners() {
   local mp
-  while IFS= read -r mp; do
-    printf -v mp '%b' "$mp" # findmnt --raw hex-escapes unsafe path characters.
+  for mp in "${mounts[@]}"; do
     if ! find "$mp" -xdev "${skip[@]}" "$1" "$2" -exec "$3" -h "$4" {} +; then
       echo "renumber-accounts: $3 from $2 to $4 on $mp failed; fix the error and rerun --apply" >&2
       return 1
     fi
-  done <<<"$mounts"
+  done
 }
 
 for m in "${gid_moves[@]}"; do
@@ -116,5 +120,13 @@ for m in "${uid_moves[@]}"; do
   if [ "$cur" = "$a" ]; then usermod -u "$b" "$n"; fi
   rewrite_owners -uid "$a" chown "$b"
   echo "user $n is $b"
+done
+
+# If the journal's removal survives a crash, the account changes and all ownership updates must survive too.
+for mp in /etc "${mounts[@]}"; do
+  if ! sync -f "$mp"; then
+    echo "renumber-accounts: cannot flush $mp; fix the error and rerun --apply" >&2
+    exit 1
+  fi
 done
 rm -- "$pending"

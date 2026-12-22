@@ -26,10 +26,15 @@ H=$scratch/home
 S=$H/.local/state/overlord
 lib=$scratch/lib
 vconfig=$H/.config/vigie
-mkdir -p "$vconfig" "$H/.local/state/vigie" "$H/.local/share/overlord/agent" "$H/.config/sops/age" "$lib" "$scratch/bin"
-: >"$H/.local/state/vigie/vigie.db"
+mkdir -p "$H/.local/state/vigie" "$H/.local/share/overlord/agent" "$H/.config/sops/age" "$lib" "$scratch/bin"
 : >"$H/.config/sops/age/keys.txt"
-printf '%s\n' '{"age":{"recipient":"stale-recipient"}}' >"$vconfig/vigie.json"
+cat >"$scratch/bin/vigie" <<'EOF'
+#!/usr/bin/env bash
+[[ $* == init && ! -e $H/.config/vigie/vigie.json ]] || exit 90
+mkdir -p "$H/.config/vigie"
+printf '%s\n' '{"age":{"recipient":"age1a83ee8atea5gq7mu7mjvjazwnyuy26aejtcfm37ffayepkzjkamstur93z"}}' >"$H/.config/vigie/vigie.json"
+: >"$H/.local/state/vigie/vigie.db"
+EOF
 printf '%s\n' '{"mcpServers":{"slack":{"url":"https://example.invalid"}}}' >"$H/.local/share/overlord/agent/mcp.json"
 ln -s "$server/vigie-seed.py" "$lib/vigie-seed.py"
 printf 'raise SystemExit(0)\n' >"$lib/vigie-pair.py"
@@ -39,19 +44,21 @@ if [[ $1 != -y || ! -f $2 ]]; then exit 90; fi
 if [[ $AGE_READY != yes ]]; then exit 7; fi
 printf 'fixture-recipient\n'
 EOF
-chmod +x "$scratch/bin/age-keygen"
-sed -n '/^# --- Vigie /,$p' "$server/setup" | sed "s|/usr/local/bin/vigie|$scratch/bin/age-keygen|g" >"$scratch/vigie-setup"
+chmod +x "$scratch/bin/age-keygen" "$scratch/bin/vigie"
+sed -n '/^# --- Vigie /,$p' "$server/setup" | sed "s|/usr/local/bin/vigie|$scratch/bin/vigie|g" >"$scratch/vigie-setup"
 as_overlord() { "$@"; }
 say() { printf '%s\n' "$*"; }
-export -f as_overlord say
-export H S lib VIGIE_ENABLED=1
+sync() { [[ $1 == -f && $2 == "$H/.config/vigie/"* && -e $2 ]]; }
+export -f as_overlord say sync
+export H S lib VIGIE_ENABLED=1 VIGIE_INIT=1
 if PATH="$scratch/bin:$PATH" AGE_READY=no bash -euo pipefail "$scratch/vigie-setup" >"$scratch/seed.out" 2>&1; then
   fail 'Vigie setup: reported success when age recipient derivation failed'
 fi
-if [[ -e $vconfig/mcp.json ]]; then
-  fail 'Vigie setup: published MCP settings before age recipient derivation succeeded'
+if [[ -e $vconfig/mcp.json || ! -e $H/.local/state/vigie/vigie.db ]]; then
+  fail 'Vigie setup: did not reach age derivation after init or published MCP settings before it succeeded'
 fi
-# Retrying must repair an existing installation even when mcp.json is already present.
+cp -- "$vconfig/.overlord-age-seed.pending" "$scratch/pending-age"
+# The fresh init must finish on retry even if MCP was configured in the meantime.
 printf '%s\n' '{"mcpServers":{"managed":{"url":"https://example.invalid"}}}' >"$scratch/managed.json"
 cp "$scratch/managed.json" "$vconfig/mcp.json"
 PATH="$scratch/bin:$PATH" AGE_READY=yes bash -euo pipefail "$scratch/vigie-setup"
@@ -60,19 +67,48 @@ import json, sys
 with open(sys.argv[1], encoding="utf-8") as settings:
     sys.exit(json.load(settings)["age"]["recipient"] != "fixture-recipient")
 ' "$vconfig/vigie.json"; then
-  fail 'Vigie setup: retry did not reconcile the recipient while preserving managed MCP config'
+  fail 'Vigie setup: retry did not initialize the recipient while preserving managed MCP config'
+fi
+printf '%s\n' '{"age":{"recipient":"operator-recipient","identity":"/fixture/identity"}}' >"$scratch/operator.json"
+cp "$scratch/operator.json" "$vconfig/vigie.json"
+mv -- "$H/.local/state/vigie/vigie.db" "$scratch/vigie.db"
+if PATH="$scratch/bin:$PATH" AGE_READY=yes bash -euo pipefail "$scratch/vigie-setup" >"$scratch/seed.out" 2>&1; then
+  fail 'Vigie setup: reported a fresh init over an existing configuration'
+fi
+mv -- "$scratch/vigie.db" "$H/.local/state/vigie/vigie.db"
+PATH="$scratch/bin:$PATH" AGE_READY=yes bash -euo pipefail "$scratch/vigie-setup"
+if ! cmp -s "$scratch/operator.json" "$vconfig/vigie.json" || ! cmp -s "$scratch/managed.json" "$vconfig/mcp.json"; then
+  fail 'Vigie setup: overwrote settings on an established installation'
 fi
 rm -- "$vconfig/mcp.json"
 mv -- "$H/.local/share/overlord/agent/mcp.json" "$scratch/host-mcp.json"
-PATH="$scratch/bin:$PATH" AGE_READY=yes bash -euo pipefail "$scratch/vigie-setup"
+if ! PATH="$scratch/bin:$PATH" AGE_READY=no bash -euo pipefail "$scratch/vigie-setup" >"$scratch/seed.out" 2>&1; then
+  fail 'Vigie setup: could not skip age derivation while waiting for the MCP source'
+fi
 mv -- "$scratch/host-mcp.json" "$H/.local/share/overlord/agent/mcp.json"
-PATH="$scratch/bin:$PATH" AGE_READY=yes bash -euo pipefail "$scratch/vigie-setup"
-if ! python3 -c '
+if ! PATH="$scratch/bin:$PATH" AGE_READY=no bash -euo pipefail "$scratch/vigie-setup" >"$scratch/seed.out" 2>&1; then
+  fail 'Vigie setup: could not skip age derivation once the MCP source arrived'
+fi
+if ! cmp -s "$scratch/operator.json" "$vconfig/vigie.json" || ! python3 -c '
 import json, sys
 with open(sys.argv[1], encoding="utf-8") as settings:
     sys.exit(json.load(settings)["mcpServers"]["slack"]["url"] != "https://example.invalid")
 ' "$vconfig/mcp.json"; then
-  fail 'Vigie setup: did not seed MCP config when the host source became available'
+  fail 'Vigie setup: did not seed MCP independently of an established recipient'
+fi
+mv -- "$scratch/pending-age" "$vconfig/.overlord-age-seed.pending"
+if ! PATH="$scratch/bin:$PATH" AGE_READY=no bash -euo pipefail "$scratch/vigie-setup" >"$scratch/seed.out" 2>&1 ||
+  ! cmp -s "$scratch/operator.json" "$vconfig/vigie.json"; then
+  fail 'Vigie setup: overwrote the recipient supplied after an interrupted init'
+fi
+printf '%s\n' '{"age":{}}' >"$vconfig/vigie.json"
+PATH="$scratch/bin:$PATH" AGE_READY=yes bash -euo pipefail "$scratch/vigie-setup"
+if ! python3 -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as settings:
+    sys.exit(json.load(settings)["age"]["recipient"] != "fixture-recipient")
+' "$vconfig/vigie.json"; then
+  fail 'Vigie setup: left an unset recipient uninitialized'
 fi
 
 # Model account IDs and traversal outcomes only; never run host account tools or find on real mounts.
@@ -96,18 +132,25 @@ getent() {
   fi
 }
 systemctl() { return 1; }
-findmnt() { printf '/fixture-mount\n'; }
+findmnt() { printf '%s\n' /fixture-mount '/second\x20mount'; }
 groupmod() { printf '%s\n' "$2" >"$fixture/gid"; }
 usermod() { printf '%s\n' "$2" >"$fixture/uid"; }
-sync() { :; }
+sync() {
+  [[ $1 == -f && $# == 2 && -f $fixture/pending ]] || return 92
+  printf 'flush %s\n' "$2" >>"$fixture/traversals"
+  if [[ $FAILED_OPERATION == "$2" ]]; then
+    printf 'flush failed for %s\n' "$2" >&2
+    return 7
+  fi
+}
 find() {
-  if [[ $1 != /fixture-mount ]]; then return 90; fi
+  if [[ $1 != /fixture-mount && $1 != '/second mount' ]]; then return 90; fi
   case "$*" in
     *'1031 -exec chgrp -h 2300 '*) operation=group ;;
     *'1030 -exec chown -h 2300 '*) operation=user ;;
     *) return 91 ;;
   esac
-  printf '%s\n' "$operation" >>"$fixture/traversals"
+  printf 'rewrite %s %s\n' "$operation" "$1" >>"$fixture/traversals"
   if [[ $FAILED_OPERATION == "$operation" ]]; then
     printf '%s ownership denied\n' "$operation" >&2
     return 7
@@ -121,9 +164,20 @@ for operation in group user; do
     fail "renumber: did not surface failed $operation ownership migration"
   fi
 done
+for target in /etc '/second mount'; do
+  if FAILED_OPERATION=$target bash "$fixture/renumber-accounts" --apply >"$fixture/out" 2>&1; then
+    fail "renumber: reported success across failed flush of $target"
+  elif ! grep -Fq "flush failed for $target" "$fixture/out" || [[ ! -f $fixture/pending ]]; then
+    fail "renumber: did not retain the old numbers after a failed flush of $target"
+  fi
+done
+: >"$fixture/traversals"
 FAILED_OPERATION=none bash "$fixture/renumber-accounts" --apply >"$fixture/out" 2>&1
-if [[ $(<"$fixture/traversals") != $'group\ngroup\nuser\ngroup\nuser' ]]; then
-  fail 'renumber: retry did not revisit files with the old UID/GID after the accounts changed'
+if [[ $(<"$fixture/traversals") != "$(printf '%s\n' \
+  "flush $fixture/pending" 'rewrite group /fixture-mount' 'rewrite group /second mount' \
+  'rewrite user /fixture-mount' 'rewrite user /second mount' \
+  'flush /etc' 'flush /fixture-mount' 'flush /second mount')" ]]; then
+  fail 'renumber: retry did not revisit and then flush each filesystem before removing the journal'
 fi
 if [[ $(FAILED_OPERATION=none bash "$fixture/renumber-accounts" --apply) != *'every account already has'* ]]; then
   fail 'renumber: completed migration did not clear pending work'
