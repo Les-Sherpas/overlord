@@ -3104,7 +3104,7 @@
         "tags": [
           "commands"
         ],
-        "summary": "The agent's `set_model` on the running child, in place, then the model recorded on the session's row so a restart keeps it, and the provider fallback's temporary override dropped: a model set by hand is permanent. Takes a picked row (`provider` and `modelId`) or a whole selector (`model`). The main session may have no `sessions` row: then nothing is recorded, and its next start runs the workspace's model.",
+        "summary": "Switch the running child in place and record its selection for restart, independently of the role's launch default.\nA manual switch also ends any temporary provider fallback. Takes a picker row or a whole model selector.",
         "responses": {
           "200": {
             "description": "The child runs the model, `provider/id[:thinking]`",
