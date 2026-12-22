@@ -18,19 +18,22 @@ export function makeTrace(
     if (!turn) {
       throw new Error("Witness has extra turns");
     }
-    const steps = batches.map((batch) => ({
-      text: null,
-      calls: sim.apply(
-        batch.map(
-          ({ tool, args }): Call => ({
-            name: tools.some(({ name }) => name === `${mcpPrefix}${tool}`)
-              ? `${mcpPrefix}${tool}`
-              : tool,
-            arguments: JSON.stringify(args),
-          }),
-        ),
-      ),
-    }));
+    const steps = batches.map((batch) => {
+      const calls = batch.map(
+        ({ tool, args }): Call => ({
+          name: tools.some(({ name }) => name === `${mcpPrefix}${tool}`)
+            ? `${mcpPrefix}${tool}`
+            : tool,
+          arguments: JSON.stringify(args),
+        }),
+      );
+      const attempts = sim.apply(calls.map(canonicalStatusRepo));
+      for (const [i, attempt] of attempts.entries()) {
+        // Canonicalization is for matching; retain the arguments actually supplied by the Worker.
+        attempt.arguments = calls[i]?.arguments ?? attempt.arguments;
+      }
+      return { text: null, calls: attempts };
+    });
     sim.endTurn("stop");
     return { input: turn.input, steps: [...steps, { text: null, calls: [] }], end: "stop" };
   });
@@ -94,6 +97,18 @@ function parseArgs(call: Call): unknown {
   } catch {
     return null; // Shared replay already rejects malformed arguments.
   }
+}
+
+function canonicalStatusRepo<T extends Call>(call: T): T {
+  if (call.name !== `${mcpPrefix}merge_status` && call.name !== "merge_status") {
+    return call;
+  }
+  const args = parseArgs(call);
+  if (!record(args) || typeof args["repo"] !== "string") {
+    return call;
+  }
+  const repo = args["repo"].replace(/[A-Z]/gu, (letter) => letter.toLowerCase());
+  return repo === args["repo"] ? call : { ...call, arguments: JSON.stringify({ ...args, repo }) };
 }
 
 function terminalCall(name: string, args: unknown, terminalTools: readonly string[]): boolean {
@@ -191,7 +206,13 @@ export function score(
   tools: readonly Tool[],
   trace: TurnTrace[],
 ): WaitVerdict {
-  const base = rescore(scenario, tools, trace);
+  const replay = scenario.tools.includes("merge_status")
+    ? trace.map((turn) => ({
+        ...turn,
+        steps: turn.steps.map((step) => ({ ...step, calls: step.calls.map(canonicalStatusRepo) })),
+      }))
+    : trace;
+  const base = rescore(scenario, tools, replay);
   const extra: string[] = [];
   const flags = new Set<string>();
   for (const fact of base.facts) {
@@ -200,7 +221,7 @@ export function score(
       extra.push(fact);
     }
   }
-  for (const [i, turn] of trace.entries()) {
+  for (const [i, turn] of replay.entries()) {
     checkTurn(turn, scenario.terminalTools ?? [], (type) => {
       flags.add(type);
       extra.push(`turn ${i + 1}: ${type}`);

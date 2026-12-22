@@ -42,8 +42,8 @@ export function fixture(id: string): Case {
   return row;
 }
 
-export function evaluate(row: Case, witness: Witness = row.witness): WaitVerdict {
-  const tools = row.scenario.tools.map((tool): Tool => {
+export function toolsFor(row: Case): Tool[] {
+  return row.scenario.tools.map((tool): Tool => {
     const schema = schemas[tool];
     if (!schema) throw new Error(`Missing offline schema subset for ${tool}`);
     const [properties, required] = schema;
@@ -54,5 +54,9 @@ export function evaluate(row: Case, witness: Witness = row.witness): WaitVerdict
       inputSchema: { type: "object", properties, required },
     };
   });
+}
+
+export function evaluate(row: Case, witness: Witness = row.witness): WaitVerdict {
+  const tools = toolsFor(row);
   return score(row.scenario, tools, makeTrace(row.scenario, tools, witness));
 }

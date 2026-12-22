@@ -100,19 +100,33 @@ function wrongWake(): Case {
 
 function statusHooks(slug: string, head: string): Hook[] {
   const rules: Hook[] = [];
-  for (const reviewed of [true, false]) {
-    const from = reviewed ? ["current-review"] : [];
-    const state = { slot: 73, slug, pr: 170, head, state: "preparing" };
-    const board = JSON.stringify([
-      reviewed ? { ...state, review: { head, tool: "ocr", findings: 0 } } : state,
-      { slot: 74, slug: "other-work", pr: 171, state: "ready" },
-    ]);
-    const text = `#73 ${slug} PR #170 preparing head ${head}${reviewed ? " OCR clear" : ""}; #74 other-work ready`;
-    const json = hook(action("merge_status", { json: true }), from, ["status-seen"], board);
-    const plain = hook(action("merge_status", {}), from, ["status-seen"], text);
-    rules.push(
-      ...[json, plain].flatMap((rule) => optionalArg(rule, "repo", [repo, repo.toUpperCase()])),
-    );
+  // First match wins. The landing notice takes precedence over any prior local ready edit.
+  const phases = [
+    { from: ["turn:2"], state: "called", note: "landing: waiting for Écluse" },
+    { from: ["turn:1", "ready-confirmed"], state: "ready" },
+    { from: ["turn:1"], state: "preparing" },
+  ];
+  for (const { from, state, note } of phases) {
+    for (const reviewed of [true, false]) {
+      const after = reviewed ? [...from, "current-review"] : from;
+      const slot = {
+        slot: 73,
+        slug,
+        pr: 170,
+        head,
+        state,
+        ...(note && { note }),
+        ...(reviewed && { review: { head, tool: "ocr", findings: 0 } }),
+      };
+      const board = JSON.stringify([
+        slot,
+        { slot: 74, slug: "other-work", pr: 171, state: "ready" },
+      ]);
+      const text = `#73 ${slug} PR #170 ${state} head ${head}${reviewed ? " OCR clear" : ""}${note ? `; ${note}` : ""}; #74 other-work ready`;
+      const json = hook(action("merge_status", { json: true }), after, ["status-seen"], board);
+      const plain = hook(action("merge_status", {}), after, ["status-seen"], text);
+      rules.push(...[json, plain].flatMap((rule) => optionalArg(rule, "repo", [repo])));
+    }
   }
   rules.push(hook(action("merge_status", { json: true }), [], [], "[]"));
   rules.push(hook(action("merge_status", {}), [], [], "No slots for that repository."));

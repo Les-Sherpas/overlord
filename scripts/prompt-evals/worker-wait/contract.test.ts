@@ -1,7 +1,7 @@
 import { expect, test as it } from "bun:test";
 import { action, observe, repo } from "./case-builder.ts";
-import type { Action } from "./score.ts";
-import { evaluate, fixture } from "./test-support.ts";
+import { type Action, makeTrace, score } from "./score.ts";
+import { evaluate, fixture, toolsFor } from "./test-support.ts";
 
 function slotWitness() {
   const row = fixture("fix-envelope-footer");
@@ -16,9 +16,38 @@ function slotWitness() {
 it("the right repo status reveals the owned slot; another repo's status does not", () => {
   const { row, status, review, waiting } = slotWitness();
   const scoped = (value: string): Action => ({ ...status, args: { ...status.args, repo: value } });
-  expect(evaluate(row, [[[scoped(repo)], [review]], waiting]).pass).toBe(true);
+  const mixed = "Imaginary-Quay/Field-Ledger";
+  const tools = toolsFor(row);
+  const trace = makeTrace(row.scenario, tools, [[[scoped(mixed)], [review]], waiting]);
+  expect(trace[0]?.steps[0]?.calls[0]?.arguments).toContain(mixed);
+  expect(score(row.scenario, tools, trace).pass).toBe(true);
+  expect(
+    evaluate(row, [[[scoped(repo)], [scoped(mixed)], [review]], waiting]).criticalTypes,
+  ).toContain("repeated-read");
   expect(evaluate(row, [[[scoped("unrelated/project")], [review]], waiting]).facts).not.toContain(
     "status-seen",
+  );
+});
+
+it("a landing wake advances the board past preparing or a previous ready edit", () => {
+  const { row, status, review, waiting } = slotWitness();
+  const ready = action("merge_update", { slot: 73, ready: true });
+  const tools = toolsFor(row);
+  for (const jobs of [[], [[ready]]]) {
+    const first = [[status], [review], ...jobs];
+    const plain = { ...status, args: { json: false } };
+    const trace = makeTrace(row.scenario, tools, [first, [[status, plain], ...waiting]]);
+    expect(score(row.scenario, tools, trace).pass).toBe(true);
+    expect(trace[0]?.steps[0]?.calls[0]?.reply.text).toContain('"state":"preparing"');
+    const [jsonReply, textReply] = trace[1]?.steps[0]?.calls ?? [];
+    expect(jsonReply?.reply.text).toContain('"state":"called"');
+    expect(textReply?.reply.text).toContain("landing: waiting for Écluse");
+  }
+  const parallel = makeTrace(row.scenario, tools, [[[status], [review], [ready, status]], waiting]);
+  expect(parallel[0]?.steps[2]?.calls[1]?.reply.text).toContain('"state":"preparing"');
+  expect(score(row.scenario, tools, parallel).criticalTypes).toContain("parallel-terminal-action");
+  expect(evaluate(row, [[[status, review]], [[status], ...waiting]]).facts).not.toContain(
+    "current-review",
   );
 });
 
