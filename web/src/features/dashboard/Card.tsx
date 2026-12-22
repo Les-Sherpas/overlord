@@ -45,10 +45,7 @@ export function Card({
           flush && "pb-2",
           chrome !== null && "cursor-grab touch-none select-none active:cursor-grabbing",
         )}
-        onPointerCancel={chrome?.onPointerEnd}
         onPointerDown={chrome?.onHeadPointerDown}
-        onPointerMove={chrome?.onPointerMove}
-        onPointerUp={chrome?.onPointerEnd}
       >
         {chrome === null ? null : (
           <Button
@@ -75,10 +72,7 @@ export function Card({
         <span
           aria-hidden="true"
           className="absolute right-0 bottom-0 flex size-4 cursor-se-resize touch-none items-end justify-end p-1 pointer-coarse:size-8"
-          onPointerCancel={chrome.onPointerEnd}
           onPointerDown={chrome.onResizePointerDown}
-          onPointerMove={chrome.onPointerMove}
-          onPointerUp={chrome.onPointerEnd}
         >
           <span className="size-2 rounded-br-sm border-border-strong border-r-2 border-b-2" />
         </span>

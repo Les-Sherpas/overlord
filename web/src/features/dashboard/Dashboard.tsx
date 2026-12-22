@@ -8,7 +8,7 @@ import { snapshotQuery } from "@overlord/api/snapshot";
 import { NO_VOCAB, type Vocab } from "@overlord/api/vocab";
 import type { DashboardCard } from "@overlord/core/dashboard/cards";
 import { defaultSize, lensStatus } from "@overlord/core/dashboard/cards";
-import { type Layout, repair, stackOrder } from "@overlord/core/dashboard/layout";
+import { COLUMNS, inGrid, type Layout, repair, stackOrder } from "@overlord/core/dashboard/layout";
 import type { Day, MergeMix, TaskMix } from "@overlord/core/dashboard/metrics";
 import { openCount } from "@overlord/core/dashboard/metrics";
 import { useDashboardCards } from "@overlord/core/dashboard/useCardItems";
@@ -403,31 +403,39 @@ export function Dashboard() {
   const byRef = useMemo(() => new Map(cards.map((card) => [card.item.ref, card])), [cards]);
   const refs = useMemo(() => cards.map((card) => card.item.ref), [cards]);
   const placeCards = useCallback(
-    (cells: readonly DashboardCell[] | undefined): Layout => {
+    (cells: readonly DashboardCell[] | undefined) => {
       const placed: Record<string, Layout[string]> = {};
+      const reserved: DashboardCell[] = [];
       for (const cell of cells ?? []) {
-        placed[cell.ref] = { col: cell.col, h: cell.h, row: cell.row, w: cell.w };
+        if (byRef.has(cell.ref)) {
+          placed[cell.ref] = cell;
+        } else {
+          // A hidden card is not drawn, but its saved rectangle still belongs to it.
+          reserved.push(cell.col + cell.w > COLUMNS ? { ref: cell.ref, ...inGrid(cell) } : cell);
+        }
       }
-      return repair(placed, refs, (ref) => {
-        const card = byRef.get(ref);
-        return card === undefined ? { h: 2, w: 1 } : defaultSize(card);
-      });
+      const visible = repair(
+        placed,
+        refs,
+        (ref) => {
+          const card = byRef.get(ref);
+          return card === undefined ? { h: 2, w: 1 } : defaultSize(card);
+        },
+        reserved,
+      );
+      return { reserved, visible };
     },
     [refs, byRef],
   );
   const layout = useMemo(() => placeCards(stored.data?.cards), [placeCards, stored.data]);
 
-  const { chromeOf, shown } = useGridGestures({
-    commit: (next) => {
+  const { chromeOf, end, move, shown } = useGridGestures({
+    commit: (next, reserved) => {
       const cells = Object.entries(next).map(([ref, cell]) => ({ ref, ...cell }));
-      // A card can be hidden for now; it still has a saved placement when it returns.
-      for (const cell of queryClient.getQueryData(layoutQuery.queryKey)?.cards ?? []) {
-        if (next[cell.ref] === undefined) {
-          cells.push(cell);
-        }
-      }
+      cells.push(...reserved);
       write.mutate(cells);
     },
+    enabled: !narrow,
     getLayout: () => {
       // Successive inputs can arrive before React renders the last optimistic move.
       const current = queryClient.getQueryData(layoutQuery.queryKey);
@@ -453,6 +461,10 @@ export function Dashboard() {
       {ready && cards.length > 0 ? (
         <div
           className="grid min-w-0"
+          onLostPointerCapture={end}
+          onPointerCancel={end}
+          onPointerMove={move}
+          onPointerUp={end}
           ref={gridRef}
           style={{
             gap: `${GAP_REM}rem`,

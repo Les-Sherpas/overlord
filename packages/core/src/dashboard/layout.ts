@@ -66,16 +66,17 @@ const byPlace = (a: Cell, b: Cell) => a.row - b.row || a.col - b.col;
 /**
  * The layout to draw for `refs` (the cards now, in their default order) given what was `stored`: a stored card keeps
  * its cell unless an earlier one (by row, then column) already holds it; every other card (new, or pushed out by an
- * overlap) lands in the first free cell at its `defaults` size; a stored ref no card has is dropped, freeing its cell.
+ * overlap) lands in the first free cell at its `defaults` size. Reserved cells are occupied without being drawn.
  */
 export function repair(
   stored: Layout,
   refs: readonly string[],
   defaults: (ref: string) => Size,
+  reserved: readonly Cell[] = [],
 ): Layout {
   const live = new Set(refs);
   const kept: Record<string, Cell> = {};
-  const taken: Cell[] = [];
+  const taken = [...reserved];
   const known = Object.entries(stored)
     .filter(([ref]) => live.has(ref))
     .map(([ref, cell]) => [ref, inGrid(cell)] as const)
@@ -97,22 +98,24 @@ export function repair(
 }
 
 /**
- * `layout` with `ref` held at its cell: every card it now overlaps moves down to the first row that frees it, in
- * reading order, so a move never leaves two cards on one cell and never changes a card's column or size.
+ * Hold the moved card at `pin` and push any displaced cards down in reading order. Neither the moved card nor
+ * the displaced ones may take a reserved cell. Refuse an edit that cannot fit within the saved grid.
  */
-function settle(layout: Layout, pinned: string): Layout {
-  const pin = layout[pinned];
-  if (pin === undefined) {
+function settle(layout: Layout, pinned: string, pin: Cell, reserved: readonly Cell[]): Layout {
+  if (!isFree(pin, reserved)) {
     return layout;
   }
   const out: Record<string, Cell> = { [pinned]: pin };
-  const taken: Cell[] = [pin];
+  const taken = [pin, ...reserved];
   const rest = Object.entries(layout)
     .filter(([ref]) => ref !== pinned)
     .sort(([, a], [, b]) => byPlace(a, b));
   for (const [ref, cell] of rest) {
     let moved = cell;
     while (!isFree(moved, taken)) {
+      if (moved.row >= MAX_ROW) {
+        return layout;
+      }
       moved = { ...moved, row: moved.row + 1 };
     }
     out[ref] = moved;
@@ -126,6 +129,7 @@ export function moveCard(
   layout: Layout,
   ref: string,
   to: { readonly col: number; readonly row: number },
+  reserved: readonly Cell[] = [],
 ): Layout {
   const cell = layout[ref];
   if (cell === undefined) {
@@ -134,11 +138,16 @@ export function moveCard(
   const next = inGrid({ ...cell, col: to.col, row: to.row });
   return next.col === cell.col && next.row === cell.row
     ? layout
-    : settle({ ...layout, [ref]: next }, ref);
+    : settle(layout, ref, next, reserved);
 }
 
 /** `ref` resized to `w`×`h` cells, its top-left kept (it slides left to fit two columns); what it grows into moves down. */
-export function resizeCard(layout: Layout, ref: string, to: Size): Layout {
+export function resizeCard(
+  layout: Layout,
+  ref: string,
+  to: Size,
+  reserved: readonly Cell[] = [],
+): Layout {
   const cell = layout[ref];
   if (cell === undefined) {
     return layout;
@@ -146,7 +155,7 @@ export function resizeCard(layout: Layout, ref: string, to: Size): Layout {
   const next = inGrid({ ...cell, h: to.h, w: to.w });
   return next.w === cell.w && next.h === cell.h && next.col === cell.col
     ? layout
-    : settle({ ...layout, [ref]: next }, ref);
+    : settle(layout, ref, next, reserved);
 }
 
 export type Arrow = "ArrowUp" | "ArrowDown" | "ArrowLeft" | "ArrowRight";
@@ -163,15 +172,23 @@ export function isArrow(key: string): key is Arrow {
 }
 
 /** What one arrow key does to `ref`: it moves a cell, or with `resize` (shift) grows or shrinks a cell. */
-export function keyCard(layout: Layout, ref: string, key: Arrow, resize: boolean): Layout {
+export function keyCard(
+  layout: Layout,
+  ref: string,
+  key: Arrow,
+  {
+    resize = false,
+    reserved = [],
+  }: { readonly resize?: boolean; readonly reserved?: readonly Cell[] } = {},
+): Layout {
   const cell = layout[ref];
   if (cell === undefined) {
     return layout;
   }
   const { dx, dy } = STEP[key];
   return resize
-    ? resizeCard(layout, ref, { h: cell.h + dy, w: cell.w + dx })
-    : moveCard(layout, ref, { col: cell.col + dx, row: cell.row + dy });
+    ? resizeCard(layout, ref, { h: cell.h + dy, w: cell.w + dx }, reserved)
+    : moveCard(layout, ref, { col: cell.col + dx, row: cell.row + dy }, reserved);
 }
 
 /** The refs in reading order (row, then column): what one column shows, top to bottom. */

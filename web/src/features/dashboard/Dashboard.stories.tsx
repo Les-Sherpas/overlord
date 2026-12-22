@@ -1,7 +1,11 @@
 import type { Lenses } from "@overlord/api/client/types.gen";
+import { dashboardLayoutQuery } from "@overlord/api/dashboard/layout";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { REFERENCE_VIEW } from "@overlord/api/testing/plugins";
 import type { Meta, StoryObj } from "@storybook/react-vite";
+import { useQueryClient } from "@tanstack/react-query";
+import { Button } from "@/components/atoms/Button";
+import { useDock } from "@/features/dock/DockProvider";
 import { NEVER_ANSWERED } from "../../../.storybook/app";
 import { DockHost, withDock } from "../../../.storybook/dock";
 import { Dashboard } from "./Dashboard";
@@ -282,6 +286,53 @@ export const Width1440 = atWidth(1440);
 
 /** Wide, in the dark. */
 export const Width1440Dark: Story = { ...Width1440, globals: { theme: "dark" } };
+
+function LayoutRefreshDashboard() {
+  const { project } = useDock();
+  const client = useQueryClient();
+  return (
+    <div className="flex h-[52rem] w-96 flex-col bg-card">
+      <Button
+        className="self-start"
+        onClick={() => void client.invalidateQueries(dashboardLayoutQuery(project))}
+        size="dense"
+        variant="outline"
+      >
+        Refresh saved layout
+      </Button>
+      <Dashboard />
+    </div>
+  );
+}
+
+/** Refresh the saved layout while dragging Tasks to see the other card move without losing the draft. */
+export const LayoutRefreshDuringDrag: Story = {
+  parameters: {
+    api: () => {
+      let reads = 0;
+      let saved: unknown = ARRANGED;
+      return {
+        "GET /api/dashboard/layout": () => {
+          if (++reads === 2) {
+            saved = {
+              cards: ARRANGED.cards.map((cell) =>
+                cell.ref === "week" ? { ...cell, row: 6 } : cell,
+              ),
+            };
+          }
+          return Response.json(saved);
+        },
+        "GET /api/plugins": PLUGINS_OFF,
+        "GET /api/snapshot": BUSY,
+        "PUT /api/dashboard/layout": async (request: Request) => {
+          saved = await request.json();
+          return Response.json(saved);
+        },
+      };
+    },
+  },
+  render: () => <LayoutRefreshDashboard />,
+};
 
 /**
  * Cards reflow: the first card's grip moves it a row down with the keyboard, and the cards it passes glide to their new

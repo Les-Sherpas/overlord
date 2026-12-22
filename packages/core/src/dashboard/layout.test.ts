@@ -33,6 +33,15 @@ describe("repair", () => {
     expect(layout.gone).toBeUndefined();
   });
 
+  it("places new and overlapping visible cards around a reserved rectangle", () => {
+    const reserved = [{ col: 0, h: 2, row: 0, w: 1 }];
+    const stored = { week: { col: 0, h: 1, row: 1, w: 1 } };
+    expect(repair(stored, ["week", "merge"], TALL_TWO, reserved)).toEqual({
+      merge: { col: 0, h: 2, row: 2, w: 1 },
+      week: { col: 1, h: 2, row: 0, w: 1 },
+    });
+  });
+
   it("repairs a stored layout whose cards overlap: the earlier one keeps the cell", () => {
     const stored: Layout = {
       a: { col: 0, h: 2, row: 0, w: 2 },
@@ -88,6 +97,11 @@ describe("resizeCard", () => {
     expect(next.b).toEqual({ col: 1, h: 1, row: 1, w: 1 });
   });
 
+  it("does not grow into a reserved card, including a width change from the right", () => {
+    const layout = { b: { col: 1, h: 1, row: 0, w: 1 } };
+    expect(resizeCard(layout, "b", { h: 1, w: 2 }, [{ col: 0, h: 1, row: 0, w: 1 }])).toBe(layout);
+  });
+
   it("limits width to two columns and height to at least one row", () => {
     expect(resizeCard(base, "a", { h: 0, w: 5 }).a).toEqual({ col: 0, h: 1, row: 0, w: 2 });
   });
@@ -101,19 +115,19 @@ describe("keyboard", () => {
   const base: Layout = { a: { col: 0, h: 2, row: 1, w: 1 } };
 
   it("arrows move one cell and stop at the left edge and the top", () => {
-    expect(keyCard(base, "a", "ArrowRight", false).a).toMatchObject({ col: 1, row: 1 });
-    expect(keyCard(base, "a", "ArrowLeft", false)).toBe(base);
-    expect(keyCard(base, "a", "ArrowUp", false).a).toMatchObject({ row: 0 });
-    expect(keyCard(base, "a", "ArrowDown", false).a).toMatchObject({ row: 2 });
+    expect(keyCard(base, "a", "ArrowRight").a).toMatchObject({ col: 1, row: 1 });
+    expect(keyCard(base, "a", "ArrowLeft")).toBe(base);
+    expect(keyCard(base, "a", "ArrowUp").a).toMatchObject({ row: 0 });
+    expect(keyCard(base, "a", "ArrowDown").a).toMatchObject({ row: 2 });
   });
 
   it("shift+arrows resize by one cell", () => {
-    expect(keyCard(base, "a", "ArrowRight", true).a).toMatchObject({ h: 2, w: 2 });
-    expect(keyCard(base, "a", "ArrowDown", true).a).toMatchObject({ h: 3, w: 1 });
-    expect(keyCard(base, "a", "ArrowUp", true).a).toMatchObject({ h: 1, w: 1 });
-    expect(keyCard(keyCard(base, "a", "ArrowUp", true), "a", "ArrowUp", true).a).toMatchObject({
-      h: 1,
-    });
+    const resize = { resize: true };
+    expect(keyCard(base, "a", "ArrowRight", resize).a).toMatchObject({ h: 2, w: 2 });
+    expect(keyCard(base, "a", "ArrowDown", resize).a).toMatchObject({ h: 3, w: 1 });
+    const shrunk = keyCard(base, "a", "ArrowUp", resize);
+    expect(shrunk.a).toMatchObject({ h: 1, w: 1 });
+    expect(keyCard(shrunk, "a", "ArrowUp", resize)).toBe(shrunk);
   });
 });
 

@@ -1,4 +1,5 @@
 import { configureApi } from "@overlord/api/client";
+import { client as apiClient } from "@overlord/api/client/client.gen";
 import { type DashboardLayout, dashboardLayoutQuery } from "@overlord/api/dashboard/layout";
 import { snapshotQuery } from "@overlord/api/snapshot";
 import { type Routes, serve } from "@overlord/api/testing/fakeOverlordd";
@@ -85,6 +86,31 @@ function responseGate() {
   return { open, wait };
 }
 
+function dashboardPointer(card: HTMLElement) {
+  const head = card.querySelector(".ov-card-head");
+  const grid = card.parentElement?.parentElement;
+  if (!(head instanceof HTMLElement) || !(grid instanceof HTMLElement)) {
+    throw new Error("Missing dashboard drag surface");
+  }
+  Object.defineProperty(grid, "clientWidth", { configurable: true, value: 408 });
+  // jsdom does not implement pointer capture. Dispatch move/end on the capture target.
+  const captures = new Set<number>();
+  Object.assign(grid, {
+    hasPointerCapture: (id: number) => captures.has(id),
+    releasePointerCapture: (id: number) => captures.delete(id),
+    setPointerCapture: (id: number) => captures.add(id),
+  });
+  return { grid, head };
+}
+
+const NO_OPEN_TASKS = {
+  ...SNAPSHOT,
+  table: {
+    ...SNAPSHOT.table,
+    subjects: SNAPSHOT.table.subjects.map((subject) => ({ ...subject, closed: ago(30) })),
+  },
+};
+
 const placement = (section: HTMLElement) => {
   const wrapper = section.parentElement as HTMLElement;
   return { column: wrapper.style.gridColumn, row: wrapper.style.gridRow };
@@ -127,35 +153,54 @@ describe("the dashboard grid", () => {
     expect(placement(card).row).toBe("3 / span 2");
   });
 
-  it("keeps a card's saved placement when a different card is moved while it is hidden", async () => {
-    const tasks = { col: 1, h: 3, ref: "tasks", row: 10, w: 1 };
-    const quiet = {
-      ...SNAPSHOT,
-      table: {
-        ...SNAPSHOT.table,
-        subjects: SNAPSHOT.table.subjects.map((subject) => ({ ...subject, closed: ago(30) })),
+  it("preserves a hidden card's cell even when a visible reorder would push another card into it", async () => {
+    const tasks = { col: 0, h: 3, ref: "tasks", row: 2, w: 2 };
+    let snapshot: typeof SNAPSHOT = NO_OPEN_TASKS;
+    const { calls, client } = await renderDashboard(
+      [
+        tasks,
+        { col: 0, h: 1, ref: "week", row: 0, w: 1 },
+        { col: 0, h: 1, ref: "chantiers", row: 1, w: 1 },
+      ],
+      {
+        "GET /api/chantiers": () => ({
+          chantiers: [],
+          configured: true,
+          default_section: "To do",
+          done: [],
+          titles: [],
+          week_start: "monday",
+        }),
+        "GET /api/snapshot": () => snapshot,
       },
-    };
-    let snapshot: typeof quiet | typeof SNAPSHOT = quiet;
-    const { calls, client } = await renderDashboard([tasks], {
-      "GET /api/snapshot": () => snapshot,
-    });
+    );
+    const chantiers = await screen.findByRole("region", { name: "Chantiers" });
     const grip = await screen.findByRole("button", { name: /^Move or resize This week/u });
+    const week = screen.getByRole("region", { name: "This week" });
     expect(screen.queryByRole("region", { name: "Tasks" })).toBeNull();
 
     grip.focus();
-    await userEvent.keyboard("{ArrowDown}");
-    await waitFor(() => expect(calls.some((call) => call.method === "PUT")).toBe(true));
-    expect(calls.find((call) => call.method === "PUT")?.body).toMatchObject({
-      cards: expect.arrayContaining([tasks]),
-    });
+    await userEvent.keyboard("{ArrowDown}{ArrowDown}");
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "PUT").map((call) => call.body)).toEqual([
+        {
+          cards: expect.arrayContaining([
+            tasks,
+            { col: 0, h: 1, ref: "week", row: 1, w: 1 },
+            { col: 0, h: 1, ref: "chantiers", row: 5, w: 1 },
+          ]),
+        },
+      ]),
+    );
 
     snapshot = SNAPSHOT;
     await act(() => client.invalidateQueries(snapshotQuery("/w")));
     expect(placement(await screen.findByRole("region", { name: "Tasks" }))).toEqual({
-      column: "2 / span 1",
-      row: "11 / span 3",
+      column: "1 / span 2",
+      row: "3 / span 3",
     });
+    expect(placement(week).row).toBe("2 / span 1");
+    expect(placement(chantiers).row).toBe("6 / span 1");
   });
 
   it("shows a newer move while the earlier PUT is held, and persists the newer move last", async () => {
@@ -200,18 +245,23 @@ describe("the dashboard grid", () => {
     const stale = responseGate();
     const staleReceived = responseGate();
     const save = responseGate();
-    let disk: unknown = { cards: [{ col: 0, h: 2, ref: "tasks", row: 0, w: 1 }] };
-    let reads = 0;
+    const saveReceived = responseGate();
+    const layout = dashboardLayoutQuery("/w");
+    const moved = { col: 1, h: 2, ref: "tasks", row: 0, w: 1 };
+    let disk: unknown = { cards: [{ ...moved, col: 0 }] };
+    let holdFirstRefetch = false;
     const { client } = await renderDashboard([], {
       "GET /api/dashboard/layout": async () => {
         const snapshot = disk;
-        if (++reads === 2) {
+        if (holdFirstRefetch) {
+          holdFirstRefetch = false;
           staleReceived.open();
           await stale.wait;
         }
         return snapshot;
       },
       "PUT /api/dashboard/layout": async ({ body }) => {
+        saveReceived.open();
         await save.wait;
         disk = body;
         return disk;
@@ -219,31 +269,52 @@ describe("the dashboard grid", () => {
     });
     const grip = await screen.findByRole("button", { name: /^Move or resize Tasks/u });
     const card = await screen.findByRole("region", { name: "Tasks" });
-    const refetch = client.invalidateQueries(dashboardLayoutQuery("/w"));
-    await staleReceived.wait;
-
+    const originalFetch = apiClient.getConfig().fetch ?? fetch;
+    const layoutGetStarts: unknown[] = [];
+    apiClient.setConfig({
+      fetch: (input, init) => {
+        if (
+          input instanceof Request &&
+          input.method === "GET" &&
+          new URL(input.url).pathname === "/api/dashboard/layout"
+        ) {
+          layoutGetStarts.push(disk);
+        }
+        return originalFetch(input, init);
+      },
+    });
+    let secondRefetch: Promise<void> | undefined;
     try {
+      holdFirstRefetch = true;
+      const firstRefetch = client.invalidateQueries(layout);
+      await staleReceived.wait;
       grip.focus();
       await userEvent.keyboard("{ArrowRight}");
+      await saveReceived.wait;
       await act(async () => {
         stale.open();
-        await refetch;
+        await firstRefetch;
       });
-      expect(client.getQueryData(dashboardLayoutQuery("/w").queryKey)).toMatchObject({
-        cards: expect.arrayContaining([{ col: 1, h: 2, ref: "tasks", row: 0, w: 1 }]),
+      expect(client.getQueryData(layout.queryKey)).toMatchObject({
+        cards: expect.arrayContaining([moved]),
       });
       expect(placement(card).column).toBe("2 / span 1");
+
       await act(async () => {
-        void client.invalidateQueries(dashboardLayoutQuery("/w"));
+        secondRefetch = client.invalidateQueries(layout);
       });
-      // A refetch requested while the write is still held cannot read the old disk state.
-      expect(reads).toBe(2);
+      expect(layoutGetStarts).toHaveLength(1);
     } finally {
       stale.open();
       save.open();
+      await act(() => secondRefetch);
+      apiClient.setConfig({ fetch: originalFetch });
     }
-    await waitFor(() => expect(reads).toBe(3));
-    await act(() => client.invalidateQueries(dashboardLayoutQuery("/w")));
+    expect(layoutGetStarts).toEqual([{ cards: [{ ...moved, col: 0 }] }, disk]);
+    expect(client.getQueryData(layout.queryKey)).toMatchObject({
+      cards: expect.arrayContaining([moved]),
+    });
+    expect(placement(card).column).toBe("2 / span 1");
   });
 
   it("restores the saved layout when the last write is refused", async () => {
@@ -274,33 +345,110 @@ describe("the dashboard grid", () => {
     const { calls } = await renderDashboard([{ col: 0, h: 2, ref: "tasks", row: 0, w: 1 }]);
     const tasks = await screen.findByRole("region", { name: "Tasks" });
     const week = screen.getByRole("region", { name: "This week" });
-    const head = tasks.querySelector(".ov-card-head") as HTMLElement;
+    const { grid, head } = dashboardPointer(tasks);
     const otherHead = week.querySelector(".ov-card-head") as HTMLElement;
-    const grid = tasks.parentElement?.parentElement;
-    Object.defineProperty(grid, "clientWidth", { value: 408 });
-    for (const handle of [head, otherHead]) {
-      Object.assign(handle, {
-        hasPointerCapture: () => true,
-        releasePointerCapture: () => {},
-        setPointerCapture: () => {},
-      });
-    }
 
     fireEvent.pointerDown(head, { button: 0, clientX: 20, clientY: 20, pointerId: 1 });
-    fireEvent.pointerMove(head, { clientX: 220, clientY: 20, pointerId: 2 });
+    fireEvent.pointerMove(otherHead, { clientX: 220, clientY: 20, pointerId: 2 });
     expect(placement(tasks).column).toBe("1 / span 1");
     fireEvent.pointerCancel(otherHead, { pointerId: 2 });
     fireEvent.pointerDown(otherHead, { button: 0, clientX: 20, clientY: 230, pointerId: 2 });
-    fireEvent.pointerMove(head, { clientX: 220, clientY: 20, pointerId: 1 });
+    fireEvent.pointerMove(grid, { clientX: 220, clientY: 20, pointerId: 1 });
     expect(placement(tasks).column).toBe("2 / span 1");
     fireEvent.pointerUp(otherHead, { pointerId: 2 });
     expect(placement(tasks).column).toBe("2 / span 1");
-    fireEvent.pointerUp(head, { pointerId: 1 });
+    fireEvent.pointerUp(grid, { pointerId: 1 });
     await waitFor(() => {
       expect(calls.filter((call) => call.method === "PUT").map((call) => call.body)).toEqual([
         { cards: expect.arrayContaining([{ col: 1, h: 2, ref: "tasks", row: 0, w: 1 }]) },
       ]);
     });
+  });
+
+  it("cancels a lost capture without saving and lets a new gesture commit", async () => {
+    const { calls } = await renderDashboard([{ col: 0, h: 2, ref: "tasks", row: 0, w: 1 }]);
+    const tasks = await screen.findByRole("region", { name: "Tasks" });
+    const { grid, head } = dashboardPointer(tasks);
+
+    fireEvent.pointerDown(head, { button: 0, clientX: 20, clientY: 20, pointerId: 1 });
+    fireEvent.pointerMove(grid, { clientX: 220, clientY: 20, pointerId: 1 });
+    expect(placement(tasks).column).toBe("2 / span 1");
+    fireEvent.lostPointerCapture(grid, { pointerId: 2 });
+    expect(placement(tasks).column).toBe("2 / span 1");
+    fireEvent.lostPointerCapture(grid, { pointerId: 1 });
+    expect(placement(tasks).column).toBe("1 / span 1");
+    fireEvent.pointerUp(grid, { pointerId: 1 });
+
+    fireEvent.pointerDown(head, { button: 0, clientX: 20, clientY: 20, pointerId: 2 });
+    fireEvent.pointerMove(grid, { clientX: 20, clientY: 125, pointerId: 2 });
+    fireEvent.pointerUp(grid, { pointerId: 2 });
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "PUT").map((call) => call.body)).toEqual([
+        { cards: expect.arrayContaining([{ col: 0, h: 2, ref: "tasks", row: 1, w: 1 }]) },
+      ]),
+    );
+  });
+
+  it("discards the draft when the card being dragged disappears and unlocks the rest of the grid", async () => {
+    let snapshot = SNAPSHOT;
+    const { calls, client } = await renderDashboard(
+      [
+        { col: 0, h: 2, ref: "tasks", row: 0, w: 1 },
+        { col: 0, h: 2, ref: "week", row: 2, w: 1 },
+      ],
+      { "GET /api/snapshot": () => snapshot },
+    );
+    const tasks = await screen.findByRole("region", { name: "Tasks" });
+    const week = screen.getByRole("region", { name: "This week" });
+    const { grid, head } = dashboardPointer(tasks);
+    const weekHead = week.querySelector(".ov-card-head") as HTMLElement;
+    fireEvent.pointerDown(head, { button: 0, clientX: 20, clientY: 20, pointerId: 1 });
+    fireEvent.pointerMove(grid, { clientX: 20, clientY: 230, pointerId: 1 });
+    expect(placement(week).row).toBe("5 / span 2");
+
+    snapshot = NO_OPEN_TASKS;
+    await act(() => client.invalidateQueries(snapshotQuery("/w")));
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Tasks" })).toBeNull());
+    expect(placement(week).row).toBe("3 / span 2");
+
+    fireEvent.pointerDown(weekHead, { button: 0, clientX: 20, clientY: 230, pointerId: 2 });
+    fireEvent.pointerUp(weekHead, { pointerId: 1 });
+    fireEvent.pointerMove(grid, { clientX: 220, clientY: 230, pointerId: 2 });
+    fireEvent.pointerUp(grid, { pointerId: 2 });
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "PUT").map((call) => call.body)).toEqual([
+        { cards: expect.arrayContaining([{ col: 1, h: 2, ref: "week", row: 2, w: 1 }]) },
+      ]),
+    );
+  });
+
+  it("keeps a late layout update to another card when committing a drag", async () => {
+    const tasksCell = { col: 0, h: 2, ref: "tasks", row: 0, w: 1 };
+    const weekCell = { col: 0, h: 2, ref: "week", row: 2, w: 1 };
+    let saved = [tasksCell, weekCell];
+    const { calls, client } = await renderDashboard([], {
+      "GET /api/dashboard/layout": () => ({ cards: saved }),
+    });
+    const tasks = await screen.findByRole("region", { name: "Tasks" });
+    const week = screen.getByRole("region", { name: "This week" });
+    const { grid, head } = dashboardPointer(tasks);
+
+    fireEvent.pointerDown(head, { button: 0, clientX: 20, clientY: 20, pointerId: 1 });
+    fireEvent.pointerMove(grid, { clientX: 220, clientY: 20, pointerId: 1 });
+    expect(placement(tasks).column).toBe("2 / span 1");
+
+    const updatedWeek = { ...weekCell, row: 4 };
+    saved = [tasksCell, updatedWeek];
+    await act(() => client.invalidateQueries(dashboardLayoutQuery("/w")));
+    await waitFor(() => expect(placement(week).row).toBe("5 / span 2"));
+    expect(placement(tasks).column).toBe("2 / span 1");
+
+    fireEvent.pointerUp(grid, { pointerId: 1 });
+    await waitFor(() =>
+      expect(calls.filter((call) => call.method === "PUT").map((call) => call.body)).toEqual([
+        { cards: expect.arrayContaining([{ ...tasksCell, col: 1 }, updatedWeek]) },
+      ]),
+    );
   });
 
   it("draws a stored layout, and repairs one whose cards overlap", async () => {
