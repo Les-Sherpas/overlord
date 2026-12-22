@@ -185,6 +185,52 @@ describe("the pin toggle on a message", () => {
     );
   });
 
+  it("only lets the user unpin once the pending pin has a server ID", async () => {
+    let finishPin: (pin: MessagePin) => void = () => {
+      throw new Error("The pin request has no response resolver");
+    };
+    const pending = new Promise<MessagePin>((resolve) => {
+      finishPin = resolve;
+    });
+    pins = [];
+    calls = serve({
+      "GET /api/message-pins": () => pins,
+      "POST /api/message-pins": () => pending,
+      "POST /api/message-pins/:id/unpin": ({ params: { id } }) => {
+        pins = pins.filter((pin) => pin.id !== id);
+        return { removed: true };
+      },
+    });
+    renderIn(<PinMessageButton {...message} />);
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Pin this message" }));
+
+    await waitFor(() => expect(calls.some((call) => call.method === "POST")).toBe(true));
+    expect(screen.queryByRole("button", { name: "Unpin this message" })).toBeNull();
+    expect(
+      screen.getByRole<HTMLButtonElement>("button", { name: "Pinning this message" }).disabled,
+    ).toBe(true);
+
+    const saved: MessagePin = {
+      author: message.author,
+      entry_key: message.entryKey,
+      id: "mp-saved",
+      lens_id: null,
+      pinned_ts: 1,
+      said_ts: message.at,
+      session: message.session,
+      text: message.text,
+    };
+    pins = [saved];
+    finishPin(saved);
+    await user.click(await screen.findByRole("button", { name: "Unpin this message" }));
+    await screen.findByRole("button", { name: "Pin this message" });
+    expect(calls.filter((call) => call.method === "POST").map((call) => call.path)).toEqual([
+      "/api/message-pins",
+      "/api/message-pins/mp-saved/unpin",
+    ]);
+  });
+
   it("unpins a pinned message through its pin's id", async () => {
     renderIn(
       <PinMessageButton

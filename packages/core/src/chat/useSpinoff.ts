@@ -83,7 +83,11 @@ export type SpinoffChat = {
  * a chat of their own (`fold` over `initial([])`), so nothing it says is ever drawn in, or written to, `session`'s.
  */
 export function useSpinoff(project: string, session: string): SpinoffChat {
-  const [chat, dispatch] = useReducer(reduce, undefined, () => initial([]));
+  const [{ chat, optimisticStart, submitting }, dispatch] = useReducer(
+    reduce,
+    undefined,
+    initialTurn,
+  );
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);

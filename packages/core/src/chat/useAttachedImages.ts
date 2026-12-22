@@ -127,7 +127,10 @@ export function useAttachedImages(
       nextId.current += 1;
       const id = nextId.current;
       sources.current.set(id, file);
-      put([...latest.current, { content: null, error: null, id, preview: previews.create(file) }]);
+      put([
+        ...latest.current,
+        { content: null, error: null, id, preview: previewOwner.create(file) },
+      ]);
       void dedupe(id, file);
       void encode(id, file);
     }
