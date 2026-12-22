@@ -310,6 +310,22 @@ impl PlacedSessions {
         self.sessions().get(session).map(|p| p.id) == expected
     }
 
+    /// Persist the workspace row only while the placement that owns it is still current (sessions lock before db).
+    pub(crate) fn record_if_claimed(
+        &self,
+        session: &str,
+        expected: Option<PlacementId>,
+        record: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let sessions = self.sessions();
+        if sessions.get(session).map(|p| p.id) != expected {
+            return Err(Error::refused(format!(
+                "{session}'s placement changed during the move"
+            )));
+        }
+        record()
+    }
+
     /// Replace the move's stopped source placement, or remove it for a move to this machine.
     pub(crate) fn relocate(
         &self,

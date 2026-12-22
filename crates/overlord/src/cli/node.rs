@@ -491,7 +491,6 @@ async fn move_verb(mut ctx: Ctx) -> Result<Output, Error> {
         retire_session_tokens(&db, &key, &session, token, ctx.now)?;
     }
     let moved = moved?;
-    record_file(&db, &key, &session, &target, Some(&moved.file))?;
     Ok(Output::Json(json!({
         "session": moved.session,
         "from": moved.from,
@@ -509,23 +508,6 @@ async fn move_verb(mut ctx: Ctx) -> Result<Output, Error> {
     })))
 }
 
-/// Record the transcript `session` runs on now that it moved: its file here for a session that came back to this
-/// machine, none for one that went to a node, whose file is a path on that machine — as `node spawn` leaves the row.
-/// A row naming the transcript it left would have every reader without a live child (`store::sessions::session_file_of`,
-/// `swarm::fallback`) read a copy that stops being the session's the moment it writes again there.
-fn record_file(
-    db: &Db,
-    key: &str,
-    session: &str,
-    on: &Target,
-    file: Option<&str>,
-) -> Result<(), Error> {
-    match on {
-        Target::Central => set_session_file(db, key, session, file),
-        Target::Node(_) => set_session_file(db, key, session, None),
-    }
-}
-
 /// Refused unless `session` is a live session of `key` other than its main one: the main session drives the workspace
 /// from this machine, and a retired session has no child to move.
 fn movable(db: &Db, key: &str, session: &str) -> Result<(), Error> {
@@ -540,10 +522,9 @@ fn movable(db: &Db, key: &str, session: &str) -> Result<(), Error> {
     }
 }
 
-/// What a moved session starts with: its row's profile and model, its session layer with a token issued for that start,
-/// and its row saying where it runs now. On a node a session runs with its session layer only, as `node spawn` starts
-/// one: the node completes it with the central's URL as the node reaches it, and the central's system prompt files are
-/// paths on the central. Here it also gets `OVERLORD_URL` (`bind::session_env`): without it the `overlord` MCP entry
+/// What a moved session starts with: its row's profile and model, and its session layer with a token issued for that
+/// start. As in `node spawn`, the node completes the layer with the central's URL as it reaches it, without the
+/// central's system prompt files. Here the layer also gets `OVERLORD_URL` (`bind::session_env`): without it the MCP entry
 /// (`${OVERLORD_URL}/api/mcp`) is no URL, and the session has no `mcp__overlord_*` tool.
 struct RowLaunches {
     db: Mutex<Db>,
@@ -559,17 +540,13 @@ impl Launches for RowLaunches {
     fn launch(&self, session: &str, on: &Place) -> Result<SpawnSpec, Error> {
         let db = lock(&self.db);
         let row = read_session(&db, &self.key, session)?
+            .filter(|row| row.retired_ts.is_none() && !row.main)
             .ok_or_else(|| Error::refused(format!("{session} is no session of {}", self.key)))?;
         let profile = row.profile.unwrap_or(Profile::Worker);
         let model = match row.model {
             Some(model) => Some(model),
             None => crate::role_models::launch_model(&db, &self.key, profile)?,
         };
-        let node = match on {
-            Place::Central => None,
-            Place::Node { name, .. } => Some(name.as_str()),
-        };
-        set_session_node(&db, &self.key, session, node)?;
         let token = issue_session_token(&db, &self.key, session, self.now)?;
         let mut spec = SpawnSpec::blank(session);
         spec.label = Some(session.to_owned());
@@ -589,6 +566,21 @@ impl Launches for RowLaunches {
         };
         lock(&self.tokens).push(token);
         Ok(spec)
+    }
+
+    /// The row is the transcript fallback with no live child. A path on a node is not a central transcript, and
+    /// the copy the move left here stops being current as soon as the node appends to its own file.
+    fn retain(&self, session: &str, on: &Place, file: &str) -> Result<(), Error> {
+        let db = lock(&self.db);
+        db.tx(|_| {
+            movable(&db, &self.key, session)?;
+            let (node, file) = match on {
+                Place::Central => (None, Some(file)),
+                Place::Node { name, .. } => (Some(name.as_str()), None),
+            };
+            set_session_node(&db, &self.key, session, node)?;
+            set_session_file(&db, &self.key, session, file)
+        })
     }
 }
 
@@ -717,8 +709,8 @@ mod tests {
 
     use std::sync::Mutex;
 
-    use super::{RowLaunches, movable, node_session_spec, record_file};
-    use crate::node::r#move::{Launches, Place, Target};
+    use super::{RowLaunches, movable, node_session_spec};
+    use crate::node::r#move::{Launches, Place};
     use crate::profile::Profile;
     use crate::store::sessions::{NewSession, add_session, node_sessions, retire_node_session};
     use crate::store::tokens::{TokenOwner, retire_session_tokens, token_owner};
@@ -889,22 +881,39 @@ mod tests {
             1.0,
         )
         .unwrap();
+        let launches = RowLaunches {
+            db: Mutex::new(db),
+            key: KEY.to_owned(),
+            env: Env::empty(),
+            now: 2.0,
+            tokens: Mutex::new(Vec::new()),
+        };
         let here = "/agent/sessions/--w--/a.jsonl";
-
-        record_file(&db, KEY, "Remote", &Target::Central, Some(here)).unwrap();
+        launches.retain("Remote", &Place::Central, here).unwrap();
         assert_eq!(
-            crate::store::sessions::session_file_of(&db, KEY, "Remote").unwrap(),
+            crate::store::sessions::session_file_of(&launches.db.lock().unwrap(), KEY, "Remote")
+                .unwrap(),
             Some(here.to_owned())
         );
 
-        record_file(
-            &db,
-            KEY,
-            "Remote",
-            &Target::Node(LAPTOP.to_owned()),
-            Some("/node/home/x.jsonl"),
-        )
-        .unwrap();
+        let on_node = Place::Node {
+            id: NodeId("n-laptop".to_owned()),
+            name: LAPTOP.to_owned(),
+        };
+        launches.launch("Remote", &on_node).unwrap();
+        {
+            let db = launches.db.lock().unwrap();
+            assert!(node_sessions(&db, KEY).unwrap().is_empty());
+            assert_eq!(
+                crate::store::sessions::session_file_of(&db, KEY, "Remote").unwrap(),
+                Some(here.to_owned()),
+                "preparing a spawn that may be refused must not change the recorded holder"
+            );
+        }
+        launches
+            .retain("Remote", &on_node, "/node/home/x.jsonl")
+            .unwrap();
+        let db = launches.db.lock().unwrap();
         assert_eq!(
             crate::store::sessions::session_file_of(&db, KEY, "Remote").unwrap(),
             None,
@@ -961,6 +970,9 @@ mod tests {
         };
 
         let spec = launches.launch("Remote", &Place::Central).unwrap();
+        launches
+            .retain("Remote", &Place::Central, "/agent/sessions/--w--/a.jsonl")
+            .unwrap();
         let token = launches.tokens.lock().unwrap().last().unwrap().clone();
         assert_eq!(spec.model.as_deref(), Some("p/m"));
         let mut want =
@@ -986,6 +998,9 @@ mod tests {
             name: "desk".to_owned(),
         };
         let on_node = launches.launch("Remote", &node).unwrap();
+        launches
+            .retain("Remote", &node, "/node/home/x.jsonl")
+            .unwrap();
         assert!(
             !on_node.env.contains_key("OVERLORD_URL"),
             "the node binds the URL it reaches the central at: {:?}",

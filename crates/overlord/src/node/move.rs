@@ -124,10 +124,10 @@ impl Place {
     }
 }
 
-/// What a session starts with where it goes: its label, model and session layer (with a token issued for that
-/// start), the record of its session saying it runs there now. The move adds the cwd and the transcript to resume.
+/// Prepare a start and record its transcript policy only once its holder is retained.
 pub trait Launches: Send + Sync {
     fn launch(&self, session: &str, on: &Place) -> Result<SpawnSpec, Error>;
+    fn retain(&self, session: &str, on: &Place, file: &str) -> Result<(), Error>;
 }
 
 /// Ends a service's process group: `processes::host::kill_group` in overlordd, scripted in a test.
@@ -239,6 +239,11 @@ pub async fn move_session(deps: &MoveDeps, session: &str, target: &Target) -> Re
         Place::Central => None,
         Place::Node { id, name } => Some((id, name.as_str(), replica.as_str())),
     };
+    match deps.rpc.local_home_known(session).await {
+        Ok(false) => {}
+        Ok(true) => return Err(local_home_collision(session)),
+        Err(e) => return Err(recover(e).await),
+    }
     let placement = match deps.links.placed.relocate(session, source, node) {
         Ok(placement) => placement,
         Err(e) => return Err(recover(e).await),
@@ -250,43 +255,65 @@ pub async fn move_session(deps: &MoveDeps, session: &str, target: &Target) -> Re
         ),
         Err(e) => (Err(e), None),
     };
-    if let Err(e) = started {
-        if matches!(e, Error::Unanswered(_)) {
-            return Err(Error::Unanswered(format!(
-                "{session}: its start on {} could not be confirmed: {}. Its placement and lease stay there; it was not restarted on {}",
-                to.name(),
-                e.message(),
-                from.name()
-            )));
-        }
-        match deps.links.placed.undo_relocation(session, placement) {
-            Ok(true) => {}
-            Ok(false) => return Err(claim_changed(session, &from, &e)),
-            Err(rollback) => {
+    let unanswered = match started {
+        Ok(()) => None,
+        Err(Error::Unanswered(why)) => Some(why),
+        Err(e) => {
+            match deps.links.placed.undo_relocation(session, placement) {
+                Ok(true) => {}
+                Ok(false) => return Err(claim_changed(session, &from, &e)),
+                Err(rollback) => {
+                    return Err(Error::refused(format!(
+                        "{session} did not move: {}; its placement could not be restored: {}",
+                        e.message(),
+                        rollback.message()
+                    )));
+                }
+            }
+            if let Some(lease) = lease
+                && let Err(rollback) = put_back(
+                    &crate::locks::lock(&deps.db),
+                    &replica,
+                    &to,
+                    &lease,
+                    deps.clock.now(),
+                )
+            {
                 return Err(Error::refused(format!(
-                    "{session} did not move: {}; its placement could not be restored: {}",
+                    "{session} did not move: {}; its lease could not be restored: {}",
                     e.message(),
                     rollback.message()
                 )));
             }
+            return Err(recover(e).await);
         }
-        if let Some(lease) = lease
-            && let Err(rollback) = put_back(
-                &crate::locks::lock(&deps.db),
-                &replica,
-                &to,
-                &lease,
-                deps.clock.now(),
-            )
-        {
-            return Err(Error::refused(format!(
-                "{session} did not move: {}; its lease could not be restored: {}",
-                e.message(),
-                rollback.message()
-            )));
-        }
-        return Err(recover(e).await);
+    };
+    // A confirmed start and an unanswered start both keep the destination. Neither permits rollback on a row
+    // write failure, and a replacement placement must not inherit the moved transcript's policy.
+    let recorded = deps
+        .links
+        .placed
+        .record_if_claimed(session, placement.destination, || {
+            deps.launches.retain(session, &to, &file)
+        });
+    if let Some(why) = unanswered {
+        let detail = match recorded {
+            Ok(()) => "Its placement and lease stay there".to_owned(),
+            Err(record) => format!("Its row could not be updated: {}", record.message()),
+        };
+        return Err(Error::Unanswered(format!(
+            "{session}: its start on {} could not be confirmed: {why}. {detail}; it was not restarted on {}",
+            to.name(),
+            from.name()
+        )));
     }
+    recorded.map_err(|e| {
+        Error::refused(format!(
+            "{session} started on {}, but its row could not be updated: {}",
+            to.name(),
+            e.message()
+        ))
+    })?;
     let (stopped, kept, restart) = settle_services(deps, session, &to, &services).await;
     Ok(Moved {
         session: session.to_owned(),
@@ -1027,6 +1054,12 @@ fn require_claim(
     }
 }
 
+fn local_home_collision(session: &str) -> Error {
+    Error::refused(format!(
+        "{session} has a home on this machine already; the move left it alone"
+    ))
+}
+
 /// Start using only the move's current placement. An unanswered spawn must not be undone or retried.
 async fn start(
     deps: &MoveDeps,
@@ -1036,6 +1069,11 @@ async fn start(
     file: &str,
     claim: Option<PlacementId>,
 ) -> Result<(), Error> {
+    require_claim(deps, session, claim)?;
+    // A home can appear after copying, even when recovering after a failed transfer or start.
+    if deps.rpc.local_home_known(session).await? {
+        return Err(local_home_collision(session));
+    }
     require_claim(deps, session, claim)?;
     let mut spec = deps.launches.launch(session, on)?;
     spec.restore = Some(file.to_owned());

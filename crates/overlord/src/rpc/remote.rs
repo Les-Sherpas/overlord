@@ -400,6 +400,10 @@ impl Backend for RemoteBackend {
         })
     }
 
+    fn local_home_known<'a>(&'a self, _: &'a str) -> BoxFuture<'a, bool> {
+        Box::pin(async { Ok(false) })
+    }
+
     /// A session stopping for good is no longer known here, as a local session once stopped.
     fn status<'a>(&'a self, session: &'a str) -> BoxFuture<'a, StatusReply> {
         Box::pin(async move {
@@ -810,10 +814,14 @@ impl Backend for Routed {
         self.remote.links()
     }
 
+    fn local_home_known<'a>(&'a self, session: &'a str) -> BoxFuture<'a, bool> {
+        self.local.local_home_known(session)
+    }
+
     /// Refused for a session this machine hosts already, and when the local host cannot say whether it does.
     fn place<'a>(&'a self, session: &'a str, node: &'a str, replica: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
-            if self.local.status(session).await?.known {
+            if self.local_home_known(session).await? {
                 return Err(Error::refused(format!(
                     "rpc {session} has a home on this machine already: it cannot be placed on node {node}"
                 )));
