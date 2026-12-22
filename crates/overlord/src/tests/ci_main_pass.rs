@@ -677,6 +677,79 @@ async fn job_urls_prove_a_rerun_that_completes_between_polls() {
 }
 
 #[tokio::test]
+async fn a_failed_rerun_waits_for_a_newly_failing_gate_to_replace_its_old_skip() {
+    let w = world();
+    let host = w.host();
+    let title = "change 7 (#7)";
+    let history = [commit(
+        7,
+        title,
+        &[
+            item_by_job("main / build", "FAILURE", 9, 4201),
+            item_by_job("main / test", "SKIPPED", 9, 4202),
+            item("release / please", "SUCCESS", 10),
+        ],
+    )];
+    let head = sha(7);
+    let baseline = FakeExec::new()
+        .on("graphql", history_ran(&history))
+        .on(RERUN_ENDPOINT, accepted_rerun())
+        .on(
+            "/actions/runs/9/attempts/1/jobs",
+            job_page(&[
+                attempt_job(&head, 9, 1, 4201, "build", "FAILURE"),
+                attempt_job(&head, 9, 1, 4202, "test", "SKIPPED"),
+            ]),
+        )
+        .on(
+            "/actions/runs/9",
+            run_metadata(REPO, &head, 9, 1, "completed", "failure"),
+        );
+    assert_eq!(
+        w.pass(&host, &baseline).await.unwrap(),
+        CiOutcome::Restarted(9)
+    );
+
+    let rollup = |test| {
+        history_ran(&[commit(
+            7,
+            title,
+            &[
+                item_by_job("main / build", "SUCCESS", 9, 5201),
+                test,
+                item("release / please", "SUCCESS", 10),
+            ],
+        )])
+    };
+    let rerun = |test| {
+        FakeExec::new()
+            .on("graphql", rollup(test))
+            .on(
+                "/actions/runs/9/attempts/2/jobs",
+                job_page(&[
+                    attempt_job(&head, 9, 2, 5201, "build", "SUCCESS"),
+                    attempt_job(&head, 9, 2, 5202, "test", "FAILURE"),
+                ]),
+            )
+            .on(
+                "/actions/runs/9",
+                run_metadata(REPO, &head, 9, 2, "completed", "failure"),
+            )
+            .on("/actions/jobs/5202/logs", rust_log())
+    };
+    let partial = rerun(item_by_job("main / test", "SKIPPED", 9, 4202));
+    assert_eq!(w.pass(&host, &partial).await.unwrap(), CiOutcome::Idle);
+    let settled = rerun(item_by_job("main / test", "FAILURE", 9, 5202));
+    assert_eq!(
+        w.pass(&host, &settled).await.unwrap(),
+        CiOutcome::Ticket("ci-main-0000007".to_owned())
+    );
+    let sent = host.dispatched.lock().unwrap();
+    assert_eq!(sent[0].title, "main is red at 0000007: main / test failed");
+    assert_eq!(reruns(&partial) + reruns(&settled), 0);
+}
+
+#[tokio::test]
 async fn unrelated_runs_do_not_settle_the_reserved_attempt() {
     let w = world();
     let host = w.host();

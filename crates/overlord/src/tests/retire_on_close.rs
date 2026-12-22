@@ -399,7 +399,7 @@ async fn a_remote_delivery_ack_does_not_retire_until_the_terminal_status_arrives
 #[tokio::test]
 async fn a_retirement_stop_is_not_sent_after_its_placement_was_replaced() {
     let mut fx = RemoteRetirement::new().await;
-    let claim = fx.links.placed.get("Ann").unwrap().id;
+    let (claim, _) = fx.links.placed.claimed("Ann").unwrap();
     let receipt = fx.links.placed.begin_retirement("Ann", claim).unwrap();
     // The old home terminates on its own while the stop is about to be enqueued.
     fx.status(2, false).await;

@@ -27,7 +27,7 @@ const STAGE_PREFIX: &str = ".overlord-upload.";
 
 // POSIX rename can replace the target; neither an existence check nor a copy is a safe fallback.
 // Call the kernel's exclusive rename through Python only when the exact-path `link` fails.
-const RENAME_NOREPLACE: &str = r#"
+const RENAME_NOREPLACE: &str = r"
 import ctypes
 import os
 import sys
@@ -44,7 +44,7 @@ else:
     sys.exit('atomic no-replace rename unavailable on this host')
 if result != 0:
     sys.exit('atomic no-replace rename: ' + os.strerror(ctypes.get_errno()))
-"#;
+";
 
 fn remote(
     exec: &dyn Exec,

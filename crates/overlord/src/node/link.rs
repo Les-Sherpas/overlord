@@ -657,14 +657,14 @@ impl Links {
                 .get_mut(node)
                 .filter(|link| link.conn.is_some())
                 .ok_or_else(|| unavailable("not connected"))?;
-            let send = || {
+            let enqueue = || {
                 self.send_on(link, node, body)
                     .ok_or_else(|| unavailable("its connection closed"))
             };
             // Incoming status takes these same locks in the same order. Nothing awaits under either one.
             let frame = match retirement {
-                Some((session, claim)) => self.placed.with_retirement(session, claim, send)?,
-                None => send()?,
+                Some((session, claim)) => self.placed.with_retirement(session, claim, enqueue)?,
+                None => enqueue()?,
             };
             sent(&frame.id);
             let (tx, rx) = oneshot::channel();

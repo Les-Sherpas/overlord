@@ -617,14 +617,12 @@ async fn verify_rerun(
     {
         return Ok(None);
     }
-    let verdict = if checks.iter().any(|check| check.state.red()) {
-        if !current.failed {
-            return Ok(None);
-        }
-        Verdict::Red
-    } else {
-        Verdict::Green
-    };
+    let red = checks.iter().any(|check| check.state.red());
+    // The rollup can still show an old skipped job after its replacement failed.
+    if red != current.failed {
+        return Ok(None);
+    }
+    let verdict = if red { Verdict::Red } else { Verdict::Green };
     let run = Run {
         sha: sha.to_owned(),
         run_id: restart.run_id,
