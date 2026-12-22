@@ -2,9 +2,9 @@ import { describe, expect, it } from "vitest";
 import { pollVerdict } from "./restart";
 
 describe("pollVerdict", () => {
-  it("takes a later run for the restarted overlordd, even past the timeout", () => {
+  it("takes a later run for the restarted overlordd only before the deadline", () => {
     expect(pollVerdict(100, 160, 5_000, 90_000)).toBe("back");
-    expect(pollVerdict(100, 160, 95_000, 90_000)).toBe("back");
+    expect(pollVerdict(100, 160, 90_000, 90_000)).toBe("lost");
   });
 
   it("keeps waiting while the old run still answers or none answers", () => {

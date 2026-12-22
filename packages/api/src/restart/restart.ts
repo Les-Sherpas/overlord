@@ -20,11 +20,11 @@ export async function requestRestart(): Promise<RestartStatus> {
 
 /**
  * The `started_ts` of the overlordd answering now, or null while none answers (the port is closed, a proxy in front of
- * it fails): a restart's poll reads it until a later run answers.
+ * it fails). The signal cancels only this status read, not the restart itself.
  */
-export async function answeringStart(): Promise<number | null> {
+export async function answeringStart(signal: AbortSignal): Promise<number | null> {
   try {
-    return (await getApiRestart({ throwOnError: true })).data.started_ts;
+    return (await getApiRestart({ signal, throwOnError: true })).data.started_ts;
   } catch {
     return null;
   }
