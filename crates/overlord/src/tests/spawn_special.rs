@@ -547,6 +547,58 @@ async fn dispatch_pending_brief_failure_rolls_back_the_ticket_before_any_prompt(
 }
 
 #[tokio::test]
+async fn dispatch_ticket_readback_failure_rolls_back_the_already_prepared_start() {
+    let fx = Fx::new();
+    fx.db()
+        .conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER unreadable_ticket AFTER UPDATE OF pending_brief ON subjects
+             WHEN NEW.pending_brief IS NOT NULL
+             BEGIN
+                 UPDATE subjects SET placement='!'
+                 WHERE workspace=NEW.workspace AND slug=NEW.slug;
+             END;",
+        )
+        .unwrap();
+
+    let result = dispatch(
+        &fx.swarm,
+        &overlord_core::exec::FakeExec::new(),
+        KEY,
+        &documentalist_dispatch("audit-guard", None),
+    )
+    .await;
+    assert!(
+        matches!(&result, Err(e) if e.message().contains("expected value")),
+        "{result:?}"
+    );
+    assert_eq!(
+        fx.count(
+            "SELECT count(*) FROM subjects WHERE workspace=? AND slug='audit-guard'",
+            [KEY],
+        ),
+        0,
+        "an error that triggers pre-record cleanup must leave nothing for the scheduler"
+    );
+    assert_eq!(
+        fx.count(
+            "SELECT count(*) FROM starting_tickets WHERE project=?",
+            [KEY]
+        ),
+        0,
+        "cleanup must release this attempt's marker even when the ticket cannot be read"
+    );
+    assert!(
+        !fx.rpc
+            .lock()
+            .unwrap()
+            .calls
+            .iter()
+            .any(|call| call.contains("[audit-guard]"))
+    );
+}
+
+#[tokio::test]
 async fn dispatch_not_ready_leaves_the_complete_brief_for_a_reopened_scheduler() {
     use crate::swarm::start::{pending, settle_sessions};
 

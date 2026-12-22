@@ -614,8 +614,7 @@ fn record(
         project,
         follows: d.follows,
     };
-    let mut checkpoint = None;
-    let subject = add_with(&db, key, &new, s.now(), |conn| {
+    add_with(&db, key, &new, s.now(), |conn| {
         record_placement(conn, key, d.slug, d.placement)?;
         if !todos.is_empty() {
             crate::vigie::outbox::ticket_opened(conn, &s.env, s.now(), key, d.slug, todos)?;
@@ -623,12 +622,10 @@ fn record(
         if let Some(notice) = notice {
             notice_delivered(&db, key, to, Some(notice))?;
         }
-        checkpoint = Some(Checkpoint::queue_new(conn, key, d.slug, prompt)?);
-        marker.clear(conn)
-    })?;
-    let checkpoint =
-        checkpoint.ok_or_else(|| Error::internal("dispatch did not record its brief"))?;
-    Ok((subject, checkpoint))
+        let checkpoint = Checkpoint::queue_new(conn, key, d.slug, prompt)?;
+        marker.clear(conn)?;
+        Ok(checkpoint)
+    })
 }
 
 /// Move `to` into its worktree before anything is typed. A move that does not take leaves it where it was, so nothing
