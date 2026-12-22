@@ -197,7 +197,7 @@ pub enum CardState {
     Approved,
     /// The user denied it; it never runs.
     Denied,
-    /// The node refused the approval or the run with `approval_mismatch`: it did not run on that answer.
+    /// The node refused the approval or the run before execution.
     Refused,
     /// The user denied, cancelled or left unanswered a prompt on the node (`prompt_cancelled`): its own confirm of the
     /// command, and nothing ran.
@@ -234,13 +234,19 @@ pub enum Decision {
     Deny,
 }
 
+#[derive(Debug, Clone)]
+struct CardFrame {
+    node: NodeId,
+    request: String,
+    run_decided_ts: Option<f64>,
+}
+
 #[derive(Debug, Default)]
 struct CardsState {
     /// In the order the requests came.
     cards: Vec<ApprovalCard>,
-    /// The central's `approve` and `run` frames, by id, to the card they serve: an `approval_mismatch` naming one
-    /// marks the card refused.
-    frames: BTreeMap<FrameId, (NodeId, String)>,
+    /// The central's `approve` and `run` frames, by id, to the card and phase they serve.
+    frames: BTreeMap<FrameId, CardFrame>,
 }
 
 impl CardsState {
@@ -327,9 +333,9 @@ impl Approvals {
             match settled {
                 Some(oldest) => {
                     let gone = state.cards.remove(oldest);
-                    state
-                        .frames
-                        .retain(|_, (n, r)| !(*n == gone.approval.node && *r == gone.request));
+                    state.frames.retain(|_, f| {
+                        !(f.node == gone.approval.node && f.request == gone.request)
+                    });
                 }
                 None => {
                     return Err(format!(
@@ -405,13 +411,20 @@ impl Approvals {
         }
     }
 
-    /// The central's frame `frame` serves `request` of `node`; `run`: it is the request's `run`.
-    fn sent(&self, node: &NodeId, request: &str, frame: &FrameId, run: bool) {
+    /// The central's frame serves this request. A run carries the user decision time even if its receipt is lost.
+    fn sent(&self, node: &NodeId, request: &str, frame: &FrameId, run_decided_ts: Option<f64>) {
         let mut state = self.state();
-        state
-            .frames
-            .insert(frame.clone(), (node.clone(), request.to_owned()));
-        if run && let Some(card) = state.card_mut(node, request) {
+        state.frames.insert(
+            frame.clone(),
+            CardFrame {
+                node: node.clone(),
+                request: request.to_owned(),
+                run_decided_ts,
+            },
+        );
+        if run_decided_ts.is_some()
+            && let Some(card) = state.card_mut(node, request)
+        {
             card.run_sent = true;
         }
     }
@@ -420,16 +433,35 @@ impl Approvals {
     /// It holds whatever `decide` does after; a denied card stays denied.
     pub fn refused(&self, node: &NodeId, of: &FrameId) {
         let mut state = self.state();
-        let Some((owner, request)) = state.frames.get(of).cloned() else {
+        let Some(frame) = state.frames.get(of).cloned() else {
             return;
         };
-        if owner != *node {
-            return;
-        }
-        if let Some(card) = state.card_mut(&owner, &request)
+        if frame.node == *node
+            && let Some(card) = state.card_mut(node, &frame.request)
             && card.state != CardState::Denied
         {
             card.state = CardState::Refused;
+        }
+    }
+
+    /// `op_failed` for the exact approval's run means the node could not start that run. Other node operations
+    /// can also emit `op_failed`; only an error for this run can supersede its receipt or unanswered send.
+    pub(crate) fn run_refused(&self, node: &NodeId, of: &FrameId) {
+        let mut state = self.state();
+        let Some(frame) = state.frames.get(of).filter(|f| f.node == *node).cloned() else {
+            return;
+        };
+        let Some(decided_ts) = frame.run_decided_ts else {
+            return;
+        };
+        if let Some(card) = state.card_mut(node, &frame.request)
+            && matches!(
+                card.state,
+                CardState::Pending | CardState::Approving | CardState::Approved
+            )
+        {
+            card.state = CardState::Refused;
+            card.decided_ts = Some(decided_ts);
         }
     }
 
@@ -437,13 +469,11 @@ impl Approvals {
     /// unanswered the command's confirm on the node. A card the node refused or the user denied keeps that state.
     pub fn cancelled(&self, node: &NodeId, of: &FrameId) {
         let mut state = self.state();
-        let Some((owner, request)) = state.frames.get(of).cloned() else {
+        let Some(frame) = state.frames.get(of).cloned() else {
             return;
         };
-        if owner != *node {
-            return;
-        }
-        if let Some(card) = state.card_mut(&owner, &request)
+        if frame.node == *node
+            && let Some(card) = state.card_mut(node, &frame.request)
             && matches!(card.state, CardState::Approving | CardState::Approved)
         {
             card.state = CardState::Cancelled;
@@ -454,7 +484,7 @@ impl Approvals {
     pub fn forget_node(&self, node: &NodeId) {
         let mut state = self.state();
         state.cards.retain(|card| card.approval.node != *node);
-        state.frames.retain(|_, (owner, _)| owner != node);
+        state.frames.retain(|_, frame| frame.node != *node);
     }
 }
 
@@ -564,7 +594,7 @@ pub async fn decide(
             for (body, is_run) in [(approve, false), (run, true)] {
                 let sent = links
                     .call_recorded(&node, body, |frame| {
-                        approvals.sent(&node, &request, frame, is_run);
+                        approvals.sent(&node, &request, frame, is_run.then_some(now));
                     })
                     .await;
                 if let Err(e) = sent {
