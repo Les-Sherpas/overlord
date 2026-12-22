@@ -7,6 +7,7 @@ use crate::tests::notice_support::Told;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::pin::Pin;
 use std::sync::Mutex;
 
 use crate::ci_main::pass::{CiConfig, CiDeps, CiHost, CiOutcome, CiTicket, ci_main};
@@ -16,7 +17,7 @@ use crate::store::stored::store_value;
 use crate::store::tickets::{NewTicket, add};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use overlord_core::Error;
-use overlord_core::exec::{CallEnv, FakeExec, Ran};
+use overlord_core::exec::{Call, CallEnv, Exec, FakeExec, Ran};
 use overlord_db::{Db, testdb};
 use serde_json::{Value, json};
 
@@ -99,8 +100,8 @@ fn item_at(name: &str, state: &str, run: u64, attempt: u64) -> Value {
 }
 
 /// `item` linked to its job's page (`…/runs/<run>/job/<job>`), which names no attempt.
-fn item_by_job(name: &str, state: &str, run: u64) -> Value {
-    let url = format!("https://github.com/o/r/actions/runs/{run}/job/4201");
+fn item_by_job(name: &str, state: &str, run: u64, job: u64) -> Value {
+    let url = format!("https://github.com/o/r/actions/runs/{run}/job/{job}");
     if state == "PENDING" {
         json!({"name": name, "status": "IN_PROGRESS", "detailsUrl": url})
     } else {
@@ -145,14 +146,14 @@ fn reran(n: u64, state: &str, run: u64) -> Value {
 }
 
 /// `ran`, its checks linked to their job's page: no attempt on either side of a restart.
-fn ran_by_job(n: u64, state: &str, run: u64) -> Value {
+fn ran_by_job(n: u64, state: &str, run: u64, job: u64) -> Value {
     let web = if state == "FAILURE" { "SUCCESS" } else { state };
     commit(
         n,
         &format!("change {n} (#{n})"),
         &[
-            item_by_job("main / rust", state, run),
-            item_by_job("main / web", web, run),
+            item_by_job("main / rust", state, run, job),
+            item_by_job("main / web", web, run, 4202),
         ],
     )
 }
@@ -176,25 +177,130 @@ fn history_ran(history: &[Value]) -> Ran {
     Ran::ok(reply.to_string())
 }
 
-/// The exec a pass reads with: main's history, the Actions reads of a red `main / rust`, and a restart that answers.
-fn reads(history: &[Value]) -> FakeExec {
-    actions_reads()
-        .on("graphql", history_ran(history))
-        .on("run rerun", Ran::ok(""))
+fn run_metadata(
+    repo: &str,
+    head: &str,
+    run: u64,
+    attempt: u64,
+    status: &str,
+    conclusion: &str,
+) -> Ran {
+    Ran::ok(
+        json!({
+            "id": run, "repository": {"full_name": repo}, "head_sha": head,
+            "run_attempt": attempt, "status": status, "conclusion": conclusion,
+        })
+        .to_string(),
+    )
 }
 
-/// The Actions reads a red `main / rust` asks for: the run's jobs (`rust` failed at its `test` step) and that step's
-/// log, a failing test.
-fn actions_reads() -> FakeExec {
-    let jobs = json!({"total_count": 2, "jobs": [
-        {"id": 4201, "name": "rust", "conclusion": "FAILURE",
-         "steps": [{"name": "clone", "conclusion": "success"}, {"name": "test", "conclusion": "failure"}]},
-        {"id": 4202, "name": "web", "conclusion": "SUCCESS", "steps": []}]});
-    let log = "running 40 tests\ntest api::login ... FAILED\n1\n";
-    FakeExec::new()
-        .on("actions/runs/9/jobs", Ran::ok(jobs.to_string()))
-        .on("actions/runs/10/jobs", Ran::ok(jobs.to_string()))
-        .on("actions/jobs/4201/logs", Ran::ok(log.to_owned()))
+fn attempt_job(head: &str, run: u64, attempt: u64, job: u64, name: &str, state: &str) -> Value {
+    json!({
+        "id": job, "name": name, "run_id": run, "run_attempt": attempt, "head_sha": head,
+        "status": "completed", "conclusion": state.to_ascii_lowercase(),
+        "steps": [{"name": "clone", "conclusion": "success"}, {"name": "test", "conclusion": state}],
+    })
+}
+
+fn job_page(jobs: &[Value]) -> Ran {
+    Ran::ok(json!([{"total_count": jobs.len(), "jobs": jobs}]).to_string())
+}
+
+fn rust_log() -> Ran {
+    Ran::ok("running 40 tests\ntest api::login ... FAILED\n1\n")
+}
+
+/// Most tests use attempt links: the matching REST data describes the same jobs. Identity regressions below
+/// script GraphQL and REST independently so they can disagree.
+fn reads(history: &[Value]) -> FakeExec {
+    reads_with(FakeExec::new(), history)
+}
+
+fn reads_with(mut exec: FakeExec, history: &[Value]) -> FakeExec {
+    let mut runs: BTreeMap<u64, BTreeMap<u64, Vec<Value>>> = BTreeMap::new();
+    if let Some(head) = history.first() {
+        let hash = head["oid"].as_str().unwrap();
+        if let Some(checks) = head["statusCheckRollup"]["contexts"]["nodes"].as_array() {
+            for (index, check) in checks.iter().enumerate() {
+                let Some(link) = check["detailsUrl"]
+                    .as_str()
+                    .and_then(crate::ci_main::github::RunRef::parse)
+                    .filter(|link| link.attempt > 0)
+                else {
+                    continue;
+                };
+                let name = check["name"].as_str().unwrap();
+                let state = check["conclusion"].as_str().unwrap_or("PENDING");
+                runs.entry(link.run_id)
+                    .or_default()
+                    .entry(link.attempt)
+                    .or_default()
+                    .push(attempt_job(
+                        hash,
+                        link.run_id,
+                        link.attempt,
+                        3201 + 1000 * link.attempt + u64::try_from(index).unwrap(),
+                        name,
+                        state,
+                    ));
+            }
+        }
+        for (run, attempts) in runs.iter().rev() {
+            for (attempt, jobs) in attempts {
+                exec = exec.on(
+                    &format!("/actions/runs/{run}/attempts/{attempt}/jobs"),
+                    job_page(jobs),
+                );
+            }
+            if let Some((attempt, jobs)) = attempts.last_key_value() {
+                let conclusion = if jobs.iter().any(|j| j["conclusion"] == "failure") {
+                    "failure"
+                } else {
+                    "success"
+                };
+                exec = exec.on(
+                    &format!("/actions/runs/{run}"),
+                    run_metadata(REPO, hash, *run, *attempt, "completed", conclusion),
+                );
+            }
+        }
+    }
+    exec.on("graphql", history_ran(history))
+        .on("run rerun", Ran::ok(""))
+        .on("actions/jobs/5201/logs", rust_log())
+}
+
+fn reruns(exec: &FakeExec) -> usize {
+    exec.calls()
+        .iter()
+        .filter(|call| {
+            call.argv
+                .get(1..3)
+                .is_some_and(|args| args == ["run", "rerun"])
+        })
+        .count()
+}
+
+/// Return one initial history observation, then a different snapshot when the watch refreshes the rollup.
+#[derive(Debug)]
+struct Refresh {
+    initial: Mutex<Option<Ran>>,
+    next: FakeExec,
+}
+
+impl Exec for Refresh {
+    fn run(&self, call: &Call) -> Ran {
+        if call.argv.get(2).is_some_and(|arg| arg == "graphql")
+            && let Some(reply) = self.initial.lock().unwrap().take()
+        {
+            return reply;
+        }
+        self.next.run(call)
+    }
+
+    fn run_async<'a>(&'a self, call: &'a Call) -> Pin<Box<dyn Future<Output = Ran> + Send + 'a>> {
+        Box::pin(std::future::ready(self.run(call)))
+    }
 }
 
 struct World {
@@ -227,7 +333,16 @@ impl World {
         self.dir.path().join("ci-main.json")
     }
 
-    async fn pass(&self, host: &Host<'_>, exec: &FakeExec) -> Result<CiOutcome, Error> {
+    async fn pass(&self, host: &Host<'_>, exec: &dyn Exec) -> Result<CiOutcome, Error> {
+        self.pass_in(host, exec, &self.config).await
+    }
+
+    async fn pass_in(
+        &self,
+        host: &Host<'_>,
+        exec: &dyn Exec,
+        config: &CiConfig,
+    ) -> Result<CiOutcome, Error> {
         let now = *self.now.lock().unwrap();
         ci_main(&CiDeps {
             db: &self.db,
@@ -235,7 +350,7 @@ impl World {
             host,
             exec,
             gh_env: &[("GH_TOKEN".to_owned(), "token-of-the-account".to_owned())],
-            config: &self.config,
+            config,
             state_file: &self.state_file(),
             now,
         })
@@ -431,7 +546,7 @@ async fn a_red_head_is_restarted_once_and_a_second_red_opens_one_ticket() {
         CiOutcome::Idle,
         "the restart has not reported yet"
     );
-    assert_eq!(rerun.len(), 1, "restarted once");
+    assert_eq!(reruns(&exec), 1, "restarted once");
 
     let second = [
         reran(7, "FAILURE", 9),
@@ -474,32 +589,182 @@ async fn a_red_head_is_restarted_once_and_a_second_red_opens_one_ticket() {
 }
 
 #[tokio::test]
-async fn a_restart_whose_links_name_no_attempt_is_ticketed_when_red_after_its_pending_round() {
+async fn job_urls_prove_a_rerun_that_completes_between_polls() {
+    for conclusion in ["FAILURE", "SUCCESS"] {
+        let w = world();
+        let host = w.host();
+        let head = sha(7);
+        let old = ran_by_job(7, "FAILURE", 9, 4201);
+        let replacement = ran_by_job(7, conclusion, 9, 5201);
+        let attempted = |attempt, status: &str, reported: &str, job, rollup: &Value| {
+            FakeExec::new()
+                .on("graphql", history_ran(std::slice::from_ref(rollup)))
+                .on("run rerun", Ran::ok(""))
+                .on(
+                    &format!("/actions/runs/9/attempts/{attempt}/jobs"),
+                    job_page(&[attempt_job(&head, 9, attempt, job, "rust", reported)]),
+                )
+                .on(
+                    "/actions/runs/9",
+                    run_metadata(
+                        REPO,
+                        &head,
+                        9,
+                        attempt,
+                        status,
+                        &reported.to_ascii_lowercase(),
+                    ),
+                )
+                .on("/actions/jobs/5201/logs", rust_log())
+        };
+
+        let baseline = attempted(1, "completed", "FAILURE", 4201, &old);
+        assert_eq!(
+            w.pass(&host, &baseline).await.unwrap(),
+            CiOutcome::Restarted(9)
+        );
+        assert_eq!(w.pass(&host, &baseline).await.unwrap(), CiOutcome::Idle);
+        assert_eq!(reruns(&baseline), 1);
+
+        if conclusion == "FAILURE" {
+            let queued = attempted(2, "queued", "FAILURE", 5201, &old);
+            assert_eq!(w.pass(&host, &queued).await.unwrap(), CiOutcome::Idle);
+        }
+        let stale = attempted(2, "completed", conclusion, 5201, &old);
+        assert_eq!(w.pass(&host, &stale).await.unwrap(), CiOutcome::Idle);
+        assert_eq!(reruns(&stale), 0);
+        let carried = attempted(2, "completed", "FAILURE", 4201, &old);
+        assert_eq!(w.pass(&host, &carried).await.unwrap(), CiOutcome::Idle);
+
+        let next = attempted(2, "completed", conclusion, 5201, &replacement);
+        let refreshed = Refresh {
+            initial: Mutex::new(Some(history_ran(&[old]))),
+            next,
+        };
+        let outcome = w.pass(&host, &refreshed).await.unwrap();
+        if conclusion == "FAILURE" {
+            assert_eq!(outcome, CiOutcome::Ticket("ci-main-0000007".to_owned()));
+            let sent = host.dispatched.lock().unwrap();
+            assert!(sent[0].body.contains("/job/5201"));
+            assert!(sent[0].body.contains("test api::login ... FAILED"));
+        } else {
+            assert_eq!(outcome, CiOutcome::Flaky(9));
+            assert!(host.dispatched.lock().unwrap().is_empty());
+        }
+        assert_eq!(reruns(&refreshed.next), 0);
+    }
+}
+
+#[tokio::test]
+async fn unrelated_runs_do_not_settle_the_reserved_attempt() {
     let w = world();
     let host = w.host();
-    let history = |state: &str| {
-        [
-            ran_by_job(7, state, 9),
-            ran(6, "SUCCESS", 8),
-            ran(5, "SUCCESS", 7),
-        ]
-    };
+    let base = reads(&[ran(7, "FAILURE", 9)]);
+    assert_eq!(w.pass(&host, &base).await.unwrap(), CiOutcome::Restarted(9));
+    for (state, attempt) in [("PENDING", 1), ("SUCCESS", 1), ("FAILURE", 2)] {
+        let history = [commit(
+            7,
+            "main",
+            &[
+                item("main / rust", "FAILURE", 9),
+                item_at("release / please", state, 10, attempt),
+            ],
+        )];
+        let unrelated = reads(&history);
+        assert_eq!(w.pass(&host, &unrelated).await.unwrap(), CiOutcome::Idle);
+        assert_eq!(reruns(&unrelated), 0);
+    }
+    let green = reads(&[commit(
+        7,
+        "main",
+        &[
+            item_at("main / rust", "SUCCESS", 9, 2),
+            item("release / please", "SUCCESS", 10),
+        ],
+    )]);
+    assert_eq!(w.pass(&host, &green).await.unwrap(), CiOutcome::Flaky(9));
+    assert_eq!(reruns(&base), 1);
+    assert_eq!(reruns(&green), 0);
+    assert!(host.dispatched.lock().unwrap().is_empty());
+}
 
-    let red = reads(&history("FAILURE"));
-    assert_eq!(w.pass(&host, &red).await.unwrap(), CiOutcome::Restarted(9));
+#[tokio::test]
+async fn only_the_restarted_run_supplies_failing_jobs_for_the_ticket() {
+    let w = world();
+    let host = w.host();
+    let base = reads(&[ran(7, "FAILURE", 9)]);
+    assert_eq!(w.pass(&host, &base).await.unwrap(), CiOutcome::Restarted(9));
+    let after = reads(&[commit(
+        7,
+        "main",
+        &[
+            item_at("main / rust", "FAILURE", 9, 2),
+            item_at("release / please", "FAILURE", 10, 3),
+        ],
+    )]);
     assert_eq!(
-        w.pass(&host, &red).await.unwrap(),
-        CiOutcome::Idle,
-        "a red read before the restart's jobs turn pending is still the first attempt's"
+        w.pass(&host, &after).await.unwrap(),
+        CiOutcome::Ticket("ci-main-0000007".to_owned())
     );
-    let pending = reads(&history("PENDING"));
-    assert_eq!(w.pass(&host, &pending).await.unwrap(), CiOutcome::Idle);
-    assert_eq!(
-        w.pass(&host, &red).await.unwrap(),
-        CiOutcome::Ticket("ci-main-0000007".to_owned()),
-        "the pending round was kept across passes, so this red is the restart's"
-    );
-    assert_eq!(host.dispatched.lock().unwrap().len(), 1);
+    let sent = host.dispatched.lock().unwrap();
+    assert!(sent[0].body.contains("/actions/runs/9/attempts/2"));
+    assert!(!sent[0].body.contains("/actions/runs/10"));
+    assert_eq!(reruns(&after), 0);
+}
+
+#[tokio::test]
+async fn rerun_evidence_on_a_superseded_head_never_opens_a_ticket() {
+    let w = world();
+    let host = w.host();
+    let base = reads(&[ran(7, "FAILURE", 9)]);
+    assert_eq!(w.pass(&host, &base).await.unwrap(), CiOutcome::Restarted(9));
+
+    let replaced = Refresh {
+        initial: Mutex::new(Some(history_ran(&[reran(7, "FAILURE", 9)]))),
+        next: reads_with(
+            FakeExec::new()
+                .on(
+                    "/actions/runs/9/attempts/2/jobs",
+                    job_page(&[attempt_job(&sha(7), 9, 2, 5201, "rust", "FAILURE")]),
+                )
+                .on(
+                    "/actions/runs/9",
+                    run_metadata(REPO, &sha(7), 9, 2, "completed", "failure"),
+                ),
+            &[ran(8, "SUCCESS", 10), reran(7, "FAILURE", 9)],
+        ),
+    };
+    assert_eq!(w.pass(&host, &replaced).await.unwrap(), CiOutcome::Idle);
+    assert!(host.dispatched.lock().unwrap().is_empty());
+    assert_eq!(reruns(&replaced.next), 0);
+}
+
+#[tokio::test]
+async fn a_rerun_baseline_must_match_the_repository_head_and_failed_job() {
+    let w = world();
+    let host = w.host();
+    let red = [ran_by_job(7, "FAILURE", 9, 4201)];
+    for (repo, head, attempt, job) in [
+        ("other/r", sha(7), 1, 4201),
+        (REPO, sha(6), 1, 4201),
+        (REPO, sha(7), 2, 5201),
+    ] {
+        let exec = reads_with(
+            FakeExec::new()
+                .on(
+                    &format!("/actions/runs/9/attempts/{attempt}/jobs"),
+                    job_page(&[attempt_job(&head, 9, attempt, job, "rust", "FAILURE")]),
+                )
+                .on(
+                    "/actions/runs/9",
+                    run_metadata(repo, &head, 9, attempt, "completed", "failure"),
+                ),
+            &red,
+        );
+        assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::Idle);
+        assert_eq!(reruns(&exec), 0);
+    }
+    assert!(host.dispatched.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -514,7 +779,7 @@ async fn a_head_that_goes_green_on_the_restart_opens_no_ticket_and_is_listed_in_
     let mut attempt2 = ran(5, "SUCCESS", 7);
     attempt2["statusCheckRollup"]["contexts"]["nodes"][0]["detailsUrl"] =
         json!("https://github.com/o/r/actions/runs/7/attempts/2");
-    let green = FakeExec::new().on("graphql", history_ran(&[attempt2]));
+    let green = reads(&[attempt2]);
     assert_eq!(w.pass(&host, &green).await.unwrap(), CiOutcome::Flaky(7));
     assert_eq!(w.pass(&host, &green).await.unwrap(), CiOutcome::Green);
     assert!(host.dispatched.lock().unwrap().is_empty());
@@ -658,26 +923,24 @@ async fn a_github_error_is_the_rounds_and_changes_nothing() {
 }
 
 #[tokio::test]
-async fn a_restart_actions_refuses_is_the_rounds_and_is_tried_again() {
+async fn an_uncertain_rerun_submission_is_not_replayed() {
     let w = world();
     let host = w.host();
-    let exec = FakeExec::new()
-        .on(
-            "run rerun",
-            Ran::code(1).with_err("gh: run 9 cannot be rerun"),
-        )
-        .on("graphql", history_ran(&[ran(7, "FAILURE", 9)]));
+    let red = [ran(7, "FAILURE", 9)];
+    let exec = reads_with(
+        FakeExec::new().on("run rerun", Ran::code(1).with_err("connection reset")),
+        &red,
+    );
     let err = w.pass(&host, &exec).await.unwrap_err();
     assert!(
         err.message().contains("gh run rerun 9"),
         "{}",
         err.message()
     );
-    assert!(!w.state_file().exists());
-    let exec = FakeExec::new()
-        .on("run rerun", Ran::ok(""))
-        .on("graphql", history_ran(&[ran(7, "FAILURE", 9)]));
-    assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::Restarted(9));
+    let next = reads(&red);
+    assert_eq!(w.pass(&host, &next).await.unwrap(), CiOutcome::Idle);
+    assert_eq!(reruns(&exec), 1);
+    assert_eq!(reruns(&next), 0);
 }
 
 /// Release commit `n` (`chore(main): release 9.0.1`), the gates green on run `gate` and the release workflow in
@@ -728,16 +991,13 @@ async fn a_release_step_red_on_a_release_already_cut_opens_no_ticket_and_restart
 async fn a_release_step_red_without_its_release_or_beside_another_red_check_is_a_red_main() {
     let w = world();
     let host = w.host();
-    let exec = FakeExec::new()
-        .on(
-            "graphql",
-            history_ran(&[release_commit(8, "FAILURE", 11, 12)]),
-        )
-        .on(
+    let exec = reads_with(
+        FakeExec::new().on(
             "releases/tags/v9.0.1",
             Ran::code(1).with_err("gh: Not Found (HTTP 404)"),
-        )
-        .on("run rerun", Ran::ok(""));
+        ),
+        &[release_commit(8, "FAILURE", 11, 12)],
+    );
     assert_eq!(
         w.pass(&host, &exec).await.unwrap(),
         CiOutcome::Restarted(12)
@@ -753,10 +1013,10 @@ async fn a_release_step_red_without_its_release_or_beside_another_red_check_is_a
             item("release / please", "FAILURE", 11),
         ],
     );
-    let exec = FakeExec::new()
-        .on("graphql", history_ran(&[both]))
-        .on("releases/tags/v9.0.1", Ran::ok("42"))
-        .on("run rerun", Ran::ok(""));
+    let exec = reads_with(
+        FakeExec::new().on("releases/tags/v9.0.1", Ran::ok("42")),
+        &[both],
+    );
     assert_eq!(
         w.pass(&host, &exec).await.unwrap(),
         CiOutcome::Restarted(11)
@@ -770,10 +1030,10 @@ async fn a_release_step_red_without_its_release_or_beside_another_red_check_is_a
         "fix: a change (#9)",
         &[item("release / please", "FAILURE", 12)],
     );
-    let exec = FakeExec::new()
-        .on("graphql", history_ran(&[not_a_release]))
-        .on("releases/tags", Ran::ok("42"))
-        .on("run rerun", Ran::ok(""));
+    let exec = reads_with(
+        FakeExec::new().on("releases/tags", Ran::ok("42")),
+        &[not_a_release],
+    );
     assert_eq!(
         w.pass(&host, &exec).await.unwrap(),
         CiOutcome::Restarted(12)
@@ -829,16 +1089,17 @@ async fn a_ticket_names_what_it_could_not_read_instead_of_failing() {
     let exec = reads(&red);
     assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::Restarted(9));
     let second = [reran(7, "FAILURE", 9), ran(5, "SUCCESS", 7)];
-    let exec = FakeExec::new()
-        .on("graphql", history_ran(&second))
-        .on("actions/runs/9/jobs", Ran::code(1).with_err("HTTP 502"));
+    let exec = reads_with(
+        FakeExec::new().on("actions/jobs/5201/logs", Ran::code(1).with_err("HTTP 502")),
+        &second,
+    );
     assert_eq!(
         w.pass(&host, &exec).await.unwrap(),
         CiOutcome::Ticket("ci-main-0000007".to_owned())
     );
     let body = host.dispatched.lock().unwrap()[0].body.clone();
     assert!(
-        body.contains("(log unavailable: gh api repos/o/r/actions/runs/9/jobs: HTTP 502"),
+        body.contains("(log unavailable: gh api repos/o/r/actions/jobs/5201/logs: HTTP 502"),
         "{body}"
     );
 }
@@ -872,7 +1133,7 @@ async fn a_failed_head_with_no_green_commit_in_the_history_says_the_whole_span_i
 }
 
 #[tokio::test]
-async fn a_session_that_cannot_be_told_of_the_new_failure_still_counts_as_appended() {
+async fn an_unheard_open_ticket_failure_is_retried_without_a_second_ticket() {
     let w = world();
     w.add_open_ticket();
     w.told.refuse(Some("Fixer is not running"));
@@ -882,12 +1143,17 @@ async fn a_session_that_cannot_be_told_of_the_new_failure_still_counts_as_append
     assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::Restarted(9));
     let second = [reran(7, "FAILURE", 9), ran(5, "SUCCESS", 7)];
     let exec = reads(&second);
+    let err = w.pass(&host, &exec).await.unwrap_err();
+    assert!(err.message().contains("Fixer is not running"));
+    assert!(w.told.sent().is_empty());
+    w.told.refuse(None);
     assert_eq!(
         w.pass(&host, &exec).await.unwrap(),
         CiOutcome::Appended("ci-main-0000003".to_owned())
     );
-    assert!(w.told.sent().is_empty());
     assert_eq!(w.pass(&host, &exec).await.unwrap(), CiOutcome::Idle);
+    assert!(host.dispatched.lock().unwrap().is_empty());
+    assert_eq!(w.told.sent()[0].0, "Fixer");
 }
 
 #[tokio::test]
@@ -1048,6 +1314,194 @@ async fn a_stale_notice_nobody_heard_is_tried_again_next_round() {
     );
 }
 
+#[tokio::test]
+async fn a_failed_historical_release_notice_does_not_block_head_actions() {
+    let w = world();
+    let host = w.host();
+    let older = commit(6, "release", &[item("release / macos", "FAILURE", 8)]);
+    w.told.refuse(Some("main session is not running"));
+    let first = reads(&[ran(7, "FAILURE", 9), older.clone()]);
+    assert_eq!(
+        w.pass(&host, &first).await.unwrap(),
+        CiOutcome::Restarted(9)
+    );
+    let second = reads(&[reran(7, "FAILURE", 9), older]);
+    assert_eq!(
+        w.pass(&host, &second).await.unwrap(),
+        CiOutcome::Ticket("ci-main-0000007".to_owned())
+    );
+    assert!(w.told.sent().is_empty());
+    w.told.refuse(None);
+    for _ in 0..2 {
+        assert_eq!(w.pass(&host, &second).await.unwrap(), CiOutcome::Idle);
+    }
+    assert_eq!(reruns(&first) + reruns(&second), 1);
+    assert_eq!(w.told.heads("[ci-main] a release pipeline failed").len(), 1);
+    assert_eq!(host.dispatched.lock().unwrap().len(), 1);
+}
+
+fn second_watch(w: &World) -> CiConfig {
+    let workspace = "/test/another-workspace";
+    init_workspace(
+        &w.db.lock().unwrap(),
+        workspace,
+        "OtherLead",
+        T0,
+        &WorkspaceFields::default(),
+    )
+    .unwrap();
+    CiConfig {
+        workspace: workspace.to_owned(),
+        repo: "O/R".to_owned(),
+        ..w.config.clone()
+    }
+}
+
+#[tokio::test]
+async fn two_workspaces_share_one_canonical_repo_rerun_but_get_their_own_deliveries() {
+    let w = world();
+    let other = second_watch(&w);
+    let host = w.host();
+    let older = commit(6, "release", &[item("release / macos", "FAILURE", 8)]);
+    let first = reads(&[ran(7, "FAILURE", 9), older.clone()]);
+    assert_eq!(
+        w.pass(&host, &first).await.unwrap(),
+        CiOutcome::Restarted(9)
+    );
+    assert_eq!(
+        w.pass_in(&host, &first, &other).await.unwrap(),
+        CiOutcome::Idle
+    );
+    let second = reads(&[reran(7, "FAILURE", 9), older]);
+    for config in [&other, &w.config] {
+        assert_eq!(
+            w.pass_in(&host, &second, config).await.unwrap(),
+            CiOutcome::Ticket("ci-main-0000007".to_owned())
+        );
+        assert_eq!(
+            w.pass_in(&host, &second, config).await.unwrap(),
+            CiOutcome::Idle
+        );
+    }
+    assert_eq!(reruns(&first) + reruns(&second), 1);
+    assert_eq!(host.dispatched.lock().unwrap().len(), 2);
+    let notices = w.told.sent();
+    assert_eq!(
+        notices
+            .iter()
+            .map(|(to, _)| to.as_str())
+            .collect::<Vec<_>>(),
+        ["Lead", "OtherLead"]
+    );
+}
+
+#[tokio::test]
+async fn same_sha_in_another_repository_has_its_own_rerun() {
+    let w = world();
+    let host = w.host();
+    let fork = CiConfig {
+        repo: "fork/r".to_owned(),
+        ..w.config.clone()
+    };
+    let original = reads(&[ran(7, "FAILURE", 9)]);
+    assert_eq!(
+        w.pass(&host, &original).await.unwrap(),
+        CiOutcome::Restarted(9)
+    );
+    let mut red = ran(7, "FAILURE", 19);
+    for check in red["statusCheckRollup"]["contexts"]["nodes"]
+        .as_array_mut()
+        .unwrap()
+    {
+        check["detailsUrl"] = json!("https://github.com/fork/r/actions/runs/19/attempts/1");
+    }
+    let other = reads_with(
+        FakeExec::new()
+            .on(
+                "/actions/runs/19/attempts/1/jobs",
+                job_page(&[attempt_job(&sha(7), 19, 1, 6201, "rust", "FAILURE")]),
+            )
+            .on(
+                "/actions/runs/19",
+                run_metadata("Fork/R", &sha(7), 19, 1, "completed", "failure"),
+            ),
+        &[red],
+    );
+    assert_eq!(
+        w.pass_in(&host, &other, &fork).await.unwrap(),
+        CiOutcome::Restarted(19)
+    );
+    assert_eq!(reruns(&other), 1);
+}
+
+#[tokio::test]
+async fn legacy_suppression_survives_same_sha_writes_in_both_workspace_orders() {
+    for reverse in [false, true] {
+        let w = world();
+        let other = second_watch(&w);
+        let host = w.host();
+        let legacy = json!({"runs": {
+            (sha(7)): {"acted": {"kind": "ticket", "slug": "ci-main-legacy"}, "stale_told": true},
+            (sha(8)): {"tag_failure_told": true},
+            (sha(9)): {"restarted": {"run_id": 9, "attempt": 0, "pending_seen": true, "url": "", "failed": ["main / rust"]}}
+        }});
+        std::fs::write(w.state_file(), legacy.to_string()).unwrap();
+        let mut order = [&w.config, &other];
+        if reverse {
+            order.reverse();
+        }
+        *w.now.lock().unwrap() = T0 + 30.0 * 60.0;
+        for config in order {
+            let red = reads(&[commit(
+                7,
+                "old",
+                &[
+                    item("main / rust", "FAILURE", 10),
+                    item("release / macos", "FAILURE", 11),
+                ],
+            )]);
+            assert_eq!(
+                w.pass_in(&host, &red, config).await.unwrap(),
+                CiOutcome::Idle
+            );
+            let missing = reads(&[commit(7, "old", &[])]);
+            assert_eq!(
+                w.pass_in(&host, &missing, config).await.unwrap(),
+                CiOutcome::Idle
+            );
+
+            let missing_with_release = reads(&[commit(
+                8,
+                "old release",
+                &[item("release / macos", "FAILURE", 11)],
+            )]);
+            assert_eq!(
+                w.pass_in(&host, &missing_with_release, config)
+                    .await
+                    .unwrap(),
+                CiOutcome::Stale(sha(8))
+            );
+            let ambiguous = reads(&[reran(9, "FAILURE", 9)]);
+            assert_eq!(
+                w.pass_in(&host, &ambiguous, config).await.unwrap(),
+                CiOutcome::Idle
+            );
+            assert_eq!(reruns(&red) + reruns(&ambiguous), 0);
+        }
+        assert_eq!(
+            w.told.heads("[ci-main] a release pipeline failed").len(),
+            2,
+            "only sha 7's two scoped notices"
+        );
+        assert_eq!(
+            w.told.heads("[ci-main] main's head has no check").len(),
+            2,
+            "only sha 8's two scoped notices"
+        );
+        assert!(host.dispatched.lock().unwrap().is_empty());
+    }
+}
+
 /// The workspace's orchestrator `Orch`, and, with `slot`, a live merge slot on the watched repository.
 fn orchestrator(w: &World, slot: bool) {
     let db = w.db.lock().unwrap();
@@ -1077,6 +1531,51 @@ fn told_orchestrator(w: &World) -> Vec<String> {
         .filter(|(to, _)| to == "Orch")
         .map(|(_, text)| text)
         .collect()
+}
+
+#[tokio::test]
+async fn an_unavailable_ticket_holder_falls_back_to_main_without_claiming_delivery() {
+    for no_holder in [false, true] {
+        let w = world();
+        w.add_open_ticket();
+        orchestrator(&w, true);
+        let host = w.host();
+        if no_holder {
+            w.db.lock()
+                .unwrap()
+                .conn()
+                .execute(
+                    "UPDATE subjects SET session=NULL WHERE workspace=? AND slug='ci-main-0000003'",
+                    [KEY],
+                )
+                .unwrap();
+        } else {
+            w.told.fail_next("Fixer is not running");
+        }
+        let first = reads(&[ran(7, "FAILURE", 9)]);
+        assert_eq!(
+            w.pass(&host, &first).await.unwrap(),
+            CiOutcome::Restarted(9)
+        );
+        let second = reads(&[reran(7, "FAILURE", 9)]);
+        assert_eq!(w.pass(&host, &second).await.unwrap(), CiOutcome::MainTold);
+        assert_eq!(w.pass(&host, &second).await.unwrap(), CiOutcome::Idle);
+        let notices = w.told.sent();
+        let [(to, main), (_, orch)] = notices.as_slice() else {
+            panic!("{notices:?}")
+        };
+        assert_eq!(to, "Lead");
+        assert!(main.contains("`ci-main-0000003` is still open"));
+        let reason = if no_holder {
+            "no session holder"
+        } else {
+            "Fixer is not running"
+        };
+        assert!(main.contains(reason));
+        assert!(orch.contains("the failure was reported to the main session"));
+        assert!(!orch.contains("told its open fix ticket"));
+        assert!(host.dispatched.lock().unwrap().is_empty());
+    }
 }
 
 #[tokio::test]

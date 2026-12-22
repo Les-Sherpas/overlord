@@ -4,13 +4,15 @@
 
 use super::*;
 use crate::cron::dispatch::dispatch_schedule;
+use crate::cron::row::{SCHEDULE_INCARNATION, SCHEDULE_INCARNATION_PATH, find_row};
 use crate::cron::scheduler::FireDeps;
 use crate::cron::user::{
     self, Author, RepoLookup, SCHEDULE_ACTION, ScheduleDraft, ScheduleRunStatus,
 };
-use crate::jobs::JobPayload;
+use crate::jobs::queue::{ClaimFilter, WorkOpts, work_once};
+use crate::jobs::{JobDeps, JobPayload, JobTables, handler};
 use crate::swarm::worktree::{WORKTREE_COMMAND, WORKTREES_ROOT};
-use crate::tests::schedules::clone_at;
+use crate::tests::schedules::{OnExec, clone_at};
 use overlord_core::exec::FakeExec;
 use overlord_core::{FakeClock, RealExec};
 
@@ -23,12 +25,16 @@ fn add(fx: &Fx, name: &str, profile: &str) {
 /// Add the user's schedule `name` of role `profile` working in `repo`, resolved through real `git` over the swarm's
 /// environment.
 fn add_in(fx: &Fx, name: &str, profile: &str, repo: Option<&str>) {
-    let exec = RealExec::new(fx.swarm.env.clone());
+    add_on(&fx.swarm, name, profile, repo);
+}
+
+fn add_on(s: &Swarm, name: &str, profile: &str, repo: Option<&str>) {
+    let exec = RealExec::new(s.env.clone());
     user::add(
-        &fx.swarm.db,
+        &s.db,
         RepoLookup {
             exec: &exec,
-            env: &fx.swarm.env,
+            env: &s.env,
         },
         KEY,
         &ScheduleDraft {
@@ -267,15 +273,209 @@ async fn a_generic_schedule_runs_with_no_repository_and_an_unknown_role_is_refus
     assert!(removed.message().contains(session), "{removed}");
 }
 
+#[tokio::test]
+async fn a_queued_run_cannot_dispatch_after_a_same_clock_recreation() {
+    let fx = Fx::new();
+    add(&fx, "digest", "documentalist");
+    let payload = run_now(&fx, "digest").await;
+    user::remove(&fx.db(), KEY, "digest").unwrap();
+    add(&fx, "digest", "documentalist");
+
+    let out = dispatch_schedule(&fx.swarm, &FakeExec::new(), &payload)
+        .await
+        .unwrap();
+    assert!(out.get("error").is_some(), "{out}");
+    assert_eq!(
+        fx.count("SELECT count(*) FROM subjects WHERE workspace=?", [KEY]),
+        0
+    );
+    assert!(user::show(&fx.db(), KEY, "digest").unwrap().runs.is_empty());
+}
+
+#[tokio::test]
+async fn an_admitted_run_finishing_after_recreation_does_not_update_the_successor() {
+    let mut fx = Fx::new();
+    let app = with_clones(&mut fx);
+    add_in(&fx, "digest", "documentalist", app.to_str());
+    run_now(&fx, "digest").await;
+
+    let swarm = fx.swarm.clone();
+    let tables = JobTables::unchecked(vec![(
+        SCHEDULE_ACTION,
+        handler(move |payload, _| {
+            let swarm = swarm.clone();
+            async move {
+                let exec = OnExec::new(RealExec::new(swarm.env.clone()), || {
+                    user::remove(&swarm.db(), KEY, "digest").unwrap();
+                    add_on(&swarm, "digest", "documentalist", None);
+                });
+                dispatch_schedule(&swarm, &exec, &payload).await
+            }
+        }),
+    )]);
+    let deps = JobDeps {
+        db: Arc::clone(&fx.swarm.db),
+        notify: Arc::<crate::notice::RecordingNotify>::clone(&fx.notices),
+        env: fx.swarm.env.clone(),
+        clock: Arc::new(FakeClock::new(T)),
+        rpc: Arc::new(FakeHost::down()),
+    };
+    let opts = WorkOpts {
+        block: None,
+        claim_idle: Duration::ZERO,
+        filter: ClaimFilter {
+            only: Some(vec![SCHEDULE_ACTION.to_owned()]),
+            ..ClaimFilter::default()
+        },
+    };
+    work_once(&deps, &tables, "test", &opts, &|| false)
+        .await
+        .unwrap();
+    let db = fx.db();
+    let ticket = crate::store::tickets::record_of(&db, KEY, "digest-20270115-0900").unwrap();
+    assert_eq!(ticket.title, "Summarise yesterday's merged PRs");
+    let successor = user::show(&db, KEY, "digest").unwrap();
+    assert!(successor.runs.is_empty(), "{:?}", successor.runs);
+    assert_eq!(successor.last_run, None);
+    let result: (Option<String>, Option<f64>) = db
+        .conn()
+        .query_row(
+            "SELECT last_result, last_result_ts FROM crons WHERE workspace=? AND name='digest'",
+            [KEY],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(result, (None, None));
+}
+
+#[tokio::test]
+async fn an_existing_queued_run_keeps_its_snapshot_after_pause_and_edit() {
+    let fx = Fx::new();
+    add(&fx, "digest", "documentalist");
+    let payload = run_now(&fx, "digest").await;
+    user::pause(&fx.db(), KEY, "digest", T).unwrap();
+    let edited = user::edit(
+        &fx.swarm.db,
+        RepoLookup {
+            exec: &FakeExec::new(),
+            env: &fx.swarm.env,
+        },
+        KEY,
+        "digest",
+        &user::ScheduleChange {
+            title: Some("New title for later runs".to_owned()),
+            ..user::ScheduleChange::default()
+        },
+        &Author::User,
+        T,
+    )
+    .unwrap();
+    assert!(!edited.enabled);
+    let refused = user::run_now(
+        &fx.swarm.db,
+        KEY,
+        "digest",
+        &Author::User,
+        &FireDeps {
+            clock: Arc::new(FakeClock::new(T)),
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(refused.message().contains("paused"));
+
+    let out = dispatch_schedule(&fx.swarm, &FakeExec::new(), &payload)
+        .await
+        .unwrap();
+    let db = fx.db();
+    let ticket =
+        crate::store::tickets::record_of(&db, KEY, out["ticket"].as_str().unwrap()).unwrap();
+    assert_eq!(ticket.title, "Summarise yesterday's merged PRs");
+    let schedule = user::show(&db, KEY, "digest").unwrap();
+    assert_eq!(schedule.title, "New title for later runs");
+    assert_eq!(schedule.runs[0].ticket.as_deref(), out["ticket"].as_str());
+}
+
+#[tokio::test]
+async fn only_a_provable_legacy_job_survives_a_schedule_edit() {
+    let fx = Fx::new();
+    add(&fx, "digest", "documentalist");
+    let mut unproven = run_now(&fx, "digest").await;
+    let mut proven = run_now(&fx, "digest").await;
+    {
+        let db = fx.db();
+        db.conn()
+            .execute(
+                "UPDATE crons SET args=json_remove(args, ?1) WHERE workspace=?2 AND name='digest'",
+                rusqlite::params![SCHEDULE_INCARNATION_PATH, KEY],
+            )
+            .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE jobs SET payload=json_remove(payload, ?) WHERE type='schedule.dispatch'",
+                [SCHEDULE_INCARNATION_PATH],
+            )
+            .unwrap();
+        let mut jobs = db
+            .conn()
+            .prepare("SELECT id FROM jobs WHERE type='schedule.dispatch' ORDER BY id")
+            .unwrap();
+        let ids = jobs
+            .query_map([], |r| r.get::<_, i64>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        for (payload, id) in [(&mut unproven, ids[0]), (&mut proven, ids[1])] {
+            payload.remove(SCHEDULE_INCARNATION);
+            payload.insert("job".to_owned(), Value::from(id.to_string()));
+        }
+    }
+
+    let exec = FakeExec::new();
+    let skipped = dispatch_schedule(&fx.swarm, &exec, &unproven)
+        .await
+        .unwrap();
+    assert!(skipped.get("error").is_some(), "{skipped}");
+    user::edit(
+        &fx.swarm.db,
+        RepoLookup {
+            exec: &exec,
+            env: &fx.swarm.env,
+        },
+        KEY,
+        "digest",
+        &user::ScheduleChange {
+            title: Some("New title for later runs".to_owned()),
+            ..user::ScheduleChange::default()
+        },
+        &Author::User,
+        T,
+    )
+    .unwrap();
+    let finished = dispatch_schedule(&fx.swarm, &exec, &proven).await.unwrap();
+    assert_eq!(
+        finished["ticket"],
+        json!("digest-20270115-0900"),
+        "{finished}"
+    );
+    assert_eq!(user::show(&fx.db(), KEY, "digest").unwrap().runs.len(), 1);
+}
+
 #[test]
 fn a_schedule_keeps_its_newest_fifty_runs() {
     let fx = Fx::new();
     add(&fx, "digest", "documentalist");
+    let incarnation = find_row(&fx.db(), KEY, "digest")
+        .unwrap()
+        .unwrap()
+        .schedule_incarnation
+        .unwrap();
     for i in 0..55_u32 {
         user::record_run(
             &fx.db(),
             KEY,
             "digest",
+            incarnation,
             T + f64::from(i),
             &user::RunOutcome::Failed {
                 error: format!("run {i}"),

@@ -2,6 +2,8 @@
 //! ending ` · 40%`) or `- [x]` (done) line, anything else left alone. Every edit here returns the whole new text with
 //! the lines it did not touch byte for byte as they were.
 
+use std::collections::HashMap;
+
 use serde::Serialize;
 use utoipa::ToSchema;
 
@@ -383,52 +385,90 @@ pub fn done_chantiers(done: &str) -> Vec<DoneChantier> {
     chantiers
 }
 
-/// A done step without a done date, as `(title, text)`.
-pub type UndatedStep = (String, String);
+/// Counts of undated `- [x]` steps by title, then by step text.
+pub type UndatedSteps<S> = HashMap<S, HashMap<S, usize>>;
 
-/// The done file's `- [x]` steps that carry no done date.
-pub fn undated_done_steps(done: &str) -> std::collections::HashSet<UndatedStep> {
-    done_chantiers(done)
-        .into_iter()
-        .flat_map(|chantier| {
-            let title = chantier.title;
-            chantier
-                .steps
-                .into_iter()
-                .filter(|text| !has_done_date(text))
-                .map(move |text| (title.clone(), text))
-        })
-        .collect()
-}
-
-/// `done` with ` · fait <today>` at the end of each undated `- [x]` line that `known` does not hold; null when there is
-/// none.
-pub fn with_new_done_steps_dated(
-    done: &str,
-    known: &std::collections::HashSet<UndatedStep>,
-    today: jiff::civil::Date,
-) -> Option<String> {
-    let mut current: Option<&str> = None;
-    let mut dated = false;
-    let mut out = String::with_capacity(done.len());
-    for line in done.split_inclusive('\n') {
+fn undated_done_lines(done: &str) -> impl Iterator<Item = (usize, &str, &str, &str)> {
+    let mut current = None;
+    let mut offset = 0;
+    done.split_inclusive('\n').filter_map(move |line| {
+        let at = offset;
+        offset += line.len();
         if let Some(section) = heading(line) {
             current = Some(section);
-        } else if let Some(title) = current
-            && let Some((marker, raw)) = step_line(line)
-            && (marker == 'x' || marker == 'X')
-            && !has_done_date(raw)
-            && !known.contains(&(title.to_owned(), raw.to_owned()))
-        {
-            let body = line.trim_end_matches(['\n', '\r']);
-            out.push_str(body.trim_end());
-            out.push_str(" · fait ");
-            out.push_str(&day_month(today));
-            out.push_str(&line[body.len()..]);
-            dated = true;
-            continue;
+            return None;
         }
-        out.push_str(line);
+        let title = current?;
+        let (marker, text) = step_line(line)?;
+        (matches!(marker, 'x' | 'X') && !has_done_date(text)).then_some((at, line, title, text))
+    })
+}
+
+#[derive(Debug)]
+pub(super) struct DoneObservation {
+    pub rewrite: Option<String>,
+    pub dated: usize,
+    pub remaining: UndatedSteps<String>,
+}
+
+/// Learn the undated lines on first sight, or date the excess occurrences since the last round,
+/// newest (topmost) first. Return the optional rewrite and the counts left undated.
+pub(super) fn observe_done_steps(
+    done: &str,
+    known: Option<&UndatedSteps<String>>,
+    today: jiff::civil::Date,
+) -> DoneObservation {
+    let mut counts = UndatedSteps::new();
+    for (_, _, title, text) in undated_done_lines(done) {
+        *counts.entry(title).or_default().entry(text).or_default() += 1;
     }
-    dated.then_some(out)
+
+    let mut stamped = None;
+    let mut dated = 0;
+    if let Some(known) = known {
+        let mut copied = 0;
+        for (at, line, title, text) in undated_done_lines(done) {
+            let previous = known
+                .get(title)
+                .and_then(|texts| texts.get(text))
+                .copied()
+                .unwrap_or(0);
+            if let Some(count) = counts.get_mut(title).and_then(|texts| texts.get_mut(text))
+                && *count > previous
+            {
+                *count -= 1;
+                let (out, date) = stamped
+                    .get_or_insert_with(|| (String::with_capacity(done.len()), day_month(today)));
+                let (before, _) = done.split_at(at);
+                let body = line.trim_end_matches(['\n', '\r']);
+                out.push_str(before.split_at(copied).1);
+                out.push_str(body.trim_end());
+                out.push_str(" · fait ");
+                out.push_str(date);
+                out.push_str(line.split_at(body.len()).1);
+                copied = at + line.len();
+                dated += 1;
+            }
+        }
+        if let Some((out, _)) = &mut stamped {
+            out.push_str(done.split_at(copied).1);
+        }
+    }
+
+    let remaining = counts
+        .into_iter()
+        .filter_map(|(title, texts)| {
+            let undated: HashMap<_, _> = texts
+                .into_iter()
+                .filter(|(_, count)| *count > 0)
+                .map(|(text, count)| (text.to_owned(), count))
+                .collect();
+            (!undated.is_empty()).then(|| (title.to_owned(), undated))
+        })
+        .collect();
+    DoneObservation {
+        rewrite: stamped.map(|(out, _)| out),
+        dated,
+        remaining,
+    }
 }

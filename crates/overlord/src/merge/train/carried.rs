@@ -7,7 +7,7 @@ use rusqlite::params;
 
 use super::rows::{carries_any, row_of_train};
 use super::{
-    Member, Train, TrainState, carrying_slot, ensure_train_of_slot, members_of_train,
+    Member, Train, TrainState, carrying_slot, ensure_train_of_slot, members_of_train, train_of_id,
     train_of_slot_no,
 };
 use crate::merge::slots::{
@@ -54,7 +54,7 @@ pub fn register_in(
 }
 
 /// Register `carried` as carried by the train `train` names, whatever it is: a train with a pull request, or one only
-/// declared. Refused for a train that ended. Runs inside the caller's transaction.
+/// declared. Refused if the train changed or ended. Joins the caller's transaction.
 pub fn register_carried(
     db: &Db,
     key: &str,
@@ -63,21 +63,38 @@ pub fn register_carried(
     explicit: bool,
     now: f64,
 ) -> Result<Vec<Slot>, Error> {
-    if !train.state.is_open() {
-        return Err(Error::refused(format!(
-            "{} is {}: a train is changed only while it is open",
-            train.name(),
-            train.state.as_str()
-        )));
-    }
-    let mut taken = Vec::new();
-    for s in carried {
-        if Some(s.slot_no) == train.slot_no {
+    db.atomically(|| {
+        let current = train_of_id(db, key, train.id)?;
+        if let Some(t) = &current
+            && !t.state.is_open()
+        {
             return Err(Error::refused(format!(
-                "slot {} cannot carry itself: the train's own slot is not on its `Carries` line",
-                s.label()
+                "{} is {}: a train is changed only while it is open",
+                t.name(),
+                t.state.as_str()
             )));
         }
+        if current.as_ref() != Some(train) {
+            return Err(Error::refused(format!(
+                "{} changed before its carriages could be registered; try again",
+                train.name()
+            )));
+        }
+        register_carried_in(db, key, train, carried, explicit, now)
+    })
+}
+
+fn register_carried_in(
+    db: &Db,
+    key: &str,
+    train: &Train,
+    carried: &[Slot],
+    explicit: bool,
+    now: f64,
+) -> Result<Vec<Slot>, Error> {
+    let mut taken = Vec::new();
+    for s in carried {
+        refuse_own_slot(train.slot_no, s)?;
         if let Some((active, outcome)) = row_of_train(db, key, train.id, s.slot_no)? {
             let left = matches!(
                 outcome.as_deref(),
@@ -92,7 +109,8 @@ pub fn register_carried(
                 params![key, train.id, s.slot_no],
             )?;
         }
-        refuse_uncarriable(db, key, train, s)?;
+        refuse_wrong_lane(&train.repo, &train.base, train.train_pr, s)?;
+        refuse_uncarriable(db, key, s)?;
         let pos: i64 = db.conn().query_row(
             "SELECT COALESCE(MAX(pos), 0) + 1 FROM merge_train_member
              WHERE workspace=?1 AND train_id=?2",
@@ -131,9 +149,45 @@ pub fn register_carried(
     Ok(taken)
 }
 
-/// Refuse `s` as a carriage of `train`, naming why: carried by another train, no pull request yet unless only
-/// ordered, called, not ready, another repository or base, or a train itself.
-fn refuse_uncarriable(db: &Db, key: &str, train: &Train, s: &Slot) -> Result<(), Error> {
+fn refuse_own_slot(slot_no: Option<i64>, s: &Slot) -> Result<(), Error> {
+    if Some(s.slot_no) == slot_no {
+        return Err(Error::refused(format!(
+            "slot {} cannot carry itself: the train's own slot is not on its `Carries` line",
+            s.label()
+        )));
+    }
+    Ok(())
+}
+
+/// The lane and membership a carriage must fit, including a train not yet written.
+pub(crate) enum CarriageTarget<'a> {
+    Recorded(&'a Train, Option<i64>),
+    Prospective(&'a Slot),
+}
+
+impl CarriageTarget<'_> {
+    /// Check an explicit add without changing any row, even when the train does not exist yet.
+    pub(crate) fn check_add(&self, db: &Db, key: &str, s: &Slot) -> Result<(), Error> {
+        match self {
+            Self::Recorded(t, slot_no) => {
+                refuse_own_slot(slot_no.or(t.slot_no), s)?;
+                refuse_wrong_lane(&t.repo, &t.base, t.train_pr, s)?;
+                if row_of_train(db, key, t.id, s.slot_no)?.is_some_and(|(active, _)| active) {
+                    return Ok(());
+                }
+            }
+            Self::Prospective(slot) => {
+                refuse_own_slot(Some(slot.slot_no), s)?;
+                refuse_wrong_lane(&slot.repo, &slot.base, slot.pr, s)?;
+            }
+        }
+        refuse_uncarriable(db, key, s)
+    }
+}
+
+/// Refuse `s` as a carriage, naming why: carried by another train, no pull request yet unless only
+/// ordered, called, not ready, or a train itself.
+fn refuse_uncarriable(db: &Db, key: &str, s: &Slot) -> Result<(), Error> {
     if let Some(other) = carrying_slot(db, key, s.slot_no)? {
         return Err(Error::refused(format!(
             "slot {} is already carried by {}: `merge_train_drop` takes it out there first",
@@ -169,28 +223,30 @@ fn refuse_uncarriable(db: &Db, key: &str, train: &Train, s: &Slot) -> Result<(),
             }
         }
     }
-    if !s.repo.eq_ignore_ascii_case(&train.repo) {
-        return Err(Error::refused(format!(
-            "slot {} is for {}, the train {} is for {}: a train carries slots of its own repository",
-            s.label(),
-            s.repo,
-            train.name(),
-            train.repo
-        )));
-    }
-    if s.base != train.base {
-        return Err(Error::refused(format!(
-            "slot {} targets {}, the train {} targets {}: a train carries one base",
-            s.label(),
-            s.base,
-            train.name(),
-            train.base
-        )));
-    }
     if carries_any(db, key, s.slot_no)? {
         return Err(Error::refused(format!(
             "slot {} is a train itself: a train never carries a train",
             s.label()
+        )));
+    }
+    Ok(())
+}
+
+fn refuse_wrong_lane(repo: &str, base: &str, pr: Option<i64>, s: &Slot) -> Result<(), Error> {
+    if !s.repo.eq_ignore_ascii_case(repo) {
+        return Err(Error::refused(format!(
+            "slot {} is for {}, the train {} is for {repo}: a train carries slots of its own repository",
+            s.label(),
+            s.repo,
+            super::train_name(repo, pr)
+        )));
+    }
+    if s.base != base {
+        return Err(Error::refused(format!(
+            "slot {} targets {}, the train {} targets {base}: a train carries one base",
+            s.label(),
+            s.base,
+            super::train_name(repo, pr)
         )));
     }
     Ok(())
@@ -254,7 +310,7 @@ pub fn leave_train_in(db: &Db, key: &str, slot_no: i64, now: f64) -> Result<(), 
 
 /// Take slot `slot_no` out of `train`: it is `ready` again on its own head. A train with no pull
 /// request yet is dropped from the same way. Refused for a slot the train does not carry, and for its only one (end
-/// the train instead).
+/// the train instead). Joins the caller's transaction.
 pub fn drop_carried(
     db: &Db,
     key: &str,
@@ -263,7 +319,7 @@ pub fn drop_carried(
     note: &str,
     now: f64,
 ) -> Result<Slot, Error> {
-    db.tx(|_| {
+    db.atomically(|| {
         if !train.state.is_open() {
             return Err(Error::refused(format!(
                 "{} is {}: a train is changed only while it is open",
@@ -341,6 +397,7 @@ pub fn dissolve_in(db: &Db, key: &str, slot: &Slot, why: &str, now: f64) -> Resu
 
 /// Set the carried slot `slot_no`'s head to what the train branch now holds of it, once the driver merged its new
 /// commits in. Works for an ordered slot, whose pull request exists but may not be attached: its slot learns the head.
+/// Joins the caller's transaction.
 pub fn set_carried_head(
     db: &Db,
     key: &str,
@@ -349,7 +406,7 @@ pub fn set_carried_head(
     head: &str,
     now: f64,
 ) -> Result<(), Error> {
-    db.tx(|_| {
+    db.atomically(|| {
         if !train.state.is_open() {
             return Err(Error::refused(format!(
                 "{} is {}: a train is changed only while it is open",

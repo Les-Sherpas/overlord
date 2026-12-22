@@ -15,8 +15,12 @@ use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 use serde_json::{Map, Value};
 
-use super::row::{CronDbRow, all_rows, find_row};
+use super::row::{
+    CronDbRow, SCHEDULE_INCARNATION, SCHEDULE_INCARNATION_PATH, all_rows,
+    ensure_schedule_incarnation, find_row,
+};
 use super::trigger::{CronTrigger, trigger};
+use super::user::SCHEDULE_ACTION;
 use crate::jobs::queue::enqueue;
 use crate::locks::lock;
 
@@ -40,12 +44,22 @@ pub struct FireDeps {
 
 /// What a cron firing does: queue the row's job and say which job it queued. A row gone or disabled since is skipped,
 /// not fired.
-#[allow(clippy::unused_async)] // a firing stays async for its callers: the scheduler's tick and `cron run`
 pub async fn fire(
     db: &Arc<Mutex<Db>>,
     key: &str,
     name: &str,
     deps: &FireDeps,
+) -> Result<Option<String>, Error> {
+    fire_row(db, key, name, deps, false).await
+}
+
+#[allow(clippy::unused_async)] // a firing stays async for its callers: the scheduler's tick and `cron run`
+async fn fire_row(
+    db: &Arc<Mutex<Db>>,
+    key: &str,
+    name: &str,
+    deps: &FireDeps,
+    only_if_idle: bool,
 ) -> Result<Option<String>, Error> {
     let db = lock(db);
     // Consumers on other connections must never see a job before its cron row names it.
@@ -58,7 +72,13 @@ pub async fn fire(
                 return Ok((None, format!("skipped: {why}"), now));
             }
         };
-        let (job, status) = match queue_row(&db, &row, now) {
+        let incarnation = (row.action == SCHEDULE_ACTION)
+            .then(|| ensure_schedule_incarnation(&db, &row))
+            .transpose()?;
+        if only_if_idle && let Some(id) = in_flight(&db, &row, incarnation)? {
+            return Ok((None, format!("skipped: job {id} still queued")));
+        }
+        let (job, status) = match queue_row(&db, &row, incarnation, now) {
             Ok(id) => {
                 let status = format!("queued {id}");
                 (Some(id), status)
@@ -80,16 +100,23 @@ pub async fn fire(
     Ok(job)
 }
 
-/// The job a firing of `key`'s row `name` queued that no consumer finished yet: queued, running, or waiting out a
-/// retry (`jobs::queue` deletes a row only once its handler returned).
-fn in_flight(db: &Db, key: &str, name: &str) -> Result<Option<i64>, Error> {
+/// A job this row queued that no consumer finished yet: queued, running, or waiting out a retry.
+/// A previous user schedule of that name does not delay a newly created one.
+fn in_flight(db: &Db, row: &CronDbRow, incarnation: Option<i64>) -> Result<Option<i64>, Error> {
     Ok(db
         .conn()
         .query_row(
             "SELECT id FROM jobs
               WHERE json_extract(payload, '$.cron') = ?1 AND json_extract(payload, '$.key') = ?2
+                AND (?3 IS NULL OR (type=?4 AND json_extract(payload, ?5)=?3))
               ORDER BY id LIMIT 1",
-            rusqlite::params![name, key],
+            rusqlite::params![
+                row.name,
+                row.workspace,
+                incarnation,
+                SCHEDULE_ACTION,
+                SCHEDULE_INCARNATION_PATH
+            ],
             |r| r.get(0),
         )
         .optional()?)
@@ -104,20 +131,20 @@ async fn fire_scheduled(
     name: &str,
     deps: &FireDeps,
 ) -> Result<Option<String>, Error> {
-    let queued = in_flight(&lock(db), key, name)?;
-    if let Some(id) = queued {
-        tracing::info!(
-            at = deps.clock.now(),
-            "cron: {key}#{name} skipped: job {id} still queued"
-        );
-        return Ok(None);
-    }
-    fire(db, key, name, deps).await
+    fire_row(db, key, name, deps, true).await
 }
 
-/// The job a firing of `row` queues at `now`: its args plus `cron` and `key`.
-fn queue_row(db: &Db, row: &CronDbRow, now: f64) -> Result<String, Error> {
+/// Queue a snapshot of the row's args and, for a user schedule, the incarnation that owns them.
+fn queue_row(
+    db: &Db,
+    row: &CronDbRow,
+    incarnation: Option<i64>,
+    now: f64,
+) -> Result<String, Error> {
     let mut payload: Map<String, Value> = serde_json::from_str(&row.args)?;
+    if let Some(id) = incarnation {
+        payload.insert(SCHEDULE_INCARNATION.to_owned(), Value::from(id));
+    }
     payload.insert("cron".to_owned(), Value::from(row.name.as_str()));
     payload.insert("key".to_owned(), Value::from(row.workspace.as_str()));
     enqueue(db, &row.action, &payload, now)

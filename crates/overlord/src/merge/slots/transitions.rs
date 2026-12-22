@@ -427,8 +427,18 @@ pub enum HoldEdit {
 /// review that left no finding open ([`super::self_review_refusal`]); the caller checked its CI
 /// (`crate::merge::ready_gate`). A `ready` on an expired slot requeues it, keeping its age and place; a `ready` on a held
 /// slot is refused. A called slot refuses every change but a new head, which ends its land; a terminal one refuses all.
+/// Joins the caller's transaction.
 pub fn refresh(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<Slot, Error> {
-    db.tx(|_| refresh_in(db, key, slot_no, u, now))
+    db.atomically(|| refresh_in(db, key, slot_no, u, now))
+}
+
+impl Update {
+    /// A different commit, not the current head spelled in full. Even a ready or called slot goes back to preparing.
+    pub(crate) fn moves_head(&self, slot: &Slot) -> bool {
+        self.head
+            .as_deref()
+            .is_some_and(|h| h != slot.head_sha && !completes_head(&slot.head_sha, h))
+    }
 }
 
 /// overlordd's own `ready` on slot `slot_no` ([`crate::merge::auto_ready`], after its gate passed on `head`): the same

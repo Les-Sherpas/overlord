@@ -390,6 +390,88 @@ fn a_train_never_carries_a_slot_of_another_repository() {
 }
 
 #[test]
+fn train_first_and_repeated_adds_record_current_heads_without_duplicate_carriages() {
+    let s = Suite::new();
+    s.ready("fix-one", 10, SHA, &[]);
+    s.pr(REPO, 20, "OPEN", "main", HEAD20);
+    let train_slot = s.order("fix-two", &["--depends", "1"]).slot();
+    assert_eq!(s.attach(train_slot, 20).code, 0);
+    let args = ["--slot", "2", "--carried", "1"];
+    let mut train_id = None;
+
+    for head in [HEAD2, HEAD3] {
+        s.pr(REPO, 10, "OPEN", "main", head);
+        let added = s.train(Some(ORCH), "add", &args);
+        assert_eq!(added.code, 0, "{} {}", added.out, added.err);
+        assert_eq!(added.json()["carries"], json!([1]));
+        let id = added.json()["id"].as_i64().unwrap();
+        assert_eq!(*train_id.get_or_insert(id), id);
+
+        let members = active_members(&s.db(), KEY).unwrap();
+        assert_eq!(members.len(), 1);
+        assert_eq!(members[0].head_sha, head);
+        assert_eq!(s.slot(1).head_sha, head);
+        assert_eq!(s.slot(1).state.as_str(), "preparing");
+        assert_eq!(s.slot(2).depends, Vec::<i64>::new());
+    }
+
+    let db = s.db();
+    assert_eq!(count_events(&db, KEY, 1, "carried").unwrap(), 1);
+    assert_eq!(count_events(&db, KEY, 2, "dependency-waived").unwrap(), 1);
+}
+
+#[test]
+fn train_add_to_the_same_pr_keeps_the_existing_driver_before_repointing() {
+    let s = Suite::new();
+    s.ready("fix-one", 10, SHA, &[]);
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10\n");
+    assert_eq!(s.attach(s.order("fix-two", &[]).slot(), 20).code, 0);
+    assert_eq!(s.cancel(2).code, 0);
+    let db = s.db();
+    let read = || {
+        crate::merge::train::train_of_pr(&db, KEY, REPO, 20)
+            .unwrap()
+            .unwrap()
+    };
+    let ended = read();
+
+    // Model an attached slot not yet adopted by the earlier train's row.
+    ready_slot(
+        &db,
+        KEY,
+        &ReadySlot {
+            repo: REPO,
+            base: "main",
+            pr: 20,
+            slug: "fix-two",
+            session: REV,
+            head: HEAD20,
+        },
+        T0 + 1.0,
+    );
+    let args = ["--slot", "3", "--carried", "1"];
+    let refused = s.train(Some(REV), "add", &args);
+    assert!(
+        refused
+            .error()
+            .contains("is changed by its own session (Ann)"),
+        "{}",
+        refused.out
+    );
+    assert_eq!(read(), ended);
+
+    let added = s.train(Some(ANN), "add", &args);
+    assert_eq!(added.code, 0, "{} {}", added.out, added.err);
+    let current = read();
+    assert_eq!(
+        (current.id, current.slot_no, current.state),
+        (ended.id, Some(3), TrainState::Live)
+    );
+    assert_eq!(current.driver, ANN);
+    assert_eq!(added.json()["carries"], json!([1]));
+}
+
+#[test]
 fn a_train_pull_request_that_returns_on_a_new_slot_is_the_same_train_again() {
     let s = Suite::new();
     s.declared_from_ordered_slots();

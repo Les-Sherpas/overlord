@@ -1,7 +1,7 @@
 //! CLI tests for `overlord merge order|attach|update|review|cancel|status|plan|call|extend|revoke|train …`: the merge slots through the CLI client and its verb server in this process, with a fake `gh`.
 
 use crate::locks::lock;
-use crate::tests::verb_support;
+use crate::tests::{rest_fake::PrSource as _, verb_support};
 
 use std::collections::BTreeMap;
 use std::pin::Pin;
@@ -68,11 +68,14 @@ struct Suite {
     world: World,
 }
 
+type PrReadHook = (String, i64, Box<dyn FnOnce() + Send>);
+
 /// `gh` on overlordd's host: `auth token`, `pr view` from the pull requests a test wrote with [`FakeGh::set`], and
 /// `api …/git/trees/<sha>` from the trees it wrote with [`FakeGh::set_tree`] (any other: [`ordinary_tree`]).
-#[derive(Debug, Default)]
+#[derive(Default)]
 struct FakeGh {
     views: Mutex<BTreeMap<String, Value>>,
+    after_pr_read: Mutex<Option<PrReadHook>>,
     /// `gh api repos/<repo>` replies, by lowercased `owner/repo`.
     repos: Mutex<BTreeMap<String, Value>>,
     /// `gh api repos/<repo>/git/trees/<sha>?recursive=1` replies, by sha.
@@ -88,6 +91,12 @@ struct FakeGh {
     /// The repositories, lowercased `owner/repo`, that run no CI: `gh api graphql`'s CI read (`gh::base_ci_evidence`)
     /// shows no CI configuration and no check on their base. Any other holds `.github/workflows`.
     no_ci: Mutex<std::collections::BTreeSet<String>>,
+}
+
+impl std::fmt::Debug for FakeGh {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakeGh").finish_non_exhaustive()
+    }
 }
 
 /// The recursive tree GitHub lists for a commit a test did not set: a small repository.
@@ -114,6 +123,15 @@ fn tree_of(files: &[&str]) -> Value {
 }
 
 impl FakeGh {
+    /// Interleave a local change after GitHub has taken a snapshot, before the verb can use it.
+    fn after_pr_read(&self, repo: &str, pr: i64, hook: impl FnOnce() + Send + 'static) {
+        assert!(
+            lock(&self.after_pr_read)
+                .replace((repo.to_lowercase(), pr, Box::new(hook)))
+                .is_none()
+        );
+    }
+
     /// The pull request `number` of `repo` as `gh pr view` shows it from now on.
     fn set(&self, repo: &str, number: i64, view: Value) {
         lock(&self.views).insert(format!("{}#{number}", repo.to_lowercase()), view);
@@ -151,9 +169,23 @@ impl FakeGh {
 /// The REST reads (`merge::gh_rest`) answered from the pull requests and repositories a test wrote.
 impl crate::tests::rest_fake::PrSource for FakeGh {
     fn view(&self, repo: &str, number: i64) -> Option<Value> {
-        lock(&self.views)
-            .get(&format!("{}#{number}", repo.to_lowercase()))
-            .cloned()
+        let repo = repo.to_lowercase();
+        let view = lock(&self.views).get(&format!("{repo}#{number}")).cloned();
+        let hook = {
+            let mut hook = lock(&self.after_pr_read);
+            if hook
+                .as_ref()
+                .is_some_and(|(r, pr, _)| *r == repo && *pr == number)
+            {
+                hook.take()
+            } else {
+                None
+            }
+        };
+        if let Some((_, _, hook)) = hook {
+            hook();
+        }
+        view
     }
     fn on_branch(&self, repo: &str, branch: &str) -> Vec<Value> {
         let prefix = format!("{}#", repo.to_lowercase());
@@ -224,9 +256,7 @@ impl Exec for FakeGh {
                 }
             }
             ["gh", "pr", "view", number, "--repo", repo, ..] => {
-                // GitHub resolves owner/repo whatever their case.
-                let key = format!("{}#{number}", repo.to_lowercase());
-                match lock(&self.views).get(&key) {
+                match number.parse().ok().and_then(|pr| self.view(repo, pr)) {
                     Some(view) => Program::ok(view.to_string()),
                     None => Program::code(1).with_err(format!(
                         "GraphQL: Could not resolve to a PullRequest with the number of {number}."

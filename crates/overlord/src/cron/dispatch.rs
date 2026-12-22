@@ -8,10 +8,14 @@ use std::sync::{Arc, LazyLock};
 
 use overlord_core::exec::{Exec, RealExec};
 use overlord_core::{Error, placement::NO_PLACEMENT_INPUTS};
+use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 use serde_json::{Value, json};
 use tokio::sync::Mutex as AsyncMutex;
 
+use super::row::{
+    SCHEDULE_INCARNATION, SCHEDULE_INCARNATION_PATH, ensure_schedule_incarnation, find_row,
+};
 use super::trigger::format_paris_iso;
 use super::user::{RunOutcome, SCHEDULE_ACTION, ScheduleArgs, record_run};
 use crate::daemon::boot::OpenSwarm;
@@ -69,6 +73,64 @@ fn ticket_title(title: &str) -> String {
     title.chars().take(TITLE_MAX).collect()
 }
 
+/// The current schedule expression and the durable identity of the row that owns this firing.
+fn firing_owner(
+    db: &Db,
+    key: &str,
+    name: &str,
+    payload: &JobPayload,
+) -> Result<Option<(i64, String)>, Error> {
+    let user_row = || -> Result<_, Error> {
+        Ok(find_row(db, key, name)?.filter(|r| r.action == SCHEDULE_ACTION))
+    };
+    if let Some(given) = payload.get(SCHEDULE_INCARNATION) {
+        let Some(id) = given.as_i64().filter(|id| *id > 0) else {
+            return Ok(None);
+        };
+        return Ok(user_row()?
+            .filter(|r| r.schedule_incarnation == Some(id))
+            .map(|r| (id, r.schedule)));
+    }
+
+    // Before incarnation ids, only the row's exact "queued <job id>" status proves a firing's owner.
+    // Also accept a legacy queue snapshot copied by a consumer before the persisted job was upgraded.
+    let Some(job) = payload.get("job").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let Ok(job_id) = job.parse::<i64>() else {
+        return Ok(None);
+    };
+    db.tx(|conn| {
+        let Some(row) = user_row()? else {
+            return Ok(None);
+        };
+        if row.schedule_incarnation.is_none()
+            && row.last_status.as_deref() != Some(format!("queued {job_id}").as_str())
+        {
+            return Ok(None);
+        }
+        let owns_job = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM jobs WHERE id=?1 AND type=?2
+               AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.key')=?3
+                   AND json_extract(payload, '$.cron')=?4 AND json_extract(payload, ?5) IS ?6 END)",
+            rusqlite::params![
+                job_id,
+                SCHEDULE_ACTION,
+                key,
+                name,
+                SCHEDULE_INCARNATION_PATH,
+                row.schedule_incarnation
+            ],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if !owns_job {
+            return Ok(None);
+        }
+        let id = ensure_schedule_incarnation(db, &row)?;
+        Ok(Some((id, row.schedule)))
+    })
+}
+
 /// One run of the schedule `payload` names (its args, `cron` and `key`): the ticket dispatched, the run recorded.
 /// Answers `{schedule, ticket, session}`, or `{schedule, error}` for a failed dispatch.
 pub async fn dispatch_schedule(
@@ -80,22 +142,23 @@ pub async fn dispatch_schedule(
     let name = payload
         .get("cron")
         .and_then(Value::as_str)
-        .ok_or_else(|| Error::refused("a schedule.dispatch job names no schedule (`cron`)"))?
-        .to_owned();
+        .ok_or_else(|| Error::refused("a schedule.dispatch job names no schedule (`cron`)"))?;
+    let now = s.now();
+    let one_at_a_time = SLUG_PICK.lock().await;
+    // Give another test dispatch a chance to contend for the lock before this one starts.
+    #[cfg(test)]
+    tokio::task::yield_now().await;
+    // A prior dispatch can hold the slug lock through launch. Revalidate only once this one may start.
+    let Some((incarnation, schedule)) = firing_owner(&s.db(), &key, name, payload)? else {
+        return Ok(
+            json!({ "schedule": name, "error": "the schedule is gone or no longer owns this run" }),
+        );
+    };
     let args: ScheduleArgs = serde_json::from_value(Value::Object(payload.clone()))
         .map_err(|e| Error::refused(format!("schedule {name}: its args are no schedule: {e}")))?;
-    let schedule = {
-        let db = s.db();
-        super::row::find_row(&db, &key, &name)?
-            .filter(|r| r.action == SCHEDULE_ACTION)
-            .map(|r| r.schedule)
-    };
-    let Some(schedule) = schedule else {
-        return Ok(json!({ "schedule": name, "error": "the schedule is gone" }));
-    };
-    let now = s.now();
-    let outcome = run(s, exec, &key, &name, &schedule, &args, now).await;
-    record_run(&s.db(), &key, &name, now, &outcome)?;
+    let outcome = run(s, exec, &key, name, &schedule, &args, now).await;
+    drop(one_at_a_time);
+    record_run(&s.db(), &key, name, incarnation, now, &outcome)?;
     Ok(match outcome {
         RunOutcome::Dispatched { ticket, session } => {
             json!({ "schedule": name, "ticket": ticket, "session": session })
@@ -114,12 +177,7 @@ async fn run(
     now: f64,
 ) -> RunOutcome {
     let attempt = async {
-        let _one_at_a_time = SLUG_PICK.lock().await;
         let slug = free_slug(s, key, &run_slug(name, now))?;
-        // Tests poll two runs on one thread: let the other one run here, between the pick and the ticket's record, as
-        // a multi-threaded daemon can, so a run that skips `SLUG_PICK` collides deterministically.
-        #[cfg(test)]
-        tokio::task::yield_now().await;
         let title = ticket_title(&args.title);
         let role = crate::roles::ticket_role(&s.db(), key, &args.profile)?;
         let body = format!(

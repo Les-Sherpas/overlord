@@ -59,14 +59,26 @@ impl CheckState {
         if !item.run_finished() {
             return Some(CheckState::Pending);
         }
-        match item.conclusion.as_deref()? {
-            "SUCCESS" | "NEUTRAL" | "SKIPPED" => Some(CheckState::Success),
-            "CANCELLED" | "STALE" => Some(CheckState::Pending),
-            "FAILURE" | "TIMED_OUT" | "ACTION_REQUIRED" | "STARTUP_FAILURE" => {
-                Some(CheckState::Failure)
+        Self::completed(item.conclusion.as_deref()?)
+    }
+
+    pub(super) fn completed(conclusion: &str) -> Option<Self> {
+        for (names, state) in [
+            (&["success", "neutral", "skipped"][..], Self::Success),
+            (&["cancelled", "stale"][..], Self::Pending),
+            (
+                &["failure", "timed_out", "action_required", "startup_failure"][..],
+                Self::Failure,
+            ),
+        ] {
+            if names
+                .iter()
+                .any(|name| conclusion.eq_ignore_ascii_case(name))
+            {
+                return Some(state);
             }
-            _ => None,
         }
+        None
     }
 
     pub fn red(self) -> bool {
@@ -100,6 +112,35 @@ impl RunRef {
     pub fn url(self, repo: &str) -> String {
         format!("https://github.com/{repo}/actions/runs/{}", self.run_id)
     }
+}
+
+/// An Actions link with a repository and exact path segments. An arbitrary URL containing `/actions/runs/`
+/// is not proof of repository, run, attempt or job identity.
+pub(super) fn actions_link(url: &str) -> Option<(&str, RunRef, Option<u64>)> {
+    let path = url.split(['?', '#']).next()?.strip_prefix("https://")?;
+    let (host, path) = path.split_once('/')?;
+    if !host.eq_ignore_ascii_case("github.com") {
+        return None;
+    }
+    let (repo, rest) = path.split_once("/actions/runs/")?;
+    let (owner, name) = repo.split_once('/')?;
+    if owner.is_empty() || name.is_empty() || name.contains('/') {
+        return None;
+    }
+    let (run_id, rest) = take_digits(rest)?;
+    if run_id == 0 {
+        return None;
+    }
+    let (attempt, job) = if let Some(attempt) = rest.strip_prefix("/attempts/") {
+        (attempt.parse::<std::num::NonZeroU64>().ok()?.get(), None)
+    } else if let Some(id) = rest.strip_prefix("/job/") {
+        (0, Some(id.parse::<std::num::NonZeroU64>().ok()?.get()))
+    } else if rest.is_empty() {
+        (0, None)
+    } else {
+        return None;
+    };
+    Some((repo, RunRef { run_id, attempt }, job))
 }
 
 fn take_digits(text: &str) -> Option<(u64, &str)> {
@@ -193,21 +234,11 @@ pub struct Run {
 impl Run {
     /// The run on `commit` (`repo` is `owner/name`); none when no gate check reported on it.
     pub fn of(commit: &Commit, repo: &str) -> Option<Run> {
-        if commit.checks.is_empty() {
-            return None;
-        }
-        let newest = |checks: &[&Check]| {
-            checks.iter().map(|c| c.run).max().unwrap_or(RunRef {
-                run_id: 0,
-                attempt: 0,
-            })
-        };
-        let red: Vec<&Check> = commit.checks.iter().filter(|c| c.state.red()).collect();
-        let picked = if red.is_empty() {
-            newest(&commit.checks.iter().collect::<Vec<_>>())
-        } else {
-            newest(&red)
-        };
+        let picked = commit
+            .checks
+            .iter()
+            .max_by_key(|check| (check.state.red(), check.run))?
+            .run;
         let verdict = if commit.checks.iter().any(|c| c.state == CheckState::Pending) {
             Verdict::Running
         } else if commit.checks.iter().any(|c| c.state.red()) {
@@ -300,7 +331,7 @@ struct AuthorJson {
 /// The check one rollup item is, when it is one of ours: a check run or status named under [`MAIN_CHECK_PREFIX`],
 /// [`RELEASE_CHECK_PREFIX`], or the release workflow itself; the release-please check is a gate, the release
 /// build's are not. Pre-migration Woodpecker statuses are nobody's.
-fn check(item: &RollupItem) -> Option<(&'static str, Check)> {
+fn check(item: &RollupItem, repo: &str) -> Option<(&'static str, Check)> {
     let raw = item.label();
     // A pre-migration Woodpecker status (`ci/woodpecker/push/linux-rust`) is not ours any more: Actions never
     // reruns it, so counting it as a gate or release machinery would wedge main on a check that can never clear.
@@ -318,10 +349,15 @@ fn check(item: &RollupItem) -> Option<(&'static str, Check)> {
         Some(status) if !status.is_empty() => CheckState::parse_run(item)?,
         _ => CheckState::parse_status(item.state.as_deref()?)?,
     };
-    let run = RunRef::parse(&url).unwrap_or(RunRef {
-        run_id: 0,
-        attempt: 0,
-    });
+    let run = actions_link(&url)
+        .filter(|(link_repo, _, _)| link_repo.eq_ignore_ascii_case(repo))
+        .map_or(
+            RunRef {
+                run_id: 0,
+                attempt: 0,
+            },
+            |(_, run, _)| run,
+        );
     // Gate: main's own jobs, plus the release workflow's release-please job (main's release machinery used to gate
     // there, so a red release-please on main's head is still main's failure). Release machinery: the release build and
     // the tap, told to the main session instead of gating.
@@ -397,7 +433,7 @@ pub async fn main_history(
             let mut release_checks = Vec::new();
             let rollup = c.status_check_rollup.map_or_default(|r| r.contexts.nodes);
             for item in live_items(&rollup) {
-                match check(item) {
+                match check(item, repo) {
                     Some(("gate", one)) => checks.push(one),
                     Some((_, one)) => release_checks.push(one),
                     None => {}
@@ -505,7 +541,7 @@ mod tests {
 
     #[test]
     fn only_the_gate_and_release_checks_are_ours() {
-        let gate = |name: &str, item: RollupItem| check(&item).unwrap().1.name == name;
+        let gate = |name: &str, item: RollupItem| check(&item, "o/r").unwrap().1.name == name;
         assert!(gate(
             "main / rust",
             run_item(
@@ -535,19 +571,22 @@ mod tests {
                 status_item("other ci", "FAILURE", "https://ci.example/x"),
             ),
         ] {
-            assert_eq!(check(&item), None, "{name} is not ours");
+            assert_eq!(check(&item, "o/r"), None, "{name} is not ours");
         }
     }
 
     #[test]
     fn conclusions_map_to_check_states() {
         let state = |conclusion: Option<&str>| {
-            check(&run_item(
-                "main / rust",
-                "COMPLETED",
-                conclusion,
-                "https://github.com/o/r/actions/runs/9",
-            ))
+            check(
+                &run_item(
+                    "main / rust",
+                    "COMPLETED",
+                    conclusion,
+                    "https://github.com/o/r/actions/runs/9",
+                ),
+                "o/r",
+            )
             .unwrap()
             .1
             .state
@@ -567,27 +606,37 @@ mod tests {
             "a run a newer one supersedes waits for that one, as the pull request reader does"
         );
         assert!(
-            check(&run_item(
-                "main / rust",
-                "COMPLETED",
-                None,
-                "https://github.com/o/r/actions/runs/9",
-            ))
+            check(
+                &run_item(
+                    "main / rust",
+                    "COMPLETED",
+                    None,
+                    "https://github.com/o/r/actions/runs/9",
+                ),
+                "o/r"
+            )
             .is_none(),
             "a completed run with no conclusion is unreadable"
         );
-        let running = check(&run_item(
-            "main / rust",
-            "IN_PROGRESS",
-            None,
-            "https://github.com/o/r/actions/runs/9",
-        ))
+        let running = check(
+            &run_item(
+                "main / rust",
+                "IN_PROGRESS",
+                None,
+                "https://github.com/o/r/actions/runs/9",
+            ),
+            "o/r",
+        )
         .unwrap()
         .1
         .state;
         assert_eq!(running, CheckState::Pending);
         assert!(
-            check(&status_item("ci/woodpecker/push/linux-rust", "SUCCESS", "")).is_none(),
+            check(
+                &status_item("ci/woodpecker/push/linux-rust", "SUCCESS", ""),
+                "o/r"
+            )
+            .is_none(),
             "a Woodpecker status is not ours any more"
         );
     }

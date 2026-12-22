@@ -27,6 +27,7 @@
 pub(crate) mod store;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use overlord_core::Error;
@@ -49,9 +50,21 @@ pub enum AfterStop {
     Keep,
 }
 
+/// A placement's identity within this central process, independent of status, home and node name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PlacementId(u64);
+
+/// Only a move that still owns its destination can restore this source placement.
+#[derive(Debug)]
+pub(crate) struct Relocation {
+    previous: Option<Placed>,
+    pub(crate) destination: Option<PlacementId>,
+}
+
 /// One placed session.
 #[derive(Debug)]
 struct Placed {
+    id: PlacementId,
     node: NodeId,
     node_name: String,
     replica: String,
@@ -74,6 +87,8 @@ struct Placed {
 impl Placed {
     fn new(node: NodeId, node_name: &str, replica: &str) -> Placed {
         Placed {
+            // Loaded rows predate any in-flight move in this process.
+            id: PlacementId(0),
             node,
             node_name: node_name.to_owned(),
             replica: replica.to_owned(),
@@ -126,6 +141,7 @@ pub struct PlacedView {
 #[derive(Debug)]
 pub struct PlacedSessions {
     sessions: Mutex<BTreeMap<String, Placed>>,
+    next_id: AtomicU64,
     /// Sessions the user failed while their node slept, each with that node: their child there is stopped once it is
     /// back. One session may be failed on several nodes in turn.
     abandoned: Mutex<BTreeSet<(String, NodeId)>>,
@@ -145,6 +161,7 @@ impl PlacedSessions {
                     .map(|row| (row.session, row.placed))
                     .collect(),
             ),
+            next_id: AtomicU64::new(1),
             abandoned: Mutex::new(abandoned.into_iter().collect()),
             db,
         })
@@ -211,7 +228,15 @@ impl PlacedSessions {
         replica: &str,
     ) -> Result<(), Error> {
         let mut sessions = self.sessions();
-        if let Some(placed) = sessions.get(session) {
+        Self::check_replaceable(session, sessions.get(session))?;
+        let placed = self.new_placement(session, node, node_name, replica)?;
+        self.write(|c| store::save(c, session, &placed))?;
+        sessions.insert(session.to_owned(), placed);
+        Ok(())
+    }
+
+    fn check_replaceable(session: &str, placed: Option<&Placed>) -> Result<(), Error> {
+        if let Some(placed) = placed {
             let on = &placed.node_name;
             let why = match (placed.parked, placed.stopping, &placed.status) {
                 (Some(parked), _, _) => Some(format!(
@@ -233,6 +258,16 @@ impl PlacedSessions {
                 return Err(Error::refused(why));
             }
         }
+        Ok(())
+    }
+
+    fn new_placement(
+        &self,
+        session: &str,
+        node: &NodeId,
+        node_name: &str,
+        replica: &str,
+    ) -> Result<Placed, Error> {
         if self
             .abandoned_set()
             .contains(&(session.to_owned(), node.clone()))
@@ -241,10 +276,77 @@ impl PlacedSessions {
                 "session {session} was failed while node {node_name} slept: its child there is stopped once the node is back, then it may be placed on it again"
             )));
         }
-        let placed = Placed::new(node.clone(), node_name, replica);
-        self.write(|c| store::save(c, session, &placed))?;
-        sessions.insert(session.to_owned(), placed);
-        Ok(())
+        let mut placed = Placed::new(node.clone(), node_name, replica);
+        placed.id = PlacementId(self.next_id.fetch_add(1, Ordering::Relaxed));
+        Ok(placed)
+    }
+
+    pub(crate) fn claimed(&self, session: &str) -> Option<(PlacementId, PlacedView)> {
+        self.sessions()
+            .get(session)
+            .map(|placed| (placed.id, Self::view(session, placed)))
+    }
+
+    pub(crate) fn has_claim(&self, session: &str, expected: Option<PlacementId>) -> bool {
+        self.sessions().get(session).map(|p| p.id) == expected
+    }
+
+    /// Replace the move's stopped source placement, or remove it for a move to this machine.
+    pub(crate) fn relocate(
+        &self,
+        session: &str,
+        source: Option<PlacementId>,
+        to: Option<(&NodeId, &str, &str)>,
+    ) -> Result<Relocation, Error> {
+        let mut sessions = self.sessions();
+        let current = sessions.get(session);
+        if current.map(|p| p.id) != source {
+            return Err(Error::refused(format!(
+                "{session}'s placement changed during the move"
+            )));
+        }
+        Self::check_replaceable(session, current)?;
+        let placed = to
+            .map(|(node, name, replica)| self.new_placement(session, node, name, replica))
+            .transpose()?;
+        self.write(|c| match &placed {
+            Some(placed) => store::save(c, session, placed),
+            None => store::delete(c, session),
+        })?;
+        let destination = placed.as_ref().map(|p| p.id);
+        let previous = match placed {
+            Some(placed) => sessions.insert(session.to_owned(), placed),
+            None => sessions.remove(session),
+        };
+        Ok(Relocation {
+            previous,
+            destination,
+        })
+    }
+
+    /// Only after a definite non-start: restore the old placement and row if the move's exact destination remains.
+    pub(crate) fn undo_relocation(&self, session: &str, moved: Relocation) -> Result<bool, Error> {
+        let mut sessions = self.sessions();
+        let current = sessions.get(session);
+        if current.map(|p| p.id) != moved.destination
+            || current.is_some_and(|p| {
+                p.stopping.is_some() || p.status.as_ref().is_some_and(|s| s.running)
+            })
+        {
+            return Ok(false);
+        }
+        self.write(|c| match &moved.previous {
+            Some(previous) => store::save(c, session, previous),
+            None => store::delete(c, session),
+        })?;
+        let gone = match moved.previous {
+            Some(previous) => sessions.insert(session.to_owned(), previous),
+            None => sessions.remove(session),
+        };
+        if let Some(mut gone) = gone {
+            gone.reset("the move did not start the session on this node");
+        }
+        Ok(true)
     }
 
     pub fn get(&self, session: &str) -> Option<PlacedView> {
@@ -263,8 +365,21 @@ impl PlacedSessions {
 
     /// Record `session`'s home and label; false when it is not placed.
     pub fn home(&self, session: &str, cwd: &str, label: &str) -> bool {
+        self.home_if(session, cwd, label, None)
+    }
+
+    pub(crate) fn home_if(
+        &self,
+        session: &str,
+        cwd: &str,
+        label: &str,
+        expected: Option<PlacementId>,
+    ) -> bool {
         let mut sessions = self.sessions();
-        let Some(placed) = sessions.get_mut(session) else {
+        let Some(placed) = sessions
+            .get_mut(session)
+            .filter(|p| expected.is_none_or(|id| p.id == id))
+        else {
             return false;
         };
         placed.cwd = Some(cwd.to_owned());
@@ -444,8 +559,20 @@ impl PlacedSessions {
     /// The central sends `session`'s node a stop: until the node reports the child not running, the session is
     /// neither placed again nor started; then `after` says what becomes of it. False when it is not placed.
     pub fn stopping(&self, session: &str, after: AfterStop) -> bool {
+        self.stopping_if(session, after, None)
+    }
+
+    pub(crate) fn stopping_if(
+        &self,
+        session: &str,
+        after: AfterStop,
+        expected: Option<PlacementId>,
+    ) -> bool {
         let mut sessions = self.sessions();
-        let Some(placed) = sessions.get_mut(session) else {
+        let Some(placed) = sessions
+            .get_mut(session)
+            .filter(|p| expected.is_none_or(|id| p.id == id))
+        else {
             return false;
         };
         placed.stopping = Some(after);
@@ -455,7 +582,13 @@ impl PlacedSessions {
 
     /// The stop never reached `session`'s node: it stays as it was.
     pub fn stop_failed(&self, session: &str) {
-        if let Some(placed) = self.sessions().get_mut(session) {
+        self.stop_failed_if(session, None);
+    }
+
+    pub(crate) fn stop_failed_if(&self, session: &str, expected: Option<PlacementId>) {
+        if let Some(placed) = self.sessions().get_mut(session)
+            && expected.is_none_or(|id| placed.id == id)
+        {
             placed.stopping = None;
             self.persist_one(session, placed);
         }

@@ -5,11 +5,10 @@
 //! never aborting one, then stops the session, copies its transcript to the new holder, proves the copy by digest at
 //! both ends and starts the session there on that copy.
 //!
-//! The order is what makes a failure harmless. Everything that can be refused is refused before anything stops: an
-//! offline or older target, a parked source, a replica leased to a third node, a unit whose `on_move` is not a policy.
-//! The transcript is copied whole and digested on the destination before the replica's lease moves; a copy, a lease
-//! or a start that fails puts the lease back and starts the session again where it was, on the transcript it never
-//! gave up.
+//! Both holders must be able to transfer the transcript and start the session before the source is stopped. The
+//! transcript is copied and verified before the placement and lease move. A definite failure restores the source's
+//! placement and lease if the move still owns them, then resumes its original transcript. When a stop or spawn may
+//! have happened, the move leaves ownership in place instead of risking a second child.
 //!
 //! What travels is the session file omp writes and everything under the directory beside it, where omp keeps its
 //! subagent transcripts ([`super::transcript`]), over `session` frames for a node ([`super::transfer`] is the node's
@@ -32,16 +31,19 @@ use std::time::Duration;
 
 use overlord_core::{Clock, Error};
 use overlord_db::Db;
-use overlord_node_proto::session::SpawnSpec;
+use overlord_node_proto::session::{SessionStatus, SpawnSpec};
 use overlord_node_proto::{Body, NodeId, SessionBody, SessionFile, SessionOp};
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::lease::{self, Holder};
 use super::link::{LOAD_STALE, Links};
+use super::placed::{PlacedView, PlacementId};
 use super::transcript::{self, Receiver, Tree};
 use crate::processes::files::{self, Request};
 use crate::rpc::backend::Backend;
-use crate::rpc::remote::STOP_DEADLINE_SECS;
+use crate::rpc::remote::{
+    RemoteBackend, STOP_DEADLINE_SECS, check_replica, refuse_unless_node_startable,
+};
 
 /// What becomes of a session's service when the session moves (decision D9).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -194,13 +196,11 @@ pub const MOVES: u32 = 2;
 /// How long a node has to answer one step of a transfer.
 pub const TRANSFER_WITHIN: Duration = Duration::from_secs(120);
 
-/// Move `session` to `target`. Refused before anything stops when it cannot be done; a failure once it stopped starts
-/// the session again where it was.
+/// Move `session` to `target`, resuming the source on definite failure if it still owns the session.
 pub async fn move_session(deps: &MoveDeps, session: &str, target: &Target) -> Result<Moved, Error> {
-    // Before anything is read or stopped: a second move of a session would stop a child the first is carrying and
-    // then start another somewhere else. Dropped with the guard, so a failed move gives it back.
+    // Hold the move claim until the last start or recovery completes.
     let _moving = deps.links.begin_move(session)?;
-    let from = holder_of(deps, session).await?;
+    let (from, source) = holder_of(deps, session).await?;
     let to = resolve(deps, target)?;
     if from == to {
         return Err(Error::refused(format!(
@@ -208,43 +208,84 @@ pub async fn move_session(deps: &MoveDeps, session: &str, target: &Target) -> Re
             to.name()
         )));
     }
-    let replica = replica_of(deps, session, &from).await?;
+    check_endpoints(deps, session, &from, &to)?;
+    let replica = replica_of(deps, session, source).await?;
+    check_replica(&replica)?;
     check_lease(deps, &replica, &from)?;
     let services = services_of(deps, session, &from)?;
 
-    let waited_s = wait_quiet(deps, session).await?;
-    let source_file = session_file(deps, session, &from).await?;
-    let copy = stop_and_copy_transcript(deps, session, &from, &replica, &source_file).await?;
+    let waited_s = wait_quiet(deps, session, source).await?;
+    let source_file = session_file(deps, session, source).await?;
+    // The quiet point may take minutes; reject a node that changed release or disconnected while we waited.
+    check_endpoints(deps, session, &from, &to)?;
+    let copy =
+        stop_and_copy_transcript(deps, session, &from, &replica, &source_file, source).await?;
     let sent = copy.tree.digest();
+    let recover = |e| back(deps, session, &from, &replica, &source_file, source, e);
 
-    let landed = match land(deps, session, &to, &copy).await {
-        Ok((file, digest)) if digest == sent => Ok(file),
-        Ok((_, digest)) => Err(Error::refused(format!(
-            "{session}: the transcript on {} digests {digest}, not the {sent} it left {} with",
-            to.name(),
-            from.name()
-        ))),
-        Err(e) => Err(e),
+    let file = match land(deps, session, &to, &copy).await {
+        Ok((file, digest)) if digest == sent => file,
+        Ok((_, digest)) => {
+            let e = Error::refused(format!(
+                "{session}: the transcript on {} digests {digest}, not the {sent} it left {} with",
+                to.name(),
+                from.name()
+            ));
+            return Err(recover(e).await);
+        }
+        Err(e) => return Err(recover(e).await),
     };
-    let file = match landed {
-        Ok(file) => file,
-        Err(e) => return Err(back(deps, session, &from, &replica, &source_file, e, None).await),
+    let node = match &to {
+        Place::Central => None,
+        Place::Node { id, name } => Some((id, name.as_str(), replica.as_str())),
     };
-    let previous = match hand_over(deps, &replica, &from, &to) {
-        Ok(previous) => previous,
-        Err(e) => return Err(back(deps, session, &from, &replica, &source_file, e, None).await),
+    let placement = match deps.links.placed.relocate(session, source, node) {
+        Ok(placement) => placement,
+        Err(e) => return Err(recover(e).await),
     };
-    if let Err(e) = start(deps, session, &to, &replica, &file).await {
-        return Err(back(
-            deps,
-            session,
-            &from,
-            &replica,
-            &source_file,
-            e,
-            Some((&to, previous)),
-        )
-        .await);
+    let (started, lease) = match hand_over(deps, &replica, &from, &to) {
+        Ok(lease) => (
+            start(deps, session, &to, &replica, &file, placement.destination).await,
+            Some(lease),
+        ),
+        Err(e) => (Err(e), None),
+    };
+    if let Err(e) = started {
+        if matches!(e, Error::Unanswered(_)) {
+            return Err(Error::Unanswered(format!(
+                "{session}: its start on {} could not be confirmed: {}. Its placement and lease stay there; it was not restarted on {}",
+                to.name(),
+                e.message(),
+                from.name()
+            )));
+        }
+        match deps.links.placed.undo_relocation(session, placement) {
+            Ok(true) => {}
+            Ok(false) => return Err(claim_changed(session, &from, &e)),
+            Err(rollback) => {
+                return Err(Error::refused(format!(
+                    "{session} did not move: {}; its placement could not be restored: {}",
+                    e.message(),
+                    rollback.message()
+                )));
+            }
+        }
+        if let Some(lease) = lease
+            && let Err(rollback) = put_back(
+                &crate::locks::lock(&deps.db),
+                &replica,
+                &to,
+                &lease,
+                deps.clock.now(),
+            )
+        {
+            return Err(Error::refused(format!(
+                "{session} did not move: {}; its lease could not be restored: {}",
+                e.message(),
+                rollback.message()
+            )));
+        }
+        return Err(recover(e).await);
     }
     let (stopped, kept, restart) = settle_services(deps, session, &to, &services).await;
     Ok(Moved {
@@ -264,39 +305,31 @@ pub async fn move_session(deps: &MoveDeps, session: &str, target: &Target) -> Re
 
 /// Where `session` runs now: the node it is placed on, which must be online and not parked, else this machine, which
 /// must know it.
-async fn holder_of(deps: &MoveDeps, session: &str) -> Result<Place, Error> {
-    if let Some(placed) = deps.links.placed.get(session) {
+async fn holder_of(deps: &MoveDeps, session: &str) -> Result<(Place, Option<PlacementId>), Error> {
+    if let Some((claim, placed)) = deps.links.placed.claimed(session) {
         if placed.parked.is_some() {
             return Err(Error::Unavailable(format!(
                 "node_unavailable: {session} is parked: node {} is offline, and a move reads the transcript off its holder; `overlord node choose {session} --choice …`",
                 placed.node_name
             )));
         }
-        let online = deps
-            .links
-            .live()
-            .into_iter()
-            .any(|n| n.id == placed.node && n.online);
-        if !online {
-            return Err(Error::Unavailable(format!(
-                "node_unavailable: node {} is not online, so {session}'s transcript cannot be read off it",
-                placed.node_name
-            )));
-        }
-        return Ok(Place::Node {
-            id: placed.node,
-            name: placed.node_name,
-        });
+        return Ok((
+            Place::Node {
+                id: placed.node,
+                name: placed.node_name,
+            },
+            Some(claim),
+        ));
     }
     if deps.rpc.status(session).await?.known {
-        return Ok(Place::Central);
+        return Ok((Place::Central, None));
     }
     Err(Error::refused(format!(
         "{session} runs neither on this machine nor on a node: `overlord session list`, `overlord node sessions`"
     )))
 }
 
-/// The holder `target` names: a node must be online and speak the move.
+/// The holder `target` names: a node must be online.
 fn resolve(deps: &MoveDeps, target: &Target) -> Result<Place, Error> {
     let Target::Node(name) = target else {
         return Ok(Place::Central);
@@ -311,37 +344,48 @@ fn resolve(deps: &MoveDeps, target: &Target) -> Result<Place, Error> {
                 LOAD_STALE.as_secs()
             ))
         })?;
-    if node
-        .hello
-        .as_ref()
-        .is_none_or(|h| h.caps.session_move < MOVES)
-    {
-        return Err(Error::refused(format!(
-            "node {name} speaks session move level {} ({MOVES} needed): upgrade its overlord to this central's release",
-            node.hello.as_ref().map_or(0, |h| h.caps.session_move)
-        )));
-    }
     Ok(Place::Node {
         id: node.id,
         name: node.name,
     })
 }
 
-/// The replica `session` runs in: its placement's, or its cwd read against this machine's roots.
-async fn replica_of(deps: &MoveDeps, session: &str, from: &Place) -> Result<String, Error> {
-    if let Place::Node { .. } = from {
-        return deps
-            .links
-            .placed
-            .get(session)
-            .map(|p| p.replica)
-            .ok_or_else(|| Error::refused(format!("{session} is no longer placed on a node")));
+fn check_endpoints(deps: &MoveDeps, session: &str, from: &Place, to: &Place) -> Result<(), Error> {
+    let live = deps.links.live();
+    for place in [from, to] {
+        let Place::Node { id, name } = place else {
+            continue;
+        };
+        let node = live
+            .iter()
+            .find(|n| &n.id == id && n.online)
+            .ok_or_else(|| {
+                Error::Unavailable(format!(
+                    "node_unavailable: node {name} is not online, so {session} cannot move"
+                ))
+            })?;
+        let moves = node.hello.as_ref().map_or(0, |h| h.caps.session_move);
+        if moves < MOVES {
+            return Err(Error::refused(format!(
+                "node {name} speaks session move level {moves} ({MOVES} needed): upgrade its overlord to this central's release"
+            )));
+        }
+        refuse_unless_node_startable(session, node, deps.links.release())?;
     }
-    let cwd = deps
-        .rpc
-        .status(session)
+    Ok(())
+}
+
+/// The replica `session` runs in: its placement's, or its cwd read against this machine's roots.
+async fn replica_of(
+    deps: &MoveDeps,
+    session: &str,
+    source: Option<PlacementId>,
+) -> Result<String, Error> {
+    if let Some(source) = source {
+        return source_placement(deps, session, source).map(|p| p.replica);
+    }
+    let cwd = source_status(deps, session, source)
         .await?
-        .status
         .and_then(|s| s.cwd)
         .ok_or_else(|| Error::refused(format!("{session} has no cwd on this machine")))?;
     let path = Path::new(&cwd);
@@ -479,10 +523,14 @@ fn services_of(
 }
 
 /// Wait until `session` runs no turn and asks nothing: the seconds waited. A move never cuts a turn.
-async fn wait_quiet(deps: &MoveDeps, session: &str) -> Result<f64, Error> {
+async fn wait_quiet(
+    deps: &MoveDeps,
+    session: &str,
+    source: Option<PlacementId>,
+) -> Result<f64, Error> {
     let started = deps.clock.monotonic();
     loop {
-        let status = deps.rpc.status(session).await?.status;
+        let status = source_status(deps, session, source).await?;
         if status.is_none_or(|s| !s.running || (s.settled == Some(true) && !s.asking)) {
             return Ok(deps.clock.monotonic().saturating_sub(started).as_secs_f64());
         }
@@ -498,12 +546,13 @@ async fn wait_quiet(deps: &MoveDeps, session: &str) -> Result<f64, Error> {
 
 /// The session file `session` runs on, as its holder reports it: a node's own path, never the central's copy of it
 /// (`node::mirror`), as the node reads and resumes it.
-async fn session_file(deps: &MoveDeps, session: &str, from: &Place) -> Result<String, Error> {
-    let status = match from {
-        Place::Central => deps.rpc.status(session).await?.status,
-        Place::Node { .. } => deps.links.placed.get(session).and_then(|p| p.status),
-    };
-    status
+async fn session_file(
+    deps: &MoveDeps,
+    session: &str,
+    source: Option<PlacementId>,
+) -> Result<String, Error> {
+    source_status(deps, session, source)
+        .await?
         .and_then(|s| s.session)
         .filter(|f| !f.is_empty())
         .ok_or_else(|| {
@@ -513,6 +562,34 @@ async fn session_file(deps: &MoveDeps, session: &str, from: &Place) -> Result<St
         })
 }
 
+async fn source_status(
+    deps: &MoveDeps,
+    session: &str,
+    source: Option<PlacementId>,
+) -> Result<Option<SessionStatus>, Error> {
+    match source {
+        None => {
+            require_claim(deps, session, None)?;
+            Ok(deps.rpc.status(session).await?.status)
+        }
+        Some(source) => Ok(source_placement(deps, session, source)?.status),
+    }
+}
+
+fn source_placement(
+    deps: &MoveDeps,
+    session: &str,
+    source: PlacementId,
+) -> Result<PlacedView, Error> {
+    let (_, placed) = deps
+        .links
+        .placed
+        .claimed(session)
+        .filter(|(claim, _)| *claim == source)
+        .ok_or_else(|| Error::refused(format!("{session}'s placement changed during the move")))?;
+    Ok(placed)
+}
+
 /// A transcript in memory: its tree and each file's bytes, in the tree's order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Copy {
@@ -520,18 +597,18 @@ struct Copy {
     bytes: Vec<Vec<u8>>,
 }
 
-/// Stop `session` and take its transcript off `from`. Off this machine it is read once the child exited; off a node
-/// it is read at the quiet point, then the child is stopped, as the node finds the file through its running child. A
-/// read that fails leaves the session running, or starts it again.
+/// Stop the source, then read the transcript. A failed read can be rolled back only after a confirmed stop.
 async fn stop_and_copy_transcript(
     deps: &MoveDeps,
     session: &str,
     from: &Place,
     replica: &str,
     file: &str,
+    claim: Option<PlacementId>,
 ) -> Result<Copy, Error> {
     match from {
         Place::Central => {
+            require_claim(deps, session, claim)?;
             // `stop_for_relaunch`, never `stop`: the conversation resumes, on its temp directory too (the files it
             // wrote there), which a plain stop removes.
             if let Some(outlived) = deps.rpc.stop_for_relaunch(session).await? {
@@ -550,33 +627,31 @@ async fn stop_and_copy_transcript(
                 });
             match read {
                 Ok(copy) => Ok(copy),
-                Err(e) => Err(back(deps, session, from, replica, file, e, None).await),
+                Err(e) => Err(back(deps, session, from, replica, file, claim, e).await),
             }
         }
         Place::Node { id, name } => {
-            // The transfer is registered before anything stops: a move refused a transfer (another one carries the
-            // session) has stopped nothing and must not restart anything, and the registration is held for the read.
-            let mut inbox = match deps.links.transfer_inbox(session, id) {
-                Ok(inbox) => inbox,
-                // Refused a transfer (another move carries this session): stopped nothing, restarts nothing.
-                Err(e) => return Err(e),
+            let claim =
+                claim.ok_or_else(|| Error::internal("a node move has no source placement"))?;
+            // A refused registration never stops or restarts anything.
+            let mut inbox = deps.links.transfer_inbox(session, id)?;
+            let remote = RemoteBackend::new(Arc::clone(&deps.links));
+            let stopped = async {
+                remote.stop_claimed(session, claim).await?;
+                wait_stopped(deps, session, name, claim).await
+            }
+            .await;
+            let read = match stopped {
+                Ok(()) => gather(deps, session, id, name, file, &mut inbox).await,
+                Err(e) => {
+                    deps.links.transfer_done(session);
+                    return Err(e);
+                }
             };
-            // Stopped first, as on this machine: a child that still runs can write its session file while the copy
-            // reads it, and the copy is what the new holder resumes. Past the stop there is nothing left to give back
-            // but a restart on the same holder, so the stop, the wait for it and the read all go through `back`: a
-            // wait that times out leaves the session stopped there, and it is started again rather than left down.
-            let read = match deps.rpc.stop_for_relaunch(session).await {
-                Ok(_) => match wait_stopped(deps, session, name).await {
-                    Ok(()) => gather(deps, session, id, name, file, &mut inbox).await,
-                    Err(e) => Err(e),
-                },
-                Err(e) => Err(e),
-            };
-            // This move's own registration, released however the read ended.
             deps.links.transfer_done(session);
             match read {
                 Ok(copy) => Ok(copy),
-                Err(e) => Err(back(deps, session, from, replica, file, e, None).await),
+                Err(e) => Err(back(deps, session, from, replica, file, Some(claim), e).await),
             }
         }
     }
@@ -706,14 +781,17 @@ impl Gathered {
 }
 
 /// Until node `name` reports `session`'s child stopped.
-async fn wait_stopped(deps: &MoveDeps, session: &str, name: &str) -> Result<(), Error> {
+async fn wait_stopped(
+    deps: &MoveDeps,
+    session: &str,
+    name: &str,
+    claim: PlacementId,
+) -> Result<(), Error> {
     let started = deps.clock.monotonic();
     let within = Duration::from_secs(u64::from(STOP_DEADLINE_SECS)) + TRANSFER_WITHIN;
     loop {
-        let stopped =
-            deps.links.placed.get(session).is_none_or(|p| {
-                p.stopping.is_none() && p.status.as_ref().is_some_and(|s| !s.running)
-            });
+        let placed = source_placement(deps, session, claim)?;
+        let stopped = placed.stopping.is_none() && placed.status.is_some_and(|s| !s.running);
         if stopped {
             return Ok(());
         }
@@ -876,120 +954,174 @@ fn out_of_turn(name: &str, op: &SessionOp) -> Error {
     ))
 }
 
-/// Move the replica's lease from `from` to `to`: what it was before, to put back.
-fn hand_over(
-    deps: &MoveDeps,
-    replica: &str,
-    from: &Place,
-    to: &Place,
-) -> Result<Option<lease::Lease>, Error> {
+/// The lease changed by this move, if any, and its previous node holder.
+struct LeaseMove {
+    epoch: Option<lease::Epoch>,
+    previous: Option<NodeId>,
+}
+
+fn hand_over(deps: &MoveDeps, replica: &str, from: &Place, to: &Place) -> Result<LeaseMove, Error> {
     let db = crate::locks::lock(&deps.db);
     let now = deps.clock.now();
-    let previous = lease::current(&db, replica)?;
-    if let (Place::Node { id, .. }, Some(held)) = (from, &previous)
-        && held.holder == Holder::Node(id.clone())
-    {
-        lease::release(&db, replica, id, held.epoch, now)?;
-    }
-    if let Place::Node { id, .. } = to
-        && let Err(e) = lease::acquire(&db, replica, id, now)
-    {
-        put_back(&db, replica, to, previous.as_ref(), now);
-        return Err(e.into());
-    }
-    Ok(previous)
-}
-
-/// The lease as it was before a hand-over that failed: released by `to`, taken again by the node that held it.
-fn put_back(db: &Db, replica: &str, to: &Place, previous: Option<&lease::Lease>, now: f64) {
-    if let Place::Node { id, .. } = to
-        && let Ok(Some(held)) = lease::current(db, replica)
-        && held.holder == Holder::Node(id.clone())
-        && let Err(e) = lease::release(db, replica, id, held.epoch, now)
-    {
-        tracing::warn!(
-            "move: replica {replica}'s lease not released by node {}: {e:?}",
-            id.0
-        );
-    }
+    let mut moved = LeaseMove {
+        epoch: None,
+        previous: None,
+    };
     if let Some(lease::Lease {
         holder: Holder::Node(node),
+        epoch,
         ..
-    }) = previous
-        && let Err(e) = lease::acquire(db, replica, node, now)
+    }) = lease::current(&db, replica)?
     {
-        tracing::warn!(
-            "move: replica {replica}'s lease not given back to node {}: {e:?}",
-            node.0
-        );
+        if !matches!(from, Place::Node { id, .. } if *id == node) {
+            return Err(Error::refused(format!(
+                "replica {replica}'s lease changed to node {} during the move",
+                node.0
+            )));
+        }
+        moved.epoch = Some(lease::release(&db, replica, &node, epoch, now)?);
+        moved.previous = Some(node);
+    }
+    if let Place::Node { id, .. } = to {
+        match lease::acquire(&db, replica, id, now) {
+            Ok(epoch) => moved.epoch = Some(epoch),
+            Err(e) => {
+                put_back(&db, replica, &Place::Central, &moved, now)?;
+                return Err(e.into());
+            }
+        }
+    }
+    Ok(moved)
+}
+
+/// Restore only the epoch allocated by this move; a new lease may belong to another session.
+fn put_back(db: &Db, replica: &str, to: &Place, moved: &LeaseMove, now: f64) -> Result<(), Error> {
+    let Some(epoch) = moved.epoch else {
+        return Ok(());
+    };
+    if lease::current(db, replica)?.is_none_or(|held| held.epoch != epoch) {
+        return Err(Error::refused(format!(
+            "replica {replica}'s lease changed after epoch {epoch}"
+        )));
+    }
+    if let Place::Node { id, .. } = to {
+        lease::release(db, replica, id, epoch, now)?;
+    }
+    if let Some(node) = &moved.previous {
+        lease::acquire(db, replica, node, now)?;
+    }
+    Ok(())
+}
+
+fn require_claim(
+    deps: &MoveDeps,
+    session: &str,
+    expected: Option<PlacementId>,
+) -> Result<(), Error> {
+    if deps.links.placed.has_claim(session, expected) {
+        Ok(())
+    } else {
+        Err(Error::refused(format!(
+            "{session}'s placement changed during the move"
+        )))
     }
 }
 
-/// Start `session` on `on`, in `replica`, resuming `file` (a path on that holder).
+/// Start using only the move's current placement. An unanswered spawn must not be undone or retried.
 async fn start(
     deps: &MoveDeps,
     session: &str,
     on: &Place,
     replica: &str,
     file: &str,
+    claim: Option<PlacementId>,
 ) -> Result<(), Error> {
+    require_claim(deps, session, claim)?;
     let mut spec = deps.launches.launch(session, on)?;
     spec.restore = Some(file.to_owned());
-    let label = spec.label.clone().unwrap_or_else(|| session.to_owned());
-    match on {
-        Place::Central => {
-            deps.links.placed.forget(session);
+    let label = spec.label.as_deref().unwrap_or(session);
+    match claim {
+        None => {
             let cwd = replica_path(deps, replica);
             std::fs::create_dir_all(&cwd).map_err(|e| Error::io(&cwd, &e))?;
             let cwd = cwd.to_string_lossy().into_owned();
-            deps.rpc.home(session, &cwd, &label).await?;
+            require_claim(deps, session, None)?;
+            deps.rpc.home(session, &cwd, label).await?;
+            require_claim(deps, session, None)?;
             spec.cwd = Some(cwd);
-            deps.rpc.start(&spec).await
+            match deps.rpc.start(&spec).await {
+                Err(e) if !matches!(e, Error::Unanswered(_)) => {
+                    // The local supervisor can retry a refused start on the recorded home. Remove it before resuming
+                    // elsewhere, and recover only when this stop confirms the destination has no child.
+                    require_claim(deps, session, None)?;
+                    match deps.rpc.stop_for_relaunch(session).await {
+                        Ok(None) => Err(e),
+                        Ok(Some(why)) => Err(Error::Unanswered(format!("{}; {why}", e.message()))),
+                        Err(stop) => Err(Error::Unanswered(format!(
+                            "{}; clearing the failed start: {}",
+                            e.message(),
+                            stop.message()
+                        ))),
+                    }
+                }
+                result => result,
+            }
         }
-        Place::Node { name, .. } => {
-            deps.rpc.place(session, name, replica).await?;
-            deps.rpc.home(session, replica, &label).await?;
+        Some(claim) => {
+            if !deps
+                .links
+                .placed
+                .home_if(session, replica, label, Some(claim))
+            {
+                return Err(Error::refused(format!(
+                    "{session}'s placement changed during the move"
+                )));
+            }
             spec.cwd = None;
-            deps.rpc.start(&spec).await
+            RemoteBackend::new(Arc::clone(&deps.links))
+                .start_claimed(&spec, claim)
+                .await
         }
     }
 }
 
-/// The move failed with `e` after `session` stopped on `from`: give back the lease `to` took (with what it was before)
-/// and start the session again on `from`, on `file`, its untouched transcript there. The error says both.
+fn claim_changed(session: &str, from: &Place, e: &Error) -> Error {
+    Error::refused(format!(
+        "{session} did not move: {}; and it is not started again on {}, which no longer holds it",
+        e.message(),
+        from.name()
+    ))
+}
+
+/// Recover a confirmed-stopped source on the transcript it never gave up.
 async fn back(
     deps: &MoveDeps,
     session: &str,
     from: &Place,
     replica: &str,
     file: &str,
+    claim: Option<PlacementId>,
     e: Error,
-    taken: Option<(&Place, Option<lease::Lease>)>,
 ) -> Error {
-    if let Some((to, previous)) = taken {
-        if *to == Place::Central
-            && let Err(stop) = deps.rpc.stop_for_relaunch(session).await
-        {
-            tracing::warn!(
-                "move: {session} not stopped on this machine: {}",
-                stop.message()
-            );
-        }
-        let db = crate::locks::lock(&deps.db);
-        put_back(&db, replica, to, previous.as_ref(), deps.clock.now());
+    if !deps.links.placed.has_claim(session, claim) {
+        return claim_changed(session, from, &e);
     }
-    // The placement is what says where the session belongs now: another actor may have changed it while this move
-    // ran (`node choose`, a stop), and starting the child here would then put the session somewhere it was moved off.
-    if !still_belongs(deps, session, from) {
+    if let Err(lease) = check_lease(deps, replica, from) {
         return Error::refused(format!(
-            "{session} did not move: {}; and it is not started again on {}, which no longer holds it",
+            "{session} did not move: {}; it was not restarted on {}: {}",
             e.message(),
-            from.name()
+            from.name(),
+            lease.message()
         ));
     }
-    match start(deps, session, from, replica, file).await {
+    match start(deps, session, from, replica, file, claim).await {
         Ok(()) => Error::refused(format!(
             "{session} did not move: {}. It runs on {} again, on its own transcript",
+            e.message(),
+            from.name()
+        )),
+        Err(Error::Unanswered(why)) => Error::Unanswered(format!(
+            "{session} did not move: {}; the restart on {} was not confirmed: {why}",
             e.message(),
             from.name()
         )),
@@ -999,19 +1131,6 @@ async fn back(
             from.name(),
             back.message()
         )),
-    }
-}
-
-/// Whether `session` may be started again on `from`: it is not, when its placement now names another holder — a `node
-/// choose` or a stop took it while this move ran, and starting here would put it where it was moved off.
-///
-/// No placement at all is not that: a move to this machine forgets the placement before it starts the session, so a
-/// start that fails there leaves none behind, and the session still has to be started again on the node it left.
-fn still_belongs(deps: &MoveDeps, session: &str, from: &Place) -> bool {
-    match (from, deps.links.placed.get(session)) {
-        (_, None) => true,
-        (Place::Node { id, .. }, Some(placed)) => placed.node == *id,
-        (Place::Central, Some(_)) => false,
     }
 }
 

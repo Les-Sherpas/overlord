@@ -213,6 +213,31 @@ fn api_get_sends_the_clients_token_and_prints_a_json_answer() {
 }
 
 #[test]
+fn api_get_routes_queries_without_replacing_their_explicit_project() {
+    let s = Suite::new();
+    for (path, target) in [
+        (
+            "/snapshot?limit=1",
+            "/api/snapshot?limit=1&project=%2Ftest%2Fapi",
+        ),
+        (
+            "/api/snapshot?limit=1&",
+            "/api/snapshot?limit=1&project=%2Ftest%2Fapi",
+        ),
+        (
+            "/api/snapshot?%70roject=other&limit=1",
+            "/api/snapshot?%70roject=other&limit=1",
+        ),
+        ("/healthz?", "/healthz?project=%2Ftest%2Fapi"),
+    ] {
+        let (origin, seen) = overlordd(&s.world, 200, "application/json", "{}");
+        let ran = s.get(TOKEN, &origin, path);
+        assert_eq!(ran.code, 0, "{}", ran.err);
+        assert_eq!(seen.lock().unwrap()[0].line, format!("GET {target}"));
+    }
+}
+
+#[test]
 fn api_get_prints_a_text_answer_as_text_and_refuses_a_non_2xx_in_its_words() {
     let s = Suite::new();
     let (origin, _) = overlordd(&s.world, 200, "text/plain", "ok");

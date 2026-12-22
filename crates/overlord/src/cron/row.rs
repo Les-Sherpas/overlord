@@ -9,8 +9,18 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use utoipa::ToSchema;
 
+use super::index::publish_change;
+use super::user::SCHEDULE_ACTION;
+
+/// Reserved for an incarnation in user schedule args and the jobs they queue. It is not a dispatch setting.
+pub(crate) const SCHEDULE_INCARNATION: &str = "_schedule_incarnation";
+pub(crate) const SCHEDULE_INCARNATION_PATH: &str = "$._schedule_incarnation";
+
 /// The columns [`CronDbRow`] reads (`last_result` and `last_result_ts` belong to [`super::run`]).
-pub(crate) const COLUMNS: &str = "workspace, name, schedule, action, args, enabled, created_ts, updated_ts, last_run_ts, last_status";
+pub(crate) const COLUMNS: &str = "workspace, name, schedule, action, args, enabled, created_ts, updated_ts, last_run_ts, last_status,
+    CASE WHEN action='schedule.dispatch' AND json_valid(args) THEN
+        CASE WHEN json_type(args, '$._schedule_incarnation')='integer' THEN json_extract(args, '$._schedule_incarnation') END
+    END";
 
 /// One `crons` row.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,6 +36,7 @@ pub struct CronDbRow {
     pub updated_ts: f64,
     pub last_run_ts: Option<f64>,
     pub last_status: Option<String>,
+    pub(crate) schedule_incarnation: Option<i64>,
 }
 
 impl CronDbRow {
@@ -41,8 +52,53 @@ impl CronDbRow {
             updated_ts: r.get(7)?,
             last_run_ts: r.get(8)?,
             last_status: r.get(9)?,
+            schedule_incarnation: r.get::<_, Option<i64>>(10)?.filter(|id| *id > 0),
         })
     }
+
+    fn visible_args(&self) -> Result<Value, Error> {
+        let mut args: Value = serde_json::from_str(&self.args)?;
+        if self.action == SCHEDULE_ACTION
+            && let Some(map) = args.as_object_mut()
+        {
+            map.remove(SCHEDULE_INCARNATION);
+        }
+        Ok(args)
+    }
+}
+
+/// A schedule's initial publish-change id is distinct even when the clock did not advance.
+/// Allocate it inside the same write transaction as the row carrying it.
+pub(crate) fn new_schedule_incarnation(db: &Db, key: &str, name: &str) -> Result<i64, Error> {
+    publish_change(db, key, name)?;
+    Ok(db.conn().last_insert_rowid())
+}
+
+/// Upgrade a legacy schedule inside its caller's write transaction. Its last queued id names exactly one
+/// job from that row, regardless of timestamp or argument edits. Other untagged jobs have no such witness.
+pub(crate) fn ensure_schedule_incarnation(db: &Db, row: &CronDbRow) -> Result<i64, Error> {
+    if let Some(id) = row.schedule_incarnation {
+        return Ok(id);
+    }
+    let id = new_schedule_incarnation(db, &row.workspace, &row.name)?;
+    db.conn().execute(
+        "UPDATE crons SET args=json_set(args, ?1, ?2) WHERE workspace=?3 AND name=?4",
+        rusqlite::params![SCHEDULE_INCARNATION_PATH, id, row.workspace, row.name],
+    )?;
+    if let Some(status) = &row.last_status
+        && let Some(job) = status
+            .strip_prefix("queued ")
+            .and_then(|n| n.parse::<i64>().ok())
+    {
+        db.conn().execute(
+            "UPDATE jobs SET payload=json_set(payload, ?1, ?2)
+             WHERE id=?3 AND type=?4 AND ?5='queued ' || id
+               AND CASE WHEN json_valid(payload) THEN json_type(payload, ?1) IS NULL
+                   AND json_extract(payload, '$.key')=?6 AND json_extract(payload, '$.cron')=?7 END",
+            rusqlite::params![SCHEDULE_INCARNATION_PATH, id, job, SCHEDULE_ACTION, status, row.workspace, row.name],
+        )?;
+    }
+    Ok(id)
 }
 
 /// A schedule as the panel and `cron list` print it: its stored row and its next run. Vigie's schedules (`GET
@@ -79,7 +135,7 @@ pub fn schedule_row(r: &CronDbRow, next_run: Option<String>) -> Result<ScheduleR
         name: r.name.clone(),
         schedule: r.schedule.clone(),
         action: r.action.clone(),
-        args: serde_json::from_str(&r.args)?,
+        args: r.visible_args()?,
         enabled: r.enabled,
         created: iso(Some(r.created_ts)),
         updated: iso(Some(r.updated_ts)),
@@ -96,7 +152,7 @@ pub fn format_row(r: &CronDbRow) -> Result<Map<String, Value>, Error> {
     out.insert("name".into(), Value::from(r.name.as_str()));
     out.insert("schedule".into(), Value::from(r.schedule.as_str()));
     out.insert("action".into(), Value::from(r.action.as_str()));
-    out.insert("args".into(), serde_json::from_str(&r.args)?);
+    out.insert("args".into(), r.visible_args()?);
     out.insert("enabled".into(), Value::Bool(r.enabled));
     out.insert("created".into(), iso_of(Some(r.created_ts)));
     out.insert("updated".into(), iso_of(Some(r.updated_ts)));

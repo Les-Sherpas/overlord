@@ -33,6 +33,7 @@ use super::ci::slot_ci;
 use super::facts::head_facts;
 use super::slots::{
     NewSelfReview, ReviewTool, Slot, SlotState, event, record_self_review, self_review_on,
+    slot_of_no,
 };
 use crate::sha::short;
 
@@ -242,59 +243,60 @@ pub fn reviewable(db: &Db, key: &str, slot: &Slot) -> Result<bool, Error> {
 
 /// Supersede the live reviews of every other head of `slot`'s pull request, then make the row of its current head,
 /// `waiting` until `now` + [`DEBOUNCE_SECONDS`], unless it exists; a row of that head superseded earlier (a force push
-/// back to it, a slot back to `preparing` on it, another slot on its pull request) waits again. One transaction.
+/// back to it, a slot back to `preparing` on it, another slot on its pull request) waits again. In the caller's
+/// transaction.
 fn schedule(db: &Db, key: &str, slot: &Slot, pr: i64, now: f64) -> Result<(), Error> {
-    db.atomically(|| -> Result<(), Error> {
-        let mut stmt = db.conn().prepare(
-            "UPDATE merge_head_reviews SET state='superseded', ended_ts=?5
-              WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND sha<>?4
-                AND state IN ('waiting','queued','running')
-             RETURNING sha",
+    let mut stmt = db.conn().prepare(
+        "UPDATE merge_head_reviews SET state='superseded', ended_ts=?5
+          WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND sha<>?4
+            AND state IN ('waiting','queued','running')
+         RETURNING sha",
+    )?;
+    let old: Vec<String> = stmt
+        .query_map(params![key, slot.repo, pr, slot.head_sha, now], |r| {
+            r.get(0)
+        })?
+        .collect::<Result<_, _>>()?;
+    for sha in old {
+        event(
+            db,
+            key,
+            slot.slot_no,
+            now,
+            review_event::SUPERSEDED,
+            short(&sha),
         )?;
-        let old: Vec<String> = stmt
-            .query_map(params![key, slot.repo, pr, slot.head_sha, now], |r| r.get(0))?
-            .collect::<Result<_, _>>()?;
-        for sha in old {
-            event(
-                db,
-                key,
-                slot.slot_no,
-                now,
-                review_event::SUPERSEDED,
-                short(&sha),
-            )?;
-        }
-        db.conn().execute(
-            "UPDATE merge_head_reviews
-                SET state='waiting', slot_no=?5, due_ts=?6, queued_ts=?7, job_id=NULL, error=NULL, started_ts=NULL,
-                    ended_ts=NULL
-              WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND sha=?4 AND state='superseded'",
-            params![
-                key,
-                slot.repo,
-                pr,
-                slot.head_sha,
-                slot.slot_no,
-                now + DEBOUNCE_SECONDS,
-                now
-            ],
-        )?;
-        db.conn().execute(
-            "INSERT INTO merge_head_reviews (workspace, repo, pr, sha, slot_no, state, due_ts, queued_ts)
-             VALUES (?1, lower(?2), ?3, ?4, ?5, 'waiting', ?6, ?7)
-             ON CONFLICT (workspace, repo, pr, sha) DO NOTHING",
-            params![
-                key,
-                slot.repo,
-                pr,
-                slot.head_sha,
-                slot.slot_no,
-                now + DEBOUNCE_SECONDS,
-                now
-            ],
-        )?;
-        Ok(())
-    })
+    }
+    db.conn().execute(
+        "UPDATE merge_head_reviews
+            SET state='waiting', slot_no=?5, due_ts=?6, queued_ts=?7, job_id=NULL, error=NULL, started_ts=NULL,
+                ended_ts=NULL
+          WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND sha=?4 AND state='superseded'",
+        params![
+            key,
+            slot.repo,
+            pr,
+            slot.head_sha,
+            slot.slot_no,
+            now + DEBOUNCE_SECONDS,
+            now
+        ],
+    )?;
+    db.conn().execute(
+        "INSERT INTO merge_head_reviews (workspace, repo, pr, sha, slot_no, state, due_ts, queued_ts)
+         VALUES (?1, lower(?2), ?3, ?4, ?5, 'waiting', ?6, ?7)
+         ON CONFLICT (workspace, repo, pr, sha) DO NOTHING",
+        params![
+            key,
+            slot.repo,
+            pr,
+            slot.head_sha,
+            slot.slot_no,
+            now + DEBOUNCE_SECONDS,
+            now
+        ],
+    )?;
+    Ok(())
 }
 
 /// What [`ensure_head_review`] did that someone must hear, after its transaction.
@@ -312,6 +314,20 @@ pub enum Ensured {
 /// row is superseded, a hand review covers it, a same-patch clean review carries to it, a due row is queued as a
 /// `merge.review` job, a row whose job died is failed. Nothing for a slot overlordd does not review.
 pub fn ensure_head_review(db: &Db, key: &str, slot: &Slot, now: f64) -> Result<Ensured, Error> {
+    db.atomically(|| {
+        // Read the current slot and waiting row under the same write transaction as enqueue and its event.
+        let Some(current) = slot_of_no(db, key, slot.slot_no)?.filter(|current| {
+            current.pr == slot.pr
+                && current.repo.eq_ignore_ascii_case(&slot.repo)
+                && current.head_sha == slot.head_sha
+        }) else {
+            return Ok(Ensured::Quiet);
+        };
+        reconcile_head(db, key, &current, now)
+    })
+}
+
+fn reconcile_head(db: &Db, key: &str, slot: &Slot, now: f64) -> Result<Ensured, Error> {
     let Some(pr) = slot.pr else {
         return Ok(Ensured::Quiet);
     };
@@ -359,40 +375,38 @@ fn promote(
     if let Some(facts) = &facts
         && let Some(from) = clean_same_patch(db, key, slot, pr, &facts.patch_id)?
     {
-        db.atomically(|| -> Result<(), Error> {
-            record_self_review(
-                db,
-                key,
-                slot,
-                &NewSelfReview {
-                    sha: &slot.head_sha,
-                    tool: ReviewTool::OmpReview,
-                    findings: 0,
-                    summary: &format!(
-                        "carried from {}: the same patch id, a rebase that changed nothing this pull request changes",
-                        short(&from)
-                    ),
-                    session: OVERLORD_REVIEWER,
-                },
-                now,
-            )?;
-            set_state(
-                db,
-                row.id,
-                &[ReviewState::Waiting],
-                ReviewState::Carried,
-                None,
-                now,
-            )?;
-            event(
-                db,
-                key,
-                slot.slot_no,
-                now,
-                review_event::CARRIED,
-                &format!("{} from {}", short(&slot.head_sha), short(&from)),
-            )
-        })?;
+        record_self_review(
+            db,
+            key,
+            slot,
+            &NewSelfReview {
+                sha: &slot.head_sha,
+                tool: ReviewTool::OmpReview,
+                findings: 0,
+                summary: &format!(
+                    "carried from {}: the same patch id, a rebase that changed nothing this pull request changes",
+                    short(&from)
+                ),
+                session: OVERLORD_REVIEWER,
+            },
+            now,
+        )?;
+        set_state(
+            db,
+            row.id,
+            &[ReviewState::Waiting],
+            ReviewState::Carried,
+            None,
+            now,
+        )?;
+        event(
+            db,
+            key,
+            slot.slot_no,
+            now,
+            review_event::CARRIED,
+            &format!("{} from {}", short(&slot.head_sha), short(&from)),
+        )?;
         return Ok(Ensured::Quiet);
     }
     if row.due_ts > now {
@@ -404,44 +418,40 @@ fn promote(
         .filter(|lines| *lines > MAX_LINES)
     {
         let why = format!("{lines} changed lines, over the {MAX_LINES} overlord reviews");
-        db.atomically(|| -> Result<(), Error> {
-            set_state(
-                db,
-                row.id,
-                &[ReviewState::Waiting],
-                ReviewState::Skipped,
-                Some(&why),
-                now,
-            )?;
-            event(
-                db,
-                key,
-                slot.slot_no,
-                now,
-                review_event::SKIPPED,
-                &format!("{} {lines} lines", short(&slot.head_sha)),
-            )
-        })?;
-        return Ok(Ensured::Skipped { lines });
-    }
-    let mut payload = Map::new();
-    payload.insert("key".to_owned(), Value::String(key.to_owned()));
-    payload.insert("review".to_owned(), Value::from(row.id));
-    db.atomically(|| -> Result<(), Error> {
-        let job = crate::jobs::queue::enqueue(db, REVIEW_ACTION, &payload, now)?;
-        db.conn().execute(
-            "UPDATE merge_head_reviews SET state='queued', job_id=?2 WHERE id=?1 AND state='waiting'",
-            params![row.id, job],
+        set_state(
+            db,
+            row.id,
+            &[ReviewState::Waiting],
+            ReviewState::Skipped,
+            Some(&why),
+            now,
         )?;
         event(
             db,
             key,
             slot.slot_no,
             now,
-            review_event::QUEUED,
-            short(&slot.head_sha),
-        )
-    })?;
+            review_event::SKIPPED,
+            &format!("{} {lines} lines", short(&slot.head_sha)),
+        )?;
+        return Ok(Ensured::Skipped { lines });
+    }
+    let mut payload = Map::new();
+    payload.insert("key".to_owned(), Value::String(key.to_owned()));
+    payload.insert("review".to_owned(), Value::from(row.id));
+    let job = crate::jobs::queue::enqueue(db, REVIEW_ACTION, &payload, now)?;
+    db.conn().execute(
+        "UPDATE merge_head_reviews SET state='queued', job_id=?2 WHERE id=?1",
+        params![row.id, job],
+    )?;
+    event(
+        db,
+        key,
+        slot.slot_no,
+        now,
+        review_event::QUEUED,
+        short(&slot.head_sha),
+    )?;
     Ok(Ensured::Quiet)
 }
 
@@ -504,32 +514,23 @@ fn reconcile_job(
             .unwrap_or_else(|| "its job died".to_owned()),
         None => "its job was lost".to_owned(),
     };
-    let moved = db.atomically(|| -> Result<bool, Error> {
-        if !set_state(
-            db,
-            row.id,
-            &[ReviewState::Queued, ReviewState::Running],
-            ReviewState::Failed,
-            Some(&error),
-            now,
-        )? {
-            return Ok(false);
-        }
-        event(
-            db,
-            key,
-            slot.slot_no,
-            now,
-            review_event::FAILED,
-            &format!("{} {error}", short(&slot.head_sha)),
-        )?;
-        Ok(true)
-    })?;
-    Ok(if moved {
-        Ensured::Failed { error }
-    } else {
-        Ensured::Quiet
-    })
+    set_state(
+        db,
+        row.id,
+        &[ReviewState::Queued, ReviewState::Running],
+        ReviewState::Failed,
+        Some(&error),
+        now,
+    )?;
+    event(
+        db,
+        key,
+        slot.slot_no,
+        now,
+        review_event::FAILED,
+        &format!("{} {error}", short(&slot.head_sha)),
+    )?;
+    Ok(Ensured::Failed { error })
 }
 
 /// Supersede the `waiting` and `queued` reviews of workspace `key` whose slot no longer reviews that head (it moved

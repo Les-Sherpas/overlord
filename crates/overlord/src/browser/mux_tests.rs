@@ -43,7 +43,7 @@ struct Rig {
 
 impl Rig {
     fn new() -> Rig {
-        let (mut mux, first) = Mux::start();
+        let (mut mux, first) = Mux::start(1);
         let ids: Vec<u64> = upstream(&first)
             .iter()
             .map(|m| m["id"].as_u64().unwrap())
@@ -567,8 +567,13 @@ fn closing_the_live_view_hands_the_tab_back_and_a_gone_session_drops_what_it_hel
 
     let viewer = watch(&mut rig, "TB");
     rig.mux.take(viewer);
+    let upstream_id = rig.mux.next_id;
     rig.mux.client(b, json!({ "id": 11, "method": "Page.navigate", "sessionId": "PAGE-B", "params": { "url": "https://a/" } }));
     rig.mux.disconnect(b);
+    assert!(
+        !rig.mux.pending.contains_key(&upstream_id),
+        "a command never sent to Chrome cannot wait for a reply"
+    );
     assert!(
         upstream(&rig.mux.release(viewer)).is_empty(),
         "a session that left sends nothing when the tab is handed back"
@@ -665,6 +670,65 @@ fn a_disconnecting_session_detaches_its_sessions_and_keeps_its_tabs() {
         json!({ "targetInfos": [target_info("TA", "page")] }),
     );
     assert_eq!(read["result"]["targetInfos"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn a_browser_attach_that_finishes_after_disconnect_is_detached() {
+    let mut rig = Rig::new();
+    let (conn, outs) = rig.mux.connect("A");
+    let attach = only(upstream(&outs));
+    assert!(
+        rig.mux
+            .client(conn, json!({ "id": 1, "method": "Target.getTargets" }))
+            .is_empty()
+    );
+    assert!(rig.mux.disconnect(conn).is_empty());
+
+    let outs = rig
+        .mux
+        .upstream(json!({ "id": attach["id"], "result": { "sessionId": "LATE" } }));
+    let detach = only(upstream(&outs));
+    assert_eq!(detach["method"], "Target.detachFromTarget");
+    assert_eq!(detach["params"]["sessionId"], "LATE");
+    assert!(detach.get("sessionId").is_none());
+    assert!(to_client(&outs, conn).is_empty());
+}
+
+#[test]
+fn disconnecting_with_a_held_creation_sends_the_next_queued_creation() {
+    let mut rig = Rig::new();
+    let (a, sa) = rig.connect("A");
+    let (b, sb) = rig.connect("B");
+    rig.create_tab(a, &sa, "TA");
+    let attach = only(upstream(&rig.mux.client(
+        a,
+        json!({ "id": 2, "method": "Target.attachToTarget", "params": { "targetId": "TA", "flatten": true } }),
+    )));
+    rig.mux
+        .upstream(json!({ "id": attach["id"], "result": { "sessionId": "PAGE-A" } }));
+    let viewer = watch(&mut rig, "TA");
+    rig.mux.take(viewer);
+    let held = rig.mux.client(
+        a,
+        json!({ "id": 3, "method": "Target.createTarget", "sessionId": "PAGE-A", "params": { "url": "about:blank" } }),
+    );
+    let queued = rig.mux.client(
+        b,
+        json!({ "id": 4, "method": "Target.createTarget", "params": { "url": "about:blank" } }),
+    );
+    assert!(held.is_empty() && queued.is_empty());
+
+    let next = only(
+        upstream(&rig.mux.disconnect(a))
+            .into_iter()
+            .filter(|m| m["method"] == "Target.createTarget")
+            .collect(),
+    );
+    assert_eq!(next["sessionId"], sb);
+    let outs = rig
+        .mux
+        .upstream(json!({ "id": next["id"], "result": { "targetId": "TB" } }));
+    assert_eq!(only(to_client(&outs, b))["id"], 4);
 }
 
 #[test]

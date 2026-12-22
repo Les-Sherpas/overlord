@@ -7,14 +7,13 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde_json::Value;
-use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+use tokio::io::{AsyncWriteExt as _, BufReader};
 use tokio::net::UnixStream;
 use tokio::sync::{mpsc, oneshot, watch};
 
+use super::frame::{MAX_FRAME, read_frame};
 use super::mux::{ConnId, Input, Mux, Out, Tab, ViewerId, ViewerOut};
 
-/// A frame longer than this is a broken host, not a page.
-const MAX_FRAME: usize = 64 * 1024 * 1024;
 const RECONNECT_EVERY: Duration = Duration::from_secs(2);
 /// What an omp connection or a live view may have queued before it is cut: a client that does not read.
 const CONN_QUEUE: usize = 1024;
@@ -191,11 +190,13 @@ struct Sinks {
 }
 
 async fn run(socket: PathBuf, mut rx: mpsc::Receiver<Cmd>, changed: watch::Sender<u64>) {
+    // The command queue outlives each socket; a delayed command must still name only its original handle.
+    let mut next_handle = 1;
     loop {
         match UnixStream::connect(&socket).await {
             Ok(stream) => {
                 tracing::info!("browser: connected to {}", socket.display());
-                serve(stream, &mut rx, &changed).await;
+                next_handle = serve(stream, &mut rx, &changed, next_handle).await;
                 tracing::warn!("browser: the host closed {}", socket.display());
                 changed.send_modify(|n| *n += 1);
             }
@@ -241,33 +242,37 @@ fn frame_bytes(msg: &Value) -> Vec<u8> {
     bytes
 }
 
-async fn serve(stream: UnixStream, rx: &mut mpsc::Receiver<Cmd>, changed: &watch::Sender<u64>) {
+async fn serve(
+    stream: UnixStream,
+    rx: &mut mpsc::Receiver<Cmd>,
+    changed: &watch::Sender<u64>,
+    next_handle: u64,
+) -> u64 {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
     let mut buf = Vec::new();
-    let (mut mux, first) = Mux::start();
+    let (mut mux, first) = Mux::start(next_handle);
     let mut sinks = Sinks::default();
     if dispatch(first, &mut write, &mut sinks, &mut mux, changed)
         .await
         .is_err()
     {
-        return;
+        return next_handle;
     }
     loop {
         let outs = tokio::select! {
-            read = reader.read_until(0, &mut buf) => {
-                match read {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) if buf.last() == Some(&0) => {
-                        buf.pop();
-                        let frame = std::mem::take(&mut buf);
-                        match serde_json::from_slice::<Value>(&frame) {
-                            Ok(msg) => mux.upstream(msg),
-                            Err(_) => Vec::new(),
-                        }
+            frame = read_frame(&mut reader, &mut buf, MAX_FRAME) => {
+                let frame = match frame {
+                    Ok(Some(frame)) => frame,
+                    Ok(None) => break,
+                    Err(e) => {
+                        tracing::warn!("browser: invalid host stream: {e}");
+                        break;
                     }
-                    Ok(_) if buf.len() > MAX_FRAME => break,
-                    Ok(_) => Vec::new(),
+                };
+                match serde_json::from_slice::<Value>(&frame) {
+                    Ok(msg) => mux.upstream(msg),
+                    Err(_) => Vec::new(),
                 }
             }
             cmd = rx.recv() => {
@@ -290,6 +295,7 @@ async fn serve(stream: UnixStream, rx: &mut mpsc::Receiver<Cmd>, changed: &watch
         }
     }
     drop(conns);
+    mux.next_handle()
 }
 
 fn command(cmd: Cmd, mux: &mut Mux, sinks: &mut Sinks) -> Vec<Out> {

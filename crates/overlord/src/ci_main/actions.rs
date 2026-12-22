@@ -1,14 +1,13 @@
 //! What overlordd asks of GitHub Actions itself, through `gh` as the repository's `gh` account (the token in `env`,
-//! never the host's active one): restart a failed run, read a failed job's failed step and its log. The verdict itself
-//! comes from the check runs ([`super::github`]); these are only what they cannot give. The main-CI watch reads them
-//! for a red main, the slots pass ([`crate::merge::ci_red`]) for a red pull request head.
+//! never the host's active one): verify a run's attempt and jobs, restart it, and read failed jobs' logs.
 
 use overlord_core::Error;
 use overlord_core::exec::Exec;
 use overlord_core::json::js_trim;
-use serde::Deserialize;
+use serde::{Deserialize, de::DeserializeOwned};
 
 use super::body::excerpt;
+use super::github::{Check, CheckState, RunRef, actions_link};
 use crate::merge::gh::call_with;
 
 /// A run's jobs, as `gh api repos/<repo>/actions/runs/<id>/jobs` answers.
@@ -34,12 +33,165 @@ struct StepJson {
     conclusion: Option<String>,
 }
 
+#[derive(Deserialize)]
+struct RunJson {
+    id: u64,
+    head_sha: String,
+    run_attempt: std::num::NonZeroU64,
+    status: String,
+    conclusion: Option<String>,
+    repository: RepositoryJson,
+}
+
+#[derive(Deserialize)]
+struct RepositoryJson {
+    full_name: String,
+}
+
+pub(super) struct Completed {
+    pub attempt: RunRef,
+    pub failed: bool,
+}
+
+pub(super) async fn completed_attempt(
+    exec: &dyn Exec,
+    env: &[(String, String)],
+    repo: &str,
+    sha: &str,
+    run_id: u64,
+) -> Result<Option<Completed>, Error> {
+    let path = format!("repos/{repo}/actions/runs/{run_id}");
+    let run: RunJson = get(exec, env, &path, &[]).await?;
+    if run.id != run_id
+        || !run.repository.full_name.eq_ignore_ascii_case(repo)
+        || run.head_sha != sha
+        || run.status != "completed"
+    {
+        return Ok(None);
+    }
+    let Some(conclusion) = run
+        .conclusion
+        .as_deref()
+        .and_then(CheckState::completed)
+        .filter(|state| *state != CheckState::Pending)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(Completed {
+        attempt: RunRef {
+            run_id,
+            attempt: run.run_attempt.get(),
+        },
+        failed: conclusion.red(),
+    }))
+}
+
+#[derive(Deserialize)]
+struct AttemptPage {
+    jobs: Vec<AttemptJob>,
+}
+
+#[derive(Deserialize)]
+struct AttemptJob {
+    #[serde(flatten)]
+    job: JobJson,
+    run_id: u64,
+    run_attempt: Option<u64>,
+    head_sha: String,
+    status: String,
+}
+
+pub(super) struct AttemptJobs {
+    run: RunRef,
+    pages: Vec<AttemptPage>,
+}
+
+pub(super) async fn attempt_jobs(
+    exec: &dyn Exec,
+    env: &[(String, String)],
+    repo: &str,
+    sha: &str,
+    run: RunRef,
+) -> Result<Option<AttemptJobs>, Error> {
+    let path = format!(
+        "repos/{repo}/actions/runs/{}/attempts/{}/jobs?per_page=100",
+        run.run_id, run.attempt,
+    );
+    let pages: Vec<AttemptPage> = get(exec, env, &path, &["--paginate", "--slurp"]).await?;
+    if pages.iter().flat_map(|page| &page.jobs).any(|job| {
+        job.run_id != run.run_id
+            || job.head_sha != sha
+            || job
+                .run_attempt
+                .is_some_and(|attempt| attempt != run.attempt)
+    }) {
+        return Ok(None);
+    }
+    Ok(Some(AttemptJobs { run, pages }))
+}
+
+impl AttemptJobs {
+    fn matching(&self, repo: &str, check: &Check) -> Option<&JobJson> {
+        let (link_repo, linked, job_id) = actions_link(&check.url)?;
+        if !repo.eq_ignore_ascii_case(link_repo) || linked.run_id != self.run.run_id {
+            return None;
+        }
+        let mut jobs = self.pages.iter().flat_map(|page| &page.jobs).filter(|row| {
+            let job = &row.job;
+            if let Some(id) = job_id {
+                job.id == id
+            } else {
+                linked.attempt == self.run.attempt
+                    && (job.name == check.name
+                        || check
+                            .name
+                            .split_once(" / ")
+                            .is_some_and(|(_, name)| job.name == name))
+            }
+        });
+        let row = jobs.next()?;
+        if jobs.next().is_some()
+            || row.status != "completed"
+            || row
+                .job
+                .conclusion
+                .as_deref()
+                .and_then(CheckState::completed)
+                != Some(check.state)
+        {
+            return None;
+        }
+        Some(&row.job)
+    }
+
+    pub(super) fn job_id(&self, repo: &str, check: &Check) -> Option<u64> {
+        self.matching(repo, check).map(|job| job.id)
+    }
+
+    pub(super) async fn log(
+        &self,
+        exec: &dyn Exec,
+        env: &[(String, String)],
+        repo: &str,
+        check: &Check,
+        lines: usize,
+    ) -> (Option<String>, String) {
+        match self.matching(repo, check) {
+            Some(job) => job_log(exec, env, repo, job, lines).await,
+            None => (
+                None,
+                "(log unavailable: the attempt lists no failed job for this check)".to_owned(),
+            ),
+        }
+    }
+}
+
 /// Case-insensitive: the check-run GraphQL spells conclusions `FAILURE`, the Actions jobs REST API `failure`.
 fn failed(conclusion: Option<&str>) -> bool {
-    matches!(
-        conclusion.map(str::to_ascii_uppercase).as_deref(),
-        Some("FAILURE" | "TIMED_OUT" | "CANCELLED" | "ACTION_REQUIRED" | "STARTUP_FAILURE")
-    )
+    conclusion.is_some_and(|conclusion| {
+        conclusion.eq_ignore_ascii_case("cancelled")
+            || CheckState::completed(conclusion).is_some_and(CheckState::red)
+    })
 }
 
 /// The job name a check's rollup name shows: `main / rust` is the job `rust`, a name with no workflow prefix is its
@@ -109,6 +261,16 @@ pub async fn failed_job_log(
             "(log unavailable: the run lists no failed job for this check)".to_owned(),
         );
     };
+    job_log(exec, env, repo, job, lines).await
+}
+
+async fn job_log(
+    exec: &dyn Exec,
+    env: &[(String, String)],
+    repo: &str,
+    job: &JobJson,
+    lines: usize,
+) -> (Option<String>, String) {
     let step = job
         .steps
         .iter()
@@ -137,7 +299,20 @@ async fn jobs_of(
     run_id: u64,
 ) -> Result<JobsJson, Error> {
     let path = format!("repos/{repo}/actions/runs/{run_id}/jobs");
-    let ran = exec.run_async(&call_with(&["gh", "api", &path], env)).await;
+    get(exec, env, &path, &[]).await
+}
+
+async fn get<T: DeserializeOwned>(
+    exec: &dyn Exec,
+    env: &[(String, String)],
+    path: &str,
+    flags: &[&str],
+) -> Result<T, Error> {
+    let argv: Vec<_> = ["gh", "api", path]
+        .into_iter()
+        .chain(flags.iter().copied())
+        .collect();
+    let ran = exec.run_async(&call_with(&argv, env)).await;
     if ran.code != 0 {
         return Err(Error::internal(format!(
             "gh api {path}: {}",

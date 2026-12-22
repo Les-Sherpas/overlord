@@ -501,6 +501,121 @@ fn ready_needs_green_checks_and_a_self_review_of_the_exact_head() {
 }
 
 #[test]
+fn manual_ready_requires_the_checked_head() {
+    let s = Suite::new();
+    let slot = s.preparing();
+    assert_eq!(s.review(slot, SHA, "0").code, 0);
+    let before = s.slot(slot);
+    s.pr(REPO, 10, "OPEN", "main", HEAD2);
+
+    let green = s.ready_unreviewed(slot);
+    assert!(
+        green.error().contains("checks are on 2222222, not 1111111"),
+        "{}",
+        green.out
+    );
+    s.checks(10, &[("pr / rust", "FAILURE")]);
+    let overridden = s.merge(
+        Some(ANN),
+        "update",
+        &[
+            "--slot",
+            &slot.to_string(),
+            "--ready",
+            "--ci-override",
+            "outage",
+        ],
+    );
+    assert!(
+        overridden
+            .error()
+            .contains("checks are on 2222222, not 1111111"),
+        "{}",
+        overridden.out
+    );
+
+    let db = s.db();
+    assert_eq!(s.slot(slot), before);
+    assert_eq!(count_events(&db, KEY, slot, "ready").unwrap(), 0);
+    assert_eq!(count_events(&db, KEY, slot, "ci-override").unwrap(), 0);
+}
+
+#[test]
+fn manual_ready_rechecks_the_local_head_after_github_read() {
+    use crate::merge::slots::{Update, refresh};
+
+    let s = Suite::new();
+    let slot = s.preparing();
+    s.self_reviewed(slot, HEAD2);
+    let db = s.db();
+    s.gh.after_pr_read(REPO, 10, move || {
+        refresh(
+            &db,
+            KEY,
+            slot,
+            &Update {
+                head: Some(HEAD2.to_owned()),
+                ..Update::default()
+            },
+            T0 + 1.0,
+        )
+        .unwrap();
+    });
+
+    let ready = s.ready_unreviewed(slot);
+    assert!(
+        ready.error().contains("changed while checking readiness"),
+        "{}",
+        ready.out
+    );
+    let current = s.slot(slot);
+    assert_eq!(current.head_sha, HEAD2);
+    assert_eq!(current.state.as_str(), "preparing");
+    assert_eq!(count_events(&s.db(), KEY, slot, "ready").unwrap(), 0);
+}
+
+#[test]
+fn manual_ready_checks_an_explicit_new_head_even_if_the_old_head_was_ready() {
+    let s = Suite::new();
+    let slot = s.ready("fix-one", 10, SHA, &[]);
+    s.pr(REPO, 10, "OPEN", "main", HEAD2);
+    s.self_reviewed(slot, HEAD2);
+    s.checks(10, &[("pr / rust", "FAILURE")]);
+    let args = ["--slot", "1", "--head", HEAD2, "--ready"];
+
+    let red = s.merge(Some(ANN), "update", &args);
+    assert!(red.error().contains("CI is red on 2222222"), "{}", red.out);
+    assert_eq!(s.slot(slot).head_sha, SHA);
+    assert_eq!(s.slot(slot).state.as_str(), "ready");
+    assert_eq!(count_events(&s.db(), KEY, slot, "ready").unwrap(), 1);
+
+    s.checks(10, &[("pr / rust", "SUCCESS")]);
+    let green = s.merge(Some(ANN), "update", &args);
+    assert_eq!(green.code, 0, "{} {}", green.out, green.err);
+    assert_eq!(s.slot(slot).head_sha, HEAD2);
+    assert_eq!(s.slot(slot).state.as_str(), "ready");
+    assert_eq!(count_events(&s.db(), KEY, slot, "ready").unwrap(), 2);
+}
+
+#[test]
+fn manual_ready_unchanged_and_metadata_only_updates_need_no_github_read() {
+    let s = Suite::new();
+    let ready = s.ready("fix-one", 10, SHA, &[]);
+    let called = s.ready("fix-two", 11, HEAD2, &[]);
+    assert_eq!(s.call(called).code, 0);
+    lock(&s.gh.views).clear();
+
+    assert_eq!(s.ready_unreviewed(ready).json()["state"], "ready");
+    assert_eq!(s.ready_unreviewed(called).json()["state"], "called");
+    let edit = s.update(ready, &["--note", "local edit"]);
+    assert_eq!(edit.code, 0, "{} {}", edit.out, edit.err);
+    assert_eq!(s.slot(ready).note.as_deref(), Some("local edit"));
+    let db = s.db();
+    assert_eq!(count_events(&db, KEY, ready, "ready").unwrap(), 1);
+    assert_eq!(count_events(&db, KEY, called, "ready").unwrap(), 1);
+}
+
+#[test]
 fn a_self_review_of_an_older_head_does_not_make_the_new_head_ready() {
     let s = Suite::new();
     let slot = s.preparing();

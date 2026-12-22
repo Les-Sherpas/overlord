@@ -24,6 +24,7 @@ use crate::backup::{Failure, RunResult, restore, run_recorded, status};
 use crate::config::daemon::DaemonFile;
 use crate::rpc::fake::FakeHost;
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
+use overlord_core::exec::{CallEnv, Ran};
 use overlord_core::{Env, FakeExec, FixedClock};
 use overlord_db::Db;
 use overlord_testkit::World;
@@ -585,8 +586,8 @@ fn removes_pruned_archives_from_a_local_target() {
 #[test]
 fn removes_pruned_archives_from_a_remote_target_in_one_ssh_rm() {
     let names = ["a.tar.gz.age".to_owned(), "b.tar.gz.age".to_owned()];
-    let exec = FakeExec::new().otherwise(overlord_core::exec::Ran::ok(""));
-    crate::backup::transport::remove(&exec, "nas:/mnt/backups", &names).unwrap();
+    let exec = FakeExec::new().otherwise(Ran::ok(""));
+    crate::backup::transport::remove(&exec, REMOTE_TARGET, &names).unwrap();
     let argv: Vec<Vec<String>> = exec.calls().into_iter().map(|c| c.argv).collect();
     assert_eq!(
         argv,
@@ -596,19 +597,29 @@ fn removes_pruned_archives_from_a_remote_target_in_one_ssh_rm() {
             "BatchMode=yes",
             "-o",
             "ConnectTimeout=10",
-            "nas",
-            "rm -f -- /mnt/backups/a.tar.gz.age /mnt/backups/b.tar.gz.age",
+            "--",
+            "backup@nas",
+            "rm -f -- '/mnt/backup files/a.tar.gz.age' '/mnt/backup files/b.tar.gz.age'",
         ]]
     );
 
-    let refused = FakeExec::new()
-        .otherwise(overlord_core::exec::Ran::code(1).with_err(" permission denied\n"));
+    let refused = FakeExec::new().otherwise(Ran::code(1).with_err(" permission denied\n"));
     assert_eq!(
-        crate::backup::transport::remove(&refused, "nas:/mnt/backups", &names),
+        crate::backup::transport::remove(&refused, REMOTE_TARGET, &names),
         Err(Failure::Backup(
             "ssh exited 1: permission denied".to_owned()
         ))
     );
+}
+
+#[test]
+fn lists_remote_archives_in_a_target_with_spaces() {
+    let exec = FakeExec::new().on(
+        "ls -1 -- '/mnt/backup files'",
+        Ran::ok("overlord-20260101T000000Z.tar.gz.age\nan older notes file\n"),
+    );
+    let names = crate::backup::transport::list(&exec, REMOTE_TARGET).unwrap();
+    assert_eq!(names, [ARCHIVE_NAME, "an older notes file"]);
 }
 
 // ── restore and upload through the transport ───────────────────────────────────────────────────────────────────────
@@ -728,56 +739,155 @@ fn archives_and_restores_a_symlink_in_the_agent_dir_as_a_symlink() {
     );
 }
 
-/// A file named like an archive, and the `rsync`/`ssh` that stand for a remote target whose `sha256sum` says
-/// `remote_sha` (else the file's own).
-fn upload_world(w: &BackupWorld, remote_sha: Option<&str>) -> (PathBuf, FakeExec) {
-    let local = w.root().join("overlord-20260101T000000Z.tar.gz.age");
+#[cfg(unix)]
+#[test]
+fn archives_a_symlinked_agent_root_as_a_directory_without_following_child_links() {
+    let w = BackupWorld::new();
+    let moved = w.root().join("relocated agent");
+    fs::rename(&w.agent, &moved).unwrap();
+    std::os::unix::fs::symlink("relocated agent", &w.agent).unwrap();
+    std::os::unix::fs::symlink("mcp-auth.json", moved.join("relative-link")).unwrap();
+
+    let archive = w.run(T0);
+    let restored = w.root().join("restored");
+    w.restore(&archive.file, &restored, &w.key_file).unwrap();
+    let agent = restored.join("agent");
+    assert!(fs::symlink_metadata(&agent).unwrap().is_dir());
+    assert_eq!(
+        fs::read_to_string(agent.join("sessions/-code-perso-overlord/s1.jsonl")).unwrap(),
+        "{\"turn\": 1}\n"
+    );
+    assert_eq!(
+        fs::read_link(agent.join("relative-link")).unwrap(),
+        Path::new("mcp-auth.json")
+    );
+}
+
+#[test]
+fn a_local_upload_preserves_a_competing_archive_in_a_target_with_spaces() {
+    let w = BackupWorld::new();
+    let target = w.root().join("local backup files");
+    fs::create_dir(&target).unwrap();
+    let first = w.run_to(&target, T0).unwrap();
+    let original = fs::read(&first.file).unwrap();
+
+    let failure = w.run_to(&target, T0).unwrap_err();
+    assert!(
+        failure.message().starts_with(first.file.as_str()),
+        "{failure:?}"
+    );
+    assert_eq!(fs::read(&first.file).unwrap(), original);
+    assert_eq!(
+        sorted_names(&target),
+        [format!("overlord-{}.tar.gz.age", stamp(T0))]
+    );
+}
+
+const ARCHIVE_NAME: &str = "overlord-20260101T000000Z.tar.gz.age";
+const REMOTE_TARGET: &str = "backup@nas:/mnt/backup files";
+const REMOTE_STAGE: &str = "/mnt/backup files/.overlord-upload.Ab12Cd34";
+
+/// A synthetic archive and the replies to its remote stage, transfer, checksum, publish and cleanup.
+fn upload_world(w: &World, remote_sha: Option<&str>, transfer: Ran) -> (PathBuf, FakeExec) {
+    let dir = w.root().join("source files");
+    fs::create_dir(&dir).unwrap();
+    let local = dir.join(ARCHIVE_NAME);
     fs::write(&local, "payload").unwrap();
     let sha = crate::backup::transport::sha256(&local).unwrap();
     let said = remote_sha.unwrap_or(&sha);
     let exec = FakeExec::new()
-        .on("rsync", overlord_core::exec::Ran::ok(""))
+        .on("mktemp -d --", Ran::ok(format!("{REMOTE_STAGE}\n")))
+        .on("rsync -t", transfer)
         .on(
-            "sha256sum",
-            overlord_core::exec::Ran::ok(format!("{said}  /mnt/b/archive\n")),
-        );
+            "sha256sum --",
+            Ran::ok(format!("{said}  {REMOTE_STAGE}/archive\n")),
+        )
+        .on("link --", Ran::ok(""))
+        .on("rm -rf --", Ran::ok(""));
     (local, exec)
 }
 
 #[test]
 fn uploads_to_a_remote_target_and_checks_its_sha256() {
-    let w = BackupWorld::new();
-    let (local, exec) = upload_world(&w, None);
-    crate::backup::transport::upload(&exec, &local, "nas:/mnt/b").unwrap();
-    let argv: Vec<Vec<String>> = exec.calls().into_iter().map(|c| c.argv).collect();
-    assert_eq!(argv.len(), 2);
-    assert_eq!(argv[0][0], "rsync");
+    let w = World::new();
+    let (local, exec) = upload_world(&w, None, Ran::ok(""));
+    crate::backup::transport::upload(&exec, &local, REMOTE_TARGET).unwrap();
+    let calls = exec.calls();
+    let transfer = &calls[1];
+    let CallEnv::Add(env) = &transfer.env;
+    assert_eq!(env.get("RSYNC_OLD_ARGS").map(String::as_str), Some("1"));
+    assert_eq!(env.get("RSYNC_PROTECT_ARGS").map(String::as_str), Some("0"));
     assert_eq!(
-        argv[0][argv[0].len() - 2..],
+        transfer.argv,
         [
-            local.to_string_lossy().into_owned(),
-            "nas:/mnt/b/".to_owned()
-        ]
+            "rsync",
+            "-t",
+            "--timeout=60",
+            "-e",
+            "ssh -o BatchMode=yes -o ConnectTimeout=10",
+            "--",
+            &local.to_string_lossy(),
+            &format!("backup@nas:'{REMOTE_STAGE}/archive'"),
+        ],
     );
-    assert_eq!(argv[1][0], "ssh");
+    let remote_commands: Vec<_> = calls
+        .iter()
+        .filter(|call| call.argv.first().is_some_and(|program| program == "ssh"))
+        .map(|call| {
+            assert_eq!(call.argv[5..7], ["--", "backup@nas"]);
+            call.argv.last().unwrap().as_str()
+        })
+        .collect();
     assert_eq!(
-        argv[1][argv[1].len() - 2..],
+        remote_commands,
         [
-            "nas".to_owned(),
-            "sha256sum /mnt/b/overlord-20260101T000000Z.tar.gz.age".to_owned()
+            "mktemp -d -- '/mnt/backup files/.overlord-upload.XXXXXXXX'",
+            &format!("sha256sum -- '{REMOTE_STAGE}/archive'"),
+            &format!("link -- '{REMOTE_STAGE}/archive' '/mnt/backup files/{ARCHIVE_NAME}'"),
+            &format!("rm -rf -- '{REMOTE_STAGE}'"),
         ]
     );
 }
 
 #[test]
 fn refuses_a_remote_copy_whose_sha256_differs() {
-    let w = BackupWorld::new();
-    let (local, exec) = upload_world(&w, Some(&"0".repeat(64)));
+    let w = World::new();
+    let (local, exec) = upload_world(&w, Some(&"0".repeat(64)), Ran::ok(""));
     assert_eq!(
-        crate::backup::transport::upload(&exec, &local, "nas:/mnt/b"),
+        crate::backup::transport::upload(&exec, &local, REMOTE_TARGET),
+        Err(Failure::Backup(format!(
+            "checksum mismatch on {REMOTE_TARGET}/{ARCHIVE_NAME}"
+        )))
+    );
+    let commands: Vec<_> = exec
+        .calls()
+        .into_iter()
+        .filter_map(|call| call.argv.into_iter().last())
+        .collect();
+    assert_eq!(
+        commands[2..],
+        [
+            format!("sha256sum -- '{REMOTE_STAGE}/archive'"),
+            format!("rm -rf -- '{REMOTE_STAGE}'"),
+        ],
+    );
+}
+
+#[test]
+fn failed_remote_transfer_cleans_staging_without_checking_or_publishing() {
+    let w = World::new();
+    let (local, exec) = upload_world(&w, None, Ran::code(1).with_err("transfer failed"));
+    assert_eq!(
+        crate::backup::transport::upload(&exec, &local, REMOTE_TARGET),
         Err(Failure::Backup(
-            "checksum mismatch on nas:/mnt/b/overlord-20260101T000000Z.tar.gz.age".to_owned()
+            "rsync exited 1: transfer failed".to_owned()
         ))
+    );
+    let calls = exec.calls();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(
+        calls[2].argv.last(),
+        Some(&format!("rm -rf -- '{REMOTE_STAGE}'"))
     );
 }
 

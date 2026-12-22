@@ -40,7 +40,7 @@ use super::watch::WatchCursor;
 use crate::node::approval::{command_problem, why_problem};
 use crate::node::link::{Links, LiveNode};
 use crate::node::offline::{OfflineChoice, Parked};
-use crate::node::placed::{AfterStop, PlacedView, asleep_or_revoked};
+use crate::node::placed::{AfterStop, PlacedView, PlacementId, asleep_or_revoked};
 
 /// How long a `stop` lets the node wait for the session's turn to end before it kills the child.
 pub const STOP_DEADLINE_SECS: u32 = 60;
@@ -110,7 +110,10 @@ impl RemoteBackend {
 
     /// `session`'s placement, refused while it is parked: its node takes no frame until it is back.
     fn awake(&self, session: &str) -> Result<PlacedView, Error> {
-        let placed = self.placed(session)?;
+        Self::require_awake(session, self.placed(session)?)
+    }
+
+    fn require_awake(session: &str, placed: PlacedView) -> Result<PlacedView, Error> {
         if let Some(parked) = placed.parked {
             return Err(Error::Unavailable(format!(
                 "node_unavailable: rpc {session} is parked: node {} is {}; the user chooses wait, move or fail (`overlord node choose {session} --choice …`)",
@@ -119,6 +122,43 @@ impl RemoteBackend {
             )));
         }
         Ok(placed)
+    }
+
+    fn awake_claimed(&self, session: &str, claim: PlacementId) -> Result<PlacedView, Error> {
+        let (_, placed) = self
+            .links
+            .placed
+            .claimed(session)
+            .filter(|(id, _)| *id == claim)
+            .ok_or_else(|| {
+                Error::refused(format!("{session}'s placement changed during the move"))
+            })?;
+        Self::require_awake(session, placed)
+    }
+
+    /// The move addresses only the placement it claimed, never a new placement that took its name.
+    pub(crate) async fn start_claimed(
+        &self,
+        spec: &SpawnSpec,
+        claim: PlacementId,
+    ) -> Result<(), Error> {
+        let placed = self.awake_claimed(&spec.session, claim)?;
+        let body = self.spawn_body(spec, &placed)?;
+        self.links.call(&placed.node, body).await
+    }
+
+    fn spawn_body(&self, spec: &SpawnSpec, placed: &PlacedView) -> Result<Body, Error> {
+        refuse_unless_startable(
+            &spec.session,
+            placed,
+            &self.links.live(),
+            self.links.release(),
+        )?;
+        Ok(Body::Spawn(SpawnBody {
+            replica: placed.replica.clone(),
+            ticket: None,
+            spec: self.node_spec(spec, placed)?,
+        }))
     }
 
     async fn send(&self, session: &str, message: SendMessage) -> Result<(), Error> {
@@ -175,27 +215,37 @@ fn refuse_unless_startable(
             status.pid.unwrap_or_default()
         )));
     }
-    if let Some(node) = live
-        .iter()
-        .find(|n| n.id == placed.node && !n.on_central_release)
-    {
+    if let Some(node) = live.iter().find(|n| n.id == placed.node) {
+        refuse_unless_node_startable(session, node, central_release)?;
+    }
+    Ok(())
+}
+
+/// Node compatibility, independent of whether the current child has stopped yet.
+pub(crate) fn refuse_unless_node_startable(
+    session: &str,
+    node: &LiveNode,
+    central_release: &str,
+) -> Result<(), Error> {
+    if !node.on_central_release {
         return Err(Error::refused(format!(
             "node {} runs {} and the central {central_release}: it takes no session until it moved to the central's \
              release ({})",
-            placed.node_name,
+            node.name,
             node.version().unwrap_or("another release"),
             upgrade_progress(node.upgrade())
         )));
     }
-    let older = live
-        .iter()
-        .any(|n| n.id == placed.node && n.hello.as_ref().is_some_and(|h| h.caps.session_layer < 1));
-    if older {
+    if node
+        .hello
+        .as_ref()
+        .is_some_and(|h| h.caps.session_layer < 1)
+    {
         return Err(Error::refused(format!(
             "node {} predates the session layer: it would not bind OVERLORD_URL for {session}, whose merge guard \
              and overlord MCP entry would then send its token to the node's own loopback; upgrade the node's \
              overlord to this central's release",
-            placed.node_name
+            node.name
         )));
     }
     Ok(())
@@ -218,7 +268,7 @@ fn upgrade_progress(upgrade: Option<&NodeUpgrade>) -> String {
 }
 
 /// A replica is a relative path inside the node's home: no `..`, not absolute, not empty.
-fn check_replica(replica: &str) -> Result<(), Error> {
+pub(crate) fn check_replica(replica: &str) -> Result<(), Error> {
     let path = std::path::Path::new(replica);
     let inside = !replica.is_empty()
         && path.is_relative()
@@ -240,11 +290,33 @@ impl RemoteBackend {
     /// before its ack is read.
     async fn stop_child(&self, session: &str, after: AfterStop) -> Result<(), Error> {
         let placed = self.awake(session)?;
-        self.links.placed.stopping(session, after);
+        self.stop_on(session, &placed.node, after, None).await
+    }
+
+    pub(crate) async fn stop_claimed(
+        &self,
+        session: &str,
+        claim: PlacementId,
+    ) -> Result<(), Error> {
+        let placed = self.awake_claimed(session, claim)?;
+        self.stop_on(session, &placed.node, AfterStop::Keep, Some(claim))
+            .await
+    }
+
+    async fn stop_on(
+        &self,
+        session: &str,
+        node: &NodeId,
+        after: AfterStop,
+        claim: Option<PlacementId>,
+    ) -> Result<(), Error> {
+        if !self.links.placed.stopping_if(session, after, claim) {
+            return Err(not_placed(session));
+        }
         let sent = self
             .links
             .call(
-                &placed.node,
+                node,
                 Body::Stop(StopBody {
                     session: session.to_owned(),
                     mode: StopMode::Quiet,
@@ -252,8 +324,12 @@ impl RemoteBackend {
                 }),
             )
             .await;
-        if sent.is_err() {
-            self.links.placed.stop_failed(session);
+        if sent.is_err() && (claim.is_none() || !matches!(&sent, Err(Error::Unanswered(_)))) {
+            if let Some(claim) = claim {
+                self.links.placed.stop_failed_if(session, Some(claim));
+            } else {
+                self.links.placed.stop_failed(session);
+            }
         }
         sent
     }
@@ -296,19 +372,8 @@ impl Backend for RemoteBackend {
         Box::pin(async move {
             let session = &spec.session;
             let placed = self.awake(session)?;
-            refuse_unless_startable(session, &placed, &self.links.live(), self.links.release())?;
-            let spec = self.node_spec(spec, &placed)?;
-            let sent = self
-                .links
-                .call(
-                    &placed.node,
-                    Body::Spawn(SpawnBody {
-                        replica: placed.replica.clone(),
-                        ticket: None,
-                        spec,
-                    }),
-                )
-                .await;
+            let body = self.spawn_body(spec, &placed)?;
+            let sent = self.links.call(&placed.node, body).await;
             // A refusal is the node's `error` naming the frame: it did not take it. Any other failure leaves the
             // spawn possibly under way, so the placement waits for the node's status.
             if let Err(Error::Refused { .. }) = &sent {

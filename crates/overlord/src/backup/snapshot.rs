@@ -187,9 +187,12 @@ pub fn snapshot(
         copy_tree(&bind, &stage.join("state/bind"))?;
         parts.push("state/bind".to_owned());
     }
-    mkdir(&stage.join("agent"))?;
+    let staged_agent = stage.join("agent");
+    mkdir(&staged_agent)?;
     if agent.exists() {
-        copy_tree(&agent, &stage.join("agent"))?;
+        // Follow a redirected agent root, not the symlinks inside the directory.
+        let root = std::fs::canonicalize(&agent).map_err(|e| io_at(&agent, &e))?;
+        copy_tree(&root, &staged_agent)?;
         parts.push("agent".to_owned());
     }
     let plain = stage.join("archive.tar.gz");

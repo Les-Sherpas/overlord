@@ -15,6 +15,8 @@ use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::process::{Child, Command};
 
+use super::frame::{MAX_FRAME, read_frame};
+
 /// What `__browser-host` is told.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Options {
@@ -30,8 +32,6 @@ const USAGE: &str = "usage: overlord __browser-host --chrome <path> --profile <d
 /// The window Chrome opens and Xvfb's screen: what the live view streams.
 const WINDOW: &str = "1440,900";
 const SCREEN: &str = "1440x900x24";
-/// A frame longer than this is a broken peer, not a page.
-const MAX_FRAME: usize = 64 * 1024 * 1024;
 /// The ids of the host's own commands: far above any client's.
 const OWN_ID_BASE: u64 = 1 << 40;
 
@@ -183,26 +183,6 @@ fn bind(socket: &Path) -> Result<UnixListener, String> {
     Ok(listener)
 }
 
-/// Reads one NUL-terminated frame into `buf` (kept across calls: a cancelled read loses nothing); the frame without
-/// its NUL once complete, none at end of stream.
-async fn read_frame<R: tokio::io::AsyncBufRead + Unpin>(
-    reader: &mut R,
-    buf: &mut Vec<u8>,
-) -> std::io::Result<Option<Vec<u8>>> {
-    loop {
-        if reader.read_until(0, buf).await? == 0 {
-            return Ok(None);
-        }
-        if buf.last() == Some(&0) {
-            buf.pop();
-            return Ok(Some(std::mem::take(buf)));
-        }
-        if buf.len() > MAX_FRAME {
-            return Err(std::io::Error::other("a CDP frame past 64 MiB"));
-        }
-    }
-}
-
 /// The CDP sessions the client attached, from its attach commands and Chrome's answers to them.
 #[derive(Debug, Default)]
 pub struct Tracker {
@@ -316,7 +296,7 @@ pub async fn run(options: &Options) -> Result<(), String> {
             status = chrome.wait() => {
                 return Err(format!("Chrome exited: {}", status.map_or_else(|e| e.to_string(), |s| s.to_string())));
             }
-            frame = read_frame(&mut chrome_out, &mut chrome_buf) => {
+            frame = read_frame(&mut chrome_out, &mut chrome_buf, MAX_FRAME) => {
                 let Some(frame) = frame.map_err(|e| format!("Chrome's pipe: {e}"))? else {
                     return Err("Chrome closed its pipe".to_owned());
                 };
@@ -337,7 +317,7 @@ pub async fn run(options: &Options) -> Result<(), String> {
             }
             frame = async {
                 match client.as_mut() {
-                    Some(c) => read_frame(&mut c.reader, &mut c.buf).await,
+                    Some(c) => read_frame(&mut c.reader, &mut c.buf, MAX_FRAME).await,
                     None => std::future::pending().await,
                 }
             } => {
@@ -471,7 +451,7 @@ mod tests {
         let mut buf = Vec::new();
         let frame = tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            read_frame(&mut reader, &mut buf),
+            read_frame(&mut reader, &mut buf, MAX_FRAME),
         )
         .await
         .unwrap()

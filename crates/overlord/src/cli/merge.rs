@@ -34,15 +34,16 @@ use crate::merge::ladder::{Stance, stance};
 use crate::merge::mass_deletion;
 use crate::merge::ready_gate::{CiOverride, gate_ready};
 use crate::merge::slots::{
-    Call, HoldEdit, NewOrder, NewSelfReview, Place, ReviewTool, Size, Slot, Update,
+    Call, HoldEdit, NewOrder, NewSelfReview, Place, ReviewTool, Size, Slot, SlotState, Update,
     approve as approve_slot, call as call_slot, cancel as cancel_slot, extend as extend_slot,
     live_slots, message_orchestrator, minutes, plan, record_self_review, require_orchestrator,
     revoke as revoke_slot, slot_json, slot_line, slot_of_no, slot_of_pr, tell_orchestrator,
     tell_worker, ttl_minutes, waive as waive_dependency,
 };
 use crate::merge::train::{
-    NewTrain, Train, carried_prs, declare_train, drop_carried, end_train, register_carried,
-    set_carried_head, train_of_id, train_of_slot_no, train_slot, train_view,
+    CarriageTarget, NewTrain, Train, TrainState, carried_prs, declare_train, drop_carried,
+    end_train, ensure_train_of_slot, members_of_train, register_carried, set_carried_head,
+    train_matching_slot, train_of_id, train_of_slot_no, train_slot, train_view,
 };
 use crate::merge::{admin_grants, push_grants};
 use crate::notice::{Notice, RpcNotify, tell_main};
@@ -114,6 +115,16 @@ fn live_slot(db: &Db, key: &str, slot_no: i64) -> Result<Slot, Error> {
             "no slot #{slot_no} in this workspace"
         ))),
     }
+}
+
+/// The PR and slot revision that an in-flight GitHub read applies to.
+fn same_slot_revision(before: &Slot, current: &Slot) -> bool {
+    before.slot_no == current.slot_no
+        && before.repo == current.repo
+        && before.base == current.base
+        && before.pr == current.pr
+        && before.state == current.state
+        && before.head_sha == current.head_sha
 }
 
 /// Refused unless `caller` is the slot's session or the main session.
@@ -484,16 +495,39 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
     }
     let passed = if edits.ready {
         let head = edits.head.as_deref().unwrap_or(&slot.head_sha);
-        gate_ready(
+        // A new commit will reset a ready or called slot before this request can promote it again.
+        let already_ready = matches!(slot.state, SlotState::Ready | SlotState::Called);
+        let moves_head = edits.moves_head(&slot);
+        let preparing = (already_ready && moves_head).then(|| Slot {
+            state: SlotState::Preparing,
+            ..slot.clone()
+        });
+        let pass = gate_ready(
             &k.db,
             &ctx.exec,
             &github,
             &k.key,
-            &slot,
+            preparing.as_ref().unwrap_or(&slot),
             head,
             ci_override.as_deref(),
         )
-        .await?
+        .await?;
+        if let Some(pass) = &pass {
+            if pass.head != head {
+                return Err(Error::refused(format!(
+                    "slot {}: GitHub's checks are on {}, not {}; refresh the slot's head and try again",
+                    slot.label(),
+                    short(&pass.head),
+                    short(head)
+                )));
+            }
+        } else if slot.pr.is_some() && (!already_ready || moves_head) {
+            return Err(Error::refused(format!(
+                "slot {} cannot be marked ready without checking its head",
+                slot.label()
+            )));
+        }
+        pass
     } else {
         None
     };
@@ -502,7 +536,20 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
     edits.ci_override = bypassed
         .as_ref()
         .map(|o| (o.reason.clone(), o.covered.clone()));
-    let slot = crate::merge::slots::refresh(&k.db(), &k.key, slot_no, &edits, ctx.now)?;
+    let slot = {
+        let db = k.db();
+        db.tx(|_| {
+            let current = live_slot(&db, &k.key, slot_no)?;
+            own_slot(&db, &k.key, &caller, &current)?;
+            if edits.ready && !same_slot_revision(&slot, &current) {
+                return Err(Error::refused(format!(
+                    "slot {} changed while checking readiness; try again",
+                    current.label()
+                )));
+            }
+            crate::merge::slots::refresh(&db, &k.key, slot_no, &edits, ctx.now)
+        })?
+    };
     if let Some(CiOverride {
         reason, refusal, ..
     }) = &bypassed
@@ -1165,69 +1212,181 @@ async fn extend(mut ctx: Ctx) -> Result<Output, Error> {
     Ok(Output::Json(out))
 }
 
-/// The merge train a `train add|drop|end` verb names: its own slot `--slot`, else a declared train by `--id`.
-/// Refused for a train that ended or merged, or for a caller that neither drives it nor is the orchestrator or the
-/// main session. `own` is whether `caller` drives it.
-///
-/// A slot attached to a pull request that carries nothing is a train once `create` says so (`merge train add`): its
-/// row is made then, as an attach naming what it carries would.
-fn train_named(
-    db: &Db,
-    key: &str,
-    caller: &str,
-    ctx: &Ctx,
-    create: bool,
-) -> Result<(Train, bool), Error> {
-    let slot_no = ctx.args.int("slot");
-    let id = ctx.args.int("id");
-    let train = match (slot_no, id) {
-        (Some(slot_no), _) => {
-            if let Some(train) = train_of_slot_no(db, key, slot_no)? {
-                train
-            } else {
-                let Some(s) = slot_of_no(db, key, slot_no)? else {
-                    return Err(Error::refused(format!(
-                        "no slot #{slot_no} in this workspace"
-                    )));
-                };
-                if create && s.pr.is_some() && s.state.is_open() {
-                    crate::merge::train::ensure_train_for_slot(db, key, &s, ctx.now)?
-                } else {
-                    return Err(Error::refused(format!(
-                        "slot {} carries nothing: it is no merge train",
-                        s.label()
-                    )));
-                }
-            }
-        }
-        (None, Some(id)) => train_of_id(db, key, id)?
-            .ok_or_else(|| Error::refused(format!("no merge train {id}")))?,
-        (None, None) => {
-            return Err(Error::refused(
+/// The train a verb names: its own slot, or a train by its declaration id.
+#[derive(Clone, Copy)]
+enum TrainName {
+    Slot(i64),
+    Id(i64),
+}
+
+impl TrainName {
+    fn of(ctx: &Ctx) -> Result<Self, Error> {
+        if let Some(slot_no) = ctx.args.int("slot") {
+            Ok(Self::Slot(slot_no))
+        } else if let Some(id) = ctx.args.int("id") {
+            Ok(Self::Id(id))
+        } else {
+            Err(Error::refused(
                 "name the train: --slot <n> (the train's own slot), or a declared train's --id",
-            ));
+            ))
         }
-    };
-    if !train.state.is_open() {
+    }
+
+    fn recorded(self, db: &Db, key: &str, caller: &str) -> Result<(Train, bool), Error> {
+        let train = match self {
+            Self::Slot(slot_no) => match train_of_slot_no(db, key, slot_no)? {
+                Some(t) => t,
+                None => return Err(not_a_train(&train_slot_named(db, key, slot_no)?)),
+            },
+            Self::Id(id) => train_of_id(db, key, id)?
+                .ok_or_else(|| Error::refused(format!("no merge train {id}")))?,
+        };
+        let own = authorize_recorded_train(db, key, caller, &train)?;
+        Ok((train, own))
+    }
+
+    fn for_add(self, db: &Db, key: &str, caller: &str) -> Result<(AddTrain, bool), Error> {
+        let Self::Slot(slot_no) = self else {
+            let (train, own) = self.recorded(db, key, caller)?;
+            return Ok((AddTrain::Recorded(train), own));
+        };
+        let slot = train_slot_named(db, key, slot_no)?;
+        if let Some(train) = train_matching_slot(db, key, &slot)? {
+            if train.slot_no == Some(slot_no) {
+                let own = authorize_recorded_train(db, key, caller, &train)?;
+                return Ok((AddTrain::Recorded(train), own));
+            }
+            if slot.pr.is_none() || !slot.state.is_open() {
+                return Err(not_a_train(&slot));
+            }
+            // A reattached PR keeps its existing train's driver, not the new slot's holder.
+            refuse_closed_train(&train, train.state == TrainState::Ended)?;
+            let own = authorize_train(db, key, caller, &train.driver, || train.name())?;
+            return Ok((AddTrain::Repoint(train, slot_no), own));
+        }
+        if slot.pr.is_none() || !slot.state.is_open() {
+            return Err(not_a_train(&slot));
+        }
+        let own = authorize_train(db, key, caller, &slot.session, || slot.name())?;
+        Ok((AddTrain::First(slot), own))
+    }
+
+    fn reread(
+        self,
+        db: &Db,
+        key: &str,
+        caller: &str,
+        before: &Train,
+    ) -> Result<(Train, bool), Error> {
+        let (train, own) = self.recorded(db, key, caller)?;
+        if train != *before {
+            return Err(train_changed(&before.name()));
+        }
+        Ok((train, own))
+    }
+}
+
+fn train_slot_named(db: &Db, key: &str, slot_no: i64) -> Result<Slot, Error> {
+    slot_of_no(db, key, slot_no)?
+        .ok_or_else(|| Error::refused(format!("no slot #{slot_no} in this workspace")))
+}
+
+fn not_a_train(slot: &Slot) -> Error {
+    Error::refused(format!(
+        "slot {} carries nothing: it is no merge train",
+        slot.label()
+    ))
+}
+
+fn train_changed(name: &str) -> Error {
+    Error::refused(format!("{name} changed while reading GitHub; try again"))
+}
+
+fn refuse_closed_train(train: &Train, reopening: bool) -> Result<(), Error> {
+    if !train.state.is_open() && !reopening {
         return Err(Error::refused(format!(
             "{} is {}: only a declared or live train is changed",
             train.name(),
             train.state.as_str()
         )));
     }
-    let own = train.driver == caller;
-    let orchestrator = orchestrator_name(db, key)?.as_deref() == Some(caller);
-    if !own && !orchestrator && caller != main_name(db, key)? {
-        return Err(Error::refused(format!(
-            "{} is changed by its own session ({}), the orchestrator or the main session, not {caller}",
-            train.name(),
-            train.driver
-        )));
-    }
-    Ok((train, own))
+    Ok(())
 }
 
-/// Refused when GitHub already shows train `train` merged: what it carried settles on the next pass, and a verb that
+fn authorize_recorded_train(
+    db: &Db,
+    key: &str,
+    caller: &str,
+    train: &Train,
+) -> Result<bool, Error> {
+    refuse_closed_train(train, false)?;
+    authorize_train(db, key, caller, &train.driver, || train.name())
+}
+
+fn authorize_train(
+    db: &Db,
+    key: &str,
+    caller: &str,
+    driver: &str,
+    name: impl FnOnce() -> String,
+) -> Result<bool, Error> {
+    let own = driver == caller;
+    if !own
+        && orchestrator_name(db, key)?.as_deref() != Some(caller)
+        && caller != main_name(db, key)?
+    {
+        return Err(Error::refused(format!(
+            "{} is changed by its own session ({driver}), the orchestrator or the main session, not {caller}",
+            name()
+        )));
+    }
+    Ok(own)
+}
+
+/// An add can name a train by its slot before the train row exists (or before that PR's train follows the slot).
+enum AddTrain {
+    Recorded(Train),
+    First(Slot),
+    Repoint(Train, i64),
+}
+
+impl AddTrain {
+    fn pull_request(&self) -> (&str, Option<i64>) {
+        match self {
+            Self::Recorded(t) | Self::Repoint(t, _) => (&t.repo, t.train_pr),
+            Self::First(s) => (&s.repo, s.pr),
+        }
+    }
+
+    fn carriage_target(&self) -> CarriageTarget<'_> {
+        match self {
+            Self::Recorded(t) => CarriageTarget::Recorded(t, None),
+            Self::Repoint(t, slot_no) => CarriageTarget::Recorded(t, Some(*slot_no)),
+            Self::First(s) => CarriageTarget::Prospective(s),
+        }
+    }
+
+    fn matches(&self, before: &Self) -> bool {
+        match (self, before) {
+            (Self::Recorded(a), Self::Recorded(b)) => a == b,
+            (Self::First(a), Self::First(b)) => a.session == b.session && same_slot_revision(a, b),
+            (Self::Repoint(a, slot_a), Self::Repoint(b, slot_b)) => a == b && slot_a == slot_b,
+            _ => false,
+        }
+    }
+
+    fn ensure(self, db: &Db, key: &str, now: f64) -> Result<Train, Error> {
+        match self {
+            Self::Recorded(t) => Ok(t),
+            Self::First(s) => ensure_train_of_slot(db, key, &s, now),
+            Self::Repoint(_, slot_no) => {
+                ensure_train_of_slot(db, key, &train_slot_named(db, key, slot_no)?, now)
+            }
+        }
+    }
+}
+
+/// Refused when GitHub already shows the train merged: what it carried settles on the next pass, and a verb that
 /// changed the train now would send slots whose commits are in the base back to the queue. A declared train has no
 /// pull request to read.
 async fn refuse_merged_train(
@@ -1235,16 +1394,16 @@ async fn refuse_merged_train(
     exec: &Arc<dyn Exec>,
     github: &DaemonGithub,
     key: &str,
-    train: &Train,
+    repo: &str,
+    pr: Option<i64>,
 ) -> Result<(), Error> {
-    let Some(pr) = train.train_pr else {
+    let Some(pr) = pr else {
         return Ok(());
     };
-    let read = read_now(db, exec, github, key, &train.repo, pr).await?;
+    let read = read_now(db, exec, github, key, repo, pr).await?;
     if read.state == PrState::Merged {
         return Err(Error::refused(format!(
-            "{} is already merged on GitHub: what it carried settles on overlord's next pass",
-            train.name()
+            "{repo}#{pr} is already merged on GitHub: what it carried settles on overlord's next pass"
         )));
     }
     Ok(())
@@ -1262,22 +1421,25 @@ async fn train_add(mut ctx: Ctx) -> Result<Output, Error> {
         instead: "a merge train is changed by its own session, the orchestrator or the main session",
     };
     let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
-    let (train, own) = train_named(&k.db(), &k.key, &caller, &ctx, true)?;
-    let github = DaemonGithub::shared(&ctx.env);
-    refuse_merged_train(&k.db, &ctx.exec, &github, &k.key, &train).await?;
-    let slot = {
+    let name = TrainName::of(&ctx)?;
+    let (before_train, before_slot) = {
         let db = k.db();
-        slot_of_no(&db, &k.key, carried)?
-            .ok_or_else(|| Error::refused(format!("no slot #{carried} in this workspace")))?
+        let (train, _) = name.for_add(&db, &k.key, &caller)?;
+        let slot = train_slot_named(&db, &k.key, carried)?;
+        train.carriage_target().check_add(&db, &k.key, &slot)?;
+        (train, slot)
     };
-    // Its head is read first: the train takes the head it will hold, and a closed pull request is refused.
-    let head = match slot.pr {
+    let github = DaemonGithub::shared(&ctx.env);
+    let (repo, pr) = before_train.pull_request();
+    refuse_merged_train(&k.db, &ctx.exec, &github, &k.key, repo, pr).await?;
+    // The train takes the head of the carriage's own open pull request, not the same number in another repository.
+    let head = match before_slot.pr {
         Some(pr) => {
-            let read = read_now(&k.db, &ctx.exec, &github, &k.key, &train.repo, pr).await?;
+            let read = read_now(&k.db, &ctx.exec, &github, &k.key, &before_slot.repo, pr).await?;
             if read.state != PrState::Open {
                 return Err(Error::refused(format!(
                     "{}#{pr} is {}: only an open pull request is carried",
-                    train.repo,
+                    before_slot.repo,
                     read.state.as_str().to_lowercase()
                 )));
             }
@@ -1285,41 +1447,48 @@ async fn train_add(mut ctx: Ctx) -> Result<Output, Error> {
         }
         None => None,
     };
-    let (newly, slot) = {
+    let (train, own, newly, slot) = {
         let db = k.db();
-        if let Some(head) = head.as_deref()
-            && head != slot.head_sha
-        {
-            crate::merge::slots::refresh(
-                &db,
-                &k.key,
-                slot.slot_no,
-                &Update {
-                    head: Some(head.to_owned()),
-                    ..Update::default()
-                },
-                ctx.now,
-            )?;
-        }
-        let slot = slot_of_no(&db, &k.key, carried)?.unwrap_or(slot);
-        let newly = db.tx(|_| {
-            register_carried(
+        db.tx(|_| {
+            let (train, own) = name.for_add(&db, &k.key, &caller)?;
+            if !train.matches(&before_train) {
+                return Err(train_changed(&crate::merge::train::train_name(repo, pr)));
+            }
+            let mut slot = train_slot_named(&db, &k.key, carried)?;
+            if !same_slot_revision(&before_slot, &slot) {
+                return Err(train_changed(&format!("slot {}", slot.label())));
+            }
+            train.carriage_target().check_add(&db, &k.key, &slot)?;
+            let train = train.ensure(&db, &k.key, ctx.now)?;
+            let read_head = head.is_some();
+            if let Some(head) = head.filter(|h| *h != slot.head_sha) {
+                slot = crate::merge::slots::refresh(
+                    &db,
+                    &k.key,
+                    carried,
+                    &Update {
+                        head: Some(head),
+                        ..Update::default()
+                    },
+                    ctx.now,
+                )?;
+            }
+            let newly = !register_carried(
                 &db,
                 &k.key,
                 &train,
                 std::slice::from_ref(&slot),
                 true,
                 ctx.now,
-            )
-        })?;
-        if let Some(head) = head.as_deref()
-            && !head.is_empty()
-        {
-            set_carried_head(&db, &k.key, &train, carried, head, ctx.now)?;
-        }
-        (newly, slot)
+            )?
+            .is_empty();
+            if read_head && !slot.head_sha.is_empty() {
+                set_carried_head(&db, &k.key, &train, carried, &slot.head_sha, ctx.now)?;
+            }
+            Ok((train, own, newly, slot))
+        })?
     };
-    if !newly.is_empty() {
+    if newly {
         let body = format!(
             "slot {} (`{}`) is carried by the merge train `{}` ({}): the train merges it, and overlord closes it with \
              \"Merged in {}\" and closes your task's ticket once the train merged. Do not attach it to a slot of its \
@@ -1368,13 +1537,40 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
         instead: "a merge train is changed by its own session, the orchestrator or the main session",
     };
     let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
-    let (train, own) = train_named(&k.db(), &k.key, &caller, &ctx, false)?;
-    let github = DaemonGithub::shared(&ctx.env);
-    refuse_merged_train(&k.db, &ctx.exec, &github, &k.key, &train).await?;
-    let (back, orchestrator) = {
+    let name = TrainName::of(&ctx)?;
+    let member = |db: &Db, id| {
+        Ok::<_, Error>(
+            members_of_train(db, &k.key, id)?
+                .into_iter()
+                .find(|m| m.slot_no == carried),
+        )
+    };
+    let (before, before_member) = {
         let db = k.db();
-        let back = drop_carried(&db, &k.key, &train, carried, &note, ctx.now)?;
-        (back, orchestrator_name(&db, &k.key)?)
+        let (train, _) = name.recorded(&db, &k.key, &caller)?;
+        let member = member(&db, train.id)?;
+        (train, member)
+    };
+    let github = DaemonGithub::shared(&ctx.env);
+    refuse_merged_train(
+        &k.db,
+        &ctx.exec,
+        &github,
+        &k.key,
+        &before.repo,
+        before.train_pr,
+    )
+    .await?;
+    let (train, own, back, orchestrator) = {
+        let db = k.db();
+        db.tx(|_| {
+            let (train, own) = name.reread(&db, &k.key, &caller, &before)?;
+            if member(&db, train.id)? != before_member {
+                return Err(train_changed(&format!("slot #{carried}")));
+            }
+            let back = drop_carried(&db, &k.key, &train, carried, &note, ctx.now)?;
+            Ok((train, own, back, orchestrator_name(&db, &k.key)?))
+        })?
     };
     let body = format!(
         "slot {} (`{}`) was dropped from the merge train `{}` by {caller}: {note}\n\nIt is ready again on its own \
@@ -1534,8 +1730,25 @@ async fn train_end(mut ctx: Ctx) -> Result<Output, Error> {
         instead: "a train is ended by its own driver, the orchestrator or the main session",
     };
     let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
-    let (train, _) = train_named(&k.db(), &k.key, &caller, &ctx, false)?;
-    let (ended, back) = end_train(&k.db(), &k.key, train.id, &note, ctx.now)?;
+    let name = TrainName::of(&ctx)?;
+    let (before, _) = name.recorded(&k.db(), &k.key, &caller)?;
+    let github = DaemonGithub::shared(&ctx.env);
+    refuse_merged_train(
+        &k.db,
+        &ctx.exec,
+        &github,
+        &k.key,
+        &before.repo,
+        before.train_pr,
+    )
+    .await?;
+    let (ended, back) = {
+        let db = k.db();
+        db.tx(|_| {
+            let (train, _) = name.reread(&db, &k.key, &caller, &before)?;
+            end_train(&db, &k.key, train.id, &note, ctx.now)
+        })?
+    };
     for s in &back {
         let body = format!(
             "slot {} (`{}`) was carried by the merge train `{}`, which {caller} ended: {note}\n\nIt is ready again on \

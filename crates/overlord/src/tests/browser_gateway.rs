@@ -10,10 +10,11 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
-use tokio::net::UnixListener;
+use tokio::net::{UnixListener, UnixStream};
 use tower::ServiceExt as _;
 
-use crate::browser::gateway::{Browser, Unreachable};
+use crate::browser::gateway::{Browser, Connection, Unreachable, Viewing};
+use crate::browser::mux::ViewerOut;
 use crate::browser::{proof, setting_id};
 use crate::profile::Profile;
 use crate::store::sessions::{NewSession, add_session, retire_worker};
@@ -26,10 +27,7 @@ const T0: f64 = 1_800_000_000.0;
 
 /// A browser host that answers like Chrome: sessions `S1`, `S2`… in attach order, tabs `T1`, `T2`… in creation order,
 /// each creation announced to every session that turned discovery on, and `Target.getTargets` listing every tab.
-async fn fake_host(listener: UnixListener) {
-    let Ok((stream, _)) = listener.accept().await else {
-        return;
-    };
+async fn fake_host(stream: UnixStream) {
     let (read, mut write) = stream.into_split();
     let mut reader = BufReader::new(read);
     let (mut sessions, mut tabs, mut discovering) = (0, 0, Vec::<String>::new());
@@ -46,7 +44,7 @@ async fn fake_host(listener: UnixListener) {
         let mut out = Vec::new();
         let result = match msg["method"].as_str().unwrap() {
             "Browser.getVersion" => json!({ "product": "FakeChrome/1", "protocolVersion": "1.3" }),
-            "Target.attachToBrowserTarget" => {
+            "Target.attachToBrowserTarget" | "Target.attachToTarget" => {
                 sessions += 1;
                 json!({ "sessionId": format!("S{sessions}") })
             }
@@ -89,7 +87,12 @@ struct Rig {
 async fn rig() -> Rig {
     let dir = tempfile::tempdir().unwrap();
     let socket: PathBuf = dir.path().join("cdp.sock");
-    tokio::spawn(fake_host(UnixListener::bind(&socket).unwrap()));
+    let listener = UnixListener::bind(&socket).unwrap();
+    tokio::spawn(async move {
+        if let Ok((stream, _)) = listener.accept().await {
+            fake_host(stream).await;
+        }
+    });
     let browser = Arc::new(Browser::new(Some(socket)));
     browser.spawn();
     // The actor connects on its own: wait until it is up and Chrome told its version.
@@ -106,7 +109,7 @@ async fn rig() -> Rig {
     Rig { _dir: dir, browser }
 }
 
-async fn next(conn: &mut crate::browser::gateway::Connection) -> Value {
+async fn next(conn: &mut Connection) -> Value {
     tokio::time::timeout(Duration::from_secs(5), conn.from_chrome.recv())
         .await
         .unwrap()
@@ -150,6 +153,63 @@ async fn a_sessions_tab_is_its_own_through_the_real_actor() {
             .unwrap()
             .contains("no tab T1 of session Bob")
     );
+}
+
+async fn open_and_watch_tab(browser: &Browser) -> (Connection, Viewing) {
+    let mut conn = browser.connect("Ann").await.unwrap();
+    browser
+        .send(
+            conn.id,
+            json!({ "id": 1, "method": "Target.createTarget", "params": { "url": "about:blank" } }),
+        )
+        .await;
+    let reply = next(&mut conn).await;
+    let tab = reply["result"]["targetId"].as_str().unwrap();
+    let view = browser.watch(tab).await.unwrap().unwrap();
+    (conn, view)
+}
+
+#[tokio::test]
+async fn stale_handles_do_not_touch_reconnected_clients_or_views() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("cdp.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let browser = Browser::new(Some(socket));
+    browser.spawn();
+
+    let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let old_host = tokio::spawn(fake_host(stream));
+    let (old_conn, mut old_view) = open_and_watch_tab(&browser).await;
+    old_host.abort();
+    assert!(old_host.await.unwrap_err().is_cancelled());
+    let gone = tokio::time::timeout(Duration::from_secs(5), old_view.out.recv())
+        .await
+        .unwrap();
+    assert!(matches!(gone, Some(ViewerOut::Gone(_))));
+
+    let (stream, _) = tokio::time::timeout(Duration::from_secs(5), listener.accept())
+        .await
+        .unwrap()
+        .unwrap();
+    let new_host = tokio::spawn(fake_host(stream));
+    let (mut conn, view) = open_and_watch_tab(&browser).await;
+    assert_ne!(conn.id, old_conn.id);
+    assert_ne!(view.id, old_view.id);
+
+    browser.disconnect(old_conn.id).await;
+    browser.unwatch(old_view.id).await;
+    browser
+        .send(conn.id, json!({ "id": 2, "method": "Browser.getVersion" }))
+        .await;
+    assert_eq!(next(&mut conn).await["result"]["product"], "FakeChrome/1");
+    browser.take(view.id).await;
+    let snapshot = browser.snapshot().await.unwrap();
+    assert!(snapshot.tabs.iter().any(|tab| tab.held));
+    new_host.abort();
+    assert!(new_host.await.unwrap_err().is_cancelled());
 }
 
 #[tokio::test]

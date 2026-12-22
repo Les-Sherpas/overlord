@@ -3,6 +3,7 @@
 //! attaches to, `mux` the confinement between them. This file holds what the three share: the host settings, a
 //! session's proof, the role allowance and the `--config` overlay that points a session's omp at its endpoint.
 
+mod frame;
 pub mod gateway;
 pub mod host;
 pub mod http;

@@ -656,6 +656,48 @@ fn insert_cron(db: &Db, name: &str, action: &str) {
         .unwrap();
 }
 
+#[tokio::test]
+async fn a_recreated_user_schedule_can_fire_with_a_predecessors_job_still_pending() {
+    use crate::cron::user::{self, Author, RepoLookup, ScheduleDraft};
+    use overlord_core::exec::FakeExec;
+
+    let fx = Fx::new();
+    let draft = ScheduleDraft {
+        title: "Digest".to_owned(),
+        name: Some("digest".to_owned()),
+        schedule: "* * * * *".to_owned(),
+        profile: "documentalist".to_owned(),
+        model: None,
+        prompt: "Summarise the work.".to_owned(),
+        repo: None,
+        enabled: true,
+    };
+    let exec = FakeExec::new();
+    let repos = RepoLookup {
+        exec: &exec,
+        env: &fx.world.env,
+    };
+    user::add(&fx.db, repos, KEY, &draft, &Author::User, T0).unwrap();
+    fx.apply();
+    let old = fire(&fx.db, KEY, "digest", &fx.deps())
+        .await
+        .unwrap()
+        .unwrap();
+    user::remove(&fx.db(), KEY, "digest").unwrap();
+    fx.apply();
+    user::add(&fx.db, repos, KEY, &draft, &Author::User, T0).unwrap();
+    fx.apply();
+    assert_eq!(fx.sched.fire_now("digest").await, 1);
+    let queued = fx.queued();
+    assert_eq!(queued.len(), 2);
+    assert_eq!(queued[0].0, old);
+    assert_eq!(
+        fx.sched.fire_now("digest").await,
+        0,
+        "the current run is already pending"
+    );
+}
+
 /// `run.test.ts`'s `beforeEach`: a workspace with the supervisor's row.
 fn run_fx() -> Fx {
     let fx = Fx::new();

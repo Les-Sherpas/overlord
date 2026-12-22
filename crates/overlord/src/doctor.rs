@@ -4,6 +4,9 @@
 
 pub mod host;
 
+use std::fs;
+use std::io::ErrorKind;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 
 use overlord_core::{Env, Error};
@@ -31,17 +34,32 @@ pub struct DoctorArgs {
 /// Check the db at `args.db`: seed new entities first with `--seed`, rebuild the shadow when the replay check fails
 /// with `--repair`. `live` is the path refused (the live db, by default `live_db_path(env)`).
 pub fn doctor(args: &DoctorArgs, now: f64, env: &Env, live: &Path) -> Result<Value, Error> {
-    if canonical(&args.db) == canonical(live) {
-        return Err(Error::refused(format!(
+    let refuse_live = || {
+        Error::refused(format!(
             "overlord doctor runs on a copy of overlord.db in this slice, not on {}: copy it with sqlite3 \".backup\", then pass the copy to --db",
             live.display()
-        )));
+        ))
+    };
+    if canonical(&args.db) == canonical(live) {
+        return Err(refuse_live());
     }
-    if !args.db.exists() {
-        return Err(Error::refused(format!(
-            "{} does not exist: overlord doctor checks a copy of overlord.db, never a new db",
-            args.db.display()
-        )));
+    let copy = match fs::metadata(&args.db) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Err(Error::refused(format!(
+                "{} does not exist: overlord doctor checks a copy of overlord.db, never a new db",
+                args.db.display()
+            )));
+        }
+        Err(err) => return Err(err.into()),
+    };
+    match fs::metadata(live) {
+        Ok(meta) if (meta.dev(), meta.ino()) == (copy.dev(), copy.ino()) => {
+            return Err(refuse_live());
+        }
+        Ok(_) => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(err.into()),
     }
     let db = Db::open(&args.db, env)?;
     let seeded = if args.seed {

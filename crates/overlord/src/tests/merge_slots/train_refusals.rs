@@ -2,6 +2,9 @@
 
 use super::*;
 
+use crate::merge::slots::{Update, count_events, refresh};
+use crate::merge::train::{active_members, end_train, train_of_pr};
+
 impl Suite {
     /// Ann's slot #1 (`fix-one` #10) ready, then slot #2 (`fix-two`) attached to train #20 whose body says `carries`.
     fn attach_train_carrying(&self, carries: &str) -> Ran {
@@ -17,6 +20,266 @@ impl Suite {
         let slot = self.order("fix-two", &[]).slot();
         self.attach(slot, 20)
     }
+}
+
+#[test]
+fn train_first_add_refusal_creates_no_train() {
+    let s = Suite::new();
+    s.ready("fix-one", 10, SHA, &[]);
+    s.pr(REPO, 20, "OPEN", "main", HEAD20);
+    let train_slot = s.order("fix-two", &["--depends", "1"]).slot();
+    assert_eq!(s.attach(train_slot, 20).code, 0);
+    let initial_slot = s.slot(2);
+    let initial_carriage = s.slot(1);
+
+    let unauthorized = s.train(Some(REV), "add", &["--slot", "2", "--carried", "1"]);
+    assert!(
+        unauthorized
+            .error()
+            .contains("is changed by its own session"),
+        "{}",
+        unauthorized.out
+    );
+    let missing = s.train(Some(ANN), "add", &["--slot", "2", "--carried", "99"]);
+    assert!(missing.error().contains("no slot #99"));
+    s.pr(REPO, 10, "CLOSED", "main", HEAD2);
+    let closed = s.train(Some(ANN), "add", &["--slot", "2", "--carried", "1"]);
+    assert!(
+        closed
+            .error()
+            .contains("only an open pull request is carried"),
+        "{}",
+        closed.out
+    );
+
+    let db = s.db();
+    assert!(train_of_pr(&db, KEY, REPO, 20).unwrap().is_none());
+    assert_eq!(active_members(&db, KEY).unwrap(), []);
+    assert_eq!(s.slot(2), initial_slot);
+    assert_eq!(s.slot(1), initial_carriage);
+    assert_eq!(count_events(&db, KEY, 2, "carries").unwrap(), 0);
+    assert_eq!(count_events(&db, KEY, 1, "carried").unwrap(), 0);
+}
+
+#[test]
+fn train_add_wrong_repo_preserves_carried_slot() {
+    let s = Suite::new();
+    let db = s.db();
+    let other = ready_slot(
+        &db,
+        KEY,
+        &ReadySlot {
+            repo: "acme/dotfiles",
+            base: "main",
+            pr: 10,
+            slug: "fix-one",
+            session: ANN,
+            head: SHA,
+        },
+        T0,
+    );
+    s.pr("acme/dotfiles", 10, "OPEN", "main", SHA);
+    s.pr(REPO, 10, "OPEN", "main", HEAD2);
+    s.pr(REPO, 20, "OPEN", "main", HEAD20);
+    let train_slot = s.order("fix-two", &["--depends", "1"]).slot();
+    assert_eq!(s.attach(train_slot, 20).code, 0);
+    let train_slot = s.slot(2);
+    s.gh.after_pr_read(REPO, 10, || panic!("read the colliding PR"));
+
+    let refused = s.train(Some(ORCH), "add", &["--slot", "2", "--carried", "1"]);
+    assert!(
+        refused
+            .error()
+            .contains("a train carries slots of its own repository"),
+        "{}",
+        refused.out
+    );
+    assert_eq!(s.slot(1), other);
+    assert_eq!(s.slot(2), train_slot);
+    assert!(train_of_pr(&db, KEY, REPO, 20).unwrap().is_none());
+    assert_eq!(active_members(&db, KEY).unwrap(), []);
+    assert_eq!(count_events(&db, KEY, 1, "head-moved").unwrap(), 0);
+    assert_eq!(count_events(&db, KEY, 1, "carried").unwrap(), 0);
+    assert_eq!(count_events(&db, KEY, 2, "dependency-waived").unwrap(), 0);
+}
+
+#[test]
+fn train_add_rechecks_train_after_read() {
+    let s = Suite::new();
+    assert_eq!(s.attach_train_carrying("#10").code, 0);
+    let slot = s.ready("fix-one", 11, HEAD2, &[]);
+    s.pr(REPO, 11, "OPEN", "main", HEAD3);
+    let before = s.slot(slot);
+    let db = s.db();
+    let train = train_of_pr(&db, KEY, REPO, 20).unwrap().unwrap();
+    s.gh.after_pr_read(REPO, 11, move || {
+        end_train(&db, KEY, train.id, "concurrent end", T0 + 1.0).unwrap();
+    });
+
+    let refused = s.train(Some(ANN), "add", &["--slot", "2", "--carried", "3"]);
+    assert!(refused.error().contains("is ended"), "{}", refused.out);
+    let db = s.db();
+    assert_eq!(active_members(&db, KEY).unwrap(), []);
+    assert_eq!(s.slot(slot), before);
+    assert_eq!(count_events(&db, KEY, slot, "carried").unwrap(), 0);
+    assert_eq!(count_events(&db, KEY, slot, "carried-head").unwrap(), 0);
+}
+
+#[test]
+fn train_add_refuses_a_declaration_ended_during_pr_read() {
+    let s = Suite::new();
+    let declared = s.declared_by_ann(&["1"]);
+    let id = declared.json()["id"].as_i64().unwrap();
+    let slot = s.slot(2);
+    let db = s.db();
+    s.gh.after_pr_read(REPO, 11, move || {
+        end_train(&db, KEY, id, "concurrent end", T0 + 1.0).unwrap();
+    });
+
+    let refused = s.train(
+        Some(ANN),
+        "add",
+        &["--id", &id.to_string(), "--carried", "2"],
+    );
+    assert!(refused.error().contains("is ended"), "{}", refused.out);
+    assert_eq!(active_members(&s.db(), KEY).unwrap(), []);
+    assert_eq!(s.slot(2), slot);
+    assert_eq!(count_events(&s.db(), KEY, 2, "carried").unwrap(), 0);
+}
+
+#[test]
+fn train_add_rechecks_the_carriage_revision_after_read() {
+    let s = Suite::new();
+    let carried = s.ready("fix-one", 10, SHA, &[]);
+    s.pr(REPO, 20, "OPEN", "main", HEAD20);
+    let train_slot = s.order("fix-two", &["--depends", "1"]).slot();
+    assert_eq!(s.attach(train_slot, 20).code, 0);
+    s.pr(REPO, 10, "OPEN", "main", HEAD2);
+    let train_slot = s.slot(2);
+    let db = s.db();
+    s.gh.after_pr_read(REPO, 10, move || {
+        refresh(
+            &db,
+            KEY,
+            carried,
+            &Update {
+                head: Some(HEAD3.to_owned()),
+                ..Update::default()
+            },
+            T0 + 1.0,
+        )
+        .unwrap();
+    });
+
+    let refused = s.train(Some(ANN), "add", &["--slot", "2", "--carried", "1"]);
+    assert!(
+        refused.error().contains("slot #1 changed"),
+        "{}",
+        refused.out
+    );
+    let db = s.db();
+    assert!(train_of_pr(&db, KEY, REPO, 20).unwrap().is_none());
+    assert_eq!(active_members(&db, KEY).unwrap(), []);
+    assert_eq!(s.slot(1).head_sha, HEAD3);
+    assert_eq!(s.slot(2), train_slot);
+    assert_eq!(count_events(&db, KEY, 1, "carried").unwrap(), 0);
+    assert_eq!(count_events(&db, KEY, 1, "carried-head").unwrap(), 0);
+    assert_eq!(count_events(&db, KEY, 2, "dependency-waived").unwrap(), 0);
+}
+
+#[test]
+fn train_drop_rechecks_carriage_after_read() {
+    let s = Suite::new();
+    assert_eq!(s.attach_train_carrying("#10").code, 0);
+    s.ready("fix-one", 11, HEAD2, &[]);
+    let added = s.train(Some(ANN), "add", &["--slot", "2", "--carried", "3"]);
+    assert_eq!(added.code, 0, "{} {}", added.out, added.err);
+    let db = s.db();
+    let train = train_of_pr(&db, KEY, REPO, 20).unwrap().unwrap();
+    s.gh.after_pr_read(REPO, 20, move || {
+        crate::merge::train::drop_carried(&db, KEY, &train, 1, "concurrent drop", T0 + 1.0)
+            .unwrap();
+    });
+
+    let refused = s.train(
+        Some(ORCH),
+        "drop",
+        &["--slot", "2", "--carried", "1", "--note", "late drop"],
+    );
+    assert!(
+        refused.error().contains("slot #1 changed"),
+        "{}",
+        refused.out
+    );
+    assert_eq!(s.slot(1).note.as_deref(), Some("concurrent drop"));
+    assert_eq!(
+        count_events(&s.db(), KEY, 1, "dropped-from-train").unwrap(),
+        1
+    );
+}
+
+#[test]
+fn explicit_train_end_preserves_members_of_merged_pr() {
+    let s = Suite::new();
+    assert_eq!(s.attach_train_carrying("#10").code, 0);
+    let db = s.db();
+    let train = train_of_pr(&db, KEY, REPO, 20).unwrap().unwrap();
+    let members = active_members(&db, KEY).unwrap();
+    let carriage = s.slot(1);
+    let args = ["--slot", "2", "--note", "stop"];
+    s.pr(REPO, 20, "MERGED", "main", HEAD20);
+
+    let merged = s.train(Some(ORCH), "end", &args);
+    assert!(
+        merged.error().contains("already merged on GitHub"),
+        "{}",
+        merged.out
+    );
+    assert!(lock(&s.gh.views).remove(&format!("{STORED}#20")).is_some());
+    let unavailable = s.train(Some(ORCH), "end", &args);
+    assert_eq!(unavailable.code, 1, "{}", unavailable.out);
+
+    assert_eq!(train_of_pr(&db, KEY, REPO, 20).unwrap(), Some(train));
+    assert_eq!(active_members(&db, KEY).unwrap(), members);
+    assert_eq!(s.slot(1), carriage);
+    assert_eq!(count_events(&db, KEY, 1, "train-ended").unwrap(), 0);
+    assert_eq!(count_events(&db, KEY, 2, "train-ended").unwrap(), 0);
+
+    s.pr(REPO, 20, "CLOSED", "main", HEAD20);
+    let ended = s.train(Some(ORCH), "end", &args);
+    assert_eq!(ended.json()["state"], "ended");
+    assert_eq!(active_members(&db, KEY).unwrap(), []);
+}
+
+#[test]
+fn explicit_train_end_rechecks_driver_after_read() {
+    let s = Suite::new();
+    assert_eq!(s.attach_train_carrying("#10").code, 0);
+    let db = s.db();
+    let train = train_of_pr(&db, KEY, REPO, 20).unwrap().unwrap();
+    let members = active_members(&db, KEY).unwrap();
+    s.gh.after_pr_read(REPO, 20, move || {
+        db.tx(|_| crate::merge::train::rename_driver_in(&db, KEY, ANN, REV, "renamed", T0 + 1.0))
+            .unwrap();
+    });
+
+    let refused = s.train(Some(ANN), "end", &["--slot", "2", "--note", "stop"]);
+    assert!(
+        refused
+            .error()
+            .contains("is changed by its own session (Rev)"),
+        "{}",
+        refused.out
+    );
+    let db = s.db();
+    let current = train_of_pr(&db, KEY, REPO, 20).unwrap().unwrap();
+    assert_eq!(current.id, train.id);
+    assert_eq!(current.driver, REV);
+    assert_eq!(active_members(&db, KEY).unwrap(), members);
+    assert_eq!(count_events(&db, KEY, 1, "train-ended").unwrap(), 0);
+
+    let ended = s.train(Some(REV), "end", &["--slot", "2", "--note", "stop"]);
+    assert_eq!(ended.json()["state"], "ended");
 }
 
 #[test]

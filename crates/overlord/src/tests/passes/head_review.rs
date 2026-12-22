@@ -3,6 +3,10 @@
 //! readies a clean, green head whatever its session does. Run through the real job queue, a fake reviewer answering.
 
 use std::collections::VecDeque;
+use std::pin::{Pin, pin};
+use std::task::{Context, Poll, Waker};
+
+use tokio::sync::oneshot;
 
 use super::auto_ready::{auto_readies, open_for_gate, self_reviewed};
 use super::callable::round;
@@ -12,7 +16,7 @@ use crate::jobs::{JobDeps, JobTables};
 use crate::merge::head_review::job::{
     Finding, HeadReviewer, ReviewAsk, Verdict, head_review_handlers,
 };
-use crate::merge::head_review::{DEBOUNCE_SECONDS, ReviewState, review_of_head};
+use crate::merge::head_review::{DEBOUNCE_SECONDS, ReviewState, review_event, review_of_head};
 use crate::merge::slots::self_review_on;
 use crate::rpc::fake::FakeHost;
 
@@ -25,6 +29,7 @@ struct Reviewer {
     answers: Mutex<VecDeque<Result<Verdict, String>>>,
     asked: Mutex<Vec<String>>,
     then: Mutex<Option<Meanwhile>>,
+    gate: Mutex<Option<oneshot::Receiver<()>>>,
 }
 
 impl std::fmt::Debug for Reviewer {
@@ -41,6 +46,13 @@ impl Reviewer {
         })
     }
 
+    fn staged(answer: Result<Verdict, String>) -> (Arc<Reviewer>, oneshot::Sender<()>) {
+        let reviewer = Self::answering(vec![answer]);
+        let (resume, gate) = oneshot::channel();
+        *reviewer.gate.lock().unwrap() = Some(gate);
+        (reviewer, resume)
+    }
+
     fn asked(&self) -> Vec<String> {
         self.asked.lock().unwrap().clone()
     }
@@ -52,6 +64,10 @@ impl HeadReviewer for Reviewer {
             self.asked.lock().unwrap().push(ask.sha.clone());
             if let Some(then) = self.then.lock().unwrap().as_ref() {
                 then(s);
+            }
+            let gate = self.gate.lock().unwrap().take();
+            if let Some(gate) = gate {
+                gate.await.unwrap();
             }
             match self.answers.lock().unwrap().pop_front() {
                 Some(Ok(v)) => Ok(v),
@@ -197,6 +213,103 @@ async fn a_head_written_by_a_path_with_no_hook_is_still_reviewed_the_next_round(
         Vec::<String>::new(),
         "the superseded head's job runs nothing"
     );
+}
+
+fn poll_once<F: Future>(future: Pin<&mut F>) -> Poll<F::Output> {
+    future.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// Move off A long enough to supersede its first job, then queue a new review of A.
+async fn requeue_head_a(fx: &Fx) {
+    for (head, at) in [(HEAD_B, T0 + 200.0), (HEAD_A, T0 + 201.0)] {
+        fx.db()
+            .conn()
+            .execute("UPDATE merge_slot SET head_sha=?1 WHERE slot_no=1", [head])
+            .unwrap();
+        open_for_gate(fx, head, "SUCCESS", "MERGEABLE");
+        round(fx, at).await;
+    }
+    assert_eq!(review_state(fx, HEAD_A), Some(ReviewState::Waiting));
+    round(fx, T0 + 201.0 + DEBOUNCE_SECONDS).await;
+    assert_eq!(review_state(fx, HEAD_A), Some(ReviewState::Queued));
+}
+
+#[tokio::test]
+async fn an_old_queued_job_does_not_review_a_head_queued_again() {
+    let fx = Fx::new();
+    queued(&fx).await;
+    requeue_head_a(&fx).await;
+    let reviewer = Reviewer::answering(vec![Ok(clean())]);
+    work(&fx, &reviewer, Duration::from_secs(600)).await;
+    assert!(reviewer.asked().is_empty(), "the old job did not run");
+    assert_eq!(review_state(&fx, HEAD_A), Some(ReviewState::Queued));
+    work(&fx, &reviewer, Duration::from_secs(600)).await;
+    assert_eq!(reviewer.asked(), [HEAD_A]);
+    assert_eq!(review_state(&fx, HEAD_A), Some(ReviewState::Done));
+    assert_eq!(
+        count_events(&fx.db(), KEY, 1, review_event::QUEUED).unwrap(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn an_old_running_jobs_verdict_or_error_does_not_change_its_replacement() {
+    for answer in [Ok(with_findings()), Err("old reviewer failed".to_owned())] {
+        let fx = Fx::new();
+        queued(&fx).await;
+        let (old, resume_old) = Reviewer::staged(answer);
+        let mut old_work = pin!(work(&fx, &old, Duration::from_secs(600)));
+        assert!(poll_once(old_work.as_mut()).is_pending());
+        assert_eq!(old.asked(), [HEAD_A]);
+
+        requeue_head_a(&fx).await;
+        let (new, resume_new) = Reviewer::staged(Ok(clean()));
+        let mut new_work = pin!(work(&fx, &new, Duration::from_secs(600)));
+        assert!(poll_once(new_work.as_mut()).is_pending());
+        assert_eq!(new.asked(), [HEAD_A]);
+
+        resume_old.send(()).unwrap();
+        old_work.await;
+        assert_eq!(review_state(&fx, HEAD_A), Some(ReviewState::Running));
+        let slot = merge_slot_now(&fx);
+        assert!(self_review_on(&fx.db(), KEY, &slot).unwrap().is_none());
+
+        resume_new.send(()).unwrap();
+        new_work.await;
+        assert_eq!(review_state(&fx, HEAD_A), Some(ReviewState::Done));
+        let recorded = self_review_on(&fx.db(), KEY, &slot).unwrap().unwrap();
+        assert_eq!(recorded.findings, 0);
+        assert_eq!(
+            told(&fx, "Ann", "overlord reviewed slot #1"),
+            Vec::<String>::new()
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_old_running_jobs_watch_cancels_it_even_with_a_replacement_running() {
+    let fx = Fx::new();
+    queued(&fx).await;
+    let (old, resume_old) = Reviewer::staged(Ok(with_findings()));
+    let mut old_work = pin!(work(&fx, &old, Duration::from_secs(600)));
+    assert!(poll_once(old_work.as_mut()).is_pending());
+    assert_eq!(old.asked(), [HEAD_A]);
+
+    requeue_head_a(&fx).await;
+    let (new, resume_new) = Reviewer::staged(Ok(clean()));
+    let mut new_work = pin!(work(&fx, &new, Duration::from_secs(600)));
+    assert!(poll_once(new_work.as_mut()).is_pending());
+    assert_eq!(new.asked(), [HEAD_A]);
+
+    assert!(
+        poll_once(old_work.as_mut()).is_ready(),
+        "the old review was cancelled"
+    );
+    assert!(resume_old.send(()).is_err());
+    assert_eq!(review_state(&fx, HEAD_A), Some(ReviewState::Running));
+    resume_new.send(()).unwrap();
+    new_work.await;
+    assert_eq!(review_state(&fx, HEAD_A), Some(ReviewState::Done));
 }
 
 #[tokio::test]
