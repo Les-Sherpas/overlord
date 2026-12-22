@@ -852,6 +852,10 @@ mod processes {
     }
 
     fn ask(t: &T, id: &str, command: &str, at: f64) {
+        ask_with_service(t, id, command, at, false);
+    }
+
+    fn ask_with_service(t: &T, id: &str, command: &str, at: f64, service: bool) {
         write_request(
             &dir(t),
             id,
@@ -862,7 +866,7 @@ mod processes {
                 cwd: "/repo".into(),
                 pid: std::process::id(),
                 port: None,
-                service: false,
+                service,
                 ticket: None,
                 workspace: KEY.into(),
                 on_move: None,
@@ -939,6 +943,7 @@ mod processes {
         let t = T::new();
         ask(&t, "a.queued", "bun test", 1.0);
         ask(&t, "a.running", "bun test", 2.0);
+        ask_with_service(&t, "a.service", "bun dev", 3.0, true);
         assert!(
             write_admit(
                 &dir(&t),
@@ -967,11 +972,17 @@ mod processes {
         assert_eq!(unknown.status, StatusCode::CONFLICT);
         assert!(!is_cancelled(&dir(&t), "a.queued"));
 
-        let running = t
-            .as_user(&format!("/processes/a.running/remove-queued?{P}"), &empty())
-            .await;
-        assert_eq!(running.status, StatusCode::CONFLICT);
-        assert!(!is_cancelled(&dir(&t), "a.running"));
+        for id in ["a.running", "a.service"] {
+            let refused = t
+                .as_user(&format!("/processes/{id}/remove-queued?{P}"), &empty())
+                .await;
+            assert_eq!(refused.status, StatusCode::CONFLICT);
+            assert_eq!(
+                refused.json()["error"],
+                "This process is not waiting in the queue. It was not stopped."
+            );
+            assert!(!is_cancelled(&dir(&t), id));
+        }
 
         let queued = t
             .as_user(&format!("/processes/a.queued/remove-queued?{P}"), &empty())

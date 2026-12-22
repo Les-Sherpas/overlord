@@ -270,7 +270,7 @@ pub(super) struct RemovedQueuedProcess {
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "No such process is queued", body = schema::Error),
-        (status = 409, description = "The workspace is unknown, a panel user session is required, the process is already admitted, or this runner does not support queued-only removal", body = schema::Error),
+        (status = 409, description = "The workspace is unknown, a panel user session is required, the process is already admitted or is a standing service, or this runner does not support queued-only removal", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )
@@ -292,9 +292,10 @@ pub(super) async fn process_remove_queued(
         .map_err(Error::internal)?;
     match removal {
         QueuedRemoval::Removed => ok(RemovedQueuedProcess { ok: true }),
-        QueuedRemoval::Started => {
-            Err(Error::refused("This process was admitted already. It was not stopped.").into())
-        }
+        QueuedRemoval::Started => Err(Error::refused(
+            "This process is not waiting in the queue. It was not stopped.",
+        )
+        .into()),
         QueuedRemoval::Unsupported => Err(Error::refused(
             "This runner does not support removal before admission. It was not stopped.",
         )
