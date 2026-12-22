@@ -129,6 +129,12 @@ async fn a_sessions_token_publishes_and_the_answer_names_the_id_the_title_and_th
 #[test]
 fn artifact_publish_derives_a_title_without_a_flag_and_honors_an_explicit_title() {
     let rig = rig();
+    let env = &rig.fixture.world.env;
+    let _server = crate::tests::in_process::InProcessServer::serve(
+        env,
+        &crate::bind::overlord_url(env),
+        rig.app.clone(),
+    );
     let root = rig.tree.path().canonicalize().unwrap();
     let publish = |file: &str, title: Option<&str>| {
         let path = root.join(file);
