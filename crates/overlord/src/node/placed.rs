@@ -54,6 +54,12 @@ pub enum AfterStop {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct PlacementId(u64);
 
+pub(crate) enum PlacementCall {
+    Spawn,
+    MoveStop,
+    MemberStop,
+}
+
 /// A CLI stop records status while awaiting its frame's ACK, but cannot forget the placement yet.
 #[derive(Debug, Clone, Copy)]
 enum StopAdmission {
@@ -104,8 +110,6 @@ struct Placed {
     status: Option<SessionStatus>,
     /// A legacy stop the central sent: it ends when the node reports the child not running.
     stopping: Option<AfterStop>,
-    /// A recovered move stop still protects its placement but has no in-process caller to finish it.
-    stop_started_here: bool,
     stop_admission: Option<StopAdmission>,
     /// Its node went silent or was revoked.
     parked: Option<Parked>,
@@ -130,7 +134,6 @@ impl Placed {
             label: String::new(),
             status: None,
             stopping: None,
-            stop_started_here: false,
             stop_admission: None,
             parked: None,
             events_through: 0,
@@ -693,7 +696,6 @@ impl PlacedSessions {
             return false;
         };
         placed.stopping = Some(after);
-        placed.stop_started_here = true;
         self.persist_one(session, placed);
         true
     }
@@ -712,12 +714,8 @@ impl PlacedSessions {
             .ok_or_else(|| {
                 Error::refused(format!("{session}: placement changed before the node stop"))
             })?;
-        let live_stop = match placed.stopping {
-            Some(AfterStop::Keep) => placed.stop_started_here,
-            Some(AfterStop::Forget) => true,
-            None => false,
-        };
-        if live_stop || placed.stop_admission.is_some() {
+        // A legacy marker says how to route a stopped report, not whether an explicit stop is in flight.
+        if placed.stop_admission.is_some() {
             return Err(Error::refused(format!(
                 "{session}: a node stop is already in progress"
             )));
@@ -730,10 +728,11 @@ impl PlacedSessions {
         })
     }
 
-    pub(crate) fn with_node_stop<T>(
+    pub(crate) fn with_stop<T>(
         &self,
         session: &str,
         claim: PlacementId,
+        member_stop: bool,
         enqueue: impl FnOnce() -> Result<T, Error>,
     ) -> Result<T, Error> {
         let mut sessions = self.sessions();
@@ -741,12 +740,17 @@ impl PlacedSessions {
             .get_mut(session)
             .filter(|p| p.id == claim && p.parked.is_none());
         match placed {
-            Some(p) if matches!(p.stop_admission, Some(StopAdmission::Reserved)) => {
+            Some(p) if member_stop && matches!(p.stop_admission, Some(StopAdmission::Reserved)) => {
                 let frame = enqueue()?;
                 p.stop_admission = Some(StopAdmission::Sent { stopped: false });
+                if p.stopping.take().is_some() {
+                    self.persist_one(session, p);
+                }
                 Ok(frame)
             }
-            Some(p) if p.stop_admission.is_none() && p.stopping.is_some() => enqueue(),
+            Some(p) if !member_stop && p.stop_admission.is_none() && p.stopping.is_some() => {
+                enqueue()
+            }
             _ => Err(Error::refused(format!(
                 "{session}: placement changed before the node stop was sent"
             ))),
@@ -882,7 +886,10 @@ impl PlacedSessions {
                 if let Some(StopAdmission::Sent { stopped }) = &mut placed.stop_admission {
                     *stopped = !status.running;
                 }
-                if !status.running && placed.stopping.take() == Some(AfterStop::Forget) {
+                if !status.running
+                    && placed.stopping.take() == Some(AfterStop::Forget)
+                    && placed.stop_admission.is_none()
+                {
                     placed.reset("the session stopped");
                     sessions.remove(&body.session);
                     self.persist(&format!("session {}'s end", body.session), |c| {

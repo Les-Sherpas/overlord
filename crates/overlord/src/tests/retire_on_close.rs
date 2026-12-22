@@ -481,30 +481,39 @@ async fn legacy_node_stop_retires_membership_only_after_its_own_admission_even_i
 }
 
 #[tokio::test]
-async fn an_unanswered_move_stop_leaves_the_running_node_open_to_an_explicit_stop() {
-    let mut fx = RemoteRetirement::new().await;
-    let (claim, _) = fx.links.placed.claimed("Ann").unwrap();
-    let remote = RemoteBackend::new(Arc::clone(&fx.links));
-    let moving = remote.stop_claimed("Ann", claim, AfterStop::Keep);
-    tokio::pin!(moving);
-    let first = fx.stop_frame(moving.as_mut()).await;
-    fx.clock.advance(CALL_WITHIN);
-    assert!(matches!(moving.await, Err(Error::Unanswered(_))));
-    assert!(fx.has_node_membership());
-    assert!(fx.links.placed.get("Ann").unwrap().status.unwrap().running);
+async fn a_move_stop_without_child_exit_keeps_an_explicit_stop_retryable() {
+    for move_admitted in [false, true] {
+        let mut fx = RemoteRetirement::new().await;
+        let (claim, _) = fx.links.placed.claimed("Ann").unwrap();
+        let remote = RemoteBackend::new(Arc::clone(&fx.links));
+        let moving = remote.stop_claimed("Ann", claim, AfterStop::Keep);
+        tokio::pin!(moving);
+        let first = fx.stop_frame(moving.as_mut()).await;
+        if move_admitted {
+            fx.ack(2, first.seq).await;
+            moving.await.unwrap();
+        } else {
+            fx.clock.advance(CALL_WITHIN);
+            assert!(matches!(moving.await, Err(Error::Unanswered(_))));
+        }
+        assert!(fx.has_node_membership());
+        assert!(fx.links.placed.get("Ann").unwrap().status.unwrap().running);
 
-    let stopping = remote.stop_node_member("Ann", claim, KEY, T0);
-    tokio::pin!(stopping);
-    let second = fx.stop_frame(stopping.as_mut()).await;
-    fx.ack(2, first.seq).await;
-    RemoteRetirement::assert_waiting(stopping.as_mut()).await;
-    assert!(fx.has_node_membership());
-    fx.status(3, false).await;
-    fx.ack(4, second.seq).await;
-    stopping.await.unwrap();
-    assert!(!fx.has_node_membership());
-    assert!(fx.links.placed.get("Ann").is_none());
-    fx.assert_preserved();
+        let stopping = remote.stop_node_member("Ann", claim, KEY, T0);
+        tokio::pin!(stopping);
+        let second = fx.stop_frame(stopping.as_mut()).await;
+        if !move_admitted {
+            fx.ack(2, first.seq).await;
+        }
+        RemoteRetirement::assert_waiting(stopping.as_mut()).await;
+        assert!(fx.has_node_membership());
+        fx.status(3, false).await;
+        fx.ack(4, second.seq).await;
+        stopping.await.unwrap();
+        assert!(!fx.has_node_membership());
+        assert!(fx.links.placed.get("Ann").is_none());
+        fx.assert_preserved();
+    }
 }
 
 #[tokio::test]

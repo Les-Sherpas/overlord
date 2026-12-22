@@ -407,7 +407,7 @@ fn an_unanswered_node_stop_can_be_retried_after_a_central_restart() {
     let (claim, _) = previous_central.claimed("A").unwrap();
     let before_crash = previous_central.begin_node_stop("A", claim).unwrap();
     previous_central
-        .with_node_stop("A", claim, || Ok(()))
+        .with_stop("A", claim, true, || Ok(()))
         .unwrap();
     previous_central.event(&node, "laptop", not_running(1));
 
@@ -421,7 +421,7 @@ fn an_unanswered_node_stop_can_be_retried_after_a_central_restart() {
             .contains_key("A")
     );
     let retry = placed.begin_node_stop("A", claim).unwrap();
-    placed.with_node_stop("A", claim, || Ok(())).unwrap();
+    placed.with_stop("A", claim, true, || Ok(())).unwrap();
     placed.event(&node, "laptop", not_running(2));
 
     // An ACK from the selected node is not permission to retire membership that now belongs elsewhere.
@@ -433,7 +433,7 @@ fn an_unanswered_node_stop_can_be_retried_after_a_central_restart() {
 
     set_session_node(&db.lock().unwrap(), WORKSPACE, "A", Some("laptop")).unwrap();
     let retry = placed.begin_node_stop("A", claim).unwrap();
-    placed.with_node_stop("A", claim, || Ok(())).unwrap();
+    placed.with_stop("A", claim, true, || Ok(())).unwrap();
     placed.event(&node, "laptop", not_running(3));
     retry.admitted(WORKSPACE, 3.0).unwrap();
     assert!(reloaded(&db).get("A").is_none());
@@ -446,7 +446,15 @@ fn an_unanswered_node_stop_can_be_retried_after_a_central_restart() {
 }
 
 #[test]
-fn an_explicit_stop_can_recover_a_move_stop_interrupted_by_central_restart() {
+fn explicit_stop_retries_either_legacy_marker_without_admitting_a_move_frame() {
+    for mode in [AfterStop::Keep, AfterStop::Forget] {
+        for status_before_enqueue in [false, true] {
+            assert_legacy_stop_retry(mode, status_before_enqueue);
+        }
+    }
+}
+
+fn assert_legacy_stop_retry(mode: AfterStop, status_before_enqueue: bool) {
     const WORKSPACE: &str = "/test/workspace";
     let db = Arc::new(Mutex::new(testdb()));
     {
@@ -458,8 +466,7 @@ fn an_explicit_stop_can_recover_a_move_stop_interrupted_by_central_restart() {
     let before = reloaded(&db);
     before.place("A", &node, "laptop", "folders/a").unwrap();
     let (claim, _) = before.claimed("A").unwrap();
-    assert!(before.stopping_if("A", AfterStop::Keep, Some(claim)));
-    assert!(before.begin_node_stop("A", claim).is_err());
+    assert!(before.stopping_if("A", mode, Some(claim)));
 
     let placed = reloaded(&db);
     let (claim, _) = placed.claimed("A").unwrap();
@@ -476,8 +483,18 @@ fn an_explicit_stop_can_recover_a_move_stop_interrupted_by_central_restart() {
     assert!(placed.unplace("A").is_err());
 
     let retry = placed.begin_node_stop("A", claim).unwrap();
-    placed.with_node_stop("A", claim, || Ok(())).unwrap();
-    placed.event(&node, "laptop", not_running(2));
+    assert!(placed.begin_node_stop("A", claim).is_err());
+    let refused = placed.with_stop::<()>("A", claim, false, || {
+        panic!("move consumed member admission")
+    });
+    assert!(refused.is_err());
+    if status_before_enqueue {
+        placed.event(&node, "laptop", not_running(2));
+        assert!(placed.has_claim("A", Some(claim)));
+    }
+    placed.with_stop("A", claim, true, || Ok(())).unwrap();
+    placed.event(&node, "laptop", not_running(3));
+    assert!(reloaded(&db).get("A").is_some());
     retry.admitted(WORKSPACE, 2.0).unwrap();
     assert!(reloaded(&db).get("A").is_none());
     assert_eq!(
@@ -502,7 +519,7 @@ fn a_move_stop_cannot_enqueue_for_a_replacement_on_the_same_node() {
     let (replacement, _) = placed.claimed("A").unwrap();
     assert!(placed.stopping_if("A", AfterStop::Keep, Some(replacement)));
     let error = placed
-        .with_node_stop::<()>("A", old, || panic!("stop sent to the replacement"))
+        .with_stop::<()>("A", old, false, || panic!("stop sent to the replacement"))
         .unwrap_err();
     assert_eq!(
         error,

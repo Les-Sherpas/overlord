@@ -57,7 +57,7 @@ use super::mesh_relay::CentralMeshRelay;
 use super::mirror::{TranscriptMirrors, Why};
 use super::node_exec::{Answers, EXEC_ANSWER_GRACE, exec_problem};
 use super::offline::ParkReason;
-use super::placed::{EventTaken, PlacedSessions, PlacementId};
+use super::placed::{EventTaken, PlacedSessions, PlacementCall, PlacementId};
 use super::wire::Wire;
 use super::{enroll, registry};
 use crate::vault::{CentralVault, CentralWindow};
@@ -630,9 +630,10 @@ impl Links {
         node: &NodeId,
         session: &str,
         claim: PlacementId,
+        operation: PlacementCall,
         body: Body,
     ) -> Result<(), Error> {
-        self.call_frame(node, body, |_| {}, Some((session, claim)))
+        self.call_frame(node, body, |_| {}, Some((session, claim, operation)))
             .await
     }
 
@@ -641,7 +642,7 @@ impl Links {
         node: &NodeId,
         body: Body,
         sent: impl FnOnce(&FrameId),
-        placement: Option<(&str, PlacementId)>,
+        placement: Option<(&str, PlacementId, PlacementCall)>,
     ) -> Result<(), Error> {
         let t = body.frame_type().as_str();
         let unavailable =
@@ -652,17 +653,21 @@ impl Links {
                 .get_mut(node)
                 .filter(|link| link.conn.is_some())
                 .ok_or_else(|| unavailable("not connected"))?;
-            let is_stop = matches!(body, Body::Stop(_));
             let enqueue = || {
                 self.send_on(link, node, body)
                     .ok_or_else(|| unavailable("its connection closed"))
             };
             // Incoming status takes these same locks in the same order. Nothing awaits under either one.
             let frame = match placement {
-                Some((session, claim)) if is_stop => {
-                    self.placed.with_node_stop(session, claim, enqueue)?
+                Some((session, claim, PlacementCall::MemberStop)) => {
+                    self.placed.with_stop(session, claim, true, enqueue)?
                 }
-                Some((session, claim)) => self.placed.with_spawn(session, claim, enqueue)?,
+                Some((session, claim, PlacementCall::MoveStop)) => {
+                    self.placed.with_stop(session, claim, false, enqueue)?
+                }
+                Some((session, claim, PlacementCall::Spawn)) => {
+                    self.placed.with_spawn(session, claim, enqueue)?
+                }
                 None => enqueue()?,
             };
             sent(&frame.id);

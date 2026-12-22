@@ -40,7 +40,7 @@ use super::watch::WatchCursor;
 use crate::node::approval::{command_problem, why_problem};
 use crate::node::link::{Links, LiveNode};
 use crate::node::offline::{OfflineChoice, Parked};
-use crate::node::placed::{AfterStop, PlacedView, PlacementId, asleep_or_revoked};
+use crate::node::placed::{AfterStop, PlacedView, PlacementCall, PlacementId, asleep_or_revoked};
 
 /// How long a `stop` lets the node wait for the session's turn to end before it kills the child.
 pub const STOP_DEADLINE_SECS: u32 = 60;
@@ -158,7 +158,7 @@ impl RemoteBackend {
         let body = self.spawn_body(spec, placed)?;
         let sent = self
             .links
-            .call_placed(&placed.node, session, claim, body)
+            .call_placed(&placed.node, session, claim, PlacementCall::Spawn, body)
             .await;
         if matches!(&sent, Err(Error::Refused { .. })) {
             self.links.placed.spawn_refused(session, claim);
@@ -335,7 +335,13 @@ impl RemoteBackend {
         let placed = self.awake_claimed(session, claim)?;
         let pending = self.links.placed.begin_node_stop(session, claim)?;
         self.links
-            .call_placed(&placed.node, session, claim, Self::quiet_stop(session))
+            .call_placed(
+                &placed.node,
+                session,
+                claim,
+                PlacementCall::MemberStop,
+                Self::quiet_stop(session),
+            )
             .await?;
         pending.admitted(workspace, now)
     }
@@ -374,7 +380,13 @@ impl RemoteBackend {
         let sent = match claim {
             Some(claim) => {
                 self.links
-                    .call_placed(node, session, claim, Self::quiet_stop(session))
+                    .call_placed(
+                        node,
+                        session,
+                        claim,
+                        PlacementCall::MoveStop,
+                        Self::quiet_stop(session),
+                    )
                     .await
             }
             None => self.send_quiet_stop(session, node).await,
