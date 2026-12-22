@@ -13,13 +13,14 @@ use std::sync::Mutex;
 use overlord_core::Error;
 use overlord_core::physical_path::physical_path;
 use overlord_db::Db;
-use rusqlite::OptionalExtension as _;
+use rusqlite::{Connection, OptionalExtension as _, named_params};
 
 use super::panes::session_dir;
 use crate::locks::lock;
 use crate::session_host::SessionHost;
 use crate::store::sessions::{ListOptions, list_sessions};
-use crate::store::tickets::{open_of_session, record_of, ticket_session_of};
+#[cfg(test)]
+use crate::store::tickets::ticket_session_of;
 
 /// The text that starts a ticket: its line, then the ticket as sent.
 pub fn start_prompt(slug: &str, title: &str, body: &str) -> String {
@@ -58,7 +59,8 @@ pub fn set_pending(db: &Db, key: &str, slug: &str, prompt: &str) -> Result<(), E
     Ok(())
 }
 
-/// `slug` starts at `now`: its waiting text is cleared and `now` is its start (`TicketRecord::started`).
+/// Seed a start checkpoint and its history for tests that do not exercise periodic admission.
+#[cfg(test)]
 pub fn mark_started(db: &Db, key: &str, slug: &str, now: f64) -> Result<(), Error> {
     db.atomically(|| -> Result<(), Error> {
         db.conn().execute(
@@ -66,25 +68,44 @@ pub fn mark_started(db: &Db, key: &str, slug: &str, now: f64) -> Result<(), Erro
             rusqlite::params![now, key, slug],
         )?;
         let session = ticket_session_of(db, key, slug)?;
-        crate::store::history::append(
+        started_history(
             db.conn(),
             key,
             slug,
-            &overlord_core::ticket_history::NewEntry::new(
-                now,
-                overlord_core::ticket_history::Kind::Dispatched,
-                overlord_core::ticket_history::Tier::Routine,
-                &session.map_or_else(
-                    || "Started.".to_owned(),
-                    |session| format!("Started by {session}."),
-                ),
-                format!("started:{now}"),
-            ),
+            session.as_deref(),
+            now,
+            format!("started:{now}"),
         )
     })
 }
 
+fn started_history(
+    conn: &Connection,
+    key: &str,
+    slug: &str,
+    session: Option<&str>,
+    now: f64,
+    source: String,
+) -> Result<(), Error> {
+    crate::store::history::append(
+        conn,
+        key,
+        slug,
+        &overlord_core::ticket_history::NewEntry::new(
+            now,
+            overlord_core::ticket_history::Kind::Dispatched,
+            overlord_core::ticket_history::Tier::Routine,
+            &session.map_or_else(
+                || "Started.".to_owned(),
+                |session| format!("Started by {session}."),
+            ),
+            source,
+        ),
+    )
+}
+
 /// The prompt waiting to start `slug`, if any.
+#[cfg(test)]
 pub fn pending(db: &Db, key: &str, slug: &str) -> Result<Option<String>, Error> {
     Ok(db
         .conn()
@@ -202,6 +223,168 @@ pub async fn settle_sessions(
     Ok(done)
 }
 
+/// The expected version of a live ticket's start checkpoint. None of the three identities may be reused.
+#[derive(Debug, Clone, Copy)]
+struct Checkpoint {
+    incarnation: i64,
+    epoch: i64,
+    revision: i64,
+}
+
+struct Head {
+    slug: String,
+    worktree: Option<String>,
+    brief: Option<String>,
+    checkpoint: Checkpoint,
+    other_started: bool,
+}
+
+// The minute pass's existing queue rule: the oldest open ticket, unless some other open ticket is already started.
+fn read_head(conn: &Connection, key: &str, name: &str) -> Result<Option<Head>, Error> {
+    Ok(conn
+        .query_row(
+            "SELECT s.slug, s.worktree, s.pending_brief, a.incarnation, a.epoch, a.start_revision,
+                    EXISTS (SELECT 1 FROM subjects x
+                        WHERE x.workspace=s.workspace AND x.session=s.session AND x.closed_ts IS NULL
+                          AND x.slug<>s.slug AND x.pending_brief IS NULL)
+             FROM subjects s JOIN ticket_assignments a USING (workspace, slug)
+             WHERE s.workspace=? AND s.session=? AND s.closed_ts IS NULL
+             ORDER BY s.created_ts, s.slug LIMIT 1",
+            [key, name],
+            |r| {
+                Ok(Head {
+                    slug: r.get(0)?,
+                    worktree: r.get(1)?,
+                    brief: r.get(2)?,
+                    checkpoint: Checkpoint {
+                        incarnation: r.get(3)?,
+                        epoch: r.get(4)?,
+                        revision: r.get(5)?,
+                    },
+                    other_started: r.get(6)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+struct PendingStart<'a> {
+    key: &'a str,
+    name: &'a str,
+    slug: &'a str,
+    text: &'a str,
+    checkpoint: Checkpoint,
+}
+
+/// The revision produced by consuming the exact pending start, not the timestamp written with it.
+#[derive(Clone, Copy)]
+struct Consumed(i64);
+
+impl PendingStart<'_> {
+    /// Claim before touching the host. A stale selection neither writes history nor consumes a replacement brief.
+    fn consume(&self, db: &Db, now: f64) -> Result<Option<Consumed>, Error> {
+        db.tx(|conn| {
+            let changed = conn.execute(
+                "UPDATE subjects AS s SET pending_brief=NULL, started_ts=:now
+                 WHERE s.workspace=:key AND s.slug=:slug AND s.session=:name
+                   AND s.closed_ts IS NULL AND s.pending_brief=:text
+                   AND EXISTS (SELECT 1 FROM ticket_assignments a
+                       WHERE a.workspace=s.workspace AND a.slug=s.slug AND a.incarnation=:incarnation
+                         AND a.epoch=:epoch AND a.start_revision=:revision)
+                   AND NOT EXISTS (SELECT 1 FROM starting_tickets
+                       WHERE project=:key AND session=:name AND ts>:starting_since)
+                   AND NOT EXISTS (SELECT 1 FROM subjects x
+                       WHERE x.workspace=s.workspace AND x.session=s.session AND x.closed_ts IS NULL
+                         AND x.slug<>s.slug
+                         AND ((x.created_ts, x.slug)<(s.created_ts, s.slug) OR x.pending_brief IS NULL))",
+                named_params! {
+                    ":now": now, ":key": self.key, ":slug": self.slug, ":name": self.name, ":text": self.text,
+                    ":incarnation": self.checkpoint.incarnation, ":epoch": self.checkpoint.epoch,
+                    ":revision": self.checkpoint.revision, ":starting_since": now - STARTING_FOR,
+                },
+            )?;
+            if changed == 0 {
+                return Ok(None);
+            }
+            // Read after the trigger, in this transaction. SQLite's UPDATE RETURNING would see pre-trigger values.
+            let revision: i64 = conn.query_row(
+                "SELECT start_revision FROM ticket_assignments WHERE incarnation=?",
+                [self.checkpoint.incarnation],
+                |r| r.get(0),
+            )?;
+            started_history(
+                conn,
+                self.key,
+                self.slug,
+                Some(self.name),
+                now,
+                format!("started:{}:{revision}", self.checkpoint.incarnation),
+            )?;
+            Ok(Some(Consumed(revision)))
+        })
+    }
+
+    /// Restore only the checkpoint this attempt consumed. A later write, even of identical text, supersedes it.
+    fn rearm(&self, db: &Db, consumed: Consumed) -> Result<(), Error> {
+        db.tx(|conn| {
+            conn.execute(
+                "UPDATE subjects AS s SET pending_brief=:text
+                 WHERE s.workspace=:key AND s.slug=:slug AND s.session=:name
+                   AND s.closed_ts IS NULL AND s.pending_brief IS NULL
+                   AND EXISTS (SELECT 1 FROM ticket_assignments a
+                       WHERE a.workspace=s.workspace AND a.slug=s.slug AND a.incarnation=:incarnation
+                         AND a.epoch=:epoch AND a.start_revision=:revision)",
+                named_params! {
+                    ":text": self.text, ":key": self.key, ":slug": self.slug, ":name": self.name,
+                    ":incarnation": self.checkpoint.incarnation, ":epoch": self.checkpoint.epoch,
+                    ":revision": consumed.0,
+                },
+            )?;
+            Ok(())
+        })
+    }
+}
+
+/// Persist the start before calling the actor. A lost answer may mean the ticket is already running.
+async fn start_selected(
+    host: &dyn SessionHost,
+    db: &Mutex<Db>,
+    pane: &str,
+    dir: Option<&str>,
+    pending: &PendingStart<'_>,
+    now: f64,
+) -> Result<Option<String>, Error> {
+    let Some(consumed) = pending.consume(&lock(db), now)? else {
+        return Ok(None);
+    };
+    let outcome = start_ticket(host, pane, dir, pending.text).await;
+    finish_start(db, pending, consumed, outcome)
+}
+
+fn finish_start(
+    db: &Mutex<Db>,
+    pending: &PendingStart<'_>,
+    consumed: Consumed,
+    outcome: Result<(), StartError>,
+) -> Result<Option<String>, Error> {
+    match outcome {
+        Ok(()) => Ok(Some(did(
+            pending.name,
+            &format!("started {}", pending.slug),
+        ))),
+        Err(StartError::Unsent(e)) => {
+            pending.rearm(&lock(db), consumed)?;
+            Err(e)
+        }
+        Err(StartError::Prompt(e)) => {
+            if undelivered(&e) {
+                pending.rearm(&lock(db), consumed)?;
+            }
+            Err(e)
+        }
+    }
+}
+
 /// One idle session's step in [`settle_sessions`], if it needs one.
 async fn settle_one(
     host: &dyn SessionHost,
@@ -217,21 +400,15 @@ async fn settle_one(
         if starting(&db, key, name, now)? {
             return Ok(None);
         }
-        let open = open_of_session(&db, key, name)?;
-        let mut running = None;
-        for (i, t) in open.iter().enumerate() {
-            let (record, prompt) = (record_of(&db, key, &t.slug)?, pending(&db, key, &t.slug)?);
-            if i == 0 {
-                running = Some((record, prompt));
-            } else if prompt.is_none() {
-                // Not the cwd: a relaunch puts the session back home, at work or not.
-                return Ok(None);
-            }
+        let head = read_head(db.conn(), key, name)?;
+        if head.as_ref().is_some_and(|head| head.other_started) {
+            // Not the cwd: a relaunch puts the session back home, at work or not.
+            return Ok(None);
         }
-        running
+        head
     };
     let home = session_dir(name, state)?.to_string_lossy().into_owned();
-    let Some((ticket, prompt)) = running else {
+    let Some(ticket) = running else {
         if on_node || is_at(cwd, &home) {
             return Ok(None);
         }
@@ -239,7 +416,7 @@ async fn settle_one(
         return Ok(Some(did(name, "moved home")));
     };
     let worktree = ticket.worktree.filter(|w| Path::new(w).is_dir());
-    match (prompt, worktree) {
+    match (ticket.brief, worktree) {
         (Some(text), worktree) => {
             // No worktree on disk: it starts in the session's own directory, never in another ticket's worktree.
             let dir = worktree.unwrap_or_else(|| {
@@ -249,28 +426,284 @@ async fn settle_one(
                 );
                 home.clone()
             });
-            // Cleared first: a crash, or a prompt whose answer is lost, leaves a ticket the idle wake names, never a
-            // second start that would drop the first one's session. Re-armed only when nothing was delivered.
-            mark_started(&lock(db), key, &ticket.slug, now)?;
-            let dir = (!on_node).then_some(dir.as_str());
-            match start_ticket(host, pane, dir, &text).await {
-                Ok(()) => Ok(Some(did(name, &format!("started {}", ticket.slug)))),
-                Err(StartError::Unsent(e)) => {
-                    set_pending(&lock(db), key, &ticket.slug, &text)?;
-                    Err(e)
-                }
-                Err(StartError::Prompt(e)) => {
-                    if undelivered(&e) {
-                        set_pending(&lock(db), key, &ticket.slug, &text)?;
-                    }
-                    Err(e)
-                }
-            }
+            let pending = PendingStart {
+                key,
+                name,
+                slug: &ticket.slug,
+                text: &text,
+                checkpoint: ticket.checkpoint,
+            };
+            start_selected(
+                host,
+                db,
+                pane,
+                (!on_node).then_some(dir.as_str()),
+                &pending,
+                now,
+            )
+            .await
         }
         (None, Some(worktree)) if !on_node && !is_at(cwd, &worktree) => {
             host.move_session(pane, &worktree).await?;
             Ok(Some(did(name, &format!("moved back into {}", ticket.slug))))
         }
         (None, _) => Ok(None),
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, reason = "a test fails by panicking")]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::rpc::fake::FakeHost;
+    use crate::session_host::RpcHost;
+
+    const KEY: &str = "/test/start";
+    const TEXT: &str = "Start the ticket";
+    const NOW: f64 = 10.0;
+
+    fn fixture() -> (Arc<Mutex<Db>>, FakeHost, RpcHost) {
+        let db = overlord_db::testdb();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/test/start', 0, 0);
+                 INSERT INTO sessions (workspace, name, profile, pane, created_ts)
+                   VALUES ('/test/start', 'Ann', 'worker', 'Ann', 0), ('/test/start', 'Bob', 'worker', NULL, 0);
+                 INSERT INTO subjects (workspace, slug, session, created_ts)
+                   VALUES ('/test/start', 'fix', 'Ann', 0);",
+            )
+            .unwrap();
+        set_pending(&db, KEY, "fix", TEXT).unwrap();
+        let db = Arc::new(Mutex::new(db));
+        let backend = FakeHost::new();
+        backend.rpc().child("Ann");
+        let host = RpcHost::new(Arc::new(backend.clone()), Arc::clone(&db));
+        (db, backend, host)
+    }
+
+    fn snapshot(db: &Mutex<Db>) -> Head {
+        read_head(lock(db).conn(), KEY, "Ann").unwrap().unwrap()
+    }
+
+    fn claim(head: &Head) -> PendingStart<'_> {
+        PendingStart {
+            key: KEY,
+            name: "Ann",
+            slug: &head.slug,
+            text: head.brief.as_deref().unwrap(),
+            checkpoint: head.checkpoint,
+        }
+    }
+
+    fn started_count(db: &Mutex<Db>) -> i64 {
+        lock(db)
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM ticket_history WHERE workspace=? AND slug='fix' AND kind='dispatched'",
+                [KEY],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn one_of_two_same_snapshot_attempts_moves_and_prompts_once() {
+        let (db, backend, host) = fixture();
+        let same = snapshot(&db);
+        let worktree = tempfile::tempdir().unwrap();
+        let dir = worktree.path().to_str();
+        let first = claim(&same);
+        let second = claim(&same);
+        let (a, b) = tokio::join!(
+            start_selected(&host, &db, "Ann", dir, &first, NOW),
+            start_selected(&host, &db, "Ann", dir, &second, NOW),
+        );
+        let (a, b) = (a.unwrap(), b.unwrap());
+        assert_ne!(a.is_some(), b.is_some());
+        assert_eq!(a.or(b).as_deref(), Some("Ann started fix"));
+        assert_eq!(
+            backend.rpc().calls,
+            [
+                "freshSession Ann".to_owned(),
+                format!("move Ann {}", worktree.path().display()),
+                format!("prompt Ann {TEXT}"),
+            ]
+        );
+        assert_eq!(started_count(&db), 1);
+        assert!(snapshot(&db).brief.is_none());
+    }
+
+    #[tokio::test]
+    async fn stale_selection_with_same_brief_never_touches_the_actor() {
+        for write in [
+            // Same assignment, same text and timestamp, but a different pending write.
+            "UPDATE subjects SET pending_brief=pending_brief WHERE slug='fix'",
+            // Assignment returns to the same holder without touching the brief or its revision.
+            "UPDATE subjects SET session='Bob' WHERE slug='fix';
+             UPDATE subjects SET session='Ann' WHERE slug='fix'",
+            // A replacement for the closed ticket gets the same slug, holder, brief and checkpoint revision.
+            "UPDATE subjects SET closed_ts=7 WHERE slug='fix';
+             INSERT OR REPLACE INTO subjects (workspace, slug, session, created_ts)
+                 VALUES ('/test/start', 'fix', 'Ann', 0);
+             UPDATE subjects SET pending_brief='Start the ticket' WHERE slug='fix'",
+        ] {
+            let (db, backend, host) = fixture();
+            let old = snapshot(&db);
+            lock(&db).conn().execute_batch(write).unwrap();
+            assert!(
+                start_selected(&host, &db, "Ann", Some("/unused"), &claim(&old), NOW)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(snapshot(&db).brief.as_deref(), Some(TEXT), "{write}");
+            assert_eq!(backend.rpc().calls, Vec::<String>::new(), "{write}");
+            assert_eq!(started_count(&db), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fast_start_or_a_newly_started_sibling_blocks_stale_periodic_admission() {
+        for write in [
+            "INSERT INTO starting_tickets (project, session, slug, ts) VALUES ('/test/start', 'Ann', 'fix', 9)",
+            "INSERT INTO subjects (workspace, slug, session, created_ts, started_ts)
+                VALUES ('/test/start', 'other', 'Ann', 8, 9)",
+        ] {
+            let (db, backend, host) = fixture();
+            let selected = snapshot(&db);
+            lock(&db).conn().execute_batch(write).unwrap();
+            assert!(
+                start_selected(&host, &db, "Ann", Some("/unused"), &claim(&selected), NOW)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(snapshot(&db).brief.as_deref(), Some(TEXT), "{write}");
+            assert_eq!(backend.rpc().calls, Vec::<String>::new(), "{write}");
+            assert_eq!(started_count(&db), 0);
+        }
+    }
+
+    #[test]
+    fn stale_failure_cannot_restore_an_identical_later_consumption() {
+        let (db, _, _) = fixture();
+        let first = snapshot(&db);
+        let first = claim(&first);
+        let consumed = first.consume(&lock(&db), NOW).unwrap().unwrap();
+        set_pending(&lock(&db), KEY, "fix", TEXT).unwrap();
+        let second = snapshot(&db);
+        claim(&second).consume(&lock(&db), NOW).unwrap().unwrap();
+        let error = finish_start(
+            &db,
+            &first,
+            consumed,
+            Err(StartError::Prompt(Error::refused("not delivered"))),
+        )
+        .unwrap_err();
+        assert_eq!(error.message(), "not delivered");
+        assert!(
+            snapshot(&db).brief.is_none(),
+            "a stale failure must not undo the later consumption at the same timestamp"
+        );
+        assert_eq!(started_count(&db), 2);
+    }
+
+    #[test]
+    fn stale_failure_leaves_new_pending_closed_and_replaced_tickets_alone() {
+        for (write, expected) in [
+            (
+                "UPDATE subjects SET pending_brief='New' WHERE slug='fix'",
+                Some("New"),
+            ),
+            ("UPDATE subjects SET session='Bob' WHERE slug='fix'", None),
+            ("UPDATE subjects SET closed_ts=11 WHERE slug='fix'", None),
+            (
+                "INSERT OR REPLACE INTO subjects (workspace, slug, session, created_ts, started_ts)
+                VALUES ('/test/start', 'fix', 'Ann', 0, 10)",
+                None,
+            ),
+        ] {
+            let (db, _, _) = fixture();
+            let head = snapshot(&db);
+            let old = claim(&head);
+            let consumed = old.consume(&lock(&db), NOW).unwrap().unwrap();
+            lock(&db).conn().execute_batch(write).unwrap();
+            let error = finish_start(
+                &db,
+                &old,
+                consumed,
+                Err(StartError::Unsent(Error::refused("no move"))),
+            )
+            .unwrap_err();
+            assert_eq!(error.message(), "no move");
+            assert_eq!(
+                pending(&lock(&db), KEY, "fix").unwrap().as_deref(),
+                expected,
+                "{write}"
+            );
+        }
+    }
+
+    #[test]
+    fn refused_prompt_rearms_but_an_unanswered_prompt_leaves_the_checkpoint_consumed() {
+        for (error, expected) in [
+            (Error::refused("never sent"), Some(TEXT)),
+            (Error::Unanswered("may have started".to_owned()), None),
+        ] {
+            let (db, _, _) = fixture();
+            let head = snapshot(&db);
+            let pending = claim(&head);
+            let consumed = pending.consume(&lock(&db), NOW).unwrap().unwrap();
+            let returned = finish_start(
+                &db,
+                &pending,
+                consumed,
+                Err(StartError::Prompt(error.clone())),
+            )
+            .unwrap_err();
+            assert_eq!(returned.message(), error.message());
+            assert_eq!(snapshot(&db).brief.as_deref(), expected);
+            assert_eq!(started_count(&db), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn missing_worktree_uses_home_and_a_refused_move_rearms_before_prompting() {
+        let (db, backend, host) = fixture();
+        let state = tempfile::tempdir().unwrap();
+        let missing = state.path().join("not-on-disk");
+        lock(&db)
+            .conn()
+            .execute(
+                "UPDATE subjects SET worktree=? WHERE slug='fix'",
+                [missing.to_str()],
+            )
+            .unwrap();
+        backend.rpc().refuse_move = true;
+        let done = settle_sessions(&host, &db, KEY, state.path(), NOW)
+            .await
+            .unwrap();
+        assert_eq!(done, Vec::<String>::new());
+        assert_eq!(snapshot(&db).brief.as_deref(), Some(TEXT));
+        assert_eq!(started_count(&db), 1);
+        assert!(!backend.rpc().calls.iter().any(|c| c.starts_with("prompt ")));
+
+        backend.rpc().refuse_move = false;
+        let done = settle_sessions(&host, &db, KEY, state.path(), NOW)
+            .await
+            .unwrap();
+        assert_eq!(done, ["Ann started fix"]);
+        let home = session_dir("Ann", state.path()).unwrap();
+        let backend = backend.rpc();
+        assert!(
+            backend
+                .calls
+                .contains(&format!("move Ann {}", home.display()))
+        );
+        assert!(backend.calls.contains(&format!("prompt Ann {TEXT}")));
+        assert!(snapshot(&db).brief.is_none());
+        assert_eq!(started_count(&db), 2);
     }
 }
