@@ -28,6 +28,36 @@ export type { Readers } from "./partFields";
 /** A rule being added, as typed: its id and its draft. */
 type NewRuleDraft = { readonly id: string; readonly draft: RuleDraft };
 
+function useNewRule(part: PartV1["part"], project: string, readers: Readers) {
+  // The draft can be reopened in another editor before its write settles. The lock travels with it.
+  const [held, setHeld, updateHeld] = useDraft<{
+    readonly form: NewRuleDraft;
+    readonly savingPart: string | null;
+  }>(part.id, "newRule");
+  const form = held?.form ?? null;
+  const setSavingPart = (savingPart: string | null) =>
+    updateHeld((current) =>
+      current?.form === form ? { form: current.form, savingPart } : current,
+    );
+  const field = useField({
+    onSaved: () => updateHeld((current) => (current?.form === form ? null : current)),
+    part,
+    project,
+    readers,
+    run: (save) => {
+      setSavingPart(part.id);
+      void save().finally(() => setSavingPart(null));
+    },
+  });
+  return {
+    field,
+    form,
+    saving: held?.savingPart === part.id,
+    setForm: (next: NewRuleDraft | null) =>
+      setHeld(next === null ? null : { form: next, savingPart: null }),
+  };
+}
+
 /** Add rule: a button, then the new rule's id, text, examples and place; last in the part unless placed elsewhere. */
 function NewRule({
   project,
@@ -64,45 +94,49 @@ function NewRule({
   return (
     <li className="px-4 py-3">
       <fieldset className="flex min-w-0 flex-col gap-2" disabled={saving}>
-      <div className="flex flex-col gap-1 text-xs">
-        <label className="text-muted-foreground" htmlFor={idField}>
-          Id: lowercase words joined by dashes, as other rules and notices name it
-        </label>
-        <Input
-          aria-describedby={touched && idProblem !== null ? `${idField}-problem` : undefined}
-          aria-invalid={touched && idProblem !== null}
-          className="max-w-xs font-mono"
-          id={idField}
-          onChange={(e) => setTyped({ ...typed, id: e.target.value })}
-          value={id}
+        <div className="flex flex-col gap-1 text-xs">
+          <label className="text-muted-foreground" htmlFor={idField}>
+            Id: lowercase words joined by dashes, as other rules and notices name it
+          </label>
+          <Input
+            aria-describedby={touched && idProblem !== null ? `${idField}-problem` : undefined}
+            aria-invalid={touched && idProblem !== null}
+            className="max-w-xs font-mono"
+            id={idField}
+            onChange={(e) => setTyped({ ...typed, id: e.target.value })}
+            value={id}
+          />
+          {touched && idProblem !== null ? (
+            <span className="text-muted-foreground" id={`${idField}-problem`}>
+              {idProblem}
+            </span>
+          ) : null}
+        </div>
+        <RuleFields
+          describedBy={field.errorId}
+          draft={draft}
+          label="New rule"
+          onPlace={(place) =>
+            setTyped({ ...typed, draft: { ...draft, place: pickedPlace(null, place) } })
+          }
+          rule={null}
+          rules={rules}
+          setDraft={(d) => setTyped({ ...typed, draft: d })}
         />
-        {touched && idProblem !== null ? (
-          <span className="text-muted-foreground" id={`${idField}-problem`}>
-            {idProblem}
-          </span>
-        ) : null}
-      </div>
-      <RuleFields
-        describedBy={field.errorId}
-        draft={draft}
-        label="New rule"
-        rule={null}
-        rules={rules}
-        setDraft={(d) => setTyped({ ...typed, draft: d })}
-      />
-      {field.problem}
-      {draft.text === "" ? null : <SharedPanel readers={readers} />}
-      <div className="flex flex-wrap items-center gap-2">
-        <Button className="ml-auto" onClick={() => setTyped(null)} variant="outline">
-          Cancel
-        </Button>
-        <Button
-          disabled={field.flow.busy || idProblem !== null || draft.text.trim() === ""}
-          onClick={() => field.save(newRule(id, draft))}
-        >
-          Add the rule
-        </Button>
-      </div>
+        {field.problem}
+        {draft.text === "" ? null : <SharedPanel readers={readers} />}
+        <div className="flex flex-wrap items-center gap-2">
+          <Button className="ml-auto" onClick={() => setTyped(null)} variant="outline">
+            Cancel
+          </Button>
+          <Button
+            disabled={idProblem !== null || draft.text.trim() === ""}
+            onClick={() => field.save(newRule(id, draft))}
+          >
+            Add the rule
+          </Button>
+        </div>
+      </fieldset>
       {field.dialog}
     </li>
   );

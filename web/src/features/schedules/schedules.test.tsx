@@ -357,6 +357,41 @@ describe("a user schedule's panel", () => {
     expect(within(reopened).getByLabelText("Title")).toHaveProperty("value", DIGEST.title);
   });
 
+  it("closes a live schedule's editor when a delayed deletion reaches the list", async () => {
+    const user = userEvent.setup();
+    const refresh = holdResponse<SchedulesList>();
+    let deleted = false;
+    const { calls } = await renderDockedSchedules(
+      { live: true },
+      {
+        "DELETE /api/schedules/:name": ({ params }) => {
+          deleted = true;
+          return { removed: params.name };
+        },
+        "GET /api/schedules": () => (deleted ? refresh.pending : schedulesList([DIGEST])),
+      },
+    );
+    await screen.findByRole("link", { name: DIGEST.title });
+    const actions = within(row(DIGEST.title)).getByRole("button", {
+      name: `Actions for ${DIGEST.title}`,
+    });
+    await user.click(actions);
+    await user.click(await screen.findByRole("menuitem", { name: "Edit…" }));
+    const panel = await screen.findByRole("tabpanel", { name: DIGEST.title });
+    await user.type(within(panel).getByLabelText("Title"), " draft");
+
+    await user.click(actions);
+    await user.click(await screen.findByRole("menuitem", { name: "Delete…" }));
+    await user.click(await screen.findByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(calls.some((call) => call.method === "DELETE")).toBe(true));
+    expect(within(panel).getByLabelText("Title")).toHaveProperty("value", `${DIGEST.title} draft`);
+
+    refresh.finish(schedulesList([]));
+    await waitFor(() => expect(within(table()).queryByText(DIGEST.title)).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("tab", { name: DIGEST.title })).toBeNull());
+    expect(screen.queryByLabelText("Title")).toBeNull();
+  });
+
   it("keeps a newer edit when an older save succeeds", async () => {
     const user = userEvent.setup();
     const { finish, pending } = holdResponse();
@@ -629,6 +664,57 @@ describe("the new schedule form", () => {
       );
     },
   );
+
+  it("stops using the create response after the live list has shown the schedule", async () => {
+    const user = userEvent.setup();
+    const creation = holdResponse();
+    const refresh = holdResponse<SchedulesList>();
+    const created = userSchedule({ name: "new-one", title: "Digest" });
+    let accepted = false;
+    let deleted = false;
+    const { calls } = await renderDockedSchedules(
+      { live: true, shown: "new" },
+      {
+        "DELETE /api/schedules/:name": ({ params }) => {
+          deleted = true;
+          return { removed: params.name };
+        },
+        "GET /api/schedules": () =>
+          deleted ? schedulesList([PAUSED]) : accepted ? refresh.pending : schedulesList([PAUSED]),
+        "POST /api/schedules": () => creation.pending,
+      },
+    );
+    await screen.findByRole("tabpanel", { name: "New schedule" });
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveProperty("disabled", false));
+    await user.click(save);
+    await waitFor(() =>
+      expect(calls.some((call) => call.path === "/api/schedules" && call.method === "POST")).toBe(
+        true,
+      ),
+    );
+    await user.type(screen.getByLabelText("Title"), " revised");
+
+    accepted = true;
+    creation.finish(created);
+    const panel = await screen.findByRole("tabpanel", { name: created.title });
+    expect(within(panel).getByLabelText("Title")).toHaveProperty("value", "Digest revised");
+    expect(within(table()).queryByText(created.title)).toBeNull();
+
+    refresh.finish(schedulesList([PAUSED, created]));
+    await waitFor(() => expect(row(created.title)).toBeTruthy());
+    await user.click(
+      within(row(created.title)).getByRole("button", { name: `Actions for ${created.title}` }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Delete…" }));
+    await user.click(await screen.findByRole("button", { name: "Delete" }));
+
+    await waitFor(() => expect(within(table()).queryByText(created.title)).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("tab", { name: created.title })).toBeNull());
+    expect(screen.queryByLabelText("Title")).toBeNull();
+  });
 
   it("does not replace a fresh new editor when a discarded one's creation succeeds", async () => {
     const user = userEvent.setup();

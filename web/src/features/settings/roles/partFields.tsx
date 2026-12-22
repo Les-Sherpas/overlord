@@ -134,9 +134,11 @@ export function useField({
       words={(p) => editWords(part.title, p.blast.roles.length)}
     />
   );
-  const save = (edit: PartEdit) => void flow.save({ change: edit, on: "part", part: part.id });
+  const save = (edit: PartEdit) =>
+    run(() => flow.save({ change: edit, on: "part", part: part.id }));
   /** Saves a draft over the part as overlordd reads it now; `edit` answers null when the draft's base moved. */
-  const saveDraft = (edit: (now: PartV1) => PartEdit | null) => void flow.saveDraft(part.id, edit);
+  const saveDraft = (edit: (now: PartV1) => PartEdit | null) =>
+    run(() => flow.saveDraft(part.id, edit));
   return {
     dialog,
     errorId: said.length === 0 ? undefined : errorId,

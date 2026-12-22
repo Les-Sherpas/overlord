@@ -47,6 +47,27 @@ function scheduleTab(id: string, title: string): DockItem {
   return { channels: [], id, key: itemTabOf("schedule", id), kind: "schedule", title };
 }
 
+type OpenEditor = {
+  readonly editor: ScheduleEditor;
+  /** Only a successful create can stand in for a row the list has not shown yet. */
+  readonly awaitingList: string | null;
+};
+
+function openDraft(
+  schedule: UserSchedule | null,
+  adopt: Parameters<typeof createScheduleEditor>[1],
+): OpenEditor {
+  return { awaitingList: null, editor: createScheduleEditor(schedule, adopt) };
+}
+
+function awaitingCreatedRow(entry: OpenEditor | undefined) {
+  if (entry === undefined || entry.awaitingList === null) {
+    return null;
+  }
+  const saved = entry.editor.read().schedule;
+  return saved === null ? null : userRow(saved);
+}
+
 /** What the page knows of `GET /api/schedules`: the user's schedules and the roles, or why they could not be read. */
 export type UserSchedules = {
   readonly schedules: readonly UserSchedule[];
@@ -214,9 +235,7 @@ export function SchedulesPage({
     shown,
   });
   const openEditor = (id: string, schedule: UserSchedule | null) => {
-    setEditors((was) =>
-      was.has(id) ? was : new Map(was).set(id, createScheduleEditor(schedule, adopt)),
-    );
+    setEditors((was) => (was.has(id) ? was : new Map(was).set(id, openDraft(schedule, adopt))));
     if (id === selected) {
       // The URL already names this row; explicitly reveal it if the dock is folded or another tool shows.
       dock?.items.open(scheduleTab(id, schedule?.title ?? "New schedule"));

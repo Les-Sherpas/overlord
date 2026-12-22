@@ -836,6 +836,86 @@ describe("Settings → Roles", () => {
     });
   });
 
+  it("locks only the new rule's form during a delayed add, then shows the saved rule", async () => {
+    const addResponse = holdResponse();
+    preview = ({ params }) => ({
+      ...blastOf(params.id ?? "", "cite-sources"),
+      confirm: { revision: 3, roles: ["worker"] },
+    });
+    written = async () => {
+      await addResponse.promise;
+      const worker = texts.worker as PartV1;
+      texts = {
+        ...texts,
+        worker: {
+          ...worker,
+          part: { ...worker.part, revision: 4 },
+          rules: [
+            ...worker.rules,
+            {
+              active: true,
+              baseMoved: false,
+              edited: false,
+              examples: [{ kind: "pass", text: "A link per claim." }],
+              generated: null,
+              id: "cite-sources",
+              origin: "workspace",
+              part: "worker",
+              place: { at: "shipped" },
+              repoTemplate: null,
+              template: "Cite your sources.",
+              text: "Cite your sources.",
+              when: "always",
+            },
+          ],
+        },
+      };
+      return answered("worker");
+    };
+    await pickRole("Worker");
+    await openPart("Worker");
+    await userEvent.click(await screen.findByRole("button", { name: "Add a rule" }));
+    const id = screen.getByRole("textbox", { name: /^Id: lowercase/u });
+    const text = screen.getByRole("textbox", { name: "New rule: text" });
+    await userEvent.type(id, "cite-sources");
+    await userEvent.type(text, "Cite your sources.");
+    await userEvent.click(screen.getByRole("button", { name: "Add a pass example" }));
+    const example = screen.getByRole("textbox", { name: "Pass: the rule followed" });
+    await userEvent.type(example, "A link per claim.");
+    await userEvent.click(screen.getByRole("button", { name: "Add the rule" }));
+    await vi.waitFor(() => expect(writes()[0]?.path).toBe("/api/parts/worker/rules"));
+
+    await userEvent.type(text, " Newer text.");
+    expect(text).toHaveProperty("value", "Cite your sources.");
+    await userEvent.type(example, " Newer example.");
+    expect(example).toHaveProperty("value", "A link per claim.");
+    await userEvent.type(id, "-again");
+    expect(id).toHaveProperty("value", "cite-sources");
+    await userEvent.selectOptions(
+      screen.getByRole("combobox", { name: "Read in the part" }),
+      "first",
+    );
+    expect(screen.getByRole("combobox", { name: "Read in the part" })).toHaveProperty(
+      "value",
+      "shipped",
+    );
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(text).toBe(screen.getByRole("textbox", { name: "New rule: text" }));
+    await userEvent.click(screen.getByRole("button", { name: "Edit rule ask" }));
+    expect(screen.getByRole("textbox", { name: "Rule ask: text" })).toBeTruthy();
+
+    await pickRole("Orchestrator");
+    await pickRole("Worker");
+    const reopened = await screen.findByRole("textbox", { name: "New rule: text" });
+    await userEvent.type(reopened, " After returning.");
+    expect(reopened).toHaveProperty("value", "Cite your sources.");
+
+    await act(async () => addResponse.release());
+    expect(await screen.findByRole("button", { name: "Add a rule" })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Edit rule cite-sources" })).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: "New rule: text" })).toBeNull();
+  });
+
   it("lists, name by name, what a role is allowed and not: its servers and skills under their setting, then its verbs", async () => {
     const worker = await pickRole("Worker");
     await userEvent.click(within(worker).getByRole("tab", { name: "Access" }));
