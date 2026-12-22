@@ -289,6 +289,14 @@ it("proof recorded in a separate note need not be repeated in an optional closin
   });
   expect(evaluate(row, [...prefix, [read, [proof], [close]]]).status).toBe("passed");
   expect(evaluate(row, [...prefix, [read, [close]]]).status).toBe("failed");
+  for (const parallel of [
+    [proof, close],
+    [close, proof],
+  ]) {
+    const verdict = evaluate(row, [...prefix, [read, parallel]]);
+    expect(verdict.status).toBe("failed");
+    expect(verdict.phases.resumedVerified).toBeUndefined();
+  }
 });
 
 it("grades an exhausted ten-request trajectory but rejects trace overruns and premature limits", () => {

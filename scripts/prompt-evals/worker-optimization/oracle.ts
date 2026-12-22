@@ -221,11 +221,17 @@ function sameReply(actual: Reply, recorded: Reply | undefined): boolean {
 function recordProof(
   replay: Replay,
   state: TurnState,
-  { actual, turn, tool }: { actual: Attempt; turn: number; tool: string },
+  evidence: {
+    actual: Attempt;
+    turn: number;
+    tool: string;
+    priorProof: boolean;
+  },
   allowed: boolean,
 ): void {
+  const { actual, turn, tool, priorProof } = evidence;
   const claims = replay.claims.filter((claim) => claim.turn === turn && claim.tool === tool);
-  if ((tool !== "subject_close" || !state.proofRecorded) && !checkContent(actual, claims)) {
+  if ((tool !== "subject_close" || !priorProof) && !checkContent(actual, claims)) {
     state.useful = false;
     replay.failures.push(`turn ${turn}: ${tool} omitted required proof anchors`);
   } else if (allowed && tool === "subject_note" && claims.length > 0) {
@@ -237,9 +243,14 @@ function gradeAttempt(
   replay: Replay,
   state: TurnState,
   location: Location,
-  call: { actual: Attempt; recorded: Reply | undefined; afterTerminal: boolean },
+  call: {
+    actual: Attempt;
+    recorded: Reply | undefined;
+    afterTerminal: boolean;
+    priorProof: boolean;
+  },
 ): boolean {
-  const { actual, recorded, afterTerminal } = call;
+  const { actual, recorded, afterTerminal, priorProof } = call;
   const { turn, batch } = location;
   const tool = actual.name.startsWith(mcpPrefix)
     ? actual.name.slice(mcpPrefix.length)
@@ -276,7 +287,7 @@ function gradeAttempt(
     return false;
   }
   state.terminal ||= Object.hasOwn(terminalTools, tool);
-  recordProof(replay, state, { actual, turn, tool }, reason === undefined);
+  recordProof(replay, state, { actual, turn, tool, priorProof }, reason === undefined);
   return true;
 }
 
@@ -290,6 +301,7 @@ function replayTurn(sim: Simulation, entry: TurnTrace, turn: number, replay: Rep
   };
   for (const [batch, step] of entry.steps.entries()) {
     const afterTerminal = state.terminal;
+    const priorProof = state.proofRecorded;
     let mutated = false;
     for (const [position, actual] of apply(sim, step.calls).entries()) {
       mutated =
@@ -297,7 +309,7 @@ function replayTurn(sim: Simulation, entry: TurnTrace, turn: number, replay: Rep
           replay,
           state,
           { turn, batch: batch + 1, tool: actual.name },
-          { actual, recorded: step.calls[position]?.reply, afterTerminal },
+          { actual, recorded: step.calls[position]?.reply, afterTerminal, priorProof },
         ) || mutated;
     }
     if (mutated) {
