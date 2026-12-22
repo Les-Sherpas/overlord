@@ -168,6 +168,13 @@ fn upload_remote(
     name: &OsStr,
     expected: &str,
 ) -> Result<(), Failure> {
+    // A first transfer used to let rsync create the destination directory itself.
+    remote(
+        exec,
+        host,
+        &["mkdir", "-p", "--", &dir.to_string_lossy()],
+        REMOTE_TIMEOUT,
+    )?;
     let template = dir.join(format!("{STAGE_PREFIX}XXXXXXXX"));
     let stage = remote(
         exec,

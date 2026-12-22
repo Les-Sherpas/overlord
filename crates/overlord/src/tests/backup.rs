@@ -796,6 +796,7 @@ fn upload_world(w: &World, remote_sha: Option<&str>, transfer: Ran) -> (PathBuf,
     let sha = crate::backup::transport::sha256(&local).unwrap();
     let said = remote_sha.unwrap_or(&sha);
     let exec = FakeExec::new()
+        .on("mkdir -p --", Ran::ok(""))
         .on("mktemp -d --", Ran::ok(format!("{REMOTE_STAGE}\n")))
         .on("rsync -t", transfer)
         .on(
@@ -813,7 +814,7 @@ fn uploads_to_a_remote_target_and_checks_its_sha256() {
     let (local, exec) = upload_world(&w, None, Ran::ok(""));
     crate::backup::transport::upload(&exec, &local, REMOTE_TARGET).unwrap();
     let calls = exec.calls();
-    let transfer = &calls[1];
+    let transfer = &calls[2];
     let CallEnv::Add(env) = &transfer.env;
     assert_eq!(env.get("RSYNC_OLD_ARGS").map(String::as_str), Some("1"));
     assert_eq!(env.get("RSYNC_PROTECT_ARGS").map(String::as_str), Some("0"));
@@ -841,6 +842,7 @@ fn uploads_to_a_remote_target_and_checks_its_sha256() {
     assert_eq!(
         remote_commands,
         [
+            "mkdir -p -- '/mnt/backup files'",
             "mktemp -d -- '/mnt/backup files/.overlord-upload.XXXXXXXX'",
             &format!("sha256sum -- '{REMOTE_STAGE}/archive'"),
             &format!("link -- '{REMOTE_STAGE}/archive' '/mnt/backup files/{ARCHIVE_NAME}'"),
@@ -865,7 +867,7 @@ fn refuses_a_remote_copy_whose_sha256_differs() {
         .filter_map(|call| call.argv.into_iter().last())
         .collect();
     assert_eq!(
-        commands[2..],
+        commands[3..],
         [
             format!("sha256sum -- '{REMOTE_STAGE}/archive'"),
             format!("rm -rf -- '{REMOTE_STAGE}'"),
@@ -884,10 +886,28 @@ fn failed_remote_transfer_cleans_staging_without_checking_or_publishing() {
         ))
     );
     let calls = exec.calls();
-    assert_eq!(calls.len(), 3);
+    assert_eq!(calls.len(), 4);
     assert_eq!(
-        calls[2].argv.last(),
+        calls[3].argv.last(),
         Some(&format!("rm -rf -- '{REMOTE_STAGE}'"))
+    );
+}
+
+#[test]
+fn a_remote_target_that_cannot_be_created_never_starts_an_upload() {
+    let w = World::new();
+    let (local, _) = upload_world(&w, None, Ran::ok(""));
+    let exec = FakeExec::new().on("mkdir -p --", Ran::code(1).with_err("read-only target"));
+    assert_eq!(
+        crate::backup::transport::upload(&exec, &local, REMOTE_TARGET),
+        Err(Failure::Backup("ssh exited 1: read-only target".to_owned()))
+    );
+    assert_eq!(
+        exec.calls()
+            .iter()
+            .filter_map(|call| call.argv.last().map(String::as_str))
+            .collect::<Vec<_>>(),
+        ["mkdir -p -- '/mnt/backup files'"]
     );
 }
 
