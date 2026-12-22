@@ -68,11 +68,13 @@ export async function carryAcrossReload(build: string): Promise<boolean> {
 
 /** Takes back the drafts the page before carried, once, without allocating anything in the tab's store. */
 export function restoreAfterReload(): void {
-  const asks = tabStore.read(ASK_CARRY);
+  const asks = readJson(tabStore.read(ASK_CARRY));
   const composer = tabStore.read(COMPOSER_CARRY);
   clearCarry();
-  // The old writer could leave a valid composer payload when the later ask write failed. The current writer clears
-  // both parts when a write fails; after an interruption, independently recover what actually reached the tab store.
-  composerDrafts.restoreCarried(readJson(composer));
-  restoreAskDrafts(readJson(asks));
+  // A legacy writer always stored the ask array (even empty) before reloading. Without it, the composer snapshot
+  // may come from an aborted reload, and the still-open page may since have sent or discarded that draft.
+  if (Array.isArray(asks)) {
+    composerDrafts.restoreCarried(readJson(composer));
+    restoreAskDrafts(asks);
+  }
 }

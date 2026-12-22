@@ -50,7 +50,7 @@ type EditorState = {
 
 /** One form's state, held by its open item when moving the view would otherwise unmount it. */
 export type ScheduleEditor = {
-  readonly acknowledge: (saved: UserSchedule) => void;
+  readonly acknowledge: (saved: UserSchedule, order: number) => void;
   readonly read: () => EditorState;
   readonly update: (change: Partial<EditorState>) => void;
   readonly subscribe: (listener: () => void) => () => void;
@@ -58,7 +58,12 @@ export type ScheduleEditor = {
 
 export function createScheduleEditor(
   schedule: UserSchedule | null,
-  onAcknowledged?: (saved: UserSchedule, editor: ScheduleEditor, created: boolean) => void,
+  onAcknowledged?: (
+    saved: UserSchedule,
+    editor: ScheduleEditor,
+    created: boolean,
+    order: number,
+  ) => void,
 ): ScheduleEditor {
   let state: EditorState = {
     draft: draftOf(schedule),
@@ -71,10 +76,10 @@ export function createScheduleEditor(
   };
   const listeners = new Set<() => void>();
   const editor: ScheduleEditor = {
-    acknowledge: (saved) => {
+    acknowledge: (saved, order) => {
       const created = state.schedule === null;
       editor.update({ schedule: saved });
-      onAcknowledged?.(saved, editor, created);
+      onAcknowledged?.(saved, editor, created, order);
     },
     read: () => state,
     subscribe: (listener) => {

@@ -718,6 +718,30 @@ describe("Settings → Roles", () => {
     it.each([
       { advance: false, conflict: false, edit: "fail", scenario: "reopened" },
       { advance: true, conflict: false, edit: "fail", scenario: "reopened on a newer revision" },
+      {
+        advance: false,
+        conflict: false,
+        edit: "padded-agreement",
+        scenario: "reopened with the same change plus whitespace",
+      },
+      {
+        advance: false,
+        conflict: false,
+        edit: "padded-base",
+        scenario: "acknowledging a whitespace-only change to the reopened editor's changed row",
+      },
+      {
+        advance: false,
+        conflict: false,
+        edit: "blank-appended",
+        scenario: "a blank appended before submitting",
+      },
+      {
+        advance: false,
+        conflict: true,
+        edit: "replace-submitted",
+        scenario: "a row replaced before submitting and a blank appended",
+      },
       { advance: false, conflict: true, edit: "pass", scenario: "reopened with an overlap" },
       { advance: false, conflict: true, edit: "replace", scenario: "reopened with a replaced row" },
       { advance: false, conflict: false, edit: "undo", scenario: "undone in the same editor" },
@@ -744,6 +768,25 @@ describe("Settings → Roles", () => {
         };
         return answered("worker", revision);
       };
+      if (edit === "padded-base") {
+        const worker = texts.worker as PartV1;
+        texts = {
+          ...texts,
+          worker: {
+            ...worker,
+            rules: worker.rules.map((r) =>
+              r.id === "ask"
+                ? {
+                    ...r,
+                    examples: r.examples.map((e) =>
+                      e.kind === "fail" ? { ...e, text: `${e.text} ` } : e,
+                    ),
+                  }
+                : r,
+            ),
+          },
+        };
+      }
       await pickRole("Worker");
       await openPart("Worker");
       const open = () => userEvent.click(screen.getByRole("button", { name: "Edit rule ask" }));
@@ -778,7 +821,7 @@ describe("Settings → Roles", () => {
           confirm: { revision: advance ? 4 : 3 },
           examples: [
             { kind: "pass", text: submittedPass },
-            { kind: "fail", text: originalFail },
+            { kind: "fail", text: originalFail.trim() },
           ],
         }),
       );
@@ -793,8 +836,13 @@ describe("Settings → Roles", () => {
       }
       const newer = "The second edit.";
       if (edit === "replace") {
-        await userEvent.click(screen.getByRole("button", { name: "Remove the fail example 2" }));
-        await userEvent.click(screen.getByRole("button", { name: "Add a fail example" }));
+        await removeFail();
+        await addFail();
+      }
+      if (edit === "padded-local" || edit === "padded-agreement") {
+        fireEvent.change(pass(), {
+          target: { value: `${edit === "padded-local" ? originalPass : submittedPass} ` },
+        });
       }
       if (edit === "undo" || edit === "pass") {
         fireEvent.change(pass(), { target: { value: edit === "undo" ? originalPass : newer } });

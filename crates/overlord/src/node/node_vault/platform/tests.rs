@@ -178,13 +178,25 @@ async fn no_helper_listening_on_the_socket_unlocks_nothing() {
     let dir = short_dir();
     let helper = MacHelper::at_socket(dir.path().join("absent.sock"), token_file(dir.path()));
 
-    assert_eq!(helper.capabilities().await, None);
+    assert_eq!(helper.capabilities().await, Ok(None));
     assert!(!matches!(
         helper
             .unlock(Provider::OnePassword, "why", Duration::from_secs(5), false)
             .await,
         UnlockAnswer::Password(_)
     ));
+}
+
+#[tokio::test]
+async fn the_capability_probe_distinguishes_contention_from_helper_failure() {
+    for (exit, want) in [(75, Err(ProbeBusy)), (6, Ok(None))] {
+        let dir = short_dir();
+        let (path, served) = serve(dir.path(), answer(exit, "", "synthetic refusal"));
+        let helper = MacHelper::at_socket(path, token_file(dir.path()));
+
+        assert_eq!(helper.capabilities().await, want);
+        assert_eq!(served.await.unwrap().args, ["capabilities"]);
+    }
 }
 
 #[test]

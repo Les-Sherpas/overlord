@@ -51,6 +51,8 @@ use super::session::Outgoing;
 
 /// How often the node probes what it can open.
 pub const PROBE_EVERY: Duration = Duration::from_mins(5);
+/// A provider operation can outlast a probe; re-read its state without waiting for the normal interval.
+const PROBE_BUSY_RETRY: Duration = Duration::from_secs(2);
 /// How often an open 1Password window runs its keepalive ([`onepassword::keepalive`]): 1Password drops a session
 /// after 30 idle minutes.
 pub const KEEPALIVE_EVERY: Duration = Duration::from_mins(10);
@@ -142,6 +144,8 @@ enum VaultSession {
 #[derive(Debug, Default)]
 struct State {
     probed: Probed,
+    /// Presentation only. Operations use `probed`, which is cleared on contention until a definitive probe.
+    advertised_during_contention: Option<Probed>,
     /// The windows, by provider.
     windows: window::Windows<Arc<VaultSession>, VaultAnswer>,
 }
@@ -295,18 +299,17 @@ impl NodeVault {
         let state = self.state();
         let mut capabilities: Vec<String> = Provider::ALL
             .into_iter()
-            .filter(|p| state.probed.window_account(*p).is_some())
+            .filter(|p| advertised.window_account(*p).is_some())
             .map(Provider::capability)
             .collect();
         if !capabilities.is_empty() {
             capabilities.push(CAPABILITY_UNLOCK.to_owned());
             capabilities.push(self.authenticate.capability());
         }
-        if state.probed.creatable() {
+        if advertised.creatable() {
             capabilities.push(CAPABILITY_CREATE.to_owned());
         }
-        if state
-            .probed
+        if advertised
             .host_exec
             .is_some_and(|floor| floor != HostExecMode::Off)
         {
@@ -345,20 +348,27 @@ impl NodeVault {
         } else {
             None
         };
-        self.state().probed = Probed {
+        let mut state = self.state();
+        state.probed = Probed {
             op,
             bw,
             unlockable,
             host_exec,
             create,
         };
+        state.advertised_during_contention = None;
     }
 
     /// Probe now and every [`PROBE_EVERY`], for ever: the node daemon spawns it.
     pub async fn run_probes(self: Arc<Self>) {
         loop {
             self.probe().await;
-            self.clock.sleep(PROBE_EVERY).await;
+            let delay = if self.state().advertised_during_contention.is_some() {
+                PROBE_BUSY_RETRY
+            } else {
+                PROBE_EVERY
+            };
+            self.clock.sleep(delay).await;
         }
     }
 

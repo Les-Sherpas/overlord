@@ -19,8 +19,8 @@ use tokio::sync::{Notify, mpsc};
 use super::cli::Tool;
 use super::host_exec::HostExecRequest;
 use super::platform::{
-    Approval, AskKind, Asked, HelperCapabilities, PasteField, Pasted, Pending, UnlockAnswer,
-    VaultPlatform,
+    Approval, AskKind, Asked, HelperCapabilities, PasteField, Pasted, Pending, ProbeBusy,
+    UnlockAnswer, VaultPlatform,
 };
 use super::secret::Secret;
 use super::{NodeVault, VaultConfig};
@@ -87,6 +87,7 @@ pub enum FakeAsk {
 struct FakeState {
     /// What `capabilities` answers; none: no helper answers.
     capabilities: Option<HelperCapabilities>,
+    probe_busy: bool,
     unlocks: VecDeque<FakeUnlock>,
     asks: VecDeque<FakeAsk>,
     /// What the next create approvals answer, in order; none scripted: denied.
@@ -142,6 +143,10 @@ impl FakePlatform {
         self.state().capabilities = capabilities;
     }
 
+    pub fn set_probe_busy(&self, busy: bool) {
+        self.state().probe_busy = busy;
+    }
+
     /// Hold `password` as `provider`'s sealed master password.
     pub fn hold(&self, provider: Provider, password: &str) {
         self.state()
@@ -167,10 +172,15 @@ impl FakePlatform {
 }
 
 impl VaultPlatform for FakePlatform {
-    fn capabilities(&self) -> Pending<'_, Option<HelperCapabilities>> {
+    fn capabilities(&self) -> Pending<'_, Result<Option<HelperCapabilities>, ProbeBusy>> {
         let mut state = self.state();
         state.calls.push("capabilities".to_owned());
-        Box::pin(std::future::ready(state.capabilities.clone()))
+        let reply = if state.probe_busy {
+            Err(ProbeBusy)
+        } else {
+            Ok(state.capabilities.clone())
+        };
+        Box::pin(std::future::ready(reply))
     }
 
     fn unlock<'a>(

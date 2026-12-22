@@ -50,7 +50,7 @@ function scheduleTab(id: string, title: string): DockItem {
 type OpenEditor = {
   readonly editor?: ScheduleEditor;
   /** The latest acknowledged value of a new schedule, until it appears in the list. */
-  readonly awaitingList: UserSchedule | null;
+  readonly awaitingList: { readonly schedule: UserSchedule; readonly order: number } | null;
 };
 
 function openDraft(
@@ -61,7 +61,7 @@ function openDraft(
 }
 
 function awaitingCreatedRow(entry: OpenEditor | undefined) {
-  return entry?.awaitingList ? userRow(entry.awaitingList) : null;
+  return entry?.awaitingList ? userRow(entry.awaitingList.schedule) : null;
 }
 
 /** What the page knows of `GET /api/schedules`: the user's schedules and the roles, or why they could not be read. */
@@ -152,15 +152,16 @@ export function SchedulesPage({
   // Bridge the render between the dock changing identities and the route committing the new URL.
   const [promoted, setPromoted] = useState<string | null>(null);
   const acknowledge = useCallback(
-    (saved: UserSchedule, editor: ScheduleEditor, created: boolean) => {
+    (saved: UserSchedule, editor: ScheduleEditor, created: boolean, order: number) => {
       const id = scheduleId("user", saved.name);
       if (!created) {
         setEditors((was) => {
           const entry = was.get(id);
-          if (entry === undefined || entry.awaitingList === null) {
+          // A dismissed editor may still succeed, but never undo a newer accepted save.
+          if (!entry?.awaitingList || entry.awaitingList.order > order) {
             return was;
           }
-          return new Map(was).set(id, { ...entry, awaitingList: saved });
+          return new Map(was).set(id, { ...entry, awaitingList: { schedule: saved, order } });
         });
         return;
       }
@@ -178,7 +179,7 @@ export function SchedulesPage({
         }
         const next = new Map(was);
         next.delete(NEW_SCHEDULE_ID);
-        return next.set(id, { awaitingList: saved, editor });
+        return next.set(id, { awaitingList: { schedule: saved, order }, editor });
       });
       active.dock?.items.replace(key, scheduleTab(id, saved.title));
       if (active.selected === NEW_SCHEDULE_ID) {
@@ -227,7 +228,7 @@ export function SchedulesPage({
         const awaitingList = entry.awaitingList;
         if (
           awaitingList !== null &&
-          mine.schedules.some(({ name }) => name === awaitingList.name)
+          mine.schedules.some(({ name }) => name === awaitingList.schedule.name)
         ) {
           next ??= new Map(was);
           if (entry.editor === undefined) {

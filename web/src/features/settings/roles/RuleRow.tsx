@@ -22,20 +22,32 @@ import { DraftMoved, type Readers, SharedPanel, useDraftField, useField } from "
 import { RuleFields } from "./RuleFields";
 
 type RuleRowDraft = RuleEditDraft & {
-  /** Without example IDs, a remove or add invalidates the original rows' positional correspondence. */
-  readonly examplesReshaped: boolean;
+  /** Null if unchanged, the exact base if only appended to it, or ambiguous after a removal. */
+  readonly exampleShape: RuleEditDraft["base"] | "ambiguous" | null;
   /** An explicit pick of the current position may undo a move that has not settled yet. */
   readonly returnedTo: RulePlaceV1 | null;
 };
+
+function sameTrimmedExamples(a: readonly ExampleV1[], b: readonly ExampleV1[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((example, i) => {
+      const other = b[i];
+      return other?.kind === example.kind && other.text.trim() === example.text.trim();
+    })
+  );
+}
 
 function reconcileReopenedExamples(
   current: RuleRowDraft,
   submitted: RuleRowDraft,
   acknowledged: readonly ExampleV1[],
 ): { readonly examples: readonly ExampleV1[]; readonly conflicted: boolean } {
-  const base = current.base;
-  const local = { examples: current.examples, template: base.template };
-  if (!ruleMoved(base, local) || !ruleMoved({ ...base, examples: acknowledged }, local)) {
+  const { examples: beforeExamples } = current.base;
+  if (
+    sameTrimmedExamples(current.examples, beforeExamples) ||
+    sameTrimmedExamples(current.examples, acknowledged)
+  ) {
     return { conflicted: false, examples: acknowledged };
   }
   if (
@@ -49,17 +61,20 @@ function reconcileReopenedExamples(
   let conflicted = false;
   let merged: ExampleV1[] | undefined;
   for (const [i, example] of current.examples.entries()) {
-    const before = base.examples[i];
+    const before = beforeExamples[i];
     const after = acknowledged[i];
     if (before?.kind !== example.kind || after?.kind !== example.kind) {
       return { conflicted: true, examples: current.examples };
     }
-    if (example.text === before.text) {
-      if (after.text !== before.text) {
+    const localText = example.text.trim();
+    const beforeText = before.text.trim();
+    const afterText = after.text.trim();
+    if (localText === beforeText || localText === afterText) {
+      if (example.text !== after.text) {
         merged ??= current.examples.slice();
         merged[i] = after;
       }
-    } else if (after.text !== before.text && example.text.trim() !== after.text) {
+    } else if (afterText !== beforeText) {
       conflicted = true;
     }
   }
@@ -186,12 +201,13 @@ export function RuleRow({
           template: textConflicted ? current.base.template : text,
         },
         examples,
-        examplesReshaped:
-          current.examplesReshaped &&
-          examples !== acknowledgedExamples &&
-          (change.change.examples === undefined ||
-            current.examples !== submitted.examples ||
-            current.examples.length !== acknowledgedExamples.length),
+        exampleShape:
+          examples === acknowledgedExamples ||
+          (change.change.examples !== undefined &&
+            current.examples === submitted.examples &&
+            current.examples.length === acknowledgedExamples.length)
+            ? null
+            : current.exampleShape,
         place,
         returnedTo: null,
         text: keepText ? current.text : text,
@@ -249,8 +265,8 @@ export function RuleRow({
               onClick={() =>
                 setDraft({
                   base: ruleBase(rule, part.revision),
+                  exampleShape: null,
                   examples: rule.examples,
-                  examplesReshaped: false,
                   place: null,
                   returnedTo: null,
                   text: rule.template,
@@ -337,11 +353,16 @@ function RuleEditor({
         }}
         rule={rule}
         rules={rules}
-        setDraft={({ examples, place, text }, reshaped) =>
+        setDraft={({ examples, place, text }, reshape) =>
           setDraft({
             ...draft,
+            exampleShape:
+              reshape === "remove"
+                ? "ambiguous"
+                : reshape === "append"
+                  ? (draft.exampleShape ?? draft.base)
+                  : draft.exampleShape,
             examples,
-            examplesReshaped: reshaped ?? draft.examplesReshaped,
             place,
             text,
           })

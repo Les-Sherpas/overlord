@@ -253,7 +253,9 @@ describe("the pin toggle on a message", () => {
     ]);
   });
 
-  it("orders overlapping confirmations by server time and ID despite delayed reads", async () => {
+  it.each([{ order: [0, 2, 1] }, { order: [1, 2, 0] }])(
+    "orders overlapping confirmations ($order) by server time and ID despite delayed reads",
+    async ({ order }) => {
     const incoming = [
       { id: "mp-zaaaaaaa", text: "First in server order", time: 20 },
       { id: "mp-7aaaaaaa", text: "Second in server order", time: 20 },
@@ -322,7 +324,8 @@ describe("the pin toggle on a message", () => {
         .getAllByRole("listitem")
         .map((row) => row.querySelector("p")?.textContent),
     ).toEqual(incoming.map(({ text }) => text));
-  });
+    },
+  );
 
   it("unpins a pinned message through its pin's id", async () => {
     renderIn(

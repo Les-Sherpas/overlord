@@ -172,10 +172,14 @@ pub enum Pasted {
     TimedOut,
 }
 
+/// The Mac helper could not take a provider lock during its capability probe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeBusy;
+
 /// The machine's unlock, reseal and prompt.
 pub trait VaultPlatform: Send + Sync + fmt::Debug {
-    /// What a vault node can unlock here; none when no helper answers.
-    fn capabilities(&self) -> Pending<'_, Option<HelperCapabilities>>;
+    /// What a vault node can unlock here; none when no helper answers, busy on provider lock contention.
+    fn capabilities(&self) -> Pending<'_, Result<Option<HelperCapabilities>, ProbeBusy>>;
 
     /// Unlock `provider`: Touch ID on its sealed password, or with `sheet` the Mac's password sheet, showing `reason`,
     /// at most `timeout`.
@@ -231,8 +235,8 @@ fn no_host_helper() -> HostExecAnswer {
 pub struct NoHelper;
 
 impl VaultPlatform for NoHelper {
-    fn capabilities(&self) -> Pending<'_, Option<HelperCapabilities>> {
-        Box::pin(std::future::ready(None))
+    fn capabilities(&self) -> Pending<'_, Result<Option<HelperCapabilities>, ProbeBusy>> {
+        Box::pin(std::future::ready(Ok(None)))
     }
 
     fn unlock<'a>(
@@ -481,22 +485,28 @@ pub(crate) fn unlock_answer(run: HelperRun) -> UnlockAnswer {
 }
 
 impl VaultPlatform for MacHelper {
-    fn capabilities(&self) -> Pending<'_, Option<HelperCapabilities>> {
+    fn capabilities(&self) -> Pending<'_, Result<Option<HelperCapabilities>, ProbeBusy>> {
         Box::pin(async move {
-            let run = self
+            let Some(run) = self
                 .run(&["capabilities"], None, Duration::from_secs(10))
-                .await?;
-            if run.code != Some(0) {
-                tracing::info!(
-                    "node vault: the helper's capabilities exited {:?}: {}",
-                    run.code,
-                    super::cli::cut(&run.stderr)
-                );
-                return None;
+                .await
+            else {
+                return Ok(None);
+            };
+            match run.code {
+                Some(75) => Err(ProbeBusy),
+                Some(0) => Ok(HelperCapabilities::parse(&run.stdout)
+                    .map_err(|why| tracing::warn!("node vault: {why}"))
+                    .ok()),
+                _ => {
+                    tracing::info!(
+                        "node vault: the helper's capabilities exited {:?}: {}",
+                        run.code,
+                        super::cli::cut(&run.stderr)
+                    );
+                    Ok(None)
+                }
             }
-            HelperCapabilities::parse(&run.stdout)
-                .map_err(|why| tracing::warn!("node vault: {why}"))
-                .ok()
         })
     }
 

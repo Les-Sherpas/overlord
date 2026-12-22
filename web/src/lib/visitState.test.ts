@@ -111,12 +111,13 @@ it("recovers attachments an older page stored even if the later ask handoff was 
   tabStore.write(COMPOSER_CARRY_KEY, JSON.stringify([{ cited: [EXCERPT], images: [], key: CHAT }]));
   composerDrafts.clearVisit();
 
-  restoreAfterReload();
+    restoreAfterReload();
 
-  expect(composerDrafts.load(CHAT)).toMatchObject({ cited: [{ excerpt: "quoted" }], text: "kept" });
-  expect(lastReloadTarget()).toBe("earlier");
-  expect(tabStore.read(COMPOSER_CARRY_KEY)).toBeNull();
-});
+    expect(composerDrafts.load(CHAT)).toBeNull();
+    expect(lastReloadTarget()).toBe("earlier");
+    expect(tabStore.read(COMPOSER_CARRY_KEY)).toBeNull();
+  },
+);
 
 it.each([true, false])(
   "restores a completed legacy handoff once when the marker was refused (ask draft: %s)",

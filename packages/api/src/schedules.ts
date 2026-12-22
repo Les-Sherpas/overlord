@@ -76,13 +76,15 @@ export function useScheduleWrites(project: string): ScheduleWrites {
 /** A save of the form: a new schedule (`name` null) or the schedule `name` rewritten. */
 export type ScheduleSave = { readonly name: string | null; readonly input: UserScheduleInput };
 
+let scheduleSaveOrder = 0;
+
 /**
  * `POST /api/schedules` (a new one) or `PUT /api/schedules/{name}` (an edit) in `project`. The mutation's error is
- * overlordd's refusal, in its words; `onSaved` gets the schedule as stored.
+ * overlordd's refusal, in its words; `onSaved` gets the schedule as stored and the client's write order.
  */
 export function useScheduleSave(
   project: string,
-  onSaved: (saved: UserSchedule) => void = () => undefined,
+  onSaved: (saved: UserSchedule, order: number) => void = () => undefined,
 ) {
   const invalidate = useInvalidateSchedules(project);
   return useMutation({
@@ -94,8 +96,9 @@ export function useScheduleSave(
           : await putApiSchedulesByName({ body: input, path: { name }, query, throwOnError: true });
       return answer.data;
     },
+    onMutate: () => ++scheduleSaveOrder,
     onSettled: invalidate,
-    onSuccess: onSaved,
+    onSuccess: (saved, _variables, order) => onSaved(saved, order),
   });
 }
 

@@ -817,6 +817,79 @@ describe("the new schedule form", () => {
     expect(within(table()).queryByText(acknowledged.title)).toBeNull();
   });
 
+  it.each(["accepted", "refused", "not submitted"] as const)(
+    "reconciles a dismissed edit's late acknowledgement when its replacement is %s",
+    async (replacement) => {
+      const user = userEvent.setup();
+      const first = holdResponse();
+      const second = holdResponse<UserSchedule | Response>();
+      const created = userSchedule({ name: "new-one", title: "Digest" });
+      const earlier = { ...created, title: "Earlier digest", prompt: "Earlier prompt." };
+      const later = { ...created, title: "Later digest", prompt: "Later prompt." };
+      const { calls, client } = await renderDockedSchedules(
+        { live: true, shown: "new" },
+        {
+          "GET /api/schedules": () => schedulesList([PAUSED]),
+          "POST /api/schedules": () => created,
+          "PUT /api/schedules/:name": ({ body }) =>
+            body !== null &&
+            typeof body === "object" &&
+            "title" in body &&
+            body.title === earlier.title
+              ? first.pending
+              : second.pending,
+        },
+      );
+      await screen.findByRole("link", { name: PAUSED.title });
+      await fill(user);
+      const submit = async (container: HTMLElement) => {
+        await user.click(within(container).getByRole("button", { name: "Explain" }));
+        const save = within(container).getByRole("button", { name: "Save" });
+        await waitFor(() => expect(save).toHaveProperty("disabled", false));
+        await user.click(save);
+      };
+      await submit(await screen.findByRole("tabpanel", { name: "New schedule" }));
+      const panel = await screen.findByRole("tabpanel", { name: created.title });
+      const cancel = () => user.click(within(panel).getByRole("button", { name: "Cancel" }));
+      const edit = async (title: string) => {
+        await user.click(await within(panel).findByRole("button", { name: "Edit" }));
+        const input = within(panel).getByLabelText("Title");
+        await user.clear(input);
+        await user.type(input, title);
+      };
+      const writes = () =>
+        calls.filter(({ method, path }) => method === "PUT" && path === "/api/schedules/new-one");
+
+      await edit(earlier.title);
+      await submit(panel);
+      await waitFor(() => expect(writes()[0]?.body).toMatchObject({ title: earlier.title }));
+      await cancel();
+
+      if (replacement !== "not submitted") {
+        await edit(later.title);
+        await submit(panel);
+        await waitFor(() => expect(writes()[1]?.body).toMatchObject({ title: later.title }));
+        if (replacement === "accepted") {
+          second.finish(later);
+          const confirmed = await screen.findByRole("tabpanel", { name: later.title });
+          expect(await within(confirmed).findByRole("button", { name: "Edit" })).toBeTruthy();
+        } else {
+          second.finish(Response.json({ error: "Edit refused" }, { status: 422 }));
+          expect(await within(panel).findByText("Edit refused")).toBeTruthy();
+          await cancel();
+        }
+      }
+
+      first.finish(earlier);
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+      const expected = replacement === "accepted" ? later : earlier;
+      const settled = await screen.findByRole("tabpanel", { name: expected.title });
+      expect(within(settled).getByRole("heading", { name: expected.title })).toBeTruthy();
+      expect(within(settled).getByText(expected.prompt)).toBeTruthy();
+      expect(within(table()).queryByText(expected.title)).toBeNull();
+    },
+  );
+
   it("stops using the create response after the live list has shown the schedule", async () => {
     const user = userEvent.setup();
     const creation = holdResponse();
