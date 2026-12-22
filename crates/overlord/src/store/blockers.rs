@@ -117,6 +117,77 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<BlockerRow> {
     })
 }
 
+pub(crate) const PROVIDER_REFUSAL: &str = "provider-refusal";
+
+/// Provenance of one failed assistant turn, stored as a broken-agent card's internal `target`.
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
+pub(crate) struct RefusalTurn<'a> {
+    #[serde(borrow)]
+    pub session: std::borrow::Cow<'a, str>,
+    #[serde(borrow)]
+    pub entry: std::borrow::Cow<'a, str>,
+    pub since: f64,
+}
+
+/// Record a refused turn only once, including cards that already ended. A pre-existing card predating turn identities
+/// can be bound when its exact sentence matches and it was raised no earlier than the turn.
+pub(crate) fn raise_provider_refusal(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    turn: &RefusalTurn<'_>,
+    prose: &str,
+    detail: &str,
+    now: f64,
+) -> Result<(), Error> {
+    let target = serde_json::to_string(turn)?;
+    let fresh = db.tx(|conn| -> Result<bool, Error> {
+        let known: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM blockers WHERE workspace=?1 AND kind='broken-agent' AND name=?2 AND target=?3",
+                params![key, PROVIDER_REFUSAL, target],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if known.is_some() {
+            return Ok(false);
+        }
+        let legacy = conn.execute(
+            "UPDATE blockers SET target=?1 WHERE id=(
+                SELECT id FROM blockers WHERE workspace=?2 AND slug=?3 AND kind='broken-agent'
+                  AND name=?4 AND target IS NULL AND prose=?5 AND raised_ts>=?6
+                ORDER BY cleared_ts IS NOT NULL, raised_ts, id LIMIT 1
+            )",
+            params![target, key, slug, PROVIDER_REFUSAL, prose, turn.since],
+        )?;
+        if legacy > 0 {
+            return Ok(false);
+        }
+        insert(
+            conn,
+            key,
+            &NewBlocker {
+                slug,
+                kind: BlockerKind::BrokenAgent,
+                name: PROVIDER_REFUSAL,
+                target: Some(&target),
+                prose,
+                detail: Some(detail),
+                owner: None,
+                raised_by: "overlord",
+                next_ts: None,
+                every_s: None,
+            },
+            now,
+        )?;
+        Ok(true)
+    })?;
+    if fresh {
+        publish(db, DaemonEvent::BlockerMoved);
+    }
+    Ok(())
+}
+
 /// Raise a card. Idempotent on an open `(slug, kind, name, target)`: the open card's id comes back with `false`.
 pub fn raise(db: &Db, key: &str, b: &NewBlocker<'_>, now: f64) -> Result<(i64, bool), Error> {
     let (id, fresh) = db.tx(|conn| -> Result<(i64, bool), Error> {
@@ -137,31 +208,40 @@ pub fn raise(db: &Db, key: &str, b: &NewBlocker<'_>, now: f64) -> Result<(i64, b
         {
             super::task_deps::check_watched_ticket(conn, key, b.slug, &target)?;
         }
-        conn.execute(
-            "INSERT INTO blockers (workspace, slug, kind, name, target, prose, detail, owner, raised_by, raised_ts,
-                                   next_ts, every_s)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                key,
-                b.slug,
-                b.kind.as_str(),
-                b.name,
-                b.target,
-                b.prose,
-                b.detail,
-                b.owner,
-                b.raised_by,
-                now,
-                b.next_ts,
-                b.every_s
-            ],
-        )?;
-        Ok((conn.last_insert_rowid(), true))
+        Ok((insert(conn, key, b, now)?, true))
     })?;
     if fresh {
         publish(db, DaemonEvent::BlockerMoved);
     }
     Ok((id, fresh))
+}
+
+fn insert(
+    conn: &rusqlite::Connection,
+    key: &str,
+    b: &NewBlocker<'_>,
+    now: f64,
+) -> rusqlite::Result<i64> {
+    conn.execute(
+        "INSERT INTO blockers (workspace, slug, kind, name, target, prose, detail, owner, raised_by, raised_ts,
+                               next_ts, every_s)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            key,
+            b.slug,
+            b.kind.as_str(),
+            b.name,
+            b.target,
+            b.prose,
+            b.detail,
+            b.owner,
+            b.raised_by,
+            now,
+            b.next_ts,
+            b.every_s
+        ],
+    )?;
+    Ok(conn.last_insert_rowid())
 }
 
 /// The next `B<n>`, taken from the `blockers` id sequence for a row of another table (a task link): AUTOINCREMENT hands

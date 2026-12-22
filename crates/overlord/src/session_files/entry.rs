@@ -140,6 +140,23 @@ fn provider_error(message: &Entry) -> Option<String> {
         .map(|msg| msg.trim().to_owned())
 }
 
+/// Timestamp of the latest assistant turn with an explicit normal stop. Prompts, wake notices, tool calls and
+/// aborted or incomplete streams do not prove that the session finished a turn.
+pub(crate) fn last_successful_turn(path: &Path) -> Option<f64> {
+    tail_lines(path)
+        .into_iter()
+        .rev()
+        .filter_map(|line| as_entry(&line))
+        .find_map(|entry| {
+            let message = message_of(&entry);
+            (entry.get("type").and_then(Value::as_str) == Some("message")
+                && message.get("role").and_then(Value::as_str) == Some("assistant")
+                && message.get("stopReason").and_then(Value::as_str) == Some("stop"))
+            .then(|| entry_ts(&entry))
+            .flatten()
+        })
+}
+
 /// The session's newest turn: its last entry that carries a timestamp.
 pub fn newest_turn(path: &Path) -> Option<Turn> {
     tail_lines(path).into_iter().rev().find_map(|line| {

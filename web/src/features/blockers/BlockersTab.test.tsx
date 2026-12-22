@@ -14,6 +14,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DockProvider, useDockReaders } from "@/features/dock/DockProvider";
 import { ANSWER_HOLD_MS, resetHeldAnswers } from "@/features/readers/heldAnswers";
 import { notifications } from "@/lib/notify";
+import { BlockersButton } from "./BlockersButton";
 import { BlockersTab } from "./BlockersTab";
 import { BLOCKERS, TICKET_CLOSED_WAIT } from "./fixtures";
 
@@ -21,16 +22,30 @@ const PROJECT = "/test/workspace";
 
 let blockers: readonly BlockerJson[] = BLOCKERS;
 let calls: Call[] = [];
+let clearStatus = 200;
+let snapshotGate: Promise<void> | null = null;
 
 beforeEach(() => {
   window.localStorage.clear();
   resetHeldAnswers();
   blockers = BLOCKERS;
+  clearStatus = 200;
+  snapshotGate = null;
   calls = serve({
     "GET /api/approvals": () => ({ approvals: [] }),
     "GET /api/node-approvals": () => ({ approvals: [] }),
-    "GET /api/snapshot": () => ({ ...fixture, blockers }),
-    "POST /api/blockers/:id/clear": ({ params }) => ({ cleared: true, id: `B${params.id}` }),
+    "GET /api/snapshot": async () => {
+      await snapshotGate;
+      return { ...fixture, blockers };
+    },
+    "POST /api/blockers/:id/clear": ({ params }) => {
+      if (clearStatus !== 200) {
+        return Response.json({ error: "origin or csrf check failed" }, { status: clearStatus });
+      }
+      const id = `B${params.id}`;
+      blockers = blockers.filter((card) => card.id !== id);
+      return { cleared: true, id };
+    },
     "POST /api/blockers/:id/allow": ({ params }) => ({
       grant: null,
       id: `B${params.id}`,
@@ -60,14 +75,14 @@ async function renderTab(item: string | null = null) {
     component: () => (
       <DockProvider main="Lead" project={PROJECT}>
         <Opener item={item} />
+        <BlockersButton />
         <BlockersTab />
       </DockProvider>
     ),
   });
-  render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const result = render(
+    <QueryClientProvider client={client}>
       <RouterProvider
         router={createRouter({
           history: createMemoryHistory({ initialEntries: ["/"] }),
@@ -77,6 +92,7 @@ async function renderTab(item: string | null = null) {
     </QueryClientProvider>,
   );
   await userEvent.click(await screen.findByRole("button", { name: "open blockers" }));
+  return result;
 }
 
 describe("the Blockers list", () => {
@@ -262,6 +278,72 @@ describe("a Blocker's reader", () => {
 });
 
 describe("clearing and allowing", () => {
+  const refusal: BlockerJson = {
+    ...TICKET_CLOSED_WAIT,
+    clears: { kind: "declared-or-works", ref: "Ann" },
+    id: "B51",
+    kind: "broken-agent",
+    name: "provider-refusal",
+    probe: null,
+    prose: "Ann ended its turn on a provider refusal.",
+    target: null,
+    tone: "danger",
+  };
+
+  it("sends a broken-agent Clear even after leaving the dock, updating Open and the badge before refresh", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+    blockers = [refusal, TICKET_CLOSED_WAIT];
+    const mounted = await renderTab(refusal.id);
+    await user.click(await screen.findByRole("button", { name: /^Clear: Ann/u }));
+    await user.click(screen.getByRole("button", { name: "2 blockers" }));
+    expect(calls.some((call) => call.method === "POST")).toBe(false);
+    let finishSnapshot!: () => void;
+    snapshotGate = new Promise<void>((resolve) => {
+      finishSnapshot = resolve;
+    });
+    try {
+      await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS));
+      expect(calls.filter((call) => call.method === "POST")).toMatchObject([
+        { path: "/api/blockers/51/clear", query: { project: PROJECT } },
+      ]);
+      await user.click(await screen.findByRole("button", { name: "1 blocker" }));
+      expect(await screen.findByText("1 open")).toBeTruthy();
+      expect(screen.queryByText(refusal.prose)).toBeNull();
+      expect(screen.getByText(TICKET_CLOSED_WAIT.prose)).toBeTruthy();
+    } finally {
+      finishSnapshot();
+      snapshotGate = null;
+    }
+    mounted.unmount();
+
+    const reloaded = await renderTab();
+    expect(await screen.findByText("1 open")).toBeTruthy();
+    expect(screen.queryByText(refusal.prose)).toBeNull();
+    reloaded.unmount();
+
+    blockers = [{ ...refusal, id: "B52" }, TICKET_CLOSED_WAIT];
+    await renderTab();
+    expect(await screen.findByText("2 open")).toBeTruthy();
+    expect(screen.getByText("B52")).toBeTruthy();
+    expect(screen.queryByText("B51")).toBeNull();
+  });
+
+  it("restores a refused Clear with the reason and a retry instruction", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    clearStatus = 403;
+    blockers = [refusal];
+    await renderTab(refusal.id);
+    await userEvent.click(await screen.findByRole("button", { name: /^Clear: Ann/u }));
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS));
+    const alert = await screen.findByText(/Couldn't clear B51: origin/u, {
+      selector: "p[role=alert]",
+    });
+    expect(alert.textContent).toMatch(/Couldn't clear B51.*origin or csrf check failed.*reload/isu);
+    expect(screen.getByRole("button", { name: "1 blocker" })).toBeTruthy();
+    expect(screen.getByText(refusal.prose)).toBeTruthy();
+  });
+
   it("holds a Clear for the Undo window, then sends it", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     await renderTab("B13");

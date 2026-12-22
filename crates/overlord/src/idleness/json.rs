@@ -123,8 +123,7 @@ fn wait_clears(case: &Case, target: Option<&str>, primary: Option<String>) -> Cl
 /// fact no longer stands. A cause no pass clears is the main session's or the user's to end.
 fn broken_clears(cause: &str, session: Option<&str>) -> ClearsJson {
     let kind = match cause {
-        super::gate::UNDECLARED_STOP => "declared-or-works",
-        "provider-refusal" => "declared",
+        super::gate::UNDECLARED_STOP | blockers::PROVIDER_REFUSAL => "declared-or-works",
         "stalled" | "lost-wake" | "no-turn" => "moves",
         "hung" | "pane-gone" | "host-failed" => "recovers",
         "provider-incident" => "provider",
@@ -279,8 +278,12 @@ fn card_json(
         tone: tone(row.kind, stuck).to_owned(),
         slug: row.slug,
         session,
+        target: if row.kind == BlockerKind::BrokenAgent && name == blockers::PROVIDER_REFUSAL {
+            None
+        } else {
+            row.target
+        },
         name,
-        target: row.target,
         prose: row.prose,
         detail: row.detail,
         owner,
@@ -388,7 +391,7 @@ mod tests {
         );
         assert_eq!(
             broken_clears("provider-refusal", ann),
-            clears("declared", ann)
+            clears("declared-or-works", ann)
         );
         assert_eq!(broken_clears("stalled", ann), clears("moves", ann));
         assert_eq!(broken_clears("hung", ann), clears("recovers", ann));

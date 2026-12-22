@@ -13,6 +13,7 @@
 //! peer asks (`peers.ts`: the pipeline's plan validations), with the outcome's `notes` and `peers`.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Mutex;
 
 use overlord_core::Error;
@@ -39,8 +40,8 @@ use crate::processes::tree::ProcessTrees;
 use crate::profile::Profile;
 use crate::role_models::lead_selector;
 use crate::rpc::Backend;
-use crate::session_files::entry::tail_error;
-use crate::store::blockers::BlockerKind;
+use crate::session_files::entry::{last_successful_turn, tail_error};
+use crate::store::blockers::{self, BlockerKind, PROVIDER_REFUSAL, RefusalTurn};
 use crate::store::job_state::mark_end;
 use crate::store::sessions::{
     ListOptions, ListScope, list_sessions, live_session_file_of, main_name, main_session,
@@ -230,12 +231,8 @@ fn number_text(n: f64) -> String {
 
 /// The cause of a 4a card a provider incident opens on the session's head ticket, cleared with the incident.
 const INCIDENT_CAUSE: &str = "provider-incident";
-/// The cause of the 4b card a session file ending on a provider refusal opens.
-const REFUSAL_CAUSE: &str = "provider-refusal";
-
-/// Keep the cards of `session`'s head ticket in step with what its session file shows: a `provider-incident` 4a card
-/// while an incident stands, a `provider-refusal` 4b card once it ends on a refusal, open until the session records its
-/// stop (the ticket's close clears it too). A session holding no ticket has nowhere to put one.
+/// Keep the cards of `session`'s head ticket in step with what its session file shows. A session holding no ticket
+/// has nowhere to put one.
 fn sync_cards(d: &PassDeps<'_>, session: &Session, found: Option<&Found>) -> Result<(), Error> {
     let db = lock(d.db);
     let Some(head) = open_of_session(&db, d.key, &session.name)?
@@ -265,28 +262,75 @@ fn sync_cards(d: &PassDeps<'_>, session: &Session, found: Option<&Found>) -> Res
             clear_broken(&db, d.key, &head.slug, INCIDENT_CAUSE, d.now)?;
         }
     }
-    let refusal = session
-        .session_file
-        .as_deref()
-        .and_then(|f| refusal_at(std::path::Path::new(f), d.now));
-    // A 4b card: open while the stop has no record, ended once the session records it (the ticket's close ends it too),
-    // not when the file stops ending on the refusal.
-    if covered(&db, d.key, &head.slug, Some(&session.name), d.now)?.declared() {
-        clear_broken(&db, d.key, &head.slug, REFUSAL_CAUSE, d.now)?;
-    } else if let Some(r) = refusal {
+    sync_refusal_cards(&db, d.key, &head.slug, session, d.now)
+}
+
+fn sync_refusal_cards(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    session: &Session,
+    now: f64,
+) -> Result<(), Error> {
+    let path = session.session_file.as_deref().map(Path::new);
+    let refusal = path.and_then(|path| refusal_at(path, now));
+    let open = blockers::open_of(db, key, slug)?;
+    let mut cards = open
+        .iter()
+        .filter(|card| card.kind == BlockerKind::BrokenAgent && card.name == PROVIDER_REFUSAL)
+        .peekable();
+    if refusal.is_none() && cards.peek().is_none() {
+        return Ok(());
+    }
+
+    let declared = covered(db, key, slug, Some(&session.name), now)?.declared();
+    let success = if !declared && cards.peek().is_some() {
+        path.and_then(last_successful_turn)
+    } else {
+        None
+    };
+    for card in cards {
+        let turn = card
+            .target
+            .as_deref()
+            .map(serde_json::from_str::<RefusalTurn<'_>>)
+            .transpose()?;
+        if turn
+            .as_ref()
+            .is_some_and(|turn| turn.session.as_ref() != session.name)
+        {
+            continue;
+        }
+        // Cards without a recorded turn predate provenance. Only a success after the card was observed is proof.
+        let since = turn.as_ref().map_or(card.raised_ts, |turn| turn.since);
+        let outcome = if declared {
+            "cleared"
+        } else if success.is_some_and(|at| at > since) {
+            "session completed a turn after the provider refusal"
+        } else if refusal.as_ref().is_some_and(|r| r.since > since) {
+            "superseded by a later provider refusal"
+        } else {
+            continue;
+        };
+        blockers::clear(db, key, card.id, "overlord", outcome, now)?;
+    }
+    if !declared && let Some(r) = refusal {
         let prose = format!(
             "{} ended its turn on a provider refusal ({}): {}",
             session.name, r.model, r.message
         );
-        open_broken(
-            &db,
-            d.key,
-            &head.slug,
-            BlockerKind::BrokenAgent,
-            REFUSAL_CAUSE,
+        blockers::raise_provider_refusal(
+            db,
+            key,
+            slug,
+            &RefusalTurn {
+                session: session.name.as_str().into(),
+                entry: r.entry.as_str().into(),
+                since: r.since,
+            },
             &prose,
-            Some(&r.message),
-            d.now,
+            &r.message,
+            now,
         )?;
     }
     Ok(())
