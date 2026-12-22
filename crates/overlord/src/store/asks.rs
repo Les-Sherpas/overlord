@@ -468,20 +468,13 @@ pub(crate) fn handoff_answer_sent(db: &Db, id: i64, now: f64) -> Result<bool, Er
     )? == 1)
 }
 
-/// Release the hold, keeping a confirmed answer to main even if the worker wake was not accepted. Only a wake
-/// accepted by the transport can credit worker activity before the attempt finished.
-pub(crate) fn finish_handoff_dispatch(
-    db: &Db,
-    id: i64,
-    now: f64,
-    accepted: bool,
-) -> Result<(), Error> {
+/// Release the hold, keeping a confirmed answer to main even if the worker wake was not accepted.
+pub(crate) fn finish_handoff_dispatch(db: &Db, id: i64, now: f64) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE asks SET state=CASE WHEN handoff_sent_ts IS NULL THEN 'gone' ELSE state END, answered_ts=?2,
-             handoff_sent_ts=CASE WHEN ?3 THEN handoff_sent_ts END
+        "UPDATE asks SET state=CASE WHEN handoff_sent_ts IS NULL THEN 'gone' ELSE state END, answered_ts=?2
            WHERE id=?1 AND handoff_incarnation IS NOT NULL AND state IN ('answered', 'cancelled')
              AND answered_ts IS NULL",
-        (id, now, accepted),
+        (id, now),
     )?;
     Ok(())
 }
@@ -630,8 +623,7 @@ pub(crate) fn handoff_end_since(
         .query_row(
             "SELECT a.answered_ts, a.state IN ('answered', 'cancelled')
            FROM asks a JOIN ticket_assignments t ON t.incarnation=a.handoff_incarnation
-           WHERE t.workspace=?1 AND t.slug=?2 AND a.state<>'pending' AND a.answered_ts IS NOT NULL
-             AND COALESCE(a.handoff_sent_ts, a.answered_ts)>=?3
+           WHERE t.workspace=?1 AND t.slug=?2 AND a.state<>'pending' AND a.answered_ts>=?3
            ORDER BY a.answered_ts DESC, a.id DESC LIMIT 1",
             (key, slug, since),
             |r| {

@@ -309,18 +309,10 @@ pub async fn answer_ask(
         }
         if let Some(dispatch) = dispatch.as_mut() {
             let sent = handoff_answer_sent(&deps.db(), ask.id, deps.now())?;
-            let accepted = if sent {
-                match wake_handoff_holder(deps, ask.id, state).await {
-                    Ok(accepted) => accepted,
-                    Err(e) => {
-                        tracing::warn!(ask = ask.id, error = %e.message(), "could not wake question's ticket holder");
-                        false
-                    }
-                }
-            } else {
-                false
-            };
-            finish_handoff_dispatch(&deps.db(), ask.id, deps.now(), accepted)?;
+            if sent && let Err(e) = wake_handoff_holder(deps, ask.id, state).await {
+                tracing::warn!(ask = ask.id, error = %e.message(), "could not wake question's ticket holder");
+            }
+            finish_handoff_dispatch(&deps.db(), ask.id, deps.now())?;
             dispatch.active = false;
         }
         return Ok((
@@ -359,18 +351,17 @@ struct HandoffDispatch<'a> {
 impl Drop for HandoffDispatch<'_> {
     fn drop(&mut self) {
         if self.active
-            && let Err(e) =
-                finish_handoff_dispatch(&self.deps.db(), self.id, self.deps.now(), false)
+            && let Err(e) = finish_handoff_dispatch(&self.deps.db(), self.id, self.deps.now())
         {
             tracing::warn!(ask = self.id, error = %e.message(), "could not abandon interrupted handoff dispatch");
         }
     }
 }
 
-async fn wake_handoff_holder(deps: &ApiDeps, id: i64, state: AskState) -> Result<bool, Error> {
+async fn wake_handoff_holder(deps: &ApiDeps, id: i64, state: AskState) -> Result<(), Error> {
     let handoff = handoff_holder(&deps.db(), id)?;
     let Some((slug, holder)) = handoff else {
-        return Ok(false);
+        return Ok(());
     };
     let action = if state == AskState::Answered {
         "answered"
@@ -388,6 +379,5 @@ async fn wake_handoff_holder(deps: &ApiDeps, id: i64, state: AskState) -> Result
             body: "The linked wait ended. The main session received the result and will relay any details you need.",
         },
     )
-    .await?;
-    Ok(true)
+    .await
 }

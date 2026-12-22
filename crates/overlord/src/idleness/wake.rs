@@ -1,4 +1,4 @@
-//! Manual task-link completion and its notice are one SQLite decision. A claim starts **one** transport invocation,
+//! Manual task-link or managed-probe completion and its notice are one SQLite decision. A claim starts **one** invocation,
 //! not one agent turn: a local fallback can follow a lost IRC receipt, and a remote ACK only means its node queued the
 //! command. An interrupted or uncertain claim is never made pending again. The ticket generation fences admission to
 //! the call, not the call itself: reassignment cannot take back a transport operation that has already started.
@@ -212,6 +212,14 @@ fn finish(db: &Db, claim: &Claim, clock: &dyn Clock, receipt: Receipt) -> Result
                 SELECT 1 FROM ticket_assignments a WHERE a.workspace=d.workspace AND a.slug=d.slug
                   AND a.incarnation=?4 AND a.epoch=?5)",
             params![claim.key, claim.card_id, dispatched_at, incarnation, epoch],
+        )?;
+        // B numbers are shared by links and blockers. A managed probe credits its holder only from
+        // completion, not the start of transport, which can overlap an already-running turn.
+        conn.execute(
+            "UPDATE blockers AS b SET woken_ts=?3 WHERE b.workspace=?1 AND b.id=?2 AND b.cleared_ts IS NOT NULL
+               AND EXISTS (SELECT 1 FROM ticket_assignments a WHERE a.workspace=b.workspace AND a.slug=b.slug
+                 AND a.incarnation=?4 AND a.epoch=?5)",
+            params![claim.key, claim.card_id, now, incarnation, epoch],
         )?;
         Ok(true)
     })

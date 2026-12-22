@@ -294,17 +294,27 @@ pub fn clear(
     outcome: &str,
     now: f64,
 ) -> Result<bool, Error> {
-    let n = db.tx(|conn| {
-        conn.execute(
-            "UPDATE blockers SET cleared_ts=?3, cleared_by=?4, outcome=?5
-             WHERE workspace=?1 AND id=?2 AND cleared_ts IS NULL",
-            params![key, id, now, by, outcome],
-        )
-    })?;
+    let n = db.tx(|conn| clear_on(conn, key, id, by, outcome, now))?;
     if n > 0 {
         publish(db, DaemonEvent::BlockerMoved);
     }
     Ok(n > 0)
+}
+
+/// End a card within the caller's transaction; the caller publishes after committing.
+pub(crate) fn clear_on(
+    conn: &rusqlite::Connection,
+    key: &str,
+    id: i64,
+    by: &str,
+    outcome: &str,
+    now: f64,
+) -> Result<usize, rusqlite::Error> {
+    conn.execute(
+        "UPDATE blockers SET cleared_ts=?3, cleared_by=?4, outcome=?5
+         WHERE workspace=?1 AND id=?2 AND cleared_ts IS NULL",
+        params![key, id, now, by, outcome],
+    )
 }
 
 /// One card, open or ended.

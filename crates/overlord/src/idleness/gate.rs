@@ -12,7 +12,7 @@ use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 
 use super::ladder::{LAST_RUNG, LadderOps, alert_prefix, step};
-use super::records::{Covered, clear_broken, covered, main_watch_abandoned_at, open_broken};
+use super::records::{Covered, clear_broken, covered, main_watch_clear_since, open_broken};
 use crate::config::stored::{GATE_GRACE_SECONDS, GATE_GRACE_SETTING};
 use crate::store::asks::handoff_end_since;
 use crate::store::blockers::{self, BlockerKind, BlockerRow};
@@ -204,23 +204,36 @@ async fn gate_session(
         let (end, watch) = if idle && !cov.ask && cov.cards == 0 {
             (
                 handoff_end_since(&db, key, &slug, last)?,
-                main_watch_abandoned_at(&db, key, &slug, last)?,
+                main_watch_clear_since(&db, key, &slug, last, now)?,
             )
         } else {
             (None, None)
         };
         (cov, end, watch)
     };
-    // A handoff that ended since the last turn is a new actionable stop, not the one a manual Clear covered.
-    // Give an answer the ordinary wake grace; an abandoned handoff has no wake to wait for.
-    let stop = handoff_end
+    if abandoned_watch
         .as_ref()
-        .map_or(last, |end| end.at)
-        .max(abandoned_watch.unwrap_or(last));
-    let grace_from = handoff_end
+        .is_some_and(|watch| watch.wake_pending)
+    {
+        return Ok(());
+    }
+    // A handoff that ended since the last turn is a new actionable stop. A delivered wake gets
+    // ordinary grace from acceptance; a quiet clear or withdrawal gets no new grace.
+    let question_stop = handoff_end.as_ref().map_or(last, |end| end.at);
+    let watch_stop = abandoned_watch.as_ref().map_or(last, |watch| {
+        watch.wake_accepted_at.unwrap_or(watch.cleared_at)
+    });
+    let stop = question_stop.max(watch_stop);
+    let grace_from = match abandoned_watch
         .as_ref()
-        .filter(|end| end.answered && abandoned_watch.is_none_or(|abandoned| end.at >= abandoned))
-        .map_or(last, |end| end.at);
+        .filter(|_| watch_stop >= question_stop)
+    {
+        Some(watch) => watch.wake_accepted_at.unwrap_or(last).max(last),
+        None => handoff_end
+            .as_ref()
+            .filter(|end| end.answered)
+            .map_or(last, |end| end.at),
+    };
     if handoff_end.is_some() || abandoned_watch.is_some() {
         cov.merge_closes = false;
     }

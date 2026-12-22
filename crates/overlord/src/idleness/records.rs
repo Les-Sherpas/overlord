@@ -108,22 +108,36 @@ pub fn covered(
     })
 }
 
-/// Manual removal of a main-managed probe is a new actionable stop, not the stop covered by an earlier Clear.
-pub(crate) fn main_watch_abandoned_at(
+/// A manual clear of a Main-managed probe; only its exact holder assignment can inherit an in-flight wake.
+pub(crate) struct ManagedWatchClear {
+    pub cleared_at: f64,
+    pub wake_pending: bool,
+    pub wake_accepted_at: Option<f64>,
+}
+
+pub(crate) fn main_watch_clear_since(
     db: &Db,
     key: &str,
     slug: &str,
     since: f64,
-) -> Result<Option<f64>, Error> {
+    now: f64,
+) -> Result<Option<ManagedWatchClear>, Error> {
+    use rusqlite::OptionalExtension as _;
     Ok(db.conn().query_row(
-        "SELECT MAX(b.cleared_ts) FROM blockers b
+        "SELECT b.cleared_ts, COALESCE(w.deadline>?4, 0), CASE WHEN w.state='accepted' THEN b.woken_ts END
+           FROM blockers b
            JOIN sessions m ON m.workspace=b.workspace AND m.main=1
-           WHERE b.workspace=?1 AND b.slug=?2 AND b.cleared_ts>=?3
+           LEFT JOIN ticket_assignments a ON a.workspace=b.workspace AND a.slug=b.slug
+           LEFT JOIN task_link_wakes w ON w.card_id=b.id AND w.workspace=b.workspace
+             AND w.incarnation=a.incarnation AND w.epoch=a.epoch
+           WHERE b.workspace=?1 AND b.slug=?2 AND b.cleared_ts IS NOT NULL
+             AND (b.cleared_ts>=?3 OR (w.state='accepted' AND b.woken_ts>=?3) OR w.deadline>?4)
              AND b.kind IN ('wait', 'parked') AND b.name LIKE 'probe:%'
-             AND b.cleared_by<>'overlord' AND (b.raised_by=m.name OR b.owner=m.name)",
-        (key, slug, since),
-        |r| r.get(0),
-    )?)
+             AND b.cleared_by<>'overlord' AND (b.raised_by=m.name OR b.owner=m.name)
+           ORDER BY b.cleared_ts DESC, b.id DESC LIMIT 1",
+        (key, slug, since, now),
+        |r| Ok(ManagedWatchClear { cleared_at: r.get(0)?, wake_pending: r.get(1)?, wake_accepted_at: r.get(2)? }),
+    ).optional()?)
 }
 
 /// Open the broken-infra or broken-agent card `cause` on `slug`, raised by Overlord. Idempotent on
@@ -279,6 +293,48 @@ pub(crate) fn clear_blocker(
     })
 }
 
+/// End a Main-managed probe and record its actual wake in the same transaction. Quiet panel clears don't call this.
+pub(crate) fn clear_managed_watch(
+    db: &Db,
+    key: &str,
+    row: &BlockerRow,
+    who: Clearer<'_>,
+    clear: LinkClear<'_>,
+) -> Result<Option<ClearedLink>, Error> {
+    if !matches!(row.kind, BlockerKind::Wait | BlockerKind::Parked)
+        || !row.name.starts_with("probe:")
+    {
+        return Ok(None);
+    }
+    let main = main_name(db, key)?;
+    if row.raised_by != main && row.owner.as_deref() != Some(&main) {
+        return Ok(None);
+    }
+    may_clear(db, key, row, who)?;
+    let cleared = publish_clear_transaction(db, |conn| {
+        if blockers::clear_on(
+            conn,
+            key,
+            row.id,
+            clear.by,
+            clear.outcome.unwrap_or("cleared"),
+            clear.now,
+        )? == 0
+        {
+            return Ok(None);
+        }
+        let entry = ClearedEntry {
+            id: format!("B{}", row.id),
+            slug: row.slug.clone(),
+            prose: row.prose.clone(),
+        };
+        Ok(Some(prepare_notice(db, key, row.id, entry, clear)?))
+    })?;
+    cleared
+        .map(Some)
+        .ok_or_else(|| Error::refused(format!("B{} has already ended", row.id)))
+}
+
 /// The warning is about the ticket after the clear, even when nobody can be told.
 pub(crate) fn hand_clear_last_hold(
     db: &Db,
@@ -379,7 +435,7 @@ pub(crate) struct ClearedLink {
     pub delivery: LinkDelivery,
 }
 
-fn link_clear_transaction(
+fn publish_clear_transaction(
     db: &Db,
     clear: impl FnOnce(&Connection) -> Result<Option<ClearedLink>, Error>,
 ) -> Result<Option<ClearedLink>, Error> {
@@ -397,7 +453,7 @@ pub(crate) fn clear_link_by_id(
     who: Clearer<'_>,
     clear: LinkClear<'_>,
 ) -> Result<ClearedLink, Error> {
-    link_clear_transaction(db, |conn| {
+    publish_clear_transaction(db, |conn| {
         let dep = task_deps::by_card(db, key, id)?
             .ok_or_else(|| Error::NotFound(format!("no blocker B{id} in {key}")))?;
         if let Clearer::Session(name) = who
@@ -421,7 +477,7 @@ pub(crate) fn clear_link_by_pair(
     now: f64,
     authorize: impl FnOnce() -> Result<String, Error>,
 ) -> Result<Option<LinkDelivery>, Error> {
-    link_clear_transaction(db, |conn| {
+    publish_clear_transaction(db, |conn| {
         let by = authorize()?;
         let Some(dep) = task_deps::open_pair(conn, key, slug, on)? else {
             return Ok(None);
@@ -460,6 +516,16 @@ fn end_link(
         prose: format!("Waits on {}: {}", dep.on_slug, dep.reason),
         slug: dep.slug,
     };
+    prepare_notice(db, key, id, entry, clear).map(Some)
+}
+
+fn prepare_notice(
+    db: &Db,
+    key: &str,
+    id: i64,
+    entry: ClearedEntry,
+    clear: LinkClear<'_>,
+) -> Result<ClearedLink, Error> {
     let record = record_of(db, key, &entry.slug)?;
     let last_hold = hand_clear_last_hold(db, key, &record, true, clear.now)?;
     let unavailable = matches!(clear.delivery, LinkDispatch::Cli(None))
@@ -479,14 +545,14 @@ fn end_link(
         dispatch,
         clear.now,
     )?;
-    Ok(Some(ClearedLink {
+    Ok(ClearedLink {
         entry,
         delivery: LinkDelivery {
             claim,
             unavailable,
             last_hold,
         },
-    }))
+    })
 }
 
 #[cfg(test)]

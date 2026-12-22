@@ -994,7 +994,7 @@ async fn a_pending_main_handoff_covers_later_stops_after_clear_until_withdrawn()
     assert!(handoff_answer_sent(&fx.db(), next, T0 + 290.0).unwrap());
     fx.gate(T0 + 340.0).await;
     none(&fx.cards("a")); // A slow worker wake is still in flight.
-    finish_handoff_dispatch(&fx.db(), next, T0 + 350.0, true).unwrap();
+    finish_handoff_dispatch(&fx.db(), next, T0 + 350.0).unwrap();
     fx.gate(T0 + 351.0).await;
     none(&fx.cards("a"));
     fx.gate(T0 + 380.0).await;
@@ -1006,35 +1006,80 @@ async fn a_pending_main_handoff_covers_later_stops_after_clear_until_withdrawn()
 }
 
 #[tokio::test]
-async fn clearing_a_main_managed_handoff_after_clear_without_a_new_turn_is_undeclared_again() {
-    let (fx, _file) = gate_fx(T0 + 100.0);
-    fx.gate(T0 + 130.0).await;
-    let original = fx.card("a", "undeclared-stop").unwrap();
-    blockers::clear(&fx.db(), KEY, original.id, "Lead", "cleared", T0 + 135.0).unwrap();
-    let (watch, _) = blockers::raise(
-        &fx.db(),
-        KEY,
-        &NewBlocker {
-            slug: "a",
-            kind: BlockerKind::Parked,
-            name: "probe:synthetic-result-reported",
-            target: None,
-            prose: "Wait for the synthetic result",
-            detail: None,
-            raised_by: "Lead",
-            owner: Some("Lead"),
-            next_ts: Some(T0 + 140.0),
-            every_s: Some(300.0),
-        },
-        T0 + 140.0,
-    )
-    .unwrap();
-    fx.gate(T0 + 170.0).await;
-    assert_eq!(fx.cards("a"), ["parked/probe:synthetic-result-reported"]);
+async fn clearing_a_main_managed_handoff_waits_for_a_real_wake_but_not_for_a_quiet_clear() {
+    use crate::idleness::records::{Clearer, LinkClear, LinkDispatch, clear_managed_watch};
+    use crate::idleness::wake;
 
-    blockers::clear(&fx.db(), KEY, watch, "user", "cleared", T0 + 175.0).unwrap();
-    fx.gate(T0 + 180.0).await;
-    assert_ne!(fx.card("a", "undeclared-stop").unwrap().id, original.id);
+    for notifying in [false, true] {
+        let (fx, _file) = gate_fx(T0 + 100.0);
+        fx.gate(T0 + 130.0).await;
+        let original = fx.card("a", "undeclared-stop").unwrap();
+        blockers::clear(&fx.db(), KEY, original.id, "Lead", "cleared", T0 + 135.0).unwrap();
+        let (watch, _) = blockers::raise(
+            &fx.db(),
+            KEY,
+            &NewBlocker {
+                slug: "a",
+                kind: BlockerKind::Parked,
+                name: "probe:synthetic-result-reported",
+                target: None,
+                prose: "Wait for the synthetic result",
+                detail: None,
+                raised_by: "Lead",
+                owner: Some("Lead"),
+                next_ts: Some(T0 + 140.0),
+                every_s: Some(300.0),
+            },
+            T0 + 140.0,
+        )
+        .unwrap();
+        fx.gate(T0 + 170.0).await;
+        assert_eq!(fx.cards("a"), ["parked/probe:synthetic-result-reported"]);
+
+        if notifying {
+            fx.at(T0 + 175.0);
+            let claim = {
+                let db = fx.db();
+                let row = blockers::get(&db, KEY, watch).unwrap().unwrap();
+                clear_managed_watch(
+                    &db,
+                    KEY,
+                    &row,
+                    Clearer::Session("Lead"),
+                    LinkClear {
+                        by: "Lead",
+                        from: "Lead",
+                        outcome: Some("cleared"),
+                        reason: Some("stale"),
+                        delivery: LinkDispatch::Cli(Some(&fx.clock)),
+                        now: T0 + 175.0,
+                    },
+                )
+                .unwrap()
+                .unwrap()
+                .delivery
+                .claim
+                .unwrap()
+            };
+            // Transport has not returned, even though the normal stop grace would have elapsed.
+            fx.gate(T0 + 235.0).await;
+            none(&fx.cards("a"));
+            assert_eq!(
+                wake::deliver(&fx.swarm.db, &fx.clock, fx.told.as_ref(), claim)
+                    .await
+                    .unwrap()
+                    .as_deref(),
+                Some("Ann")
+            );
+            fx.gate(T0 + 236.0).await;
+            none(&fx.cards("a"));
+            fx.gate(T0 + 270.0).await;
+        } else {
+            blockers::clear(&fx.db(), KEY, watch, "user", "cleared", T0 + 175.0).unwrap();
+            fx.gate(T0 + 180.0).await;
+        }
+        assert_ne!(fx.card("a", "undeclared-stop").unwrap().id, original.id);
+    }
 }
 
 /// A head ticket counts from when it started on its session, not from its creation: a queued ticket that only just
