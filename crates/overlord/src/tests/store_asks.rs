@@ -448,7 +448,7 @@ fn an_undelivered_answer_goes_gone_and_a_reopened_question_waits_again() {
         T0 + 1.0,
     )
     .unwrap();
-    reopen_ask(&db, id).unwrap();
+    reopen_ask(&db, id, T0 + 1.0).unwrap();
     let row = ask_of(&db, id).unwrap().unwrap();
     assert_eq!(
         (row.state, row.answer, row.answered_by, row.answered_ts),
@@ -568,13 +568,13 @@ fn a_settled_question_asked_again_is_a_new_row_and_a_lost_answer_to_the_older_on
             .map(|r| r.id),
         Some(second)
     );
-    reopen_ask(&db, first).unwrap();
+    reopen_ask(&db, first, T0 + 3.0).unwrap();
     let row = ask_of(&db, first).unwrap().unwrap();
     assert_eq!(
         (row.state, row.answer, row.answered_by),
         (AskState::Superseded, None, None)
     );
-    reopen_ask(&db, other).unwrap();
+    reopen_ask(&db, other, T0 + 3.0).unwrap();
     assert_eq!(
         ask_of(&db, other).unwrap().unwrap().state,
         AskState::Pending,
@@ -587,6 +587,45 @@ fn a_settled_question_asked_again_is_a_new_row_and_a_lost_answer_to_the_older_on
             .map(|r| r.id)
             .collect::<Vec<_>>(),
         [other, second]
+    );
+}
+
+#[test]
+fn a_handoff_records_failed_superseded_delivery_and_preserves_a_confirmed_answer_on_restart() {
+    use crate::store::asks::{
+        claim_user_answer, handoff_answer_sent, handoff_end_since, pending_handoff,
+        raise_handoff_question,
+    };
+
+    let db = world();
+    hold(&db, "Ann", "fix-it");
+    let q = go("ship-it", "Ship?");
+    let failed = raise_handoff_question(&db, KEY, "Lead", &q, None, "fix-it", T0).unwrap();
+    assert_eq!(
+        claim_user_answer(&db, failed, AskState::Cancelled, None, "user", T0 + 1.0).unwrap(),
+        Some(true)
+    );
+    ask(&db, "Lead", "ship-it", T0 + 2.0).unwrap();
+    reopen_ask(&db, failed, T0 + 3.0).unwrap();
+    let end = handoff_end_since(&db, KEY, "fix-it", T0 + 1.0)
+        .unwrap()
+        .unwrap();
+    assert_eq!((end.answered, end.at), (false, T0 + 3.0));
+
+    let id = raise_handoff_question(&db, KEY, "Lead", &q, None, "fix-it", T0 + 4.0).unwrap();
+    assert_eq!(
+        claim_user_answer(&db, id, AskState::Cancelled, None, "user", T0 + 5.0).unwrap(),
+        Some(true)
+    );
+    assert!(handoff_answer_sent(&db, id, T0 + 6.0).unwrap());
+    gone_asks(&db, T0 + 7.0, None).unwrap();
+    assert_eq!(ask_of(&db, id).unwrap().unwrap().state, AskState::Cancelled);
+    assert!(!pending_handoff(&db, KEY, "fix-it").unwrap());
+    assert!(
+        handoff_end_since(&db, KEY, "fix-it", T0 + 6.5)
+            .unwrap()
+            .is_none(),
+        "a turn after the wake started counts even if its receipt arrives later"
     );
 }
 

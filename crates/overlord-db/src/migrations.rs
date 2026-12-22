@@ -1612,6 +1612,7 @@ END;",
     &|c: &Connection| {
         c.execute_batch(
             "ALTER TABLE asks ADD COLUMN handoff_incarnation INTEGER;
+             ALTER TABLE asks ADD COLUMN handoff_sent_ts REAL;
              CREATE INDEX asks_handoff ON asks(handoff_incarnation, state, answered_ts)
                WHERE handoff_incarnation IS NOT NULL;",
         )

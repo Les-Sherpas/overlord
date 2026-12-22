@@ -935,8 +935,8 @@ async fn a_card_the_main_session_clears_is_not_reopened_for_the_same_stop() {
 async fn a_pending_main_handoff_covers_later_stops_after_clear_until_withdrawn() {
     use crate::lenses::questions::{Question, QuestionKind};
     use crate::store::asks::{
-        AskState, claim_user_answer, finish_handoff_dispatch, raise_handoff_question,
-        raise_question, withdraw_question,
+        AskState, claim_user_answer, finish_handoff_dispatch, handoff_answer_sent,
+        raise_handoff_question, raise_question, withdraw_question,
     };
 
     let (fx, file) = gate_fx(T0 + 100.0);
@@ -991,10 +991,13 @@ async fn a_pending_main_handoff_covers_later_stops_after_clear_until_withdrawn()
     );
     fx.gate(T0 + 280.0).await;
     none(&fx.cards("a")); // The claim is not the end of delivery.
-    finish_handoff_dispatch(&fx.db(), next, T0 + 290.0, true).unwrap();
-    fx.gate(T0 + 291.0).await;
+    assert!(handoff_answer_sent(&fx.db(), next, T0 + 290.0).unwrap());
+    fx.gate(T0 + 340.0).await;
+    none(&fx.cards("a")); // A slow worker wake is still in flight.
+    finish_handoff_dispatch(&fx.db(), next, T0 + 350.0).unwrap();
+    fx.gate(T0 + 351.0).await;
     none(&fx.cards("a"));
-    fx.gate(T0 + 320.0).await;
+    fx.gate(T0 + 380.0).await;
     assert_eq!(
         fx.cards("a"),
         ["broken-agent/undeclared-stop"],

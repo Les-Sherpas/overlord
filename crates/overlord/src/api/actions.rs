@@ -15,8 +15,8 @@ use super::schema::{
 use crate::notice::{Notice, OVERLORD, tell};
 use crate::rpc::agent_commands::{AgentCommand, QueuedMessageQueue};
 use crate::store::asks::{
-    AskKind, AskState, ask_of, claim_user_answer, finish_handoff_dispatch, handoff_holder,
-    reopen_ask, tool_answer_text, undelivered_ask,
+    AskKind, AskState, ask_of, claim_user_answer, finish_handoff_dispatch, handoff_answer_sent,
+    handoff_holder, reopen_ask, tool_answer_text, undelivered_ask,
 };
 use crate::store::sessions::find_session;
 use crate::store::sessions::workspace_of_main;
@@ -301,19 +301,19 @@ pub async fn answer_ask(
         let text =
             question_text.unwrap_or_else(|| tool_answer_text(&ask.request, data.as_ref(), lines));
         if let Err(e) = deps.rpc.steer(&ask.session, &text, &[]).await {
-            reopen_ask(&deps.db(), ask.id)?;
+            reopen_ask(&deps.db(), ask.id, deps.now())?;
             if let Some(dispatch) = dispatch.as_mut() {
                 dispatch.active = false;
             }
             return Err(e.into());
         }
         if let Some(dispatch) = dispatch.as_mut() {
-            let released_at = deps.now();
-            if let Err(e) = wake_handoff_holder(deps, ask.id, state).await {
+            let sent = handoff_answer_sent(&deps.db(), ask.id, deps.now())?;
+            if sent && let Err(e) = wake_handoff_holder(deps, ask.id, state).await {
                 // Main already got the answer. Reopening would let the user send it twice.
                 tracing::warn!(ask = ask.id, error = %e.message(), "could not wake question's ticket holder");
             }
-            finish_handoff_dispatch(&deps.db(), ask.id, released_at, true)?;
+            finish_handoff_dispatch(&deps.db(), ask.id, deps.now())?;
             dispatch.active = false;
         }
         return Ok((
@@ -352,8 +352,7 @@ struct HandoffDispatch<'a> {
 impl Drop for HandoffDispatch<'_> {
     fn drop(&mut self) {
         if self.active
-            && let Err(e) =
-                finish_handoff_dispatch(&self.deps.db(), self.id, self.deps.now(), false)
+            && let Err(e) = finish_handoff_dispatch(&self.deps.db(), self.id, self.deps.now())
         {
             tracing::warn!(ask = self.id, error = %e.message(), "could not abandon interrupted handoff dispatch");
         }
