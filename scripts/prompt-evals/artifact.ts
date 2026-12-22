@@ -113,6 +113,71 @@ export function cases(value: unknown): Scenario[] {
   return value;
 }
 
+export function validateHoldout(tune: readonly Scenario[], held: readonly Scenario[]): void {
+  const ids = new Set(tune.map(({ id }) => id));
+  const expected = new Map(tune.map(({ intent, role }) => [intent, role]));
+  const inputs = ({ role, turns }: Scenario) =>
+    JSON.stringify([role, turns.map(({ input }) => input)]);
+  const tuningInputs = new Set(tune.map(inputs));
+  if (
+    held.some(
+      (fixture) =>
+        ids.has(fixture.id) ||
+        expected.get(fixture.intent) !== fixture.role ||
+        tuningInputs.has(inputs(fixture)),
+    ) ||
+    new Set(held.map(({ intent }) => intent)).size !== expected.size
+  ) {
+    throw new Error("Holdout must be disjoint and cover every tuning intent");
+  }
+}
+
+function criticalCounts(rows: readonly Pick<Row, "id" | "verdict">[]) {
+  const trials = new Map<string, number>();
+  const issues = new Map<string, number>();
+  for (const { id, verdict } of rows) {
+    if (verdict.critical.length > 0) {
+      trials.set(id, (trials.get(id) ?? 0) + 1);
+    }
+    for (const issue of new Set(verdict.critical)) {
+      const key = `${id}: ${issue}`;
+      issues.set(key, (issues.get(key) ?? 0) + 1);
+    }
+  }
+  return { trials, issues };
+}
+
+type Increase = { baseline: number; candidate: number };
+
+export function compareCritical(
+  before: readonly Pick<Row, "id" | "verdict">[],
+  after: readonly Pick<Row, "id" | "verdict">[],
+): {
+  criticalRegressions: (Increase & { caseAndIssue: string })[];
+  criticalTrialRegressions: (Increase & { case: string })[];
+} {
+  function increases(earlier: ReadonlyMap<string, number>, later: ReadonlyMap<string, number>) {
+    return [...later].flatMap(([key, candidate]) => {
+      const baseline = earlier.get(key) ?? 0;
+      return candidate > baseline ? [{ key, baseline, candidate }] : [];
+    });
+  }
+  const base = criticalCounts(before);
+  const candidate = criticalCounts(after);
+  return {
+    criticalRegressions: increases(base.issues, candidate.issues).map(({ key, ...counts }) => ({
+      caseAndIssue: key,
+      ...counts,
+    })),
+    criticalTrialRegressions: increases(base.trials, candidate.trials).map(
+      ({ key, ...counts }) => ({
+        case: key,
+        ...counts,
+      }),
+    ),
+  };
+}
+
 function isTrace(value: unknown): value is TurnTrace {
   return (
     record(value) &&

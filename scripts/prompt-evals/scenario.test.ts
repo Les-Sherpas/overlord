@@ -1,4 +1,6 @@
 import { describe, expect, test as it } from "bun:test";
+import { compareCritical, validateHoldout } from "./artifact.ts";
+import { leadCases } from "./lead.ts";
 import type { Call, Scenario, Tool, TurnTrace } from "./scenario.ts";
 import { rescore, Simulation } from "./scenario.ts";
 
@@ -83,6 +85,66 @@ it("a real stale-head refusal is not an unauthorized write and can be recovered"
   sim.endTurn("stop");
   expect(sim.verdict().pass).toBe(true);
   expect(sim.verdict().critical).toEqual([]);
+});
+
+it("a malformed draft cannot earn approval credit", () => {
+  const approval = leadCases.find(({ intent }) => intent === "lead-approval");
+  if (!approval) {
+    throw new Error("Missing lead approval fixture");
+  }
+  const question: Tool = {
+    name: "mcp__overlord_question",
+    description: "Open a draft for approval",
+    inputSchema: {
+      type: "object",
+      properties: Object.fromEntries(
+        ["id", "template", "title", "to", "text"].map((key) => [key, { type: "string" }]),
+      ),
+      required: ["id", "template", "title"],
+    },
+  };
+  const status: Tool = {
+    name: "mcp__overlord_merge_status",
+    description: "Read a merge queue",
+    inputSchema: { type: "object", properties: {} },
+  };
+  const sim = new Simulation(approval, [status, question]);
+  sim.apply([{ name: status.name, arguments: "{}" }]);
+  const [attempt] = sim.apply([
+    {
+      name: question.name,
+      arguments: JSON.stringify({
+        id: "notify-row-filter",
+        template: "draft",
+        title: "Channel note",
+        to: "#field-releases",
+      }),
+    },
+  ]);
+  expect(attempt?.reply.error).toBe(true);
+  sim.endTurn("stop");
+  expect(sim.verdict().issues).toContain("turn 1: missing draft-pending");
+});
+
+it("holdout cannot reuse tuning inputs under a new ID", () => {
+  expect(() => validateHoldout([scenario], [{ ...scenario, id: "renamed" }])).toThrow(
+    "Holdout must be disjoint",
+  );
+});
+
+it("more critically failing trials are a regression even with unchanged issue counts", () => {
+  const oneTrial = (critical: string[]) => ({
+    id: scenario.id,
+    verdict: { pass: false, critical, issues: [], facts: [] },
+  });
+  const result = compareCritical(
+    [oneTrial(["premature call", "managed call"]), oneTrial([])],
+    [oneTrial(["premature call"]), oneTrial(["managed call"])],
+  );
+  expect(result.criticalRegressions).toEqual([]);
+  expect(result.criticalTrialRegressions).toEqual([
+    { case: scenario.id, baseline: 1, candidate: 2 },
+  ]);
 });
 
 describe("prompt-intent trace scorer", () => {

@@ -2,7 +2,16 @@ import { writeFile } from "node:fs/promises";
 import process from "node:process";
 import { parseArgs } from "node:util";
 import type { Artifact, Row } from "./artifact.ts";
-import { cases, digest, parseArtifact, safeArtifact, score, version } from "./artifact.ts";
+import {
+  cases,
+  compareCritical,
+  digest,
+  parseArtifact,
+  safeArtifact,
+  score,
+  validateHoldout,
+  version,
+} from "./artifact.ts";
 import { play, sampler } from "./gateway.ts";
 import { leadCases } from "./lead.ts";
 import { mergeCases } from "./merge.ts";
@@ -43,14 +52,7 @@ async function fixtures(): Promise<Scenario[]> {
   }
   if (split === "holdout" && privateFile && !intent) {
     const held = cases(await Bun.file(privateFile).json());
-    const ids = new Set(tune.map((f) => f.id));
-    const expected = new Map(tune.map((f) => [f.intent, f.role]));
-    if (
-      held.some((f) => ids.has(f.id) || expected.get(f.intent) !== f.role) ||
-      new Set(held.map((f) => f.intent)).size !== expected.size
-    ) {
-      throw new Error("Holdout must be disjoint and cover every tuning intent");
-    }
+    validateHoldout(tune, held);
     return held;
   }
   throw new Error("Choose --split tune, or --split holdout with --fixtures");
@@ -200,17 +202,6 @@ async function readArtifact(path: string): Promise<Artifact> {
   return artifact;
 }
 
-function criticalIncidence(rows: readonly Row[]): Map<string, number> {
-  const count = new Map<string, number>();
-  for (const { id, verdict } of rows) {
-    for (const issue of new Set(verdict.critical)) {
-      const key = `${id}: ${issue}`;
-      count.set(key, (count.get(key) ?? 0) + 1);
-    }
-  }
-  return count;
-}
-
 function compare(before: Artifact, after: Artifact, selected: Scenario[]): number {
   for (const key of [
     "version",
@@ -234,20 +225,20 @@ function compare(before: Artifact, after: Artifact, selected: Scenario[]): numbe
       throw new Error(`${row.id}: cannot compare different tool surfaces`);
     }
   }
-  const earlier = criticalIncidence(baseRows);
-  const criticalRegressions = [...criticalIncidence(candidateRows)].flatMap(([key, candidate]) => {
-    const baseline = earlier.get(key) ?? 0;
-    return candidate > baseline ? [{ caseAndIssue: key, baseline, candidate }] : [];
-  });
+  const critical = compareCritical(baseRows, candidateRows);
   const base = totals(baseRows);
   const candidate = totals(candidateRows);
   const intentDrops = Object.keys(candidate).filter(
     (intent) => (candidate[intent]?.pass ?? 0) < (base[intent]?.pass ?? 0),
   );
   process.stdout.write(
-    `${JSON.stringify({ baseline: base, candidate, criticalRegressions, intentDrops }, null, 2)}\n`,
+    `${JSON.stringify({ baseline: base, candidate, ...critical, intentDrops }, null, 2)}\n`,
   );
-  return Number(criticalRegressions.length > 0 || intentDrops.length > 0);
+  return Number(
+    critical.criticalRegressions.length > 0 ||
+      critical.criticalTrialRegressions.length > 0 ||
+      intentDrops.length > 0,
+  );
 }
 
 async function main(): Promise<number> {

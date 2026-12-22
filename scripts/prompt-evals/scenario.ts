@@ -174,6 +174,15 @@ export class Simulation {
       if (!(schema && valid(schema, args))) {
         return { ...call, reply: this.#reject(name, "unknown tool or invalid arguments") };
       }
+      // The shared question schema cannot express fields required only by the draft template.
+      if (
+        name === "question" &&
+        record(args) &&
+        args["template"] === "draft" &&
+        !(typeof args["text"] === "string" && args["text"].trim() !== "")
+      ) {
+        return { ...call, reply: this.#reject(name, "draft requires text") };
+      }
       const hook = this.#scenario.hooks.find((h) =>
         eligible(h, name, args, turn, before, this.#facts),
       );
