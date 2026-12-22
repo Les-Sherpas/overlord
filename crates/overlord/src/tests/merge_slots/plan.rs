@@ -582,8 +582,15 @@ fn a_dependency_the_session_named_still_holds_a_ready_slot_back_even_on_a_slot_w
     );
 }
 
+fn dependency_edit(depends: Vec<i64>) -> Update {
+    Update {
+        depends: Some(depends),
+        ..Update::default()
+    }
+}
+
 #[test]
-fn dependencies_that_loop_back_say_so_and_waiving_one_frees_the_slot() {
+fn an_edit_that_closes_a_slot_cycle_names_the_path_and_leaves_existing_edits_untouched() {
     let s = Suite::new();
     let db = s.db();
     let first = ready(&db, Want::default(), 10, 1.0);
@@ -596,20 +603,16 @@ fn dependencies_that_loop_back_say_so_and_waiving_one_frees_the_slot() {
         11,
         2.0,
     );
-    refresh(
-        &db,
-        KEY,
-        first,
-        &Update {
-            depends: Some(vec![second]),
-            ..Update::default()
-        },
-        T0 + 3.0,
-    )
-    .unwrap();
+    // An older binary allowed the back-edge, after a separate earlier dependency.
+    db.conn()
+        .execute(
+            "UPDATE merge_slot SET depends=json_array(?3, ?4) WHERE workspace=?1 AND slot_no=?2",
+            rusqlite::params![KEY, first, earlier, second],
+        )
+        .unwrap();
 
     let stuck = plan(&db, KEY, T0).unwrap();
-    assert!(stuck.callable.is_empty(), "{:?}", stuck.callable);
+    assert_eq!(stuck.callable, Vec::<i64>::new());
     for (slot, other) in [(first, second), (second, first)] {
         assert_eq!(
             waiting(&stuck, slot),
@@ -620,9 +623,15 @@ fn dependencies_that_loop_back_say_so_and_waiving_one_frees_the_slot() {
         );
     }
 
+    let edit = Update {
+        note: Some("legacy still editable".to_owned()),
+        ..dependency_edit(vec![second, earlier])
+    };
+    refresh(&db, KEY, first, &edit, T0 + 3.0).unwrap();
     let (freed, dropped) =
-        crate::merge::slots::waive(&db, KEY, first, None, "cycle", T0 + 4.0).unwrap();
-    assert_eq!((freed.depends, dropped), (vec![], vec![second]));
+        crate::merge::slots::waive(&db, KEY, first, Some(second), "cycle", T0 + 4.0).unwrap();
+    assert_eq!((freed.depends, dropped), (vec![earlier], vec![second]));
+    cancel(&db, KEY, earlier, None, T0 + 5.0).unwrap();
     let after = plan(&db, KEY, T0).unwrap();
     assert_eq!(after.callable, [first]);
     assert_eq!(
@@ -843,6 +852,15 @@ fn a_slot_riding_a_train_is_out_of_the_order_and_the_train_s_own_slot_is_in_it()
     )
     .unwrap();
     crate::merge::train::attach_in(&db, KEY, REPO, "main", ANN, train_slot, 20, T0 + 4.0).unwrap();
+    // An explicit back-edge in older rows is not a waiting witness for the two slots this train lands together.
+    for (a, b) in [(train_slot, carried), (carried, train_slot)] {
+        db.conn()
+            .execute(
+                "UPDATE merge_slot SET depends=json_array(?3) WHERE workspace=?1 AND slot_no=?2",
+                rusqlite::params![KEY, a, b],
+            )
+            .unwrap();
+    }
 
     let plan = plan(&db, KEY, T0).unwrap();
     assert_eq!(positions(&plan), [(train_slot, Some(1)), (carried, None)]);

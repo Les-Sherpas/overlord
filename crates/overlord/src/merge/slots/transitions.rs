@@ -1,5 +1,6 @@
 //! The state changes a slot goes through besides its call: order, attach, refresh, cancel, revoke, waive, extend.
 
+use super::dependencies::{Dependencies, cycle_label};
 use super::rows::{
     HOLDER_MOVED, Size, Slot, SlotState, event, event_kind, json_list, slot_of_no, slot_of_pr,
     slots_where,
@@ -91,11 +92,14 @@ pub fn order(db: &Db, key: &str, o: &NewOrder<'_>, now: f64) -> Result<Slot, Err
             }
         }
         no_carried_depends(db, key, None, o.depends)?;
-        let next: i64 = db.conn().query_row(
-            "SELECT COALESCE(MAX(slot_no), 0) + 1 FROM merge_slot WHERE workspace=?1",
+        let last: i64 = db.conn().query_row(
+            "SELECT COALESCE((SELECT last_no FROM merge_slot_numbers WHERE workspace=?1), 0)",
             [key],
             |r| r.get(0),
         )?;
+        let next = last.checked_add(1).ok_or_else(|| {
+            Error::refused("this workspace has no merge slot numbers left")
+        })?;
         db.conn().execute(
              "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha, state, areas, size,
                                      eta_minutes, depends, note, ordered_ts, updated_ts, phase_ts, default_base)
@@ -512,9 +516,8 @@ fn refresh_in(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<
             s.label()
         )));
     }
-    if let Some(head) = u.head.as_deref()
-        && head != s.head_sha
-    {
+    let head_change = u.head.as_deref().filter(|&head| head != s.head_sha);
+    if let Some(head) = head_change {
         if s.pr.is_none() {
             return Err(Error::refused(format!(
                 "slot {} holds no pull request yet: `merge_attach` it before naming its head",
@@ -527,6 +530,9 @@ fn refresh_in(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<
                 s.label()
             )));
         }
+    }
+    validate_dependency_edit(db, key, &s, u)?;
+    if let Some(head) = head_change {
         if completes_head(&s.head_sha, head) {
             set_head(db, key, slot_no, head, now)?;
             event(db, key, slot_no, now, event_kind::HEAD_COMPLETED, head)?;
@@ -544,14 +550,6 @@ fn refresh_in(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<
         set_column(db, key, slot_no, Column::EtaMinutes, &u.eta_minutes, now)?;
     }
     if let Some(depends) = u.depends.as_deref() {
-        for dep in depends {
-            if slot_of_no(db, key, *dep)?.is_none() {
-                return Err(Error::refused(format!(
-                    "--depends names slot #{dep}, which this workspace has no slot for"
-                )));
-            }
-        }
-        no_carried_depends(db, key, Some(&s), depends)?;
         set_column(db, key, slot_no, Column::Depends, &json_list(depends), now)?;
     }
     if let Some(note) = u.note.as_deref() {

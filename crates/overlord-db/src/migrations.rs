@@ -1600,7 +1600,45 @@ END;",
     &|c: &Connection| c.execute_batch(MERGE_HEAD_REVIEWS_TABLE),
     // 142: give each indexed transcript path an opaque id, preserving attributable chunks and their vectors.
     &memory_file_identities,
+    // 143: keep slot numbers unique over the lifetime of a workspace, not just among its remaining slot rows.
+    &merge_slot_numbers,
 ];
+
+/// Reserve known identities even if the slot row is gone. Keep this at the INSERT boundary: the previous
+/// binary can still write after an upgrade, but a MAX+1 that would reuse a number must fail, not rebind it.
+fn merge_slot_numbers(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE merge_slot_numbers (
+            workspace TEXT PRIMARY KEY REFERENCES workspaces(key) ON DELETE CASCADE,
+            last_no INTEGER NOT NULL CHECK (typeof(last_no)='integer' AND last_no > 0)
+         ) WITHOUT ROWID;
+         INSERT INTO merge_slot_numbers (workspace, last_no)
+         WITH known(workspace, slot_no) AS (
+           SELECT workspace, slot_no FROM merge_slot
+           UNION ALL SELECT workspace, slot_no FROM merge_event
+           UNION ALL SELECT workspace, slot_no FROM merge_train
+           UNION ALL SELECT workspace, slot_no FROM merge_train_member
+           UNION ALL SELECT workspace, slot_no FROM merge_head_reviews
+           UNION ALL SELECT workspace, slot_no FROM task_links
+           UNION ALL
+           SELECT s.workspace, MAX(j.value) FROM merge_slot s,
+             json_each(CASE WHEN json_valid(s.depends) THEN
+               CASE WHEN json_type(s.depends)='array' THEN s.depends ELSE '[]' END ELSE '[]' END) j
+             GROUP BY s.workspace, s.slot_no
+             HAVING MIN(j.type='integer' AND typeof(j.value)='integer')=1
+         )
+         SELECT k.workspace, MAX(k.slot_no) FROM known k JOIN workspaces w ON w.key=k.workspace
+         WHERE typeof(k.slot_no)='integer' AND k.slot_no > 0 GROUP BY k.workspace;
+         CREATE TRIGGER merge_slot_number_reserved AFTER INSERT ON merge_slot BEGIN
+           SELECT RAISE(ABORT, 'merge slot number has already been reserved')
+             WHERE NEW.slot_no <= COALESCE(
+               (SELECT last_no FROM merge_slot_numbers WHERE workspace=NEW.workspace), 0
+             );
+           INSERT INTO merge_slot_numbers (workspace, last_no) VALUES (NEW.workspace, NEW.slot_no)
+             ON CONFLICT(workspace) DO UPDATE SET last_no=excluded.last_no;
+         END;",
+    )
+}
 
 /// Keep cursor SQL compatible with the installed predecessor, which writes only `size, mtime` and
 /// deletes by `(workspace, path)`. A basename shared by paths does not identify its chunks' owner.
