@@ -178,7 +178,7 @@ struct Running {
 
 /// What a pass would do, computed without writing: what to drop, and what to admit in which order.
 #[derive(Debug)]
-struct QueuePlan {
+pub(super) struct QueuePlan {
     /// Requests whose runner's pid is dead: removed.
     stale: Vec<String>,
     /// Requests from a session their workspace does not know: cancelled.
@@ -187,7 +187,7 @@ struct QueuePlan {
     kill: Vec<(String, u32)>,
     /// Side files left without their request long enough: removed.
     orphans: Vec<String>,
-    on: bool,
+    heartbeat: Heartbeat,
     running: Vec<Running>,
     /// Declared services in start order: exempt from the pool, shown in their own group.
     services: Vec<Listed>,
@@ -197,13 +197,6 @@ struct QueuePlan {
     admissions: Vec<Running>,
     /// Why the first tracked entry the admissions leave waits.
     held: Option<Held>,
-}
-
-/// Admit what fits, write the heartbeat, and return the queue.
-pub fn process_pass(deps: &PassDeps<'_>) -> ProcessesView {
-    let plan = plan_queue(deps);
-    let admitted = apply_plan(deps, &plan);
-    view_of(deps, plan, admitted)
 }
 
 /// The queue as the next pass would see it, writing nothing: what the panel draws.
@@ -232,7 +225,7 @@ pub fn locale_cmp(a: &str, b: &str) -> Ordering {
     })
 }
 
-fn plan_queue(deps: &PassDeps<'_>) -> QueuePlan {
+pub(super) fn plan_queue(deps: &PassDeps<'_>) -> QueuePlan {
     let listed = list_requests(deps.dir);
     let mut stale = Vec::new();
     let mut foreign = Vec::new();
@@ -287,7 +280,12 @@ fn plan_queue(deps: &PassDeps<'_>) -> QueuePlan {
             .filter(|o| deps.now_ms - o.mtime_ms > ORPHAN_MS)
             .map(|o| o.name)
             .collect(),
-        on,
+        heartbeat: Heartbeat {
+            sessions: f64::from(deps.sessions),
+            at_ms: deps.now_ms,
+            enabled: on,
+            host: deps.host,
+        },
         running,
         services,
         waiting,
@@ -443,25 +441,25 @@ fn short_of(pool: &Pool, price: Res, id: &str) -> Held {
 }
 
 /// Carry `plan` out; return the number of admissions written before the first failed or obsolete decision.
-fn apply_plan(deps: &PassDeps<'_>, plan: &QueuePlan) -> usize {
+pub(super) fn apply_plan(dir: &Path, plan: &QueuePlan, kill: &dyn Fn(u32)) -> usize {
     for id in &plan.stale {
-        remove_request(deps.dir, id);
+        remove_request(dir, id);
     }
     for id in &plan.foreign {
-        if let Err(e) = write_cancel(deps.dir, id) {
+        if let Err(e) = write_cancel(dir, id) {
             tracing::info!("processes: cancel {id}: {e}");
         }
     }
     for (id, pid) in &plan.kill {
-        (deps.kill)(*pid);
-        remove_request(deps.dir, id);
+        kill(*pid);
+        remove_request(dir, id);
     }
     for name in &plan.orphans {
-        remove_file(deps.dir, name);
+        remove_file(dir, name);
     }
     let mut admitted = 0;
     for Running { listed, admit } in &plan.admissions {
-        match write_admit(deps.dir, &listed.id, admit) {
+        match write_admit(dir, &listed.id, admit) {
             Ok(true) => admitted += 1,
             // The plan's prefix was invalidated; the next pass rebuilds it from the winning decision.
             Ok(false) => break,
@@ -471,13 +469,7 @@ fn apply_plan(deps: &PassDeps<'_>, plan: &QueuePlan) -> usize {
             }
         }
     }
-    let heartbeat = Heartbeat {
-        sessions: f64::from(deps.sessions),
-        at_ms: deps.now_ms,
-        enabled: plan.on,
-        host: deps.host,
-    };
-    if let Err(e) = write_heartbeat(deps.dir, &heartbeat) {
+    if let Err(e) = write_heartbeat(dir, &plan.heartbeat) {
         tracing::info!("processes: heartbeat: {e}");
     }
     admitted
@@ -606,7 +598,7 @@ fn view_of(deps: &PassDeps<'_>, plan: QueuePlan, admitted: usize) -> ProcessesVi
     ProcessesView {
         sessions: deps.sessions,
         cpu: axis(|r| r.cpu),
-        enabled: plan.on,
+        enabled: plan.heartbeat.enabled,
         entries,
         held: plan.held,
         ram: axis(|r| r.ram),
@@ -629,7 +621,8 @@ mod tests {
     use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use super::{
-        Held, HeldAxis, PassDeps, ProcessEntry, RankRequest, locale_cmp, process_pass, process_view,
+        Held, HeldAxis, PassDeps, ProcessEntry, ProcessesView, RankRequest, apply_plan, locale_cmp,
+        plan_queue, process_view, view_of,
     };
     use crate::processes::files::{
         Admit, Heartbeat, Request, Untrack, list_requests, read_heartbeat, write_admit,
@@ -678,6 +671,12 @@ mod tests {
             ticket_open: &open,
             ranked_for: &none,
         }
+    }
+
+    fn process_pass(deps: &PassDeps<'_>) -> ProcessesView {
+        let plan = plan_queue(deps);
+        let admitted = apply_plan(deps.dir, &plan, deps.kill);
+        view_of(deps, plan, admitted)
     }
 
     fn ask_with(dir: &Path, id: &str, command: &str, at: f64, f: impl FnOnce(&mut Request)) {

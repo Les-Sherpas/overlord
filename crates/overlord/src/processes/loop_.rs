@@ -14,7 +14,7 @@ use super::files::{processes_dir, s_to_ms};
 use super::host::{alive, kill_group, known_session, processes_enabled, working_sessions};
 use super::load::Ranked;
 use super::measure::HostLoad;
-use super::pass::{PassDeps, RankRequest, process_pass};
+use super::pass::{PassDeps, RankRequest, apply_plan, plan_queue};
 use super::pool::{Res, capacity_override, host_capacity_with};
 use crate::daemon::Loop;
 use crate::locks::lock;
@@ -60,13 +60,15 @@ impl ProcessLoop {
     ) -> Result<ProcessLoop, Error> {
         let set = capacity_override(env);
         Ok(ProcessLoop::new(Box::new(DaemonPass {
-            db: Arc::new(Mutex::new(open_db()?)),
-            env: env.clone(),
+            work: Arc::new(PassWork {
+                db: Mutex::new(open_db()?),
+                env: env.clone(),
+                capacity: host_capacity_with(set),
+                dir: processes_dir(StateDir::resolve(env)?.path()),
+                ranked_for,
+            }),
             clock,
             rpc,
-            capacity: host_capacity_with(set),
-            dir: processes_dir(StateDir::resolve(env)?.path()),
-            ranked_for,
             count: SessionCount::default(),
         })))
     }
@@ -123,14 +125,42 @@ fn ticket_open(db: &Db, workspace: &str, ticket: &str) -> bool {
 
 /// overlordd's pass: count the sessions in a turn every [`COUNT_MS`], then admit what fits.
 struct DaemonPass {
-    db: Arc<Mutex<Db>>,
-    env: Env,
+    work: Arc<PassWork>,
     clock: Arc<dyn Clock>,
     rpc: Arc<dyn Backend>,
+    count: SessionCount,
+}
+
+struct PassWork {
+    db: Mutex<Db>,
+    env: Env,
     capacity: Option<Res>,
     dir: PathBuf,
     ranked_for: RankedFor,
-    count: SessionCount,
+}
+
+impl PassWork {
+    fn run(&self, now_ms: f64, sessions: u32) {
+        let enabled = processes_enabled(&self.env);
+        let plan = {
+            let db = lock(&self.db);
+            plan_queue(&PassDeps {
+                dir: &self.dir,
+                now_ms,
+                capacity: self.capacity,
+                enabled,
+                sessions,
+                host: HostLoad::Declared,
+                known: &|workspace, session| known_session(&db, workspace, session),
+                alive: &alive,
+                kill: &kill_group,
+                ticket_open: &|workspace, ticket| ticket_open(&db, workspace, ticket),
+                ranked_for: &|request| (self.ranked_for)(&db, request),
+            })
+        };
+        // Applying can wait on the runners' admission file lock and needs no database reads.
+        apply_plan(&self.dir, &plan, &kill_group);
+    }
 }
 
 impl AdmissionPass for DaemonPass {
@@ -139,22 +169,10 @@ impl AdmissionPass for DaemonPass {
             let now_ms = s_to_ms(self.clock.now());
             // Sessions in a turn cost the pool their baseline.
             let sessions = self.count.refresh(now_ms, self.rpc.as_ref()).await;
-            let db = lock(&self.db);
-            let ranked_for = &self.ranked_for;
-            process_pass(&PassDeps {
-                dir: &self.dir,
-                now_ms,
-                capacity: self.capacity,
-                enabled: processes_enabled(&self.env),
-                sessions,
-                host: HostLoad::Declared,
-                known: &|workspace, session| known_session(&db, workspace, session),
-                alive: &alive,
-                kill: &kill_group,
-                ticket_open: &|workspace, ticket| ticket_open(&db, workspace, ticket),
-                ranked_for: &|request| ranked_for(&db, request),
-            });
-            Ok(())
+            let work = Arc::clone(&self.work);
+            tokio::task::spawn_blocking(move || work.run(now_ms, sessions))
+                .await
+                .map_err(|e| Error::internal(format!("admission pass: {e}")))
         })
     }
 }
@@ -167,13 +185,21 @@ mod tests {
 
     use std::pin::Pin;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
 
-    use overlord_core::Error;
+    use overlord_core::clock::FixedClock;
+    use overlord_core::state::open_lock_file;
+    use overlord_core::{Env, Error};
 
-    use super::{AdmissionPass, COUNT_MS, ProcessLoop, SessionCount, ticket_open};
+    use super::{
+        AdmissionPass, COUNT_MS, DaemonPass, PassWork, ProcessLoop, SessionCount, ticket_open,
+    };
     use crate::daemon::Loop;
+    use crate::processes::files::{
+        Request, is_admitted, is_cancelled, read_heartbeat, write_request,
+    };
+    use crate::processes::pool::Res;
     use crate::rpc::fake::{FakeHost, FakeRpc};
     struct Counting(Arc<AtomicUsize>);
 
@@ -216,6 +242,90 @@ mod tests {
             count.refresh(t + 2.0 * COUNT_MS, &FakeHost::down()).await,
             2
         );
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn admission_lock_does_not_hold_the_database_or_block_tokio() {
+        let dir = tempfile::tempdir().unwrap();
+        let request = Request {
+            session: None,
+            at: 1.0,
+            command: "true".into(),
+            cwd: "/repo".into(),
+            pid: std::process::id(),
+            port: None,
+            service: false,
+            ticket: None,
+            workspace: "/repo".into(),
+            on_move: None,
+            claim_dispatch: true,
+        };
+        write_request(dir.path(), "queued", &request).unwrap();
+        write_request(
+            dir.path(),
+            "foreign",
+            &Request {
+                session: Some("absent".into()),
+                ..request
+            },
+        )
+        .unwrap();
+
+        let work = Arc::new(PassWork {
+            db: Mutex::new(overlord_db::testdb()),
+            env: Env::empty()
+                .with("HOME", dir.path().to_string_lossy())
+                .with("OVERLORD_PROCESSES", "on"),
+            capacity: Some(Res {
+                cpu: 10_000,
+                ram: 32_768,
+            }),
+            dir: dir.path().to_path_buf(),
+            ranked_for: Box::new(|_, _| Vec::new()),
+        });
+        let mut pass = DaemonPass {
+            work: Arc::clone(&work),
+            clock: Arc::new(FixedClock::new(1.0)),
+            rpc: Arc::new(FakeHost::down()),
+            count: SessionCount::default(),
+        };
+        let admission_lock = open_lock_file(&dir.path().join("admission.lock")).unwrap();
+        admission_lock.lock().unwrap();
+        let (release, released) = mpsc::channel();
+        // Always release the real lock, even if a regression prevents Tokio from scheduling the observer.
+        let watchdog = std::thread::spawn(move || {
+            let result = released.recv_timeout(Duration::from_secs(3));
+            drop(admission_lock);
+            result
+        });
+
+        let observer = tokio::spawn(async move {
+            // The foreign cancel precedes admission in apply_plan: planning is finished when this appears.
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !is_cancelled(&work.dir, "foreign") {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                }
+            })
+            .await
+            .unwrap();
+            let db_available = work.db.try_lock().is_ok();
+            let admission_pending =
+                !is_admitted(&work.dir, "queued") && read_heartbeat(&work.dir).is_none();
+            release.send(()).unwrap();
+            (db_available, admission_pending)
+        });
+        let result = pass.pass().await;
+        let observed = observer.await;
+        assert!(
+            watchdog.join().unwrap().is_ok(),
+            "Tokio could not observe application while the admission lock was held"
+        );
+        let (db_available, admission_pending) = observed.unwrap();
+        assert!(db_available, "admission held the planning database guard");
+        assert!(admission_pending, "admission ignored the file lock");
+        result.unwrap();
+        assert!(is_admitted(dir.path(), "queued"));
+        assert!(read_heartbeat(dir.path()).unwrap().enabled);
     }
 
     #[test]
