@@ -1020,7 +1020,7 @@ async fn an_unconfirmed_handoff_wake_is_infrastructure_failure_not_an_undeclared
     use crate::lenses::questions::{Question, QuestionKind};
     use crate::store::asks::{
         AskState, HandoffWake, ask_of, claim_user_answer, finish_handoff_dispatch,
-        handoff_answer_sent, pending_handoff, raise_handoff_question,
+        handoff_answer_sent, pending_handoff, raise_handoff_question, withdraw_question,
     };
 
     let (fx, file) = gate_fx(T0 + 100.0);
@@ -1033,30 +1033,73 @@ async fn an_unconfirmed_handoff_wake_is_infrastructure_failure_not_an_undeclared
             command: "Report the result".to_owned(),
         },
     };
-    let id = raise_handoff_question(&fx.db(), KEY, "Lead", &q, None, "a", T0 + 120.0).unwrap();
-    let ask = ask_of(&fx.db(), id).unwrap().unwrap();
-    claim_user_answer(
-        &fx.db(),
-        &ask,
-        AskState::Cancelled,
-        None,
-        "user",
-        T0 + 130.0,
-    )
-    .unwrap();
-    assert!(handoff_answer_sent(&fx.db(), id, T0 + 131.0).unwrap());
-    finish_handoff_dispatch(&fx.db(), id, HandoffWake::Unconfirmed, T0 + 132.0).unwrap();
-    assert!(!pending_handoff(&fx.db(), KEY, "a").unwrap());
+    let fail = |at| {
+        let db = fx.db();
+        let id = raise_handoff_question(&db, KEY, "Lead", &q, None, "a", at).unwrap();
+        let ask = ask_of(&db, id).unwrap().unwrap();
+        claim_user_answer(&db, &ask, AskState::Cancelled, None, "user", at + 1.0).unwrap();
+        assert!(handoff_answer_sent(&db, id, at + 2.0).unwrap());
+        finish_handoff_dispatch(&db, id, HandoffWake::Unconfirmed, at + 3.0).unwrap();
+        assert!(!pending_handoff(&db, KEY, "a").unwrap());
+        id
+    };
+    fail(T0 + 129.0);
 
-    fx.gate(T0 + 133.0).await;
+    // An already-running unrelated turn wrote after delivery failed.
+    stamp(&file, T0 + 134.0);
+    fx.gate(T0 + 160.0).await;
     assert_eq!(fx.cards("a"), ["broken-infra/handoff-wake-unconfirmed"]);
     let infra = fx.card("a", "handoff-wake-unconfirmed").unwrap();
-    blockers::clear(&fx.db(), KEY, infra.id, "Lead", "followed up", T0 + 135.0).unwrap();
+    fx.session("Bob");
+    tickets::assign(&fx.db(), KEY, "a", "Bob", T0 + 161.0).unwrap();
+    tickets::assign(&fx.db(), KEY, "a", "Ann", T0 + 162.0).unwrap();
+    let successor_wake = fail(T0 + 163.0);
+    blockers::clear(
+        &fx.db(),
+        KEY,
+        infra.id,
+        "Lead",
+        "followed up the old failure",
+        T0 + 170.0,
+    )
+    .unwrap();
+    fx.gate(T0 + 172.0).await;
+    assert_eq!(fx.cards("a"), ["broken-infra/handoff-wake-unconfirmed"]);
+    let successor = fx.card("a", "handoff-wake-unconfirmed").unwrap();
+    assert_eq!(
+        successor.target.as_deref(),
+        Some(successor_wake.to_string().as_str())
+    );
+    assert_ne!(successor.id, infra.id);
+    blockers::clear(
+        &fx.db(),
+        KEY,
+        successor.id,
+        "Lead",
+        "followed up the new failure",
+        T0 + 175.0,
+    )
+    .unwrap();
     fx.gate(T0 + 180.0).await;
     none(&fx.cards("a"));
     stamp(&file, T0 + 200.0);
     fx.gate(T0 + 230.0).await;
     assert_eq!(fx.cards("a"), ["broken-agent/undeclared-stop"]);
+
+    fail(T0 + 240.0);
+    fx.gate(T0 + 245.0).await;
+    assert_eq!(fx.cards("a"), ["broken-infra/handoff-wake-unconfirmed"]);
+    raise_handoff_question(&fx.db(), KEY, "Lead", &q, None, "a", T0 + 246.0).unwrap();
+    assert!(withdraw_question(&fx.db(), "Lead", &q.id, T0 + 247.0).unwrap());
+    fx.gate(T0 + 250.0).await;
+    assert_eq!(
+        fx.cards("a"),
+        [
+            "broken-infra/handoff-wake-unconfirmed",
+            "broken-agent/undeclared-stop",
+        ],
+        "a distinct abandoned handoff still alerts even while the old delivery failure remains visible"
+    );
 }
 
 #[tokio::test]

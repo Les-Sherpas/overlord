@@ -27,8 +27,6 @@ use crate::swarm::reconcile::{Live, live_of};
 /// The cause code of the card a gate opens.
 pub const UNDECLARED_STOP: &str = "undeclared-stop";
 
-const HANDOFF_WAKE_UNCONFIRMED: &str = "handoff-wake-unconfirmed";
-
 /// What a recovered `undeclared-stop` card's `outcome` starts with: the next undeclared stop carries its rung on.
 const RECOVERED: &str = "recovered: ";
 
@@ -98,6 +96,7 @@ struct Held {
 async fn gate_workspace(s: &Swarm, ops: &dyn LadderOps, key: &str, now: f64) -> Result<(), Error> {
     let (grace, held) = {
         let db = s.db();
+        blockers::sync_handoff_wake_failures(&db, key, now)?;
         let grace = stored_seconds(&db, key, GATE_GRACE_SETTING, GATE_GRACE_SECONDS)?;
         let held: Vec<Held> = sessions(&db, key, ListOptions::default())?
             .into_iter()
@@ -160,11 +159,11 @@ fn pending_start(s: &Swarm, key: &str, slug: &str) -> Result<bool, Error> {
 }
 
 /// A manual clear covers events through its timestamp; the supervisor's own clears do not acknowledge future alerts.
-fn cleared_at(db: &Db, key: &str, slug: &str, cause: &str) -> Result<Option<f64>, Error> {
+fn cleared_at(db: &Db, key: &str, slug: &str) -> Result<Option<f64>, Error> {
     Ok(db.conn().query_row(
         "SELECT MAX(cleared_ts) FROM blockers WHERE workspace=?1 AND slug=?2 AND name=?3 AND cleared_ts IS NOT NULL
          AND cleared_by <> 'overlord'",
-        [key, slug, cause],
+        [key, slug, UNDECLARED_STOP],
         |r| r.get(0),
     )?)
 }
@@ -224,30 +223,6 @@ async fn gate_session(
         watch.wake_accepted_at.unwrap_or(last).max(watch.cleared_at)
     });
     let stop = question_stop.unwrap_or(last).max(watch_stop);
-    let failed_wake = handoff_end.as_ref().and_then(|end| end.unconfirmed_wake_at);
-    {
-        let db = s.db();
-        if let Some(failed_at) = failed_wake.filter(|at| *at >= stop) {
-            clear_broken(&db, key, &slug, UNDECLARED_STOP, now)?;
-            forget_carried_rung(&db, key, &slug)?;
-            if cleared_at(&db, key, &slug, HANDOFF_WAKE_UNCONFIRMED)?
-                .is_none_or(|cleared| cleared < failed_at)
-            {
-                open_broken(
-                    &db,
-                    key,
-                    &slug,
-                    BlockerKind::BrokenInfra,
-                    HANDOFF_WAKE_UNCONFIRMED,
-                    "Main received the answer, but the ticket holder's wake was not confirmed",
-                    None,
-                    now,
-                )?;
-            }
-            return Ok(());
-        }
-        clear_broken(&db, key, &slug, HANDOFF_WAKE_UNCONFIRMED, now)?;
-    }
     let answer_grace = handoff_end
         .as_ref()
         .and_then(|end| end.answer_at)
@@ -273,9 +248,15 @@ async fn gate_session(
             forget_carried_rung(&db, key, &slug)?;
         }
         GateVerdict::Undeclared => {
-            if cleared_at(&s.db(), key, &slug, UNDECLARED_STOP)?
-                .is_some_and(|cleared| stop <= cleared)
             {
+                let db = s.db();
+                if blockers::handoff_wake_explains_stop(&db, key, &slug, last)? {
+                    clear_broken(&db, key, &slug, UNDECLARED_STOP, now)?;
+                    forget_carried_rung(&db, key, &slug)?;
+                    return Ok(());
+                }
+            }
+            if cleared_at(&s.db(), key, &slug)?.is_some_and(|cleared| stop <= cleared) {
                 return Ok(());
             }
             let prose = format!("{} stopped without declaring what it waits on", h.name);

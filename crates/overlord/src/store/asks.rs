@@ -689,7 +689,6 @@ pub(crate) struct HandoffEnd {
     pub latest_at: Option<f64>,
     pub answer_at: Option<f64>,
     pub abandoned_at: Option<f64>,
-    pub unconfirmed_wake_at: Option<f64>,
 }
 
 pub(crate) fn handoff_end_since(
@@ -702,14 +701,11 @@ pub(crate) fn handoff_end_since(
         "SELECT MAX(CASE WHEN a.handoff_sent_ts IS NULL OR a.handoff_wake_accepted_ts IS NOT NULL
                          THEN a.answered_ts END),
                 MAX(a.handoff_wake_accepted_ts),
-                MAX(CASE WHEN a.state IN ('gone','superseded') THEN a.answered_ts END),
-                MAX(CASE WHEN a.handoff_sent_ts IS NOT NULL AND a.handoff_wake_accepted_ts IS NULL
-                         THEN a.answered_ts END)
+                MAX(CASE WHEN a.state IN ('gone','superseded') THEN a.answered_ts END)
            FROM asks a JOIN ticket_assignments t ON t.incarnation=a.handoff_incarnation AND t.epoch=a.handoff_epoch
           WHERE t.workspace=?1 AND t.slug=?2 AND a.state<>'pending' AND a.answered_ts>=?3",
         (key, slug, since),
-        |r| Ok(HandoffEnd { latest_at: r.get(0)?, answer_at: r.get(1)?, abandoned_at: r.get(2)?,
-                            unconfirmed_wake_at: r.get(3)? }),
+        |r| Ok(HandoffEnd { latest_at: r.get(0)?, answer_at: r.get(1)?, abandoned_at: r.get(2)? }),
     )?)
 }
 

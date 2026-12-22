@@ -8,6 +8,60 @@ use rusqlite::{OptionalExtension as _, Row, params};
 
 use crate::daemon::events::{DaemonEvent, publish};
 
+const HANDOFF_WAKE_UNCONFIRMED: &str = "handoff-wake-unconfirmed";
+
+/// One infrastructure alert per failed question dispatch of the current assignment, even if its worker is
+/// busy or no longer reachable. Acknowledging a card cannot acknowledge a different question or assignment.
+pub(crate) fn sync_handoff_wake_failures(db: &Db, key: &str, now: f64) -> Result<(), Error> {
+    let changed = db.tx(|conn| -> rusqlite::Result<usize> {
+        let retired = conn.execute(
+            "UPDATE blockers AS b SET cleared_ts=?3, cleared_by='overlord', outcome='ticket assignment ended'
+               WHERE b.workspace=?1 AND b.name=?2 AND b.cleared_ts IS NULL AND NOT EXISTS (
+                 SELECT 1 FROM unconfirmed_handoff_wakes f WHERE f.workspace=b.workspace
+                   AND f.slug=b.slug AND CAST(f.ask_id AS TEXT)=b.target)",
+            (key, HANDOFF_WAKE_UNCONFIRMED, now),
+        )?;
+        let opened = conn.execute(
+            "INSERT INTO blockers (workspace, slug, kind, name, target, prose, raised_by, raised_ts)
+             SELECT f.workspace, f.slug, 'broken-infra', ?2, CAST(f.ask_id AS TEXT),
+               printf('Main received the answer to Q%d, but the ticket holder''s wake was not confirmed', f.ask_id),
+               'overlord', f.failed_at
+             FROM unconfirmed_handoff_wakes f WHERE f.workspace=?1 AND NOT EXISTS (
+               SELECT 1 FROM blockers b WHERE b.workspace=f.workspace AND b.slug=f.slug
+                 AND b.name=?2 AND b.target=CAST(f.ask_id AS TEXT))",
+            (key, HANDOFF_WAKE_UNCONFIRMED),
+        )?;
+        Ok(retired + opened)
+    })?;
+    if changed != 0 {
+        publish(db, DaemonEvent::BlockerMoved);
+    }
+    Ok(())
+}
+
+/// A failed wake already explains this stop until its exact alert is acknowledged and the worker takes
+/// another turn, or new handoff evidence supersedes it. Unrelated activity is not a wake receipt.
+pub(crate) fn handoff_wake_explains_stop(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    last: f64,
+) -> Result<bool, Error> {
+    Ok(db.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM unconfirmed_handoff_wakes f
+           JOIN blockers b ON b.workspace=f.workspace AND b.slug=f.slug AND b.name=?3
+             AND b.target=CAST(f.ask_id AS TEXT)
+          WHERE f.workspace=?1 AND f.slug=?2 AND (b.cleared_ts IS NULL OR b.cleared_ts>=?4)
+            AND NOT EXISTS (SELECT 1 FROM asks n WHERE n.handoff_incarnation=f.incarnation
+                  AND n.handoff_epoch=f.epoch AND n.answered_ts>f.failed_at
+                  AND (n.handoff_sent_ts IS NULL OR n.handoff_wake_accepted_ts IS NOT NULL))
+            AND NOT EXISTS (SELECT 1 FROM blockers n WHERE n.workspace=f.workspace AND n.slug=f.slug
+                  AND n.tracked_probe_wake AND n.managed_clear_epoch=f.epoch AND n.cleared_ts>f.failed_at))",
+        (key, slug, HANDOFF_WAKE_UNCONFIRMED, last),
+        |r| r.get(0),
+    )?)
+}
+
 /// What kind of record a card is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BlockerKind {

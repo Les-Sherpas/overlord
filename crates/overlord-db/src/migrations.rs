@@ -1665,7 +1665,14 @@ END;",
                         AND s.created_ts<=blockers.raised_ts))
                  );
              CREATE INDEX asks_handoff ON asks(handoff_incarnation, state, answered_ts)
-               WHERE handoff_incarnation IS NOT NULL;",
+               WHERE handoff_incarnation IS NOT NULL;
+             CREATE VIEW unconfirmed_handoff_wakes AS
+               SELECT i.workspace, i.slug, i.incarnation, i.epoch, a.id AS ask_id, a.answered_ts AS failed_at
+                 FROM asks a JOIN ticket_assignments i
+                   ON i.incarnation=a.handoff_incarnation AND i.epoch=a.handoff_epoch
+                 JOIN subjects t ON t.workspace=i.workspace AND t.slug=i.slug
+                WHERE t.closed_ts IS NULL AND a.answered_ts IS NOT NULL
+                  AND a.handoff_sent_ts IS NOT NULL AND a.handoff_wake_accepted_ts IS NULL;",
         )
     },
 ];

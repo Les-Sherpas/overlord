@@ -1630,8 +1630,16 @@ async fn a_failed_holder_notification_preserves_the_main_answer_but_not_wake_gra
         [("steer", "Lead"), ("prompt", "Ann")],
     );
     let outcome = handoff_end_since(&db, KEY, "handoff", T0).unwrap();
-    assert_eq!(outcome.unconfirmed_wake_at, Some(now));
     assert_eq!(outcome.answer_at, None);
+    let failure = db
+        .conn()
+        .query_row(
+            "SELECT failed_at FROM unconfirmed_handoff_wakes WHERE ask_id=?",
+            [id],
+            |r| r.get::<_, f64>(0),
+        )
+        .unwrap();
+    assert_eq!(failure, now);
 }
 
 /// A `choice` question of id `id`: ship or wait, ship recommended.
@@ -1934,6 +1942,8 @@ enum AnswerHook {
     Held(Arc<tokio::sync::Semaphore>),
     /// The child withdraws `Cid`'s `ui-1` meanwhile, then the pipe breaks.
     Broken(Arc<Mutex<Db>>),
+    /// Main's session is replaced before the transport acknowledges its steer.
+    MainRotated(Arc<Mutex<Db>>),
 }
 
 /// The fake host with its `answer` replaced.
@@ -2001,7 +2011,25 @@ impl Backend for Hooked {
         text: &'a str,
         images: &'a [ImageContent],
     ) -> BoxFuture<'a, ()> {
-        self.inner.steer(session, text, images)
+        Box::pin(async move {
+            self.inner.steer(session, text, images).await?;
+            if let AnswerHook::MainRotated(db) = &self.hook {
+                let db = db.lock().unwrap();
+                init_workspace(&db, KEY, "Next", T0 + 1.0, &WorkspaceFields::default()).unwrap();
+                tickets::assign(&db, KEY, "handoff", "Bob", T0 + 2.0).unwrap();
+                crate::store::asks::raise_handoff_question(
+                    &db,
+                    KEY,
+                    "Next",
+                    &go_question("new-decision"),
+                    None,
+                    "handoff",
+                    T0 + 3.0,
+                )
+                .unwrap();
+            }
+            Ok(())
+        })
     }
     fn abort<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ()> {
         self.inner.abort(session)
@@ -2028,6 +2056,7 @@ impl Backend for Hooked {
                     withdraw_ask(&db.lock().unwrap(), "Cid", 7, "ui-1", T0 + 1.0)?;
                     Err(Error::internal("EPIPE"))
                 }
+                AnswerHook::MainRotated(_) => self.inner.answer(session, pid, request, reply).await,
             }
         })
     }
@@ -2049,6 +2078,60 @@ fn hooked_app(f: &Fixture, hook: AnswerHook) -> (Router, As) {
     let swarm = f.swarm(T0);
     let nodes = crate::node::link::Links::on_testdb(Arc::clone(&swarm.clock));
     with_panel(f, ApiDeps::new(swarm, rpc, TOKEN, nodes))
+}
+
+#[tokio::test]
+async fn a_late_main_ack_cannot_report_success_or_release_the_successor() {
+    use crate::store::asks::{pending_handoff, raise_handoff_question};
+
+    let f = Fixture::new();
+    let db = f.open_db();
+    tickets::add(
+        &db,
+        KEY,
+        &NewTicket {
+            slug: "handoff",
+            title: "Synthetic handoff",
+            session: Some("Ann"),
+            ..NewTicket::default()
+        },
+        T0,
+    )
+    .unwrap();
+    let id = raise_handoff_question(
+        &db,
+        KEY,
+        "Lead",
+        &go_question("decision"),
+        None,
+        "handoff",
+        T0,
+    )
+    .unwrap();
+    let (api, panel) = hooked_app(
+        &f,
+        AnswerHook::MainRotated(Arc::new(Mutex::new(f.open_db()))),
+    );
+    let response = post_as(
+        &api,
+        &panel,
+        &format!("/api/asks/{id}/answer"),
+        &json!({ "data": { "action": "go" } }),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.text);
+    assert!(response.text.contains("not recorded"), "{}", response.text);
+    assert_eq!(ask_of(&db, id).unwrap().unwrap().state, AskState::Gone);
+    assert!(
+        pending_handoff(&db, KEY, "handoff").unwrap(),
+        "the successor's question is still pending"
+    );
+    assert!(!tickets::needs_handoff_close(&db, KEY, "handoff").unwrap());
+    assert_eq!(
+        f.rpc.calls().len(),
+        1,
+        "only the original Main steer was attempted"
+    );
 }
 
 #[tokio::test]

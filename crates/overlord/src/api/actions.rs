@@ -318,11 +318,13 @@ pub async fn answer_ask(
             let holder = {
                 let db = deps.db();
                 db.atomically(|| -> Result<_, Error> {
-                    if handoff_answer_sent(&db, ask.id, deps.now())? {
-                        handoff_holder(&db, ask.id)
-                    } else {
-                        Ok(None)
+                    if !handoff_answer_sent(&db, ask.id, deps.now())? {
+                        return Err(Error::refused(format!(
+                            "Main's transport accepted the answer to Q{}, but it was not recorded because the handoff ended during delivery",
+                            ask.id
+                        )));
                     }
+                    handoff_holder(&db, ask.id)
                 })?
             };
             let wake = if let Some((slug, holder)) = holder {

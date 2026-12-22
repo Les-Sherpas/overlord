@@ -644,7 +644,15 @@ fn a_handoff_records_failed_superseded_delivery_and_preserves_a_confirmed_answer
         end.answer_at, None,
         "Main's receipt is not a worker wake receipt"
     );
-    assert_eq!(end.unconfirmed_wake_at, Some(T0 + 7.0));
+    let failure = db
+        .conn()
+        .query_row(
+            "SELECT failed_at FROM unconfirmed_handoff_wakes WHERE ask_id=?",
+            [id],
+            |r| r.get::<_, f64>(0),
+        )
+        .unwrap();
+    assert_eq!(failure, T0 + 7.0);
 }
 
 #[test]
