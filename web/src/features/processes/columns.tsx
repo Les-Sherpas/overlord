@@ -141,10 +141,14 @@ export function processColumns(
     readonly taskOf: (entry: ProcessEntry) => InAppLink | null;
     readonly force: (entry: ProcessEntry) => void;
     readonly untrack: (entry: ProcessEntry) => void;
-    /** The sessions on the provider fallback right now, by name: a row says so under the one that asked. */
+    /** This workspace's sessions on the provider fallback right now, by name. */
     readonly fallbacks: ReadonlyMap<string, ModelOverrideView>;
   },
 ): Col<ProcessEntry>[] {
+  const fallbackOf = (entry: ProcessEntry) =>
+    entry.workspace === project && entry.session !== null
+      ? actions.fallbacks.get(entry.session)
+      : undefined;
   return [
     {
       accessorFn: stateOf,
@@ -175,13 +179,7 @@ export function processColumns(
     {
       accessorFn: (r) => r.session ?? "",
       cell: ({ row }) => (
-        <WhoCell
-          entry={row.original}
-          fallback={
-            row.original.session === null ? undefined : actions.fallbacks.get(row.original.session)
-          }
-          project={project}
-        />
+        <WhoCell entry={row.original} fallback={fallbackOf(row.original)} project={project} />
       ),
       filterFn: oneOf,
       id: "who",
@@ -270,9 +268,7 @@ export function processColumns(
           chat={actions.chatOf(row.original)}
           entry={row.original}
           task={actions.taskOf(row.original)}
-          fallback={
-            row.original.session === null ? undefined : actions.fallbacks.get(row.original.session)
-          }
+          fallback={fallbackOf(row.original)}
         />
       ),
       enableHiding: false,

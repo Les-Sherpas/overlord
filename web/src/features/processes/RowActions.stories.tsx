@@ -20,8 +20,10 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-async function openMenu(canvasElement: HTMLElement) {
-  await userEvent.click(within(canvasElement).getByRole("button"));
+async function openMenu(canvasElement: HTMLElement, entry: typeof QUEUED) {
+  await userEvent.click(
+    within(canvasElement).getByRole("button", { name: `Actions for ${entry.command}` }),
+  );
   await expect(await screen.findByRole("menu")).toBeVisible();
 }
 
@@ -29,7 +31,9 @@ async function openMenu(canvasElement: HTMLElement) {
 export const Closed: Story = {};
 
 /** Open: its command and where it runs, Open chat and task, Run now over the budget, Cancel apart. */
-export const Queued: Story = { play: ({ canvasElement }) => openMenu(canvasElement) };
+export const Queued: Story = {
+  play: ({ args, canvasElement }) => openMenu(canvasElement, args.entry),
+};
 
 /** The same in the dark. */
 export const QueuedDark: Story = { ...Queued, globals: { theme: "dark" } };
@@ -55,9 +59,11 @@ export const OnFallback: Story = {
 
 /** Cancel asks first. */
 export const CancelAsks: Story = {
-  play: async ({ canvasElement }) => {
-    await openMenu(canvasElement);
-    await userEvent.click(await screen.findByRole("menuitem", { name: /Cancel/u }));
-    await expect(await screen.findByRole("alertdialog")).toBeVisible();
+  play: async ({ args, canvasElement }) => {
+    await openMenu(canvasElement, args.entry);
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Remove from queue" }));
+    await expect(
+      await screen.findByRole("alertdialog", { name: "Take it out of the queue?" }),
+    ).toBeVisible();
   },
 };
