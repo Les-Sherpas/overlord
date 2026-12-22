@@ -23,7 +23,9 @@
     "vigie-client-check": "bun run --cwd ../packages/api vigie-client-check",
     "precoverage": "bun run gen",
     "coverage": "vitest run --project unit --project packages --coverage",
+    "prestorybook": "bun run gen",
     "storybook": "storybook dev -p 6006",
+    "prebuild-storybook": "bun run gen",
     "build-storybook": "storybook build",
     "icons": "bun run scripts/icons.ts",
     "tokens": "bun run scripts/tokens.ts"

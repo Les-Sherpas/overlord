@@ -28,8 +28,12 @@ type Answer = { readonly status: number; readonly body: unknown };
 /** A fixture overlordd never answers: the story draws the state before the answer. */
 export const NEVER_ANSWERED = Symbol("never answered");
 
-/** A story's fixtures, by `METHOD /path` (`"GET /api/upgrade"`): a body answered 200, an `Answer`, or `NEVER_ANSWERED`. */
+/**
+ * A story's fixtures, keyed by exact `METHOD /path`: a body answered 200, an `Answer`, `NEVER_ANSWERED`,
+ * or a request handler returning a response.
+ */
 export type Api = Readonly<Record<string, unknown>>;
+type ApiFactory = () => unknown;
 
 const BASE = "http://storybook.test";
 
@@ -55,6 +59,13 @@ function fakeFetch(api: Api): typeof fetch {
     if (hit === NEVER_ANSWERED) {
       return new Promise<Response>(() => undefined);
     }
+    if (typeof hit === "function") {
+      const response: unknown = await hit(request);
+      if (response instanceof Response) {
+        return response;
+      }
+      throw new TypeError(`The fixture for ${route} did not return a Response`);
+    }
     return isAnswer(hit) ? Response.json(hit.body, { status: hit.status }) : Response.json(hit);
   };
 }
@@ -71,12 +82,13 @@ function AppWorld({
   seed,
 }: {
   readonly story: () => ReactNode;
-  readonly api: Api;
+  readonly api: Api | ApiFactory;
   readonly route: string;
   readonly seed: Seed | undefined;
 }) {
   const [world] = useState(() => {
-    client.setConfig({ baseUrl: BASE, fetch: fakeFetch(api) });
+    const fixtures = typeof api === "function" ? api() : api;
+    client.setConfig({ baseUrl: BASE, fetch: fakeFetch(isApi(fixtures) ? fixtures : {}) });
     const queryClient = new QueryClient({
       defaultOptions: {
         queries: { refetchOnWindowFocus: false, retry: false, retryOnMount: false },
@@ -100,10 +112,18 @@ function AppWorld({
 type Seed = (queryClient: QueryClient) => void;
 
 /** What `withApp` reads of a story's parameters: its fixtures, the route it opens at, and the state it starts from. */
-type AppParameters = { readonly api: Api; readonly route: string; readonly seed: Seed | undefined };
+type AppParameters = {
+  readonly api: Api | ApiFactory;
+  readonly route: string;
+  readonly seed: Seed | undefined;
+};
 
 function isApi(value: unknown): value is Api {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isApiFactory(value: unknown): value is ApiFactory {
+  return typeof value === "function";
 }
 
 function isSeed(value: unknown): value is Seed {
@@ -117,7 +137,7 @@ function isSeed(value: unknown): value is Seed {
 function appParameters(parameters: Readonly<Record<string, unknown>>): AppParameters {
   const { api, route, seed } = parameters;
   return {
-    api: isApi(api) ? api : {},
+    api: isApi(api) || isApiFactory(api) ? api : {},
     route: typeof route === "string" ? route : "/",
     seed: isSeed(seed) ? seed : undefined,
   };
