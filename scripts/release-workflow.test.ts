@@ -194,10 +194,18 @@ it("exports only a prerelease whose tag resolves to the triggering commit", asyn
       : >"$WITNESS"
       exit "\${DUPLICATE:-0}"`,
     curl: `case "$*" in
-      *"/commits/v10.6.0")
-        if [ -e "$WITNESS" ]; then printf '{"sha":"%s"}\\n200' "$AFTER";
-        elif [ -n "\${BEFORE:-}" ]; then printf '{"sha":"%s"}\\n200' "$BEFORE";
-        else printf '{}\\n404'; fi ;;
+      *"/git/ref/tags/v10.6.0")
+        if [ -e "$WITNESS" ]; then sha=$AFTER; code=\${AFTER_CODE:-200};
+        else sha=\${BEFORE:-}; code=\${BEFORE_CODE:-404}; fi
+        if [ "$code" != 200 ]; then printf '{}\\n%s' "$code";
+        elif [ "\${ANNOTATED:-}" = 1 ]; then
+          printf '{"ref":"refs/tags/v10.6.0","object":{"type":"tag","sha":"tag-object"}}\\n200';
+        else printf '{"ref":"refs/tags/v10.6.0","object":{"type":"commit","sha":"%s"}}\\n200' "$sha"; fi ;;
+      *"/commits/refs/tags/v10.6.0")
+        if [ "\${ANNOTATED_RESOLVE_ERROR:-}" = 1 ]; then exit 22; fi
+        if [ -e "$WITNESS" ]; then sha=$AFTER; else sha=$BEFORE; fi
+        printf '{"sha":"%s"}\\n%s' "$sha" "\${ANNOTATED_RESOLVE_CODE:-200}" ;;
+      *"/commits/v10.6.0") printf '{"message":"No commit found for SHA: v10.6.0"}\\n422' ;;
       *"%{http_code}"*"/releases/tags/v10.6.0")
         if [ -e "$WITNESS" ] || [ -n "\${EXISTING:-}" ]; then printf 200;
         else printf 404; fi ;;
@@ -217,7 +225,7 @@ it("exports only a prerelease whose tag resolves to the triggering commit", asyn
   };
   const tokenDir = join(dir, ".ci-tokens");
   await mkdir(tokenDir);
-  const run = async (extra: Record<string, string>) => {
+  async function run(extra: Record<string, string>) {
     await rm(witness, { force: true });
     await writeFile(output, "");
     await writeFile(join(tokenDir, "release-please-github-release"), "synthetic-token\n");
@@ -225,15 +233,41 @@ it("exports only a prerelease whose tag resolves to the triggering commit", asyn
       cwd: dir,
       env: { ...env, ...extra },
     });
-  };
-  expect((await run({})).exitCode).toBe(0);
-  expect(await readFile(output, "utf8")).toBe("tag=v10.6.0\n");
-  for (const rejected of [{ BEFORE: "obsolete" }, { AFTER: "obsolete" }, { PRERELEASE: "false" }]) {
+  }
+  for (const ok of [{}, { ANNOTATED: "1" }] as const) {
+    const result = await run(ok);
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(await readFile(output, "utf8")).toBe("tag=v10.6.0\n");
+  }
+  for (const rejected of [
+    { BEFORE: "obsolete", BEFORE_CODE: "200" },
+    { BEFORE: "obsolete", BEFORE_CODE: "200", ANNOTATED: "1" },
+    { BEFORE: "event", BEFORE_CODE: "200", ANNOTATED: "1", ANNOTATED_RESOLVE_ERROR: "1" },
+    { BEFORE: "event", BEFORE_CODE: "200", ANNOTATED: "1", ANNOTATED_RESOLVE_CODE: "302" },
+    { BEFORE_CODE: "403" },
+    { BEFORE_CODE: "409" },
+    { BEFORE_CODE: "422" },
+    { BEFORE_CODE: "500" },
+  ] as const) {
+    expect((await run(rejected)).exitCode).toBe(1);
+    expect(await Bun.file(witness).exists()).toBe(false);
+    expect(await readFile(output, "utf8")).toBe("");
+  }
+  for (const rejected of [
+    { AFTER: "obsolete" },
+    { AFTER: "obsolete", ANNOTATED: "1" },
+    { AFTER_CODE: "404" },
+    { AFTER_CODE: "422" },
+    { PRERELEASE: "false" },
+  ] as const) {
     expect((await run(rejected)).exitCode).toBe(1);
     expect(await readFile(output, "utf8")).toBe("");
-    if ("BEFORE" in rejected) expect(await Bun.file(witness).exists()).toBe(false);
   }
-  expect((await run({ BEFORE: "event", EXISTING: "1", DUPLICATE: "3" })).exitCode).toBe(0);
+  const duplicate = { BEFORE: "event", BEFORE_CODE: "200", EXISTING: "1", DUPLICATE: "3" };
+  expect((await run(duplicate)).exitCode).toBe(0);
+  expect(await readFile(output, "utf8")).toBe("tag=\n");
+  expect((await run({ ...duplicate, AFTER_CODE: "404" })).exitCode).toBe(1);
   expect(await readFile(output, "utf8")).toBe("tag=\n");
 });
 
