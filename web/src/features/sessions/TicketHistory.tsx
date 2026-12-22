@@ -50,6 +50,7 @@ import {
   useCallback,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -308,7 +309,7 @@ function Run({
       </span>
       <Button
         aria-expanded={open}
-        className="min-w-0 gap-1.5 rounded-sm text-left text-2xs text-subtle-foreground"
+        className="min-w-0 shrink gap-1.5 rounded-sm text-left text-2xs text-subtle-foreground whitespace-normal"
         onClick={onToggle}
         size="flush"
         variant="subtle"
@@ -325,6 +326,9 @@ function Run({
   );
 }
 
+/** An entry's row key for details, or the id of a member of an expanded routine run. */
+type DisclosureKey = string | number;
+
 /** One row of a day: an entry, or a routine run and its entries once opened. */
 function Line({
   row,
@@ -336,17 +340,19 @@ function Line({
   readonly row: HistoryRow;
   readonly entries: readonly HistoryEntry[];
   readonly now: number;
-  readonly opened: ReadonlySet<string>;
-  readonly onToggle: (key: string) => void;
+  readonly opened: ReadonlySet<DisclosureKey>;
+  readonly onToggle: (key: DisclosureKey) => void;
 }) {
-  const open = opened.has(row.key);
   if (row.kind === "run") {
+    // Older pages can extend the run at its other end. Keep the expansion attached to a member, not the row key.
+    const anchor = row.entries.find(({ id }) => opened.has(id));
+    const open = anchor !== undefined;
     return (
       <>
         <Run
           count={row.entries.length}
           kinds={row.kinds}
-          onToggle={() => onToggle(row.key)}
+          onToggle={() => onToggle(anchor?.id ?? row.entries[0].id)}
           open={open}
           span={row.span}
         />
@@ -371,7 +377,7 @@ function Line({
       entry={row.entry}
       now={now}
       onToggle={() => onToggle(row.key)}
-      open={open}
+      open={opened.has(row.key)}
     />
   );
 }
@@ -390,8 +396,8 @@ function Day({
   readonly day: HistoryDay;
   readonly entries: readonly HistoryEntry[];
   readonly now: number;
-  readonly opened: ReadonlySet<string>;
-  readonly onToggle: (key: string) => void;
+  readonly opened: ReadonlySet<DisclosureKey>;
+  readonly onToggle: (key: DisclosureKey) => void;
 }) {
   return (
     <li>
@@ -561,8 +567,10 @@ export function TicketHistory({
   const { project } = usePanel();
   const history = useTicketHistory(project, slug, head);
   const headingId = useId();
-  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  const [opened, setOpened] = useState<ReadonlySet<DisclosureKey>>(() => new Set());
   const [pill, setPill] = useState(0);
+  const [jumping, setJumping] = useState(false);
+  const { atStart, entries, error, older } = history;
   const phone = useIsMobile();
   const split = useSummarySplit();
   const scroller = useRef<HTMLElement | null>(null);
@@ -581,6 +589,7 @@ export function TicketHistory({
   );
   const newestSeen = useRef<number | null>(null);
   const height = useRef<number | null>(null);
+  const jumpScrollTop = useRef(0);
 
   // A prepended entry: keep a reader who is scrolled down where they were, and count what they have not seen. An older
   // page read at the end adds nothing above them, so it neither moves them nor counts.
@@ -598,7 +607,7 @@ export function TicketHistory({
     height.current = el?.scrollHeight ?? null;
   });
 
-  const toggle = (key: string) =>
+  const toggle = (key: DisclosureKey) =>
     setOpened((before) => {
       const next = new Set(before);
       if (next.has(key)) {
@@ -608,24 +617,48 @@ export function TicketHistory({
       }
       return next;
     });
-  const end = () => {
-    const el = scroller.current;
-    if (el !== null) {
-      el.scrollTop = el.scrollHeight;
-      history.older();
+  // Follow each rendered page, not just the height of the page where the jump began.
+  useLayoutEffect(() => {
+    if (!jumping || history.loading) {
+      return;
     }
-  };
+    const el = scroller.current;
+    if (el === null) {
+      return;
+    }
+    const followEnd = () => {
+      el.scrollTop = el.scrollHeight;
+      jumpScrollTop.current = el.scrollTop;
+    };
+    followEnd();
+    if (atStart || error !== null) {
+      // Sticky headers can change the phone's scroll extent after the first scroll.
+      const frame = requestAnimationFrame(() => {
+        followEnd();
+        setJumping(false);
+      });
+      return () => cancelAnimationFrame(frame);
+    }
+    older();
+    return undefined;
+  });
+
   const onScroll = (event: UIEvent<HTMLElement>) => {
     const el = event.currentTarget;
     if (el.scrollTop <= AT_TOP_PX) {
       setPill(0);
     }
-    if (el.scrollHeight - el.scrollTop - el.clientHeight < LOAD_OLDER_PX) {
-      history.older();
+    const fromEnd = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (jumping) {
+      if (el.scrollTop < jumpScrollTop.current - AT_TOP_PX) {
+        setJumping(false);
+      }
+    } else if (fromEnd < LOAD_OLDER_PX) {
+      older();
     }
   };
-  const days = historyDays(history.entries);
-  const first = history.entries[history.entries.length - 1];
+  const days = useMemo(() => historyDays(entries), [entries]);
+  const first = entries.at(-1);
   return (
     <div
       className="flex min-h-0 flex-1 flex-col bg-sidebar max-md:overflow-y-auto max-md:[overflow-anchor:none]"
@@ -644,7 +677,7 @@ export function TicketHistory({
         headingId={headingId}
         milestones={milestoneCount(history.entries)}
         more={!history.atStart && history.entries.length > 0}
-        onStart={end}
+        onStart={() => setJumping(true)}
       />
       <div className="relative flex min-h-40 flex-1 flex-col max-md:flex-none">
         <div
@@ -655,6 +688,7 @@ export function TicketHistory({
             <NewPill
               count={pill}
               onGo={() => {
+                setJumping(false);
                 if (scroller.current !== null) {
                   scroller.current.scrollTop = 0;
                 }
@@ -673,11 +707,12 @@ export function TicketHistory({
             }
             if (event.key === "Home") {
               event.preventDefault();
+              setJumping(false);
               el.scrollTop = 0;
               setPill(0);
             } else if (event.key === "End") {
               event.preventDefault();
-              end();
+              setJumping(true);
             }
           }}
           onScroll={phone ? undefined : onScroll}

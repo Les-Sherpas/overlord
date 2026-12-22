@@ -42,7 +42,7 @@ describe("historyDays", () => {
     expect(days[1]?.rows.map((r) => r.key)).toEqual(["e:2", "e:1"]);
   });
 
-  it("folds a run of routine entries into one row keyed by its newest entry", () => {
+  it("folds contiguous routine entries between milestones into one row", () => {
     const note = entry({ at: "2026-12-08T16:03:00Z", id: 4 });
     const first = entry({
       at: "2026-12-08T16:01:00Z",
@@ -58,7 +58,7 @@ describe("historyDays", () => {
     });
     const created = entry({ at: "2026-12-08T15:00:00Z", id: 1, kind: "created" });
     const rows = historyDays([note, first, second, created])[0]?.rows ?? [];
-    expect(rows.map((r) => r.key)).toEqual(["e:4", "run:3", "e:1"]);
+    expect(rows.map((r) => r.kind)).toEqual(["entry", "run", "entry"]);
     const run = rows[1];
     if (run?.kind !== "run") {
       throw new Error("no run");

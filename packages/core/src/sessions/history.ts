@@ -7,7 +7,7 @@
 import type { HistoryEntry } from "@overlord/api/history/api";
 import { historyEntries, ticketHistoryQuery } from "@overlord/api/history/api";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef } from "react";
 import { instant, LOCALE, spanShort } from "../time";
 
 /** A summary revision's data: what added, what dropped, and the progress before and after. */
@@ -113,7 +113,7 @@ export type HistoryRow =
   | { readonly kind: "entry"; readonly entry: HistoryEntry; readonly key: string }
   | {
       readonly kind: "run";
-      readonly entries: readonly HistoryEntry[];
+      readonly entries: readonly [HistoryEntry, ...HistoryEntry[]];
       /** What the run holds, oldest first (`Started, Merge ticket`). */
       readonly kinds: string;
       readonly span: string;
@@ -205,28 +205,29 @@ function blockOn(e: HistoryEntry): string {
 
 /**
  * The loaded entries by day, newest first: within a day, a run of two or more routine entries folds into one row (its
- * key `run:<newest id>`); a milestone, or a routine entry alone, stands as its own row.
+ * key uses its oldest entry so a live prepend doesn't remount the row); a milestone or lone routine entry stands alone.
  */
 export function historyDays(entries: readonly HistoryEntry[]): readonly HistoryDay[] {
   const days: { day: string; key: string; rows: HistoryRow[] }[] = [];
-  let run: HistoryEntry[] = [];
+  let run: [HistoryEntry, ...HistoryEntry[]] | undefined;
   const flush = () => {
     const rows = days.at(-1)?.rows;
-    const newest = run[0];
-    if (rows !== undefined && newest !== undefined) {
+    if (rows !== undefined && run !== undefined) {
+      const newest = run[0];
       if (run.length === 1) {
         rows.push({ entry: newest, key: `e:${newest.id}`, kind: "entry" });
       } else {
+        const oldest = run.at(-1) ?? newest;
         rows.push({
           entries: run,
-          key: `run:${newest.id}`,
+          key: `run:${oldest.id}`,
           kind: "run",
           kinds: [...new Set(run.map((r) => kindLabel(r.kind)).reverse())].join(", "),
-          span: `${clockOf(run[run.length - 1]?.at ?? newest.at)}–${clockOf(newest.at)}`,
+          span: `${clockOf(oldest.at)}–${clockOf(newest.at)}`,
         });
       }
     }
-    run = [];
+    run = undefined;
   };
   for (const e of entries) {
     const at = dayOf(e.at);
@@ -235,7 +236,11 @@ export function historyDays(entries: readonly HistoryEntry[]): readonly HistoryD
       days.push({ day: at, key: `d:${at}`, rows: [] });
     }
     if (e.tier === "routine") {
-      run.push(e);
+      if (run === undefined) {
+        run = [e];
+      } else {
+        run.push(e);
+      }
       continue;
     }
     flush();
@@ -259,7 +264,7 @@ export type TicketHistory = {
   readonly error: Error | null;
   /** Reads again what failed: the older page, else the pages already loaded. */
   readonly retry: () => void;
-  /** Reads the older page; a no-op at the start, and after a failure until `retry`. */
+  /** Reads the older page when idle; a no-op at the start or after a failure until `retry`. */
   readonly older: () => void;
   readonly loadingOlder: boolean;
 };
@@ -276,27 +281,32 @@ export function useTicketHistory(
 ): TicketHistory {
   const query = useInfiniteQuery({ ...ticketHistoryQuery(project, slug), enabled });
   const readAt = useRef(head);
-  const { refetch } = query;
+  const { fetchNextPage, fetchStatus, hasNextPage, isError, refetch } = query;
+  const idle = enabled && fetchStatus === "idle";
+  // A refresh and an older read share one query. Let a running read settle before applying a newer head.
   useEffect(() => {
-    if (readAt.current !== head) {
+    if (idle && readAt.current !== head) {
       readAt.current = head;
-      void refetch();
+      void refetch({ cancelRefetch: false });
     }
-  }, [head, refetch]);
-  const { entries, atStart } = historyEntries(query.data);
+  }, [head, idle, refetch]);
+  const older = useCallback(() => {
+    if (idle && hasNextPage && !isError && readAt.current === head) {
+      void fetchNextPage({ cancelRefetch: false });
+    }
+  }, [fetchNextPage, hasNextPage, head, idle, isError]);
+  const { entries, atStart } = useMemo(() => historyEntries(query.data), [query.data]);
   return {
     atStart,
     entries,
     error: query.error,
     loading: query.isPending,
     loadingOlder: query.isFetchingNextPage,
-    older: () => {
-      if (query.hasNextPage && !query.isFetchingNextPage && !query.isError) {
-        void query.fetchNextPage();
-      }
-    },
+    older,
     retry: () => {
-      void (query.isFetchNextPageError ? query.fetchNextPage() : query.refetch());
+      if (idle) {
+        void (query.isFetchNextPageError ? fetchNextPage : refetch)({ cancelRefetch: false });
+      }
     },
   };
 }
