@@ -137,6 +137,19 @@ pub fn records_on(db: Arc<Mutex<Db>>) -> SessionRecords {
     })
 }
 
+/// The original open file description of a locked sessions store. Never unlock while borrowers are running.
+pub(crate) struct StoreLease {
+    store: PathBuf,
+    file: Arc<File>,
+}
+
+impl StoreLease {
+    pub(crate) async fn claim(store: PathBuf) -> Result<Self, Error> {
+        let file = Arc::new(claim_store(&store).await?);
+        Ok(Self { store, file })
+    }
+}
+
 /// overlordd's children, from its boot to its stop.
 pub struct Hosting {
     /// Every op on overlordd's own runtime ([`OnRuntime`]): the API's, the passes', and the verbs', whose runtimes end
@@ -169,7 +182,20 @@ impl Hosting {
     /// anything is reaped), the previous children's forms dropped (`gone(None)`: a relaunched child does not hold its
     /// predecessor's forms), the store read and its orphans reaped. Nothing is relaunched yet.
     pub async fn load(opts: HostingOptions) -> Result<Hosting, Error> {
-        let lock_file = claim_store(&opts.store).await?;
+        let lease = StoreLease::claim(opts.store.clone()).await?;
+        Self::load_claimed(opts, &lease).await
+    }
+
+    /// The central already holds this store from before boot and keeps it through runtime teardown.
+    pub(crate) async fn load_claimed(
+        opts: HostingOptions,
+        lease: &StoreLease,
+    ) -> Result<Hosting, Error> {
+        if opts.store != lease.store {
+            return Err(Error::internal(
+                "session hosting requires the lock for its own store",
+            ));
+        }
         if let Some(asks) = &opts.asks {
             asks.gone(None);
         }
@@ -235,7 +261,7 @@ impl Hosting {
             log: opts.log,
             to_resume: Mutex::new(to_resume),
             tick: Mutex::new(None),
-            store_lock: Arc::new(lock_file),
+            store_lock: Arc::clone(&lease.file),
         })
     }
 

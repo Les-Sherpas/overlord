@@ -610,6 +610,99 @@ async fn a_second_overlordd_on_the_same_state_dir_is_refused_before_it_reaps_any
     first.close().await;
 }
 
+#[test]
+fn the_central_store_outlives_abandoned_runtime_work_but_not_idle_clients() {
+    struct DuringShutdown(std::sync::mpsc::Sender<()>);
+
+    impl Drop for DuringShutdown {
+        fn drop(&mut self) {
+            let _ = self.0.send(());
+        }
+    }
+
+    for unwind in [false, true] {
+        let fake = Fake::new();
+        let root = fake.root().to_string_lossy().into_owned();
+        let fake = fake.with("OVERLORD_STATE_DIR", root);
+        let path = store(&fake).with_extension("json.lock");
+        let written = fake.root().join("record");
+        let record = written.clone();
+        let (stopping, shutdown) = std::sync::mpsc::channel();
+        let (release, released) = std::sync::mpsc::channel();
+        let (retain, retained) = std::sync::mpsc::channel();
+
+        let central = std::thread::spawn(move || {
+            let mut builder = tokio::runtime::Builder::new_multi_thread();
+            builder.worker_threads(2).enable_all();
+            crate::daemon::on_central_runtime(fake.env.clone(), builder, async move |_, lease| {
+                let (log, _) = Lines::new();
+                let host =
+                    Hosting::load_claimed(options(&fake, &FakeClock::new(T0), None, log), lease)
+                        .await?;
+                let rpc = Arc::clone(&host.rpc);
+                rpc.home(SESSION, &fake.root().to_string_lossy(), "hosted agent")
+                    .await?;
+                rpc.start(&spec(&fake)).await?;
+                until_ready(rpc.as_ref(), SESSION).await;
+                let watch = rpc.watch(SESSION, None).await?;
+                host.close().await;
+                drop(host);
+                retain.send((fake, rpc, watch)).unwrap();
+
+                let (armed, armed_rx) = tokio::sync::oneshot::channel();
+                tokio::spawn(async move {
+                    let _until_shutdown = DuringShutdown(stopping);
+                    armed.send(()).unwrap();
+                    std::future::pending::<()>().await;
+                });
+                armed_rx.await.unwrap();
+                let (started, started_rx) = tokio::sync::oneshot::channel();
+                drop(tokio::task::spawn_blocking(move || {
+                    started.send(()).unwrap();
+                    if released.recv().is_ok() {
+                        std::fs::write(record, "finished").unwrap();
+                    }
+                }));
+                started_rx.await.unwrap();
+                assert!(!unwind, "synthetic central panic");
+                Ok(())
+            })
+        });
+
+        let (fake, _rpc, _watch) = retained.recv_timeout(Duration::from_secs(10)).unwrap();
+        // Runtime shutdown has dropped the sentinel, but cannot yet finish: the detached writer is still running.
+        shutdown.recv_timeout(Duration::from_secs(10)).unwrap();
+        let contender = overlord_core::state::open_lock_file(&path).unwrap();
+        let during = contender.try_lock();
+        release.send(()).unwrap();
+        let ended = central.join();
+        assert!(matches!(during, Err(std::fs::TryLockError::WouldBlock)));
+        if unwind {
+            assert_eq!(
+                ended.unwrap_err().downcast_ref::<&str>(),
+                Some(&"synthetic central panic")
+            );
+        } else {
+            ended.unwrap().unwrap();
+        }
+        assert_eq!(std::fs::read_to_string(written).unwrap(), "finished");
+        // Even clients which outlive the daemon (including its watch receiver) don't need to be dropped.
+        contender.try_lock().unwrap();
+        drop(contender);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let (log, _) = Lines::new();
+            let next = Hosting::load(options(&fake, &FakeClock::new(T0), None, log))
+                .await
+                .unwrap();
+            next.close().await;
+        });
+    }
+}
+
 #[tokio::test]
 async fn resumes_a_session_on_the_model_it_was_switched_to_not_the_one_it_started_on() {
     let fake = Fake::new();
