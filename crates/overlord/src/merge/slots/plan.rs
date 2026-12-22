@@ -2,7 +2,6 @@
 
 use super::calls::{
     SharedChange, approved, areas_meet, deploy_effect, shared_area, shared_change, slot_head_facts,
-    train_lands_together,
 };
 use super::dependencies::{Dependencies, cycle_label};
 use super::rows::{Slot, SlotState, live_slots, slot_of_no};
@@ -70,12 +69,12 @@ pub struct Plan {
 /// riding a merge train.
 pub fn plan(db: &Db, key: &str, now: f64) -> Result<Plan, Error> {
     let slots = live_slots(db, key)?;
-    let deps = Dependencies::new(db, key, &slots);
+    let mut deps = Dependencies::new(db, key, &slots);
     let mode = auto_merge(db, key)?;
     let mut queues: BTreeMap<(String, String), Vec<&Slot>> = BTreeMap::new();
     let mut out_of_order: Vec<Place> = Vec::new();
     for slot in &slots {
-        if let Some((waiting, after)) = out_of_order_reason(db, key, slot, mode, &deps, now)? {
+        if let Some((waiting, after)) = out_of_order_reason(db, key, slot, mode, &mut deps, now)? {
             out_of_order.push(Place {
                 waiting,
                 after,
@@ -114,7 +113,7 @@ fn out_of_order_reason(
     key: &str,
     slot: &Slot,
     mode: AutoMerge,
-    deps: &Dependencies<'_>,
+    deps: &mut Dependencies<'_>,
     now: f64,
 ) -> Result<Option<(String, Option<SlotAfter>)>, Error> {
     if mode == AutoMerge::No {
@@ -127,7 +126,7 @@ fn out_of_order_reason(
             None,
         )));
     }
-    if crate::merge::train::carrying_slot(db, key, slot.slot_no)?.is_some() {
+    if deps.trains.is_carried(slot.slot_no)? {
         return Ok(Some((
             String::from("rides a merge train: the train's own slot is called"),
             None,
@@ -146,7 +145,7 @@ fn out_of_order_reason(
         return Ok(Some(after_dependency(next, line)));
     }
     for &dep in &slot.depends {
-        if train_lands_together(db, key, slot.slot_no, dep)? {
+        if deps.trains.lands_together(slot.slot_no, dep)? {
             continue;
         }
         let line = match deps.live(dep) {

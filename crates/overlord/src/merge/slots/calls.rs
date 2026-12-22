@@ -10,6 +10,7 @@ use crate::sha::short;
 use overlord_core::Error;
 use overlord_db::Db;
 use rusqlite::params;
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 /// Refused unless `session` is the workspace's orchestrator: `does` names what only it does.
 pub fn require_orchestrator(db: &Db, key: &str, session: &str, does: &str) -> Result<(), Error> {
@@ -170,30 +171,99 @@ pub fn drop_carried_depends(
 /// Whether one merge train lands both slots: it carries one of them and has the other as its own slot, or carries both.
 /// Waiting for each other would never end, so a dependency between them is no wait at all.
 pub fn train_lands_together(db: &Db, key: &str, a: i64, b: i64) -> Result<bool, Error> {
-    let mut trains = Vec::new();
-    if let Some(t) = crate::merge::train::carrying_slot(db, key, a)? {
-        trains.push(t);
+    TrainDependencies::new(db, key).lands_together(a, b)
+}
+
+#[derive(Clone, Copy)]
+struct TrainSlot {
+    id: i64,
+    own_slot: Option<i64>,
+}
+
+impl From<crate::merge::train::Train> for TrainSlot {
+    fn from(train: crate::merge::train::Train) -> Self {
+        Self {
+            id: train.id,
+            own_slot: train.slot_no,
+        }
     }
-    if let Some(t) = crate::merge::train::train_of_slot_no(db, key, a)? {
-        trains.push(t);
+}
+
+/// One operation's train lookups, including absent memberships. Repeated graph traversals
+/// reuse both the slots' train identities and each train's active members.
+pub(super) struct TrainDependencies<'a> {
+    db: &'a Db,
+    key: &'a str,
+    carried: BTreeMap<i64, Option<TrainSlot>>,
+    owned: BTreeMap<i64, Option<TrainSlot>>,
+    members: BTreeMap<i64, BTreeSet<i64>>,
+}
+
+impl<'a> TrainDependencies<'a> {
+    pub(super) fn new(db: &'a Db, key: &'a str) -> Self {
+        Self {
+            db,
+            key,
+            carried: BTreeMap::new(),
+            owned: BTreeMap::new(),
+            members: BTreeMap::new(),
+        }
     }
-    for t in trains {
-        if t.slot_no == Some(b)
-            || crate::merge::train::members_of_train(db, key, t.id)?
-                .iter()
-                .any(|m| m.slot_no == b)
+
+    fn carrying(&mut self, slot: i64) -> Result<Option<TrainSlot>, Error> {
+        Ok(*match self.carried.entry(slot) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(
+                crate::merge::train::carrying_slot(self.db, self.key, slot)?.map(TrainSlot::from),
+            ),
+        })
+    }
+
+    pub(super) fn is_carried(&mut self, slot: i64) -> Result<bool, Error> {
+        Ok(self.carrying(slot)?.is_some())
+    }
+
+    fn lands(&mut self, train: TrainSlot, slot: i64) -> Result<bool, Error> {
+        if train.own_slot == Some(slot) {
+            return Ok(true);
+        }
+        let members = match self.members.entry(train.id) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(
+                crate::merge::train::members_of_train(self.db, self.key, train.id)?
+                    .into_iter()
+                    .map(|member| member.slot_no)
+                    .collect(),
+            ),
+        };
+        Ok(members.contains(&slot))
+    }
+
+    pub(super) fn lands_together(&mut self, a: i64, b: i64) -> Result<bool, Error> {
+        if let Some(train) = self.carrying(a)?
+            && self.lands(train, b)?
         {
             return Ok(true);
         }
+        let own = *match self.owned.entry(a) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(
+                crate::merge::train::train_of_slot_no(self.db, self.key, a)?.map(TrainSlot::from),
+            ),
+        };
+        match own {
+            Some(train) => self.lands(train, b),
+            None => Ok(false),
+        }
     }
-    Ok(false)
 }
 
 /// The slot's dependencies all merged (or were cancelled): nothing is called before what it must land after. A slot
 /// its own train lands with it is no dependency: the same call merges both.
 fn dependencies_merged(db: &Db, key: &str, slot: &Slot) -> Result<(), Error> {
+    let mut trains = TrainDependencies::new(db, key);
     for dep in &slot.depends {
-        if train_lands_together(db, key, slot.slot_no, *dep)? {
+        if trains.lands_together(slot.slot_no, *dep)? {
             continue;
         }
         let Some(d) = slot_of_no(db, key, *dep)? else {

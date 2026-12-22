@@ -4,8 +4,9 @@
 use super::*;
 
 use crate::merge::slots::{
-    Call, NewOrder, NewSelfReview, Plan, ReviewTool, Settled, Size, SlotState, Update, attach,
-    call, cancel, order, plan, record_self_review, refresh, settle, slot_of_no,
+    Call, CalledChange, NewOrder, NewSelfReview, Plan, ReviewTool, Settled, Size, SlotState,
+    Update, attach, call, cancel, change_called, order, plan, record_self_review, refresh, settle,
+    slot_of_no,
 };
 
 /// What a test says of a slot it orders: the rest is a medium slot of Ann's on `REPO`'s `main`, for `fix-one` unless `slug`
@@ -829,6 +830,113 @@ fn an_in_flight_call_breaks_the_wait_loop_until_a_refresh_would_reactivate_it() 
         (released.state, released.head_sha),
         (SlotState::Preparing, head(12))
     );
+}
+
+#[test]
+fn existing_terminal_dependencies_allow_both_the_plan_and_call() {
+    for merged in [false, true] {
+        let s = Suite::new();
+        let db = s.db();
+        let prior = ready(&db, Want::default(), 10, 1.0);
+        let waiter = ready(
+            &db,
+            Want {
+                depends: &[prior],
+                ..Want::default()
+            },
+            11,
+            2.0,
+        );
+        if merged {
+            called(&db, prior, 10, 3.0);
+            let held = slot_of_no(&db, KEY, prior).unwrap().unwrap();
+            assert!(settle(&db, KEY, &held, &Settled::Merged { called: true }, T0 + 4.0).unwrap());
+        } else {
+            cancel(&db, KEY, prior, None, T0 + 4.0).unwrap();
+        }
+        assert_eq!(plan(&db, KEY, T0 + 5.0).unwrap().callable, [waiter]);
+        called(&db, waiter, 11, 5.0);
+    }
+}
+
+#[test]
+fn expiry_and_failed_calls_expose_dormant_cycles_without_preventing_recovery() {
+    for expired in [true, false] {
+        let s = Suite::new();
+        let db = s.db();
+        let first = ready(&db, Want::default(), 10, 1.0);
+        called(&db, first, 10, 2.0);
+        let second = ready(
+            &db,
+            Want {
+                depends: &[first],
+                ..Want::default()
+            },
+            11,
+            3.0,
+        );
+        // Recorded by a previous binary; the called slot cannot edit its waits now.
+        db.conn()
+            .execute(
+                "UPDATE merge_slot SET depends=json_array(?3) WHERE workspace=?1 AND slot_no=?2",
+                rusqlite::params![KEY, first, second],
+            )
+            .unwrap();
+        let read = crate::merge::facts::HeadOf {
+            repo: REPO,
+            pr: 10,
+            base: "main",
+            sha: &head(12),
+        };
+        let refused = attach(&db, KEY, first, &read, T0 + 5.0).unwrap_err();
+        assert!(refused.message().contains("is called"), "{refused}");
+
+        let held = slot_of_no(&db, KEY, first).unwrap().unwrap();
+        if expired {
+            assert!(settle(&db, KEY, &held, &Settled::Expired, T0 + 1900.0).unwrap());
+        } else {
+            assert!(
+                change_called(
+                    &db,
+                    &held,
+                    CalledChange::Blocked {
+                        note: "call stopped"
+                    },
+                    T0 + 1900.0
+                )
+                .unwrap()
+            );
+        }
+        let stuck = plan(&db, KEY, T0 + 1901.0).unwrap();
+        assert_eq!(stuck.callable, Vec::<i64>::new());
+        assert!(waiting(&stuck, first).contains(&format!("#{first} → #{second} → #{first}")));
+        let refused = call(
+            &db,
+            KEY,
+            &Call {
+                slot_no: second,
+                caller: ORCH,
+                current_head: &head(11),
+                depends: false,
+                ttl_minutes: 30,
+            },
+            T0 + 1901.0,
+        )
+        .unwrap_err();
+        assert!(
+            refused
+                .message()
+                .contains(&format!("must land after slot #{first}")),
+            "{refused}"
+        );
+        crate::merge::slots::waive(&db, KEY, first, Some(second), "call ended", T0 + 1902.0)
+            .unwrap();
+        if expired {
+            made_ready(&db, first, 1903.0);
+        }
+        assert_eq!(plan(&db, KEY, T0 + 1904.0).unwrap().callable, [first]);
+        called(&db, first, 10, 1904.0);
+    }
 }
 
 /// The orchestrator's call of `slot` (holding `pr`) for half an hour; what each of them changes was read.
