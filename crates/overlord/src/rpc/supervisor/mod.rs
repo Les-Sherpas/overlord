@@ -237,6 +237,8 @@ struct ChildRef {
     pid: u32,
     /// True once its exit task waited on it: its pid may be another process's, so it is never signalled again.
     reaped: bool,
+    /// The supervisor requested SIGTERM because this child's frame stream could not be decoded.
+    protocol_interrupted: bool,
     /// Lines to its stdin, newline included.
     stdin: mpsc::UnboundedSender<String>,
     /// True once its exit has been handled.

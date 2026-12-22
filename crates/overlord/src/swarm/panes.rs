@@ -85,8 +85,9 @@ pub fn closable_home(home: Option<&str>, main_home: Option<&str>) -> bool {
     home.is_some_and(|h| !h.is_empty() && Some(h) != main_home)
 }
 
-/// Stop the session of `pane` and close its home: `ok`, `already gone`, `still open`, `refused: main_session home` or the host's
-/// error. The main session's home is never closed.
+/// Stop the session of `pane` and close its home. Success is `ok` after confirmed closure, or `already gone`
+/// when no home is recorded or the host confirms it is absent. A protected main home, a refused stop, or an
+/// unconfirmed close returns an error.
 pub async fn close_home(
     host: &dyn SessionHost,
     pane: Option<&str>,
@@ -99,15 +100,15 @@ pub async fn close_home(
         return Ok("already gone".to_owned());
     }
     if !closable_home(Some(pane), main_home) {
-        return Ok("refused: main session home".to_owned());
+        return Err(Error::refused("refused: main session home"));
     }
-    if let Some(error) = host.stop(pane).await?.filter(|e| !e.is_empty()) {
-        return Ok(error);
+    if let Some(error) = host.stop(pane).await? {
+        return Err(Error::refused(format!("{pane}: stop refused: {error}")));
     }
-    Ok(if host.homes().await?.contains_key(pane) {
-        "still open"
-    } else {
-        "ok"
+    if host.homes().await?.contains_key(pane) {
+        return Err(Error::refused(format!(
+            "{pane}: home still open after stop"
+        )));
     }
-    .to_owned())
+    Ok("ok".to_owned())
 }

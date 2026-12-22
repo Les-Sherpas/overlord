@@ -707,6 +707,56 @@ fn assign_refuses_a_session_retired_while_it_checks() {
 }
 
 #[test]
+fn add_refuses_a_session_retired_before_the_insert_can_take_its_write_lock() {
+    let (_world, a, b) = two_handles();
+    let result = interleaved(
+        b,
+        || {
+            tickets::add(
+                &a,
+                KEY,
+                &NewTicket {
+                    slug: "s2",
+                    title: "Assigned ticket",
+                    session: Some("Ann"),
+                    ..NewTicket::default()
+                },
+                T0 + 2.0,
+            )
+        },
+        |b| retire_worker(b, KEY, "Ann", T0 + 1.0, false),
+    );
+    assert_eq!(refusal(result), "session 'Ann' is retired");
+    assert!(matches!(record_of(&a, KEY, "s2"), Err(Error::NotFound(_))));
+}
+
+#[test]
+fn add_refuses_the_same_slug_added_before_the_insert_can_take_its_write_lock() {
+    let (_world, a, b) = two_handles();
+    let ticket = NewTicket {
+        slug: "s2",
+        title: "Second writer",
+        ..NewTicket::default()
+    };
+    let result = interleaved(
+        b,
+        || tickets::add(&a, KEY, &ticket, T0 + 2.0),
+        |b| {
+            b.conn().execute(
+                "INSERT INTO subjects (workspace, slug, id, title, created_ts) VALUES (?, ?, ?, ?, ?)",
+                rusqlite::params![KEY, "s2", 2, "First writer", T0 + 1.0],
+            )?;
+            Ok(())
+        },
+    );
+    assert_eq!(
+        refusal(result),
+        "subject 's2' already exists in workspace '/test/workspace'"
+    );
+    assert_eq!(record_of(&a, KEY, "s2").unwrap().title, "First writer");
+}
+
+#[test]
 fn set_project_round_trips_creates_only_with_a_title_and_refuses_a_closed_project() {
     use crate::store::projects::{self, ProjectPick};
     let db = base_db();

@@ -9,7 +9,7 @@ use overlord_core::Env;
 
 use super::config::{self, MimicConfig};
 use super::error::MimicError;
-use super::gateway::Gateway;
+use super::gateway::{Gateway, ModelInfo};
 use super::models_yml::{self, Written};
 use super::upgrade;
 use crate::daemon::boot::Pass;
@@ -46,15 +46,38 @@ impl std::fmt::Display for Outcome {
 /// Ask Mimic for its models and write `models.yml` from them.
 pub async fn sync(env: &Env) -> Outcome {
     match config::load(env) {
-        Ok(config) => sync_with(env, config).await,
+        Ok(config) => sync_configured(env, &config).await,
         Err(MimicError::NotConfigured { .. }) => Outcome::NotConfigured,
         Err(e) => Outcome::Kept(e.report()),
     }
 }
 
-/// Ask the Mimic at `config` for its models and write `models.yml` from them, its key read back from
-/// `<state>/mimic-key`, whatever `mimic.url` says.
+/// Ask the hub the node's enrollment named, whatever `mimic.url` says.
 pub async fn sync_with(env: &Env, config: MimicConfig) -> Outcome {
+    sync_listed(env, &config, |models| {
+        models_yml::write_listed(env, &config.url, models)
+    })
+    .await
+}
+
+async fn sync_configured(env: &Env, config: &MimicConfig) -> Outcome {
+    sync_listed(env, config, |models| {
+        let writing = crate::models_file::writing();
+        if config::load(env)? != *config {
+            return Err(MimicError::Config(
+                "Mimic configuration changed while reading its models".to_owned(),
+            ));
+        }
+        models_yml::write_listed_locked(env, &config.url, models, writing)
+    })
+    .await
+}
+
+async fn sync_listed(
+    env: &Env,
+    config: &MimicConfig,
+    publish: impl FnOnce(&[ModelInfo]) -> Result<Written, MimicError>,
+) -> Outcome {
     let listed = match Gateway::with(config.clone(), env) {
         Ok(gateway) => gateway.models().await,
         Err(e) => Err(e),
@@ -63,7 +86,7 @@ pub async fn sync_with(env: &Env, config: MimicConfig) -> Outcome {
         Ok(listed) if listed.is_empty() => {
             Outcome::Kept(format!("Mimic at {} lists no model", config.url))
         }
-        Ok(listed) => match models_yml::write_listed(env, &config.url, &listed) {
+        Ok(listed) => match publish(&listed) {
             Ok(Written::Written) => Outcome::Written(listed.len()),
             Ok(Written::Unchanged) => Outcome::Unchanged(listed.len()),
             Err(e) => Outcome::Kept(e.report()),
@@ -123,7 +146,7 @@ impl Pass for MimicPass {
             if !due {
                 return Ok(());
             }
-            match sync(&s.env).await {
+            match sync_configured(&s.env, &current).await {
                 Outcome::Written(n) => {
                     tracing::info!(
                         "overlordd: models.yml written: {n} models from {}",

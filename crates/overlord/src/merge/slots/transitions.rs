@@ -314,7 +314,7 @@ pub fn move_live_slots(
 
 /// Attach pull request `read.pr` of `read.repo` to a slot: its base and head (`read.sha`) read off GitHub, the slot
 /// `preparing`. Refused for a slot that is called (merge it or wait), merged, cancelled, or one that already holds
-/// another pull request.
+/// another pull request. Joins the caller's transaction.
 pub fn attach(
     db: &Db,
     key: &str,
@@ -328,7 +328,7 @@ pub fn attach(
         base,
         sha: head,
     } = read;
-    db.tx(|_| {
+    db.atomically(|| {
         let s = live_or_refused(db, key, slot_no)?;
         if !crate::sha::is_sha40(head) {
             return Err(Error::refused(format!(

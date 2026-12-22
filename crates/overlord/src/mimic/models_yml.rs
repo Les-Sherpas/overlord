@@ -11,7 +11,7 @@ use yaml_rust2::{Yaml, YamlEmitter, YamlLoader};
 use super::config::PROVIDER;
 use super::error::MimicError;
 use super::gateway::ModelInfo;
-use crate::models_file::{models_file, writing, yaml_quoted};
+use crate::models_file::{Writing, models_file, writing, yaml_quoted};
 use crate::shell;
 
 /// The notice on files Overlord creates. Only the `mimic` provider belongs to Overlord.
@@ -114,6 +114,16 @@ pub(crate) fn read_active(env: &Env) -> Result<Option<(PathBuf, String)>, MimicE
 /// Update just `providers.mimic`; preserve all other provider and top-level settings. An empty list leaves the
 /// last configuration in place. The first update to a hand-written file backs up the original, including comments.
 pub fn write_listed(env: &Env, url: &str, models: &[ModelInfo]) -> Result<Written, MimicError> {
+    write_listed_locked(env, url, models, writing())
+}
+
+/// Write while holding the same guard used to install or check the provider configuration.
+pub(crate) fn write_listed_locked(
+    env: &Env,
+    url: &str,
+    models: &[ModelInfo],
+    writing: Writing,
+) -> Result<Written, MimicError> {
     if models.is_empty() {
         return Ok(Written::Unchanged);
     }
@@ -121,7 +131,6 @@ pub fn write_listed(env: &Env, url: &str, models: &[ModelInfo]) -> Result<Writte
         .map_err(|e| MimicError::Config(e.message().to_owned()))?
         .mimic_key_file();
     let text = render(url, &key_file, models);
-    let writing = writing();
     let primary = file(env);
     let Some((source, current)) = read_active(env)? else {
         writing.commit(&primary, &text).map_err(|e| {

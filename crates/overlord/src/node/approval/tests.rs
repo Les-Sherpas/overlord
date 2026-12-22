@@ -9,6 +9,7 @@
 //! `Exec`, the central's cards, and the whole loop over a real uplink to an in-process central.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use overlord_core::clock::FakeClock;
 use overlord_core::exec::Ran;
@@ -39,14 +40,7 @@ const LAPTOP: &str = "laptop-work-fpwffdbk";
 const CWD: &str = "/home/node/.overlord/home/folders/setup";
 const INSTALL: &str = "/bin/bash -c \"$(curl -fsSL https://brew.example/install.sh)\"";
 
-/// A node confirm the user approves every time: the tests of what runs after it.
-fn approved() -> Arc<LocalApprover> {
-    Arc::new(LocalApprover::new(FakeConfirm::answering(
-        Confirmed::Approved,
-    )))
-}
-
-/// A node's local decisions with [`approved`]'s confirm, its audit log in the temporary directory.
+/// A node whose confirm always approves, with its audit log in the temporary directory.
 fn approved_local() -> NodeLocal {
     NodeLocal::with(
         FakeConfirm::answering(Confirmed::Approved),
@@ -100,6 +94,7 @@ struct Node {
     rpc: Arc<Mutex<FakeRpc>>,
     sent: Arc<Sent>,
     exec: Arc<FakeExec>,
+    clock: FakeClock,
     /// The node's own confirm, which records what it showed.
     confirm: Arc<FakeConfirm>,
 }
@@ -124,11 +119,12 @@ fn node_on(confirm: Arc<FakeConfirm>, env: &Env) -> Node {
             .on("brew.example", Ran::ok("==> Installation successful!\n"))
             .otherwise(Ran::code(1).with_err("not scripted")),
     );
+    let clock = FakeClock::new(1_000.0);
     let approvals = NodeApprovals::new(
         Arc::new(FakeHost::of(Arc::clone(&rpc))),
         Arc::<Sent>::clone(&sent),
         Arc::<FakeExec>::clone(&exec),
-        Arc::new(FakeClock::new(1_000.0)),
+        Arc::new(clock.clone()),
         Arc::new(LocalApprover::new(Arc::<FakeConfirm>::clone(&confirm))),
         env,
     );
@@ -137,6 +133,7 @@ fn node_on(confirm: Arc<FakeConfirm>, env: &Env) -> Node {
         rpc,
         sent,
         exec,
+        clock,
         confirm,
     }
 }
@@ -386,6 +383,57 @@ async fn an_unattended_node_runs_an_approved_command_with_no_confirm_of_its_own(
         "approve asks the node's user"
     );
     assert_eq!(node.exec.calls().len(), 1, "the denied one did not run");
+}
+
+#[tokio::test]
+async fn switching_to_off_or_invalid_policy_refuses_an_approved_command_without_a_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("overlordd.json");
+    let env = Env::empty().with("OVERLORD_DAEMON_CONFIG", file.display().to_string());
+    for (policy, reason) in [
+        (r#"{"nodes.exec": "off"}"#, "nodes.exec is off"),
+        (r#"{"nodes.exec": "unknown"}"#, "which is not one of"),
+        (r#"{"nodes.exec":"#, "nodes.exec cannot be read"),
+    ] {
+        std::fs::write(&file, r#"{"nodes.exec": "approve"}"#).unwrap();
+        let node = node_on(FakeConfirm::answering(Confirmed::Approved), &env);
+        let request = node.request(INSTALL).await;
+        node.approve("c1", &request, INSTALL);
+        let run = node
+            .approvals
+            .take_run(&FrameId("c2".to_owned()), &request, INSTALL)
+            .unwrap();
+
+        std::fs::write(&file, policy).unwrap();
+        node.approvals.execute(run).await;
+
+        assert!(node.confirm.shown().is_empty(), "{policy}: a dialog opened");
+        assert!(node.exec.calls().is_empty(), "{policy}: it ran");
+        let errors = node.sent.errors();
+        assert_eq!(errors.len(), 1, "{policy}: {errors:?}");
+        assert_eq!(
+            (errors[0].0, errors[0].1.as_str()),
+            (ErrorCode::OpFailed, "c2")
+        );
+        assert!(
+            errors[0].2.contains(&request) && errors[0].2.contains(reason),
+            "{policy}: {errors:?}"
+        );
+        let told = node.told();
+        assert!(
+            told.len() == 1
+                && told[0].contains(&request)
+                && told[0].contains("did not run")
+                && told[0].contains(reason),
+            "{policy}: {told:?}"
+        );
+        assert!(
+            node.approvals
+                .take_run(&FrameId("c3".to_owned()), &request, INSTALL)
+                .is_none(),
+            "{policy}: a refused run cannot be retried"
+        );
+    }
 }
 
 #[tokio::test]
@@ -742,35 +790,69 @@ async fn the_node_refuses_a_command_or_why_with_a_hidden_character_before_it_ask
 
 #[tokio::test]
 async fn a_request_no_answer_came_for_is_forgotten_after_its_ttl_and_never_runs() {
-    let rpc = Arc::new(Mutex::new(FakeRpc::new()));
-    rpc.lock().unwrap().child("S").cwd = Some(CWD.to_owned());
-    let clock = FakeClock::new(1_000.0);
-    let sent = Arc::new(Sent::default());
-    let approvals = NodeApprovals::new(
-        Arc::new(FakeHost::of(Arc::clone(&rpc))),
-        Arc::<Sent>::clone(&sent),
-        Arc::new(FakeExec::new()),
-        Arc::new(clock.clone()),
-        approved(),
-        &Env::empty(),
-    );
-    let mut stale = Vec::new();
-    for _ in 0..NODE_REQUESTS_MAX {
-        stale.push(approvals.request("S", INSTALL, None, "why").await.unwrap());
+    let node = node();
+    let stale = node.request(INSTALL).await;
+    for _ in 1..NODE_REQUESTS_MAX {
+        node.request(INSTALL).await;
     }
-    assert!(approvals.request("S", INSTALL, None, "why").await.is_err());
-    clock.advance(std::time::Duration::from_secs(
+    assert!(
+        node.approvals
+            .request("S", INSTALL, None, "why")
+            .await
+            .is_err()
+    );
+    node.clock.advance(Duration::from_secs(
         crate::config::daemon::APPROVAL_REQUEST_TTL_DEFAULT.unsigned_abs(),
     ));
-    approvals.request("S", INSTALL, None, "why").await.unwrap();
-    approvals.approve(
-        &FrameId("c1".to_owned()),
-        &ApproveBody {
-            request: stale[0].clone(),
-            command_sha256: command_sha256(INSTALL),
-        },
+    node.request(INSTALL).await;
+    node.approve("c1", &stale, INSTALL);
+    assert_eq!(
+        node.sent.mismatches(),
+        ["c1"],
+        "the expired request is gone"
     );
-    assert_eq!(sent.mismatches(), ["c1"], "the expired request is gone");
+}
+
+#[tokio::test]
+async fn an_unanswered_request_cannot_be_approved_at_its_configured_ttl() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("overlordd.json");
+    let env = Env::empty().with("OVERLORD_DAEMON_CONFIG", file.display().to_string());
+    std::fs::write(&file, r#"{"nodes.approval-request-ttl-seconds": "7"}"#).unwrap();
+    let node = node_on(FakeConfirm::answering(Confirmed::Approved), &env);
+    let answered = node.request(INSTALL).await;
+    let expired = node.request(INSTALL).await;
+
+    node.clock.advance(Duration::from_millis(6_750));
+    node.approve("c1", &answered, INSTALL);
+    assert!(node.sent.errors().is_empty(), "still within the TTL");
+
+    node.clock.advance(Duration::from_millis(250));
+    node.approve("c2", &answered, INSTALL);
+    node.approve("c3", &expired, INSTALL);
+    assert_eq!(node.sent.mismatches(), ["c3"]);
+    assert!(
+        node.approvals
+            .take_run(&FrameId("c4".to_owned()), &answered, INSTALL)
+            .is_some(),
+        "the TTL for unanswered requests does not invalidate this approval"
+    );
+    assert!(
+        node.approvals
+            .take_run(&FrameId("c5".to_owned()), &expired, INSTALL)
+            .is_none(),
+        "the expired request cannot run"
+    );
+    let errors = node.sent.errors();
+    assert_eq!(errors.len(), 2);
+    assert_eq!(
+        (errors[1].0, errors[1].1.as_str()),
+        (ErrorCode::ApprovalMismatch, "c5")
+    );
+    assert!(
+        errors[1].2.contains("no request") && errors[1].2.contains(&expired),
+        "{errors:?}"
+    );
 }
 
 #[tokio::test]

@@ -80,6 +80,14 @@ impl NodeTails {
         self.tails().remove(session);
     }
 
+    /// A new child can resume the same file; only discard a request for a different file.
+    pub(super) fn forget_other_file(&self, session: &str, file: &str) {
+        let mut tails = self.tails();
+        if tails.get(session).is_some_and(|tail| tail.file != file) {
+            tails.remove(session);
+        }
+    }
+
     /// Send what each tailed session's file (only `session`'s, when given) grew by since its last piece, through
     /// `emit` (false when the piece was not queued: it is read again next time), while `backlog()` is under
     /// [`TAIL_BACKLOG_MAX`].
@@ -94,8 +102,33 @@ impl NodeTails {
             .iter_mut()
             .filter(|(name, _)| session.is_none_or(|s| s == name.as_str()))
         {
-            if let Err(e) = tail.push(name, backlog, emit) {
-                tracing::warn!("node: the transcript tail of {name}: {}", e.message());
+            Self::push_one(name, tail, backlog, emit);
+        }
+    }
+
+    /// Whether all available bytes of the stopped session's tail have been queued.
+    pub(super) fn flush(
+        &self,
+        session: &str,
+        backlog: &dyn Fn() -> usize,
+        emit: &mut dyn FnMut(&str, SessionEvent) -> bool,
+    ) -> bool {
+        self.tails()
+            .get_mut(session)
+            .is_none_or(|tail| Self::push_one(session, tail, backlog, emit))
+    }
+
+    fn push_one(
+        session: &str,
+        tail: &mut Tail,
+        backlog: &dyn Fn() -> usize,
+        emit: &mut dyn FnMut(&str, SessionEvent) -> bool,
+    ) -> bool {
+        match tail.push(session, backlog, emit) {
+            Ok(drained) => drained,
+            Err(e) => {
+                tracing::warn!("node: the transcript tail of {session}: {}", e.message());
+                false
             }
         }
     }
@@ -107,15 +140,18 @@ impl Tail {
         session: &str,
         backlog: &dyn Fn() -> usize,
         emit: &mut dyn FnMut(&str, SessionEvent) -> bool,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let len = match std::fs::metadata(&self.path) {
             Ok(meta) => meta.len(),
             // Not written yet: a fresh session writes its file with its first message.
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(true),
             Err(e) => return Err(Error::io(&self.path, &e)),
         };
-        if len <= self.sent || backlog() >= TAIL_BACKLOG_MAX {
-            return Ok(());
+        if len <= self.sent {
+            return Ok(true);
+        }
+        if backlog() >= TAIL_BACKLOG_MAX {
+            return Ok(false);
         }
         let mut file = File::open(&self.path).map_err(|e| Error::io(&self.path, &e))?;
         file.seek(SeekFrom::Start(self.sent))
@@ -138,7 +174,7 @@ impl Tail {
             }
             self.sent += u64::try_from(want).unwrap_or(u64::MAX);
         }
-        Ok(())
+        Ok(self.sent == len)
     }
 }
 

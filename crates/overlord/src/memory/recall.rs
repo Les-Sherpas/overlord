@@ -249,29 +249,15 @@ async fn rerank(hits: &mut [Hit], req: &Request, left: impl Fn() -> Duration) ->
 pub const AGREE_RANK: usize = 10;
 
 /// The hits a dispatch's brief carries: those both rankings put in their top [`AGREE_RANK`] (the keyword ranking's
-/// alone when the vectors did not run), less the dispatched ticket's own brief. A dispatch's query is its ticket's
-/// title and brief, long enough for either ranking alone to rank something first whatever it asks: their agreement is
-/// what says a record is about the ticket. The query's first line is the ticket's title; a ticket's own chunks open
-/// with `[<slug>] <title>`.
+/// alone when the vectors did not run). Their agreement says a record is about the ticket. Dispatch
+/// recalls before inserting the new ticket, so a matching title can belong to a different, earlier one.
 pub fn dispatch_facts(search: &Search) -> Vec<&Hit> {
-    let title = search.query.lines().next().unwrap_or_default().trim();
-    let own_head = format!("] {title}");
     let within = |rank: Option<usize>| rank.is_some_and(|r| r <= AGREE_RANK);
     search
         .hits
         .iter()
         .filter(|h| within(h.lexical.map(|l| l.0)))
         .filter(|h| search.vector != Stage::Used || within(h.vector.map(|v| v.0)))
-        .filter(|h| {
-            title.is_empty()
-                || h.doc.source != "subject"
-                || !h
-                    .doc
-                    .text
-                    .lines()
-                    .next()
-                    .is_some_and(|head| head.ends_with(&own_head))
-        })
         .collect()
 }
 
@@ -619,8 +605,10 @@ mod tests {
 
     #[test]
     fn a_dispatch_carries_only_what_both_rankings_rank_high() {
+        let earlier = "[earlier-ticket] Fix A\nprevious brief";
         let hits = vec![
             hit("note", "both high", Some(2), Some(AGREE_RANK)),
+            hit("subject", earlier, Some(3), Some(1)),
             hit("note", "keywords only", Some(1), None),
             hit("note", "meaning only", None, Some(1)),
             hit("note", "deep in one", Some(1), Some(AGREE_RANK + 1)),
@@ -630,14 +618,17 @@ mod tests {
             .iter()
             .map(|h| h.doc.text.as_str())
             .collect();
-        assert_eq!(kept, vec!["both high"]);
+        assert_eq!(kept, vec!["both high", earlier]);
         // Without vectors the keyword ranking stands alone.
         let search = found("Fix A\nbrief", Stage::Skipped("no model".to_owned()), hits);
         let kept: Vec<&str> = dispatch_facts(&search)
             .iter()
             .map(|h| h.doc.text.as_str())
             .collect();
-        assert_eq!(kept, vec!["both high", "keywords only", "deep in one"]);
+        assert_eq!(
+            kept,
+            vec!["both high", earlier, "keywords only", "deep in one"]
+        );
     }
 
     #[tokio::test(start_paused = true)]

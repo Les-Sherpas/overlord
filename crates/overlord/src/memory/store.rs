@@ -5,10 +5,8 @@
 use std::collections::HashMap;
 
 use overlord_core::Error;
-use overlord_core::json::stringify;
 use overlord_db::Db;
-use rusqlite::{OptionalExtension as _, params};
-use serde_json::Value;
+use rusqlite::{Connection, OptionalExtension as _, Row, params, params_from_iter};
 
 use super::corpus::{Doc, Source};
 use super::query::{decode, encode};
@@ -59,63 +57,107 @@ pub fn sync(
     prefix: &str,
     docs: &[Doc],
 ) -> Result<SyncCount, Error> {
-    db.tx(|conn| {
-        let mut existing: HashMap<String, Existing> = HashMap::new();
-        {
-            // An exact, case-sensitive prefix: `LIKE` ignores ASCII case, so `foo#` would match `Foo#0`.
-            let mut stmt = conn.prepare(
-                "SELECT id, ref, text, tags, ts FROM memory_docs
-                 WHERE workspace=?1 AND source=?2 AND substr(ref, 1, length(?3)) = ?3",
-            )?;
-            let rows = stmt.query_map(params![key, source.as_str(), prefix], |r| {
-                Ok((
-                    r.get::<_, String>(1)?,
-                    Existing {
-                        id: r.get(0)?,
-                        text: r.get(2)?,
-                        tags: r.get(3)?,
-                        ts: r.get(4)?,
-                    },
-                ))
-            })?;
-            for row in rows {
-                let (reference, found) = row?;
-                existing.insert(reference, found);
+    db.tx(|conn| sync_slice(conn, key, source, prefix, docs))
+}
+
+/// The exclusive upper bound for a literal prefix in SQLite's BINARY (UTF-8 byte) order.
+fn prefix_end(prefix: &str) -> Option<String> {
+    let (at, next) = prefix.char_indices().rev().find_map(|(at, c)| {
+        let next = match c {
+            '\u{10ffff}' => return None,
+            '\u{d7ff}' => '\u{e000}',
+            _ => char::from_u32(u32::from(c) + 1)?,
+        };
+        Some((at, next))
+    })?;
+    let mut end = prefix.get(..at)?.to_owned();
+    end.push(next);
+    Some(end)
+}
+
+fn sync_slice(
+    conn: &Connection,
+    key: &str,
+    source: Source,
+    prefix: &str,
+    docs: &[Doc],
+) -> Result<SyncCount, Error> {
+    let upper = prefix_end(prefix);
+    let args = [
+        key,
+        source.as_str(),
+        prefix,
+        upper.as_deref().unwrap_or_default(),
+    ];
+    let (scope, arity) = match upper {
+        Some(_) => ("workspace=? AND source=? AND ref>=? AND ref<?", 4),
+        None if prefix.is_empty() => ("workspace=? AND source=?", 2),
+        None => ("workspace=? AND source=? AND ref>=?", 3),
+    };
+    let bindings = || params_from_iter(args.iter().take(arity));
+    if docs.is_empty() {
+        let deleted = conn.execute(
+            &format!("DELETE FROM memory_docs WHERE {scope}"),
+            bindings(),
+        )?;
+        return Ok(SyncCount {
+            deleted,
+            ..SyncCount::default()
+        });
+    }
+
+    let mut existing: HashMap<String, Existing> = HashMap::new();
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id, ref, text, tags, ts FROM memory_docs WHERE {scope}"
+    ))?;
+    let rows = stmt.query_map(bindings(), |r| {
+        Ok((
+            r.get::<_, String>(1)?,
+            Existing {
+                id: r.get(0)?,
+                text: r.get(2)?,
+                tags: r.get(3)?,
+                ts: r.get(4)?,
+            },
+        ))
+    })?;
+    for row in rows {
+        let (reference, found) = row?;
+        existing.insert(reference, found);
+    }
+    let mut count = SyncCount::default();
+    for doc in docs {
+        let tags = serde_json::to_string(&doc.tags)
+            .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+        match existing.remove(&doc.reference) {
+            None => {
+                conn.execute(
+                    "INSERT INTO memory_docs (workspace, source, ref, text, tags, ts) VALUES (?, ?, ?, ?, ?, ?)",
+                    params![key, source.as_str(), doc.reference, doc.text, tags, doc.ts],
+                )?;
+                count.inserted += 1;
             }
-        }
-        let mut count = SyncCount::default();
-        for doc in docs {
-            let tags = stringify(&Value::from(doc.tags.clone()));
-            match existing.remove(&doc.reference) {
-                None => {
-                    conn.execute(
-                        "INSERT INTO memory_docs (workspace, source, ref, text, tags, ts) VALUES (?, ?, ?, ?, ?, ?)",
-                        params![key, source.as_str(), doc.reference, doc.text, tags, doc.ts],
-                    )?;
-                    count.inserted += 1;
-                }
-                Some(old) if old.text != doc.text => {
-                    conn.execute(
-                        "UPDATE memory_docs SET text=?, tags=?, ts=?, embedding=NULL, embedding_model=NULL WHERE id=?",
-                        params![doc.text, tags, doc.ts, old.id],
-                    )?;
-                    count.updated += 1;
-                }
-                Some(old) if old.tags != tags || old.ts.total_cmp(&doc.ts).is_ne() => {
-                    conn.execute(
-                        "UPDATE memory_docs SET tags=?, ts=? WHERE id=?",
-                        params![tags, doc.ts, old.id],
-                    )?;
-                }
-                Some(_) => {}
+            Some(old) if old.text != doc.text => {
+                conn.execute(
+                    "UPDATE memory_docs SET text=?, tags=?, ts=?, embedding=NULL, embedding_model=NULL WHERE id=?",
+                    params![doc.text, tags, doc.ts, old.id],
+                )?;
+                count.updated += 1;
             }
+            Some(old) if old.tags != tags || old.ts.total_cmp(&doc.ts).is_ne() => {
+                conn.execute(
+                    "UPDATE memory_docs SET tags=?, ts=? WHERE id=?",
+                    params![tags, doc.ts, old.id],
+                )?;
+            }
+            Some(_) => {}
         }
-        for old in existing.into_values() {
-            conn.execute("DELETE FROM memory_docs WHERE id=?", [old.id])?;
-            count.deleted += 1;
-        }
-        Ok::<_, Error>(count)
-    })
+    }
+    for old in existing.into_values() {
+        conn.execute("DELETE FROM memory_docs WHERE id=?", [old.id])?;
+        count.deleted += 1;
+    }
+    Ok(count)
 }
 
 /// Drop the workspace's **session** docs past its newest `session_docs_max`, oldest first, returning how many went.
@@ -214,19 +256,21 @@ pub fn doc(db: &Db, key: &str, id: i64) -> Result<Option<StoredDoc>, Error> {
         .query_row(
             "SELECT id, source, ref, text, tags, ts FROM memory_docs WHERE workspace=? AND id=?",
             params![key, id],
-            |r| {
-                let tags: String = r.get(4)?;
-                Ok(StoredDoc {
-                    id: r.get(0)?,
-                    source: r.get(1)?,
-                    reference: r.get(2)?,
-                    text: r.get(3)?,
-                    tags: serde_json::from_str(&tags).unwrap_or_default(),
-                    ts: r.get(5)?,
-                })
-            },
+            decode_doc,
         )
         .optional()?)
+}
+
+pub(super) fn decode_doc(row: &Row<'_>) -> rusqlite::Result<StoredDoc> {
+    let tags: String = row.get(4)?;
+    Ok(StoredDoc {
+        id: row.get(0)?,
+        source: row.get(1)?,
+        reference: row.get(2)?,
+        text: row.get(3)?,
+        tags: serde_json::from_str(&tags).unwrap_or_default(),
+        ts: row.get(5)?,
+    })
 }
 
 /// Per source: the workspace's docs and how many of them carry a vector by `model`.
@@ -252,46 +296,109 @@ pub fn counts(
     Ok(out)
 }
 
-/// The size and mtime a session transcript had when it was last indexed.
-pub fn file_seen(db: &Db, key: &str, path: &str) -> Result<Option<(i64, f64)>, Error> {
-    Ok(db
-        .conn()
-        .query_row(
-            "SELECT size, mtime FROM memory_files WHERE workspace=? AND path=?",
-            params![key, path],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()?)
-}
+/// The latest successfully indexed size and mtime.
+pub(super) type FileStamp = (i64, f64);
 
-/// Record that transcript `path` was indexed at `size` and `mtime`.
-pub fn set_file_seen(db: &Db, key: &str, path: &str, size: i64, mtime: f64) -> Result<(), Error> {
-    db.conn().execute(
-        "INSERT INTO memory_files (workspace, path, size, mtime) VALUES (?, ?, ?, ?)
-         ON CONFLICT (workspace, path) DO UPDATE SET size=excluded.size, mtime=excluded.mtime",
-        params![key, path, size, mtime],
+/// The indexed paths; a legacy cursor with ambiguous ownership requires a fresh read even if unchanged.
+pub(super) fn files(db: &Db, key: &str) -> Result<HashMap<String, Option<FileStamp>>, Error> {
+    let mut stmt = db.conn().prepare(
+        "SELECT path, size, mtime, legacy_name IS NULL FROM memory_files WHERE workspace=?",
     )?;
-    Ok(())
+    let rows = stmt.query_map([key], |r| {
+        let stamp = if r.get(3)? {
+            Some((r.get(1)?, r.get(2)?))
+        } else {
+            None
+        };
+        Ok((r.get(0)?, stamp))
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// The transcripts the workspace indexed.
-pub fn files(db: &Db, key: &str) -> Result<Vec<String>, Error> {
-    let mut stmt = db
-        .conn()
-        .prepare("SELECT path FROM memory_files WHERE workspace=? ORDER BY path")?;
-    let rows = stmt
-        .query_map([key], |r| r.get(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(rows)
+fn file_prefix(id: i64) -> String {
+    format!("@{id}/")
 }
 
-/// Forget transcript `path`: its cursor (its docs go through [`sync`]).
-pub fn forget_file(db: &Db, key: &str, path: &str) -> Result<(), Error> {
-    db.conn().execute(
-        "DELETE FROM memory_files WHERE workspace=? AND path=?",
-        params![key, path],
-    )?;
-    Ok(())
+/// Replace one successfully read transcript and advance its cursor atomically. The opaque id is scoped
+/// to the exact path in SQLite, independent of the basename label in the public reference.
+pub(super) fn sync_file(
+    db: &Db,
+    key: &str,
+    path: &str,
+    (size, mtime): FileStamp,
+    mut docs: Vec<Doc>,
+) -> Result<SyncCount, Error> {
+    db.tx(|conn| {
+        let existing: Option<(i64, Option<String>)> = conn
+            .query_row(
+                "UPDATE memory_files SET size=?3, mtime=?4 WHERE workspace=?1 AND path=?2
+                 RETURNING id, legacy_name",
+                params![key, path, size, mtime],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (id, legacy) = if let Some(existing) = existing {
+            existing
+        } else {
+            let id = conn.query_row(
+                "INSERT INTO memory_files (workspace, path, size, mtime) VALUES (?, ?, ?, ?)
+                 RETURNING id",
+                params![key, path, size, mtime],
+                |r| r.get(0),
+            )?;
+            (id, None)
+        };
+        let prefix = file_prefix(id);
+        for doc in &mut docs {
+            doc.reference.insert_str(0, &prefix);
+        }
+        let mut count = sync_slice(conn, key, Source::Session, &prefix, &docs)?;
+        if let Some(name) = legacy {
+            conn.execute("UPDATE memory_files SET legacy_name=NULL WHERE id=?", [id])?;
+            count.deleted += clear_legacy(conn, key, &name)?;
+        }
+        Ok(count)
+    })
+}
+
+/// Remove the cursor and only the rows belonging to its exact path.
+pub(super) fn forget_file(db: &Db, key: &str, path: &str) -> Result<SyncCount, Error> {
+    db.tx(|conn| {
+        let file: Option<(i64, Option<String>)> = conn
+            .query_row(
+                "DELETE FROM memory_files WHERE workspace=? AND path=? RETURNING id, legacy_name",
+                params![key, path],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((id, legacy)) = file else {
+            return Ok(SyncCount::default());
+        };
+        let mut count = sync_slice(conn, key, Source::Session, &file_prefix(id), &[])?;
+        if let Some(name) = legacy {
+            count.deleted += clear_legacy(conn, key, &name)?;
+        }
+        Ok(count)
+    })
+}
+
+/// Pre-upgrade chunks from a shared basename have no provable owner. Keep them until every
+/// candidate path was successfully read or removed. A longer basename containing `:` is not a match.
+fn clear_legacy(conn: &Connection, key: &str, name: &str) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM memory_docs
+         WHERE workspace=?1 AND source='session' AND ref>=?2 AND ref<?3
+           AND instr(substr(ref, length(?2) + 1), ':')=0
+           AND NOT EXISTS (SELECT 1 FROM memory_files WHERE workspace=?1 AND legacy_name=?4)",
+        params![key, format!("{name}:"), format!("{name};"), name],
+    )
+}
+
+pub(super) fn clear_files(db: &Db, key: &str) -> Result<SyncCount, Error> {
+    db.tx(|conn| {
+        conn.execute("DELETE FROM memory_files WHERE workspace=?", [key])?;
+        sync_slice(conn, key, Source::Session, "", &[])
+    })
 }
 
 #[cfg(test)]
@@ -428,6 +535,39 @@ mod tests {
     }
 
     #[test]
+    fn prefix_ranges_keep_case_wildcards_and_unicode_literal() {
+        let (db, key) = test_db();
+        let refs = [
+            "É%_[*]:1#0",
+            "é%_[*]:1#0",
+            "Éxa[*]:1#0",
+            "É%_[*];1#0",
+            "É%_[*]:2#0",
+            "\u{10ffff}#0",
+        ];
+        let docs = refs.map(|reference| doc_of(Source::Session, reference, "synthetic"));
+        sync(&db, &key, Source::Session, "", &docs).unwrap();
+        assert_eq!(
+            sync(&db, &key, Source::Session, "É%_[*]:", &[])
+                .unwrap()
+                .deleted,
+            2
+        );
+        assert_eq!(
+            sync(&db, &key, Source::Session, "\u{10ffff}", &[])
+                .unwrap()
+                .deleted,
+            1
+        );
+        let remaining: Vec<_> = pending(&db, &key, "fake", 10)
+            .unwrap()
+            .into_iter()
+            .map(|(id, _)| doc(&db, &key, id).unwrap().unwrap().reference)
+            .collect();
+        assert_eq!(remaining, ["é%_[*]:1#0", "Éxa[*]:1#0", "É%_[*];1#0"]);
+    }
+
+    #[test]
     fn lexical_ranks_by_bm25_within_the_workspace_and_follows_updates() {
         let (db, key) = test_db();
         db.conn()
@@ -517,12 +657,19 @@ mod tests {
     #[test]
     fn a_transcript_cursor_is_kept_per_workspace_and_path() {
         let (db, key) = test_db();
-        assert_eq!(file_seen(&db, &key, "/s/1.jsonl").unwrap(), None);
-        set_file_seen(&db, &key, "/s/1.jsonl", 10, 2.5).unwrap();
-        set_file_seen(&db, &key, "/s/1.jsonl", 20, 3.5).unwrap();
-        assert_eq!(file_seen(&db, &key, "/s/1.jsonl").unwrap(), Some((20, 3.5)));
-        assert_eq!(files(&db, &key).unwrap(), vec!["/s/1.jsonl"]);
-        forget_file(&db, &key, "/s/1.jsonl").unwrap();
-        assert_eq!(files(&db, &key).unwrap().len(), 0);
+        db.conn()
+            .execute(
+                "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/v', 1, 1)",
+                [],
+            )
+            .unwrap();
+        let path = "/s/1.jsonl";
+        sync_file(&db, &key, path, (10, 2.5), vec![]).unwrap();
+        sync_file(&db, "/v", path, (15, 2.5), vec![]).unwrap();
+        sync_file(&db, &key, path, (20, 3.5), vec![]).unwrap();
+        assert_eq!(files(&db, &key).unwrap().get(path), Some(&Some((20, 3.5))));
+        forget_file(&db, &key, path).unwrap();
+        assert!(files(&db, &key).unwrap().is_empty());
+        assert_eq!(files(&db, "/v").unwrap().get(path), Some(&Some((15, 2.5))));
     }
 }

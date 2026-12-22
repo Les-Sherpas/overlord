@@ -69,6 +69,7 @@ impl CloseHook for RetireSession {
 
 /// Retire the closed ticket's holder when it is a worker with no other open ticket. True once no session works on the
 /// ticket any more: it had no holder, its holder is retired (by this close or before), or its row is gone.
+/// A failed retirement stops worktree cleanup; the ticket itself is already closed.
 async fn retire_holder(swarm: &Swarm, key: &str, closed: &Closed) -> Result<bool, Error> {
     let Some(name) = closed.ticket.session.as_deref() else {
         return Ok(true);
@@ -83,11 +84,11 @@ async fn retire_holder(swarm: &Swarm, key: &str, closed: &Closed) -> Result<bool
     if s.main || !worker {
         return Ok(false);
     }
-    let idle = session_load(&swarm.db(), key, name, swarm.now())?.idle;
-    if idle {
-        retire(swarm, key, name).await?;
+    if !session_load(&swarm.db(), key, name, swarm.now())?.idle {
+        return Ok(false);
     }
-    Ok(idle)
+    retire(swarm, key, name).await?;
+    Ok(true)
 }
 
 /// Remove the closed ticket `slug`'s worktree when it is clean, else trim it; one log line either way. Nothing for a

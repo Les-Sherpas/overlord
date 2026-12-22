@@ -390,28 +390,24 @@ pub async fn retire(s: &Swarm, key: &str, name: &str) -> Result<Value, Error> {
     Ok(json!({ "name": name, "steps": steps }))
 }
 
-/// The session-side half of a retirement, for a session or a special role: close its home, delete its brief. The
-/// caller checks it may go, and updates its own rows after.
+/// The session-side half of a retirement, for a session or a special role. Delete its brief only after confirming
+/// the home is closed or absent. The caller checks it may go and updates its own rows after success.
 pub async fn retire_home(
     s: &Swarm,
     key: &str,
     pane: Option<&str>,
     brief: Option<&str>,
 ) -> Result<Map<String, Value>, Error> {
-    let mut steps = Map::new();
     let main_home = main_session(&s.db(), key)?.home;
-    steps.insert(
-        "home_close".to_owned(),
-        close_home(s.host.as_ref(), pane, main_home.as_deref())
-            .await?
-            .into(),
-    );
+    let home_close = close_home(s.host.as_ref(), pane, main_home.as_deref()).await?;
     if let Some(brief) = brief.filter(|b| !b.is_empty()) {
         match std::fs::remove_file(brief) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
             _ => {}
         }
     }
-    steps.insert("brief".to_owned(), "deleted".into());
-    Ok(steps)
+    Ok(Map::from_iter([
+        ("home_close".to_owned(), home_close.into()),
+        ("brief".to_owned(), "deleted".into()),
+    ]))
 }

@@ -1598,7 +1598,72 @@ END;",
     // (its job died) or `skipped` (too large to review). `report` is the reviewer's JSON, `error` why it failed or was
     // skipped.
     &|c: &Connection| c.execute_batch(MERGE_HEAD_REVIEWS_TABLE),
+    // 142: give each indexed transcript path an opaque id, preserving attributable chunks and their vectors.
+    &memory_file_identities,
 ];
+
+/// Keep the existing cursors and ref labels. A basename shared by several paths does not identify
+/// the old chunks' owner; the index will reread those paths independently before retiring the legacy rows.
+fn memory_file_identities(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE new_memory_files (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace TEXT NOT NULL REFERENCES workspaces(key),
+            path TEXT NOT NULL,
+            size INTEGER NOT NULL,
+            mtime REAL NOT NULL,
+            legacy_name TEXT,
+            UNIQUE (workspace, path)
+         );
+         INSERT INTO new_memory_files (workspace, path, size, mtime)
+           SELECT workspace, path, size, mtime FROM memory_files ORDER BY workspace, path;
+         DROP TABLE memory_files;
+         ALTER TABLE new_memory_files RENAME TO memory_files;
+         CREATE INDEX memory_files_by_legacy_name ON memory_files (workspace, legacy_name)
+           WHERE legacy_name IS NOT NULL;",
+    )?;
+    let mut groups = BTreeMap::<(String, String), Vec<i64>>::new();
+    let mut stmt = c.prepare("SELECT id, workspace, path FROM memory_files")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, workspace, path) = row?;
+        let name = std::path::Path::new(&path)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default();
+        groups
+            .entry((workspace, name.to_owned()))
+            .or_default()
+            .push(id);
+    }
+    let mut qualify = c.prepare(
+        "UPDATE memory_docs SET ref='@' || ?1 || '/' || ref
+         WHERE workspace=?2 AND source='session' AND ref>=?3 AND ref<?4
+           AND instr(substr(ref, length(?3) + 1), ':')=0",
+    )?;
+    let mut mark = c.prepare("UPDATE memory_files SET legacy_name=? WHERE id=?")?;
+    for ((workspace, name), ids) in groups {
+        if let [id] = ids.as_slice() {
+            qualify.execute(rusqlite::params![
+                id,
+                workspace,
+                format!("{name}:"),
+                format!("{name};")
+            ])?;
+        } else {
+            for id in ids {
+                mark.execute(rusqlite::params![name, id])?;
+            }
+        }
+    }
+    Ok(())
+}
 
 /// Step 141's table ([`MIGRATIONS`]' comment).
 pub const MERGE_HEAD_REVIEWS_TABLE: &str = "CREATE TABLE merge_head_reviews (
@@ -5922,6 +5987,67 @@ fn shared_parts_stacks(
 mod tests {
     use super::{croner_schedule, edit_table_sql, jinja_tags, rename_placeholders};
     use rusqlite::Connection;
+
+    #[test]
+    fn step_142_rekeys_attributable_chunks_without_rereading_and_keeps_ambiguous_chunks() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", true).unwrap();
+        crate::migrate(&conn, &super::MIGRATIONS[..141]).unwrap();
+        conn.execute_batch(
+            "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 1, 1);
+             INSERT INTO memory_files (workspace, path, size, mtime) VALUES
+               ('/w', '/synthetic/absent/chat%.jsonl', 80, 5),
+               ('/w', '/synthetic/a/chat%.jsonl:extra', 81, 6),
+               ('/w', '/synthetic/b/chat%.jsonl:extra', 82, 7);
+             INSERT INTO memory_docs (id, workspace, source, ref, text, ts, embedding, embedding_model) VALUES
+               (10, '/w', 'session', 'chat%.jsonl:1#0', 'old cinnamon', 5, X'0000803F', 'fake'),
+               (20, '/w', 'session', 'chat%.jsonl:extra:1#0', 'old vanilla', 6, X'0000803F', 'fake');",
+        )
+        .unwrap();
+        crate::migrate(&conn, super::MIGRATIONS).unwrap();
+        let (file_id, size, needs_read): (i64, i64, bool) = conn
+            .query_row(
+                "SELECT id, size, legacy_name IS NOT NULL FROM memory_files
+                 WHERE path='/synthetic/absent/chat%.jsonl'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!((size, needs_read), (80, false));
+        let get_hit = |word| -> (i64, String, String) {
+            conn.query_row(
+                "SELECT d.id, d.ref, hex(d.embedding) FROM memory_fts
+                 JOIN memory_docs d ON d.id=memory_fts.rowid WHERE memory_fts MATCH ?",
+                [word],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            get_hit("cinnamon"),
+            (
+                10,
+                format!("@{file_id}/chat%.jsonl:1#0"),
+                "0000803F".to_owned()
+            )
+        );
+        assert_eq!(
+            get_hit("vanilla"),
+            (
+                20,
+                "chat%.jsonl:extra:1#0".to_owned(),
+                "0000803F".to_owned()
+            )
+        );
+        let legacy: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM memory_files WHERE legacy_name='chat%.jsonl:extra'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(legacy, 2);
+    }
 
     #[test]
     fn step_138_clears_open_session_turn_started_cards_and_drops_will_not_fire() {

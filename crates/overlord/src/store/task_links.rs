@@ -194,6 +194,11 @@ pub struct Row<'a> {
 /// that ticket's, untouched, and so does one recorded for another repository that bore the name ([`crate::merge::repo_moves::adopt_repo`] moves it
 /// off first).
 pub fn upsert(db: &Db, key: &str, row: &Row<'_>, now: f64) -> Result<(), Error> {
+    db.atomically(|| upsert_in(db, key, row, now).map(|_| ()))
+}
+
+/// Write the link and its history in the caller's transaction. False when an existing link blocked the write.
+fn upsert_in(db: &Db, key: &str, row: &Row<'_>, now: f64) -> Result<bool, Error> {
     let known: bool = db
         .conn()
         .query_row(
@@ -203,47 +208,48 @@ pub fn upsert(db: &Db, key: &str, row: &Row<'_>, now: f64) -> Result<(), Error> 
         )
         .optional()?
         .unwrap_or(false);
-    db.atomically(|| -> Result<(), Error> {
-        db.conn().execute(
-            "INSERT INTO task_links (workspace, slug, repo, pr, state, branch, how, slot_no, seen_ts, repo_id)
-             VALUES (?1,?2,lower(?3),?4,?5,?6,?7,?8,?9,?10)
-             ON CONFLICT (workspace, repo, pr) WHERE pr IS NOT NULL DO UPDATE SET
-               state=excluded.state, seen_ts=excluded.seen_ts,
-               branch=CASE WHEN excluded.branch <> '' THEN excluded.branch ELSE task_links.branch END,
-               slot_no=COALESCE(excluded.slot_no, task_links.slot_no),
-               repo_id=COALESCE(excluded.repo_id, task_links.repo_id)
-             WHERE task_links.slug=excluded.slug
-               AND (task_links.repo_id IS NULL OR excluded.repo_id IS NULL OR task_links.repo_id=excluded.repo_id)",
-            params![
-                key,
-                row.slug,
-                row.repo,
-                row.pr,
-                LinkState::from(row.state).as_str(),
-                row.head,
-                row.how.as_str(),
-                row.slot_no,
+    let changed = db.conn().execute(
+        "INSERT INTO task_links (workspace, slug, repo, pr, state, branch, how, slot_no, seen_ts, repo_id)
+         VALUES (?1,?2,lower(?3),?4,?5,?6,?7,?8,?9,?10)
+         ON CONFLICT (workspace, repo, pr) WHERE pr IS NOT NULL DO UPDATE SET
+           state=excluded.state, seen_ts=excluded.seen_ts,
+           branch=CASE WHEN excluded.branch <> '' THEN excluded.branch ELSE task_links.branch END,
+           slot_no=COALESCE(excluded.slot_no, task_links.slot_no),
+           repo_id=COALESCE(excluded.repo_id, task_links.repo_id)
+         WHERE task_links.slug=excluded.slug
+           AND (task_links.repo_id IS NULL OR excluded.repo_id IS NULL OR task_links.repo_id=excluded.repo_id)",
+        params![
+            key,
+            row.slug,
+            row.repo,
+            row.pr,
+            LinkState::from(row.state).as_str(),
+            row.head,
+            row.how.as_str(),
+            row.slot_no,
+            now,
+            row.repo_id
+        ],
+    )?;
+    if changed == 0 {
+        return Ok(false);
+    }
+    if !known {
+        crate::store::history::append(
+            db.conn(),
+            key,
+            row.slug,
+            &overlord_core::ticket_history::NewEntry::new(
                 now,
-                row.repo_id
-            ],
+                overlord_core::ticket_history::Kind::PrOpened,
+                overlord_core::ticket_history::Tier::Milestone,
+                &format!("{} #{} opened.", row.repo, row.pr),
+                format!("pr_opened:{}:{}", row.repo.to_lowercase(), row.pr),
+            )
+            .data(serde_json::json!({ "repo": row.repo, "pr": row.pr })),
         )?;
-        if !known {
-            crate::store::history::append(
-                db.conn(),
-                key,
-                row.slug,
-                &overlord_core::ticket_history::NewEntry::new(
-                    now,
-                    overlord_core::ticket_history::Kind::PrOpened,
-                    overlord_core::ticket_history::Tier::Milestone,
-                    &format!("{} #{} opened.", row.repo, row.pr),
-                    format!("pr_opened:{}:{}", row.repo.to_lowercase(), row.pr),
-                )
-                .data(serde_json::json!({ "repo": row.repo, "pr": row.pr })),
-            )?;
-        }
-        Ok(())
-    })
+    }
+    Ok(true)
 }
 
 /// One recorded pull request of a ticket.
@@ -422,10 +428,12 @@ pub fn drop_pending(db: &Db, key: &str, slot_no: i64) -> Result<(), Error> {
 }
 
 /// Record that merge slot `slot_no` carries `row`'s pull request: the slot's pending link gives way to it.
+/// Refused when another ticket or an earlier repository of this name already owns the link. Joins the caller's
+/// transaction.
 pub fn attach_link(db: &Db, key: &str, slot_no: i64, row: &Row<'_>, now: f64) -> Result<(), Error> {
-    db.atomically(|| -> Result<(), Error> {
+    db.atomically(|| {
         drop_pending(db, key, slot_no)?;
-        upsert(
+        if upsert_in(
             db,
             key,
             &Row {
@@ -433,7 +441,18 @@ pub fn attach_link(db: &Db, key: &str, slot_no: i64, row: &Row<'_>, now: f64) ->
                 ..*row
             },
             now,
-        )
+        )? {
+            return Ok(());
+        }
+        let Row { slug, repo, pr, .. } = *row;
+        if let Some(other) = owner(db, key, repo, pr)?.filter(|other| other.as_str() != slug) {
+            return Err(Error::refused(format!(
+                "{repo}#{pr} is a pull request of ticket {other}, not of {slug}"
+            )));
+        }
+        Err(Error::refused(format!(
+            "{repo}#{pr} is already linked to a different repository that bore the name"
+        )))
     })
 }
 

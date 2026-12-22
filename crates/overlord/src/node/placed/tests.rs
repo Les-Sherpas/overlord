@@ -177,6 +177,56 @@ async fn a_watch_gets_a_hello_then_the_agent_s_events_then_a_reset_when_the_chil
     );
 }
 
+#[tokio::test]
+async fn closing_a_remote_watch_releases_its_registration_without_waiting_for_an_event() {
+    let placed = fresh();
+    let node = laptop();
+    placed.place("A", &node, "laptop", "folders/a").unwrap();
+    placed.event(
+        &node,
+        "laptop",
+        event(
+            1,
+            SessionEvent::Status {
+                status: status(7, true),
+            },
+        ),
+    );
+    let abandoned = placed.watch("A", |_| None).unwrap();
+    let mut active = placed.watch("A", |_| None).unwrap();
+    drop(abandoned);
+    assert_eq!(placed.sessions().get("A").unwrap().watchers.len(), 1);
+    assert!(matches!(
+        active.next().await,
+        Some(WatchFrame::Hello { pid: 7, .. })
+    ));
+
+    placed.event(
+        &node,
+        "laptop",
+        event(
+            2,
+            SessionEvent::Status {
+                status: status(8, true),
+            },
+        ),
+    );
+    let mut replacement = placed.watch("A", |_| None).unwrap();
+    assert!(matches!(
+        active.next().await,
+        Some(WatchFrame::Reset { .. })
+    ));
+    assert!(active.next().await.is_none());
+    drop(active);
+    assert_eq!(placed.sessions().get("A").unwrap().watchers.len(), 1);
+    assert!(matches!(
+        replacement.next().await,
+        Some(WatchFrame::Hello { pid: 8, .. })
+    ));
+    drop(replacement);
+    assert!(placed.sessions().get("A").unwrap().watchers.is_empty());
+}
+
 #[test]
 fn only_the_central_places_a_session_and_a_node_s_event_of_another_is_dropped() {
     let placed = fresh();

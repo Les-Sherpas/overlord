@@ -398,7 +398,7 @@ async fn check_attachable(
     Ok(())
 }
 
-/// Record `pr` (read as `read`, of the repository whose GitHub id is `repo_id`) on `slot` in one lock: the slot's
+/// Record `pr` (read as `read`, of the repository whose GitHub id is `repo_id`) on `slot` in one transaction: the slot's
 /// head, its link (its pending link gives way), and a merge train its body declares and the slots it carries. Returns
 /// the slot as attached and the slots the train took.
 fn record_attached(
@@ -416,39 +416,40 @@ fn record_attached(
         base: &read.base,
         sha: &read.head,
     };
-    let attached = super::slots::attach(&db, key, slot_no, &head, now)?;
-    task_links::attach_link(
-        &db,
-        key,
-        slot_no,
-        &task_links::Row {
-            slug: &slot.slug,
-            repo,
-            pr,
-            state: read.state,
-            head: &read.branch,
-            how: task_links::How::MergeSlot,
-            slot_no: Some(slot_no),
-            repo_id: Some(repo_id),
-        },
-        now,
-    )?;
-    // A pull request whose body names what it carries is a train: the train its session declared on its base adopts
-    // it, keeping its id, so the carriages already recorded under the declaration belong to it.
-    if !read.carries.is_empty() {
-        super::train::attach_in(
+    db.tx(|_| {
+        let attached = super::slots::attach(&db, key, slot_no, &head, now)?;
+        task_links::attach_link(
             &db,
             key,
-            &attached.repo,
-            &attached.base,
-            &attached.session,
             slot_no,
-            pr,
+            &task_links::Row {
+                slug: &attached.slug,
+                repo: &attached.repo,
+                pr,
+                state: read.state,
+                head: &read.branch,
+                how: task_links::How::MergeSlot,
+                slot_no: Some(slot_no),
+                repo_id: Some(repo_id),
+            },
             now,
         )?;
-    }
-    let taken = super::train::register_in(&db, key, &attached, &read.carries, false, now)?;
-    Ok((attached, taken))
+        // A declared train adopts its driver's pull request, keeping its id and the carriages recorded under it.
+        if !read.carries.is_empty() {
+            super::train::attach_in(
+                &db,
+                key,
+                &attached.repo,
+                &attached.base,
+                &attached.session,
+                slot_no,
+                pr,
+                now,
+            )?;
+        }
+        let taken = super::train::register_in(&db, key, &attached, &read.carries, false, now)?;
+        Ok((attached, taken))
+    })
 }
 
 /// The orchestrator's notice of `pr` attached to `slot` by `by`: its line, the train it is, the other slots of its base.

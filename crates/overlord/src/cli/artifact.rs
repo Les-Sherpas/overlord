@@ -7,7 +7,7 @@
 use std::time::Duration;
 
 use overlord_core::{Env, Error};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{Ctx, Handler, Keyed, Output, Registry, is_success};
 use crate::api::routes::artifacts::view;
@@ -114,7 +114,12 @@ fn artifact_publish(mut ctx: Ctx) -> Result<Output, Error> {
     let title = ctx.args.str("title").map(str::to_owned);
     let k = Keyed::of(&mut ctx)?;
     let session = require_session(&k.db, &k.key, &GATE, &k.caller)?;
-    let body = json!({ "files": files, "title": title });
+    let mut body = Map::new();
+    body.insert("files".to_owned(), json!(files));
+    if let Some(title) = title {
+        body.insert("title".to_owned(), Value::String(title));
+    }
+    let body = Value::Object(body);
     let answer = call(&ctx, &k, &session, "POST", "/api/artifacts", Some(&body))?;
     Ok(Output::Text(published_text(&answer)))
 }

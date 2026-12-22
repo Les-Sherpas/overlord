@@ -9,7 +9,7 @@
 //! handed in and the node's frames to the central read back in order.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use overlord_core::Env;
@@ -35,11 +35,56 @@ const CENTRAL: &str = "https://central.test";
 
 /// What the node sent the central, in order.
 #[derive(Debug, Default)]
-struct Sent(Mutex<Vec<Body>>);
+struct Sent {
+    frames: Mutex<Vec<Body>>,
+    blocked: Mutex<Blocked>,
+    pause_agent: Mutex<Option<AgentGate>>,
+}
+
+#[derive(Debug, Default)]
+struct Blocked {
+    running: bool,
+    terminal: bool,
+    transcript: bool,
+}
+
+#[derive(Debug)]
+struct AgentGate {
+    entered: tokio::sync::oneshot::Sender<()>,
+    release: mpsc::Receiver<()>,
+}
 
 impl Outgoing for Sent {
     fn send(&self, body: Body) -> Result<u64, OutboxFull> {
-        let mut sent = self.0.lock().unwrap();
+        if let Body::Event(EventBody { event, .. }) = &body {
+            let refused = {
+                let blocked = self.blocked.lock().unwrap();
+                match event {
+                    SessionEvent::Status { status } if status.running => blocked.running,
+                    SessionEvent::Status { .. } => blocked.terminal,
+                    SessionEvent::Transcript { .. } => blocked.transcript,
+                    _ => false,
+                }
+            };
+            if refused {
+                return Err(OutboxFull {
+                    bytes: 1,
+                    frame_bytes: 1,
+                    max_bytes: 1,
+                });
+            }
+            if matches!(event, SessionEvent::Agent { .. })
+                && let Some(gate) = self.pause_agent.lock().unwrap().take()
+            {
+                gate.entered.send(()).unwrap();
+                // Release even when the status correctly waits behind this enqueue.
+                match gate.release.recv_timeout(Duration::from_millis(250)) {
+                    Ok(()) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(mpsc::RecvTimeoutError::Disconnected) => panic!("test abandoned its gate"),
+                }
+            }
+        }
+        let mut sent = self.frames.lock().unwrap();
         sent.push(body);
         Ok(u64::try_from(sent.len()).unwrap())
     }
@@ -48,7 +93,7 @@ impl Outgoing for Sent {
 impl Sent {
     /// The events sent: session, seq, and what kind.
     fn events(&self) -> Vec<(String, u64, &'static str)> {
-        self.0
+        self.frames
             .lock()
             .unwrap()
             .iter()
@@ -73,7 +118,7 @@ impl Sent {
     }
 
     fn last_status(&self) -> overlord_node_proto::session::SessionStatus {
-        self.0
+        self.frames
             .lock()
             .unwrap()
             .iter()
@@ -104,6 +149,10 @@ fn node() -> Node {
 
 /// A node whose git answers from `exec`'s script.
 fn node_with(exec: FakeExec) -> Node {
+    node_with_host(exec, FakeHost::of)
+}
+
+fn node_with_host(exec: FakeExec, host: impl FnOnce(Arc<Mutex<FakeRpc>>) -> FakeHost) -> Node {
     let rpc = Arc::new(Mutex::new(FakeRpc::new()));
     let sent = Arc::new(Sent::default());
     let clock = FakeClock::new(1_000.0);
@@ -111,7 +160,7 @@ fn node_with(exec: FakeExec) -> Node {
     let exec = Arc::new(exec);
     let sessions = NodeSessions::new(
         NodeSessionsConfig {
-            backend: Arc::new(FakeHost::of(Arc::clone(&rpc))),
+            backend: Arc::new(host(Arc::clone(&rpc))),
             home: home.path().to_owned(),
             central: format!("{CENTRAL}/"),
             uplink: Arc::<Sent>::clone(&sent),
@@ -222,7 +271,7 @@ async fn a_spawn_starts_the_session_in_its_replica_reports_its_status_then_forwa
 /// The bytes of every `transcript` event sent, in order, joined.
 fn transcript_sent(sent: &Sent) -> String {
     use base64::Engine as _;
-    sent.0
+    sent.frames
         .lock()
         .unwrap()
         .iter()
@@ -656,6 +705,158 @@ async fn a_stop_of_a_session_the_node_does_not_run_still_tells_the_central_it_is
     assert!(!node.sent.last_status().running);
 }
 
+fn kill(session: &str) -> StopBody {
+    StopBody {
+        session: session.to_owned(),
+        mode: StopMode::Kill,
+        deadline_secs: 0,
+    }
+}
+
+#[tokio::test]
+async fn a_full_outbox_retries_a_terminal_status_even_after_the_home_is_gone() {
+    let node = node();
+    node.sessions.handle(frame(1, spawn("A"))).await;
+    node.sent.blocked.lock().unwrap().terminal = true;
+
+    node.sessions.stop(kill("A")).await.unwrap();
+    assert!(!node.rpc.lock().unwrap().sessions.contains_key("A"));
+    assert_eq!(node.sessions.running(), Vec::<String>::new());
+    assert!(node.sent.last_status().running);
+
+    node.sessions.poll().await;
+    assert_eq!(node.sent.events(), [("A".to_owned(), 1, "status")]);
+    node.sent.blocked.lock().unwrap().terminal = false;
+    node.sessions.poll().await;
+    node.sessions.poll().await;
+    assert_eq!(
+        node.sent.events(),
+        [("A".to_owned(), 1, "status"), ("A".to_owned(), 2, "status")]
+    );
+    let stopped = node.sent.last_status();
+    assert!(!stopped.running);
+    assert_eq!(stopped.session.as_deref(), Some("/s/A.jsonl"));
+}
+
+#[tokio::test]
+async fn a_terminal_status_waits_for_the_last_transcript_piece_to_be_queued() {
+    let node = node();
+    node.sessions.handle(frame(1, spawn("A"))).await;
+    let bucket = node.home.path().join(".sessions/bucket");
+    std::fs::create_dir_all(&bucket).unwrap();
+    let file = bucket.join("a.jsonl");
+    std::fs::write(&file, "first\n").unwrap();
+    node.sessions
+        .handle(frame(
+            2,
+            Body::Tail(overlord_node_proto::TailBody {
+                session: "A".to_owned(),
+                file: file.to_string_lossy().into_owned(),
+                from: 0,
+            }),
+        ))
+        .await;
+    assert_eq!(transcript_sent(&node.sent), "first\n");
+
+    std::fs::write(&file, "first\nlast\n").unwrap();
+    node.sent.blocked.lock().unwrap().transcript = true;
+    node.sessions.stop(kill("A")).await.unwrap();
+    assert_eq!(transcript_sent(&node.sent), "first\n");
+    assert!(node.sent.last_status().running);
+
+    node.sent.blocked.lock().unwrap().transcript = false;
+    node.sessions.poll().await;
+    assert_eq!(transcript_sent(&node.sent), "first\nlast\n");
+    assert!(!node.sent.last_status().running);
+    assert_eq!(
+        node.sent.events(),
+        [
+            ("A".to_owned(), 1, "status"),
+            ("A".to_owned(), 2, "transcript"),
+            ("A".to_owned(), 3, "transcript"),
+            ("A".to_owned(), 4, "status"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_new_start_supersedes_a_pending_stop_even_if_its_running_status_must_retry() {
+    let node = node();
+    node.sessions.handle(frame(1, spawn("A"))).await;
+    let old_child = node.sent.last_status().pid;
+    node.sent.blocked.lock().unwrap().terminal = true;
+    node.sessions.stop(kill("A")).await.unwrap();
+
+    node.sent.blocked.lock().unwrap().running = true;
+    node.sessions.handle(frame(2, spawn("A"))).await;
+    node.sent.blocked.lock().unwrap().terminal = false;
+    node.sessions.poll().await;
+    assert_eq!(node.sent.events(), [("A".to_owned(), 1, "status")]);
+
+    node.sent.blocked.lock().unwrap().running = false;
+    node.sessions.poll().await;
+    node.sessions.poll().await;
+    let running = node.sent.last_status();
+    assert!(running.running);
+    assert_ne!(running.pid, old_child);
+    assert_eq!(
+        node.sent.events(),
+        [("A".to_owned(), 1, "status"), ("A".to_owned(), 2, "status")]
+    );
+}
+
+#[tokio::test]
+async fn an_unavailable_status_probe_does_not_confirm_a_stop() {
+    let node = node_with_host(FakeExec::new(), |_| FakeHost::down());
+    assert!(node.sessions.stop(kill("A")).await.is_err());
+    node.sessions.poll().await;
+    assert_eq!(node.sent.events(), Vec::<(String, u64, &str)>::new());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_watch_and_status_frames_are_queued_in_session_sequence_order() {
+    let node = node();
+    node.sessions.handle(frame(1, spawn("A"))).await;
+    let (entered, agent_is_in_send) = tokio::sync::oneshot::channel();
+    let (release, wait_for_status) = mpsc::channel();
+    *node.sent.pause_agent.lock().unwrap() = Some(AgentGate {
+        entered,
+        release: wait_for_status,
+    });
+    let event = json!({ "type": "message_end" })
+        .as_object()
+        .unwrap()
+        .clone();
+    {
+        let mut rpc = node.rpc.lock().unwrap();
+        rpc.sessions.get_mut("A").unwrap().settled = Some(false);
+        rpc.watchers["A"][0]
+            .send(WatchFrame::Event {
+                pid: 501,
+                seq: 1,
+                event,
+            })
+            .unwrap();
+    }
+    agent_is_in_send.await.unwrap();
+
+    node.sessions.poll().await;
+    // The test sink waits for this status, or times out when the status is properly serialized behind it.
+    match release.send(()) {
+        Ok(()) | Err(mpsc::SendError(())) => {}
+    }
+    until(|| node.sent.events().len() == 3).await;
+    assert_eq!(
+        node.sent.events(),
+        [
+            ("A".to_owned(), 1, "status"),
+            ("A".to_owned(), 2, "agent"),
+            ("A".to_owned(), 3, "status"),
+        ]
+    );
+    assert_eq!(node.sent.last_status().settled, Some(false));
+}
+
 fn op(replica: &str, epoch: u64, op: Op) -> Body {
     Body::Op(OpBody {
         replica: replica.to_owned(),
@@ -666,14 +867,14 @@ fn op(replica: &str, epoch: u64, op: Op) -> Body {
 
 impl Sent {
     fn last(&self) -> Body {
-        self.0.lock().unwrap().last().cloned().unwrap()
+        self.frames.lock().unwrap().last().cloned().unwrap()
     }
 
     /// The manifest the node's `artifact` frames carry, rebuilt from its pieces.
     fn manifest(&self) -> Manifest {
         use base64::Engine as _;
         let mut bytes = Vec::new();
-        for body in self.0.lock().unwrap().iter() {
+        for body in self.frames.lock().unwrap().iter() {
             if let Body::Artifact(piece) = body {
                 assert_eq!(piece.offset, u64::try_from(bytes.len()).unwrap());
                 bytes.extend(
@@ -687,7 +888,7 @@ impl Sent {
     }
 
     fn has_artifact(&self) -> bool {
-        self.0
+        self.frames
             .lock()
             .unwrap()
             .iter()
@@ -796,8 +997,8 @@ async fn a_failed_snapshot_answers_its_op_with_op_failed_and_makes_nothing() {
             ),
         ))
         .await;
-    until_snapshot_sent(|| !node.sent.0.lock().unwrap().is_empty()).await;
-    let sent = node.sent.0.lock().unwrap().clone();
+    until_snapshot_sent(|| !node.sent.frames.lock().unwrap().is_empty()).await;
+    let sent = node.sent.frames.lock().unwrap().clone();
     let [Body::Error(error)] = sent.as_slice() else {
         panic!("{sent:?} is not one error frame");
     };

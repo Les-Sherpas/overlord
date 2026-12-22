@@ -78,17 +78,15 @@ pub fn list(
     args.push(Box::new(i64::try_from(limit).unwrap_or(i64::MAX)));
     args.push(Box::new(i64::try_from(offset).unwrap_or(i64::MAX)));
     let mut stmt = db.conn().prepare(&format!(
-        "SELECT id FROM memory_docs WHERE {clause} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?"
+        "SELECT id, source, ref, text, tags, ts FROM memory_docs
+         WHERE {clause} ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?"
     ))?;
-    let ids = stmt
-        .query_map(params_from_iter(args.iter().map(AsRef::as_ref)), |r| {
-            r.get::<_, i64>(0)
-        })?
+    let docs = stmt
+        .query_map(
+            params_from_iter(args.iter().map(AsRef::as_ref)),
+            store::decode_doc,
+        )?
         .collect::<Result<Vec<_>, _>>()?;
-    let mut docs = Vec::with_capacity(ids.len());
-    for id in ids {
-        docs.extend(store::doc(db, key, id)?);
-    }
     Ok((docs, usize::try_from(total).unwrap_or(0)))
 }
 
@@ -212,6 +210,43 @@ mod tests {
         assert_eq!(rows.len(), 1);
         let (page, total) = list(&db, &key, &Filter::default(), 1, 1).unwrap();
         assert_eq!((page[0].source.as_str(), total), ("subject", 3));
+    }
+
+    #[test]
+    fn a_filtered_page_returns_complete_rows_in_descending_id_order_when_times_tie() {
+        let (db, key) = seeded();
+        for reference in ["2#0", "3#0", "4#0"] {
+            let doc = Doc {
+                source: Source::Note,
+                reference: reference.to_owned(),
+                text: format!("A note for {reference}"),
+                tags: vec!["subject:my-ticket".to_owned(), "session:Ann".to_owned()],
+                ts: 20.0,
+            };
+            store::sync(&db, &key, doc.source, reference, &[doc]).unwrap();
+        }
+        let filter = Filter {
+            sources: vec![Source::Note],
+            since: Some(20.0),
+            until: Some(20.0),
+        };
+        let (page, total) = list(&db, &key, &filter, 2, 1).unwrap();
+        assert_eq!(total, 3);
+        assert!(page[0].id > page[1].id);
+        assert_eq!(
+            page.iter()
+                .map(|d| (d.reference.as_str(), d.text.as_str(), d.ts))
+                .collect::<Vec<_>>(),
+            [
+                ("3#0", "A note for 3#0", 20.0),
+                ("2#0", "A note for 2#0", 20.0)
+            ]
+        );
+        for doc in page {
+            assert_eq!(doc.source, "note");
+            assert_eq!(doc.tags, ["subject:my-ticket", "session:Ann"]);
+        }
+        assert_eq!(list(&db, &key, &filter, 2, 3).unwrap(), (vec![], 3));
     }
 
     #[tokio::test]

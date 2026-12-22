@@ -388,7 +388,15 @@ async fn send_verb(ctx: Ctx) -> Result<Output, Error> {
         }
     };
     let notify = Arc::new(crate::notice::RpcNotify::new(Arc::clone(&rpc)));
-    send(rpc.as_ref(), notify, session, text, delivery).await?;
+    send(
+        rpc.as_ref(),
+        notify,
+        session,
+        text,
+        delivery,
+        ctx.daemon_runtime.as_ref(),
+    )
+    .await?;
     Ok(Output::Json(json!({
         "sent": session,
         "node": node,

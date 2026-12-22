@@ -8,7 +8,7 @@ use overlord_testkit::World;
 use serde_json::Value;
 
 use crate::cli::registry;
-use crate::config::stored::MEMORY_BACKEND;
+use crate::config::stored::{MEMORY_BACKEND, MEMORY_SESSIONS};
 use crate::store::stored::store_value;
 
 const KEY: &str = "/w";
@@ -119,6 +119,84 @@ fn recall_answers_in_the_shape_hindsight_does_and_search_shows_the_scores() {
     assert_eq!(hits[0]["lexical"]["rank"], 1);
     assert!(hits[0]["lexical"]["bm25"].as_f64().unwrap() >= 0.0);
     assert_eq!(hits[0]["vector"], Value::Null);
+}
+
+#[test]
+fn search_keeps_same_basename_transcripts_distinct_and_removal_only_drops_one() {
+    let world = world(None);
+    let dir = StateDir::resolve(&world.env).unwrap();
+    let db = Db::open(&overlord_db::path_in(dir.path()), &world.env).unwrap();
+    store_value(&db, KEY, MEMORY_SESSIONS, "on", 0.0).unwrap();
+    let temp = tempfile::tempdir().unwrap();
+    let [first, _second] = ["synthetic-amber", "synthetic-violet"].map(|name| {
+        let folder = temp.path().join(name);
+        std::fs::create_dir(&folder).unwrap();
+        let path = folder.join("transcript.jsonl");
+        let transcript = serde_json::json!({
+            "type": "message",
+            "message": {"role": "assistant", "content": format!("heliotrope {name} ").repeat(25)}
+        });
+        std::fs::write(&path, transcript.to_string()).unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO sessions (workspace, name, profile, session_file, created_ts)
+                 VALUES (?, ?, 'worker', ?, 1)",
+                rusqlite::params![KEY, name, path.to_str().unwrap()],
+            )
+            .unwrap();
+        path
+    });
+    let (code, out) = run(&world, &["memory", "init", "--project", KEY]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["transcripts"], 2);
+    assert_eq!(
+        out["docs"]["inserted"], 7,
+        "three records and two chunks per transcript"
+    );
+
+    let search = || {
+        let (code, result) = run(
+            &world,
+            &[
+                "memory",
+                "search",
+                "--project",
+                KEY,
+                "--query",
+                "heliotrope",
+            ],
+        );
+        assert_eq!(code, 0, "{result}");
+        result
+    };
+    let result = search();
+    let hits = result["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 2, "{result}");
+    assert_ne!(hits[0]["document_id"], hits[1]["document_id"]);
+    for hit in hits {
+        let id = hit["document_id"].as_str().unwrap();
+        assert!(id.ends_with("/transcript.jsonl:1"), "{id}");
+        assert!(!id.contains("synthetic-"), "{id}");
+    }
+    let violet = hits
+        .iter()
+        .find(|h| h["text"].as_str().unwrap().contains("synthetic-violet"))
+        .unwrap()["document_id"]
+        .clone();
+    std::fs::remove_file(first).unwrap();
+    let (code, out) = run(&world, &["memory", "init", "--project", KEY]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(out["docs"]["deleted"], 2);
+    let result = search();
+    let hits = result["hits"].as_array().unwrap();
+    assert_eq!(hits.len(), 1, "{result}");
+    assert_eq!(hits[0]["document_id"], violet);
+    assert!(
+        hits[0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("synthetic-violet")
+    );
 }
 
 #[test]
@@ -521,7 +599,10 @@ mod hooks {
         let world = world(None);
         let hooks = MemoryHooks::of(&world.env).unwrap();
         let block = hooks
-            .context_block(KEY, "per-repo lock for dispatch")
+            .context_block(
+                KEY,
+                "Fix the dispatch lock\nKeep the per-repo lock for dispatch.",
+            )
             .await
             .unwrap();
         assert!(block.contains("Workspace memory (local index"), "{block}");

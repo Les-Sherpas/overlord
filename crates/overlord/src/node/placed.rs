@@ -28,14 +28,14 @@ pub(crate) mod store;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use overlord_core::Error;
 use overlord_db::Db;
 use overlord_node_proto::session::SessionStatus;
 use overlord_node_proto::{EventBody, NodeId, SessionEvent};
 use rusqlite::Connection;
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender, unbounded_channel};
 
 use super::offline::{OfflineChoice, ParkReason, Parked};
 use crate::rpc::backend::WatchStream;
@@ -137,10 +137,29 @@ pub struct PlacedView {
     pub parked: Option<Parked>,
 }
 
+type Sessions = Mutex<BTreeMap<String, Placed>>;
+
+/// Remove just this watch when its stream is dropped, without keeping the placement or the channel alive.
+struct Unwatch {
+    sessions: Weak<Sessions>,
+    name: String,
+    sender: WeakUnboundedSender<WatchFrame>,
+}
+
+impl Drop for Unwatch {
+    fn drop(&mut self) {
+        if let (Some(sessions), Some(sender)) = (self.sessions.upgrade(), self.sender.upgrade())
+            && let Some(placed) = crate::locks::lock(&sessions).get_mut(&self.name)
+        {
+            placed.watchers.retain(|other| !other.same_channel(&sender));
+        }
+    }
+}
+
 /// Every session placed on a node, by name, kept in the db.
 #[derive(Debug)]
 pub struct PlacedSessions {
-    sessions: Mutex<BTreeMap<String, Placed>>,
+    sessions: Arc<Sessions>,
     next_id: AtomicU64,
     /// Sessions the user failed while their node slept, each with that node: their child there is stopped once it is
     /// back. One session may be failed on several nodes in turn.
@@ -156,11 +175,11 @@ impl PlacedSessions {
             (store::placements(&db)?, store::abandoned(&db)?)
         };
         Ok(PlacedSessions {
-            sessions: Mutex::new(
+            sessions: Arc::new(Mutex::new(
                 rows.into_iter()
                     .map(|row| (row.session, row.placed))
                     .collect(),
-            ),
+            )),
             next_id: AtomicU64::new(1),
             abandoned: Mutex::new(abandoned.into_iter().collect()),
             db,
@@ -737,8 +756,13 @@ impl PlacedSessions {
         };
         // The receiver is alive: the send cannot fail.
         let _ = tx.send(hello);
+        let guard = Unwatch {
+            sessions: Arc::downgrade(&self.sessions),
+            name: session.to_owned(),
+            sender: tx.downgrade(),
+        };
         placed.watchers.push(tx);
-        Ok(WatchStream::new(rx, Box::new(())))
+        Ok(WatchStream::new(rx, Box::new(guard)))
     }
 }
 

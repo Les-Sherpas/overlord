@@ -14,25 +14,24 @@
 //!    the user sees never changes under them.
 //! 3. The user approves or denies the card ([`decide`]). An approval names the command's digest the card showed and
 //!    sends `approve` with it, then `op` `run` with the command; a denial sends `deny`.
-//! 4. Node: `approve` is taken only when its digest is the requested command's, `run` only when its command's digest
-//!    is the approved one; anything else is refused with an `approval_mismatch` `error` frame and runs nothing. A run
-//!    is single use, a denied request is forgotten: neither ever runs.
-//! 5. Node: before anything spawns, the node draws its own confirm ([`super::local_approval`]): a dialog on the node's
-//!    screen showing the full command, its directory, the session that asked and its why (quoted as the session's
-//!    claim), then Touch ID or the Mac password ([`NodeApprovals::execute`]). Denied, cancelled or unanswered within
-//!    [`LOCAL_CONFIRM_WITHIN`], nothing runs: the central gets a `prompt_cancelled` `error` frame naming the `run`, and
-//!    the session a notice. A node with no confirm (no Mac helper socket) runs no machine change: `op_failed`. A node
-//!    whose own `nodes.exec` is `unattended` (its user approved that on the node, [`super::node_exec`]) draws no
-//!    confirm: the card's approval in the central's panel is the user's yes. Once approved there, the command runs in
-//!    the session's directory with no stdin and its output and exit code go back to the session as a notice.
+//! 4. Node: `approve` is taken only when its digest is the requested command's and the unanswered request has not
+//!    expired. `run` is taken only when its command's digest is the approved one. Anything else is refused with an
+//!    `approval_mismatch` `error` frame and runs nothing. A run is single use; a denied request is forgotten.
+//! 5. Node: before anything spawns, the node checks its live `nodes.exec` ([`NodeApprovals::execute`]). `approve`
+//!    draws a local confirm ([`super::local_approval`]) showing the full command, directory, session and its why
+//!    (quoted as the session's claim), followed by Touch ID or the Mac password. A denial, cancellation or no answer
+//!    within [`LOCAL_CONFIRM_WITHIN`] gets `prompt_cancelled`; no local approver, `off` or an invalid policy gets
+//!    `op_failed`. Both errors name the `run`, and the session hears why nothing ran. `unattended` draws no confirm:
+//!    the card's approval is enough. An allowed command runs in the session's directory with no stdin, and its output
+//!    and exit code go back to the session as a notice.
 //!
 //! No secret travels: no frame has a field that could carry one (`overlord_node_proto`'s schema test), the run has no
-//! stdin, so a `sudo` in it asks for nothing. A node with no confirm runs no machine change. A request's script digest is the
-//! session's claim, shown as such: only the command's digest is bound.
+//! stdin, so a `sudo` in it asks for nothing. A request's script digest is the session's claim, shown as such: only
+//! the command's digest is bound.
 //!
 //! Known limits (decision D12, security finding NODE-5): the node no longer trusts the central's `approve` alone. A
-//! central taken over can approve any request a node holds and send its `run`; the command still runs only once the
-//! user approved it again on the node's own screen, which shows it whole ([`COMMAND_MAX_BYTES`] at most). The request
+//! central taken over can approve any live request a node holds and send its `run`; in `approve` mode the command
+//! still needs the node user's approval on a screen that shows it whole ([`COMMAND_MAX_BYTES`] at most). The request
 //! itself still comes from the central (`ask_approval`), so the session and why the node's confirm names are what the
 //! central relayed: the confirm quotes them as the session's claim. A run's askpass lives in a private directory (0700)
 //! of the node user: a process of that same user, the node's sessions included, could still reach it.
@@ -612,6 +611,12 @@ struct NodeRequest {
     asked_ts: f64,
 }
 
+impl NodeRequest {
+    fn expired(&self, now: f64, ttl: Duration) -> bool {
+        now - self.asked_ts >= ttl.as_secs_f64()
+    }
+}
+
 /// An approved command, taken off its request, to run once ([`NodeApprovals::execute`]).
 #[derive(Debug)]
 pub struct ApprovedRun {
@@ -728,7 +733,7 @@ impl NodeApprovals {
         {
             let mut requests = self.requests();
             let now = self.clock.now();
-            requests.retain(|_, waiting| now - waiting.asked_ts < self.request_ttl.as_secs_f64());
+            requests.retain(|_, waiting| !waiting.expired(now, self.request_ttl));
             if requests.len() >= NODE_REQUESTS_MAX {
                 return Err(Error::refused(format!(
                     "{NODE_REQUESTS_MAX} requests of this node wait for the user already"
@@ -808,8 +813,8 @@ impl NodeApprovals {
         }
     }
 
-    /// The central's `approve` (frame `of`): taken when it names the digest of the request's command, else refused.
-    /// Taken again with the same digest, it changes nothing.
+    /// The central's `approve` (frame `of`): taken when it names the digest of the request's command and the
+    /// unanswered request has not expired. Taken again with the same digest, it changes nothing.
     pub fn approve(&self, of: &FrameId, approve: &ApproveBody) {
         let refused = {
             let mut requests = self.requests();
@@ -818,6 +823,16 @@ impl NodeApprovals {
                     "no request {} waits on this node: it ran, was denied, or never was",
                     approve.request
                 )),
+                Some(request)
+                    if request.approved.is_none()
+                        && request.expired(self.clock.now(), self.request_ttl) =>
+                {
+                    requests.remove(&approve.request);
+                    Some(format!(
+                        "request {} expired before it was approved",
+                        approve.request
+                    ))
+                }
                 Some(request) if request.command_sha256 != approve.command_sha256 => Some(format!(
                     "request {} asks to run the command of digest {}, and the approval names {}",
                     approve.request,
@@ -906,11 +921,8 @@ impl NodeApprovals {
         }
     }
 
-    /// Run an approved command once the user approved it again on the node's own screen ([`ApprovedRun::confirm_text`]
-    /// within [`LOCAL_CONFIRM_WITHIN`]), in its session's directory, with no stdin and at most
-    /// `nodes.approval-run-seconds`, then tell the session how it went: its exit code and the end of its output. A
-    /// confirm denied, cancelled or unanswered runs nothing and is answered to the central (`prompt_cancelled`); a node
-    /// with no confirm runs nothing (`op_failed`); both are told to the session.
+    /// Run an approved command when the node's policy permits it, in its session's directory, with no stdin and at
+    /// most `nodes.approval-run-seconds`. Tell the session its exit code and the end of its output, or why it did not run.
     pub async fn execute(&self, run: ApprovedRun) {
         if !self.confirmed(&run).await {
             return;
@@ -943,46 +955,50 @@ impl NodeApprovals {
         self.tell(&run.session, &text).await;
     }
 
-    /// Draw the node's own confirm of `run`: true when the user approved it, or with no dialog when this node's
-    /// `nodes.exec` is `unattended` (the user approved the card in the central's panel). Otherwise nothing runs: the
-    /// central hears why (`prompt_cancelled` for an answer of the user's or none in time, `op_failed` for a node with
-    /// no confirm), and so does the session.
+    /// Check the live `nodes.exec` policy and, only in `approve` mode, ask for a local confirmation. Report a refusal
+    /// to both the central and the session.
     async fn confirmed(&self, run: &ApprovedRun) -> bool {
-        if crate::config::daemon::node_exec_mode(&self.env).is_ok_and(|m| m == ExecMode::Unattended)
-        {
-            return true;
-        }
-        let answer = self
-            .approver
-            .confirm(
-                LOCAL_CONFIRM_TITLE,
-                &run.confirm_text(),
-                LOCAL_CONFIRM_WITHIN,
-            )
-            .await;
-        let (code, why) = match answer {
-            Confirmed::Approved => return true,
-            Confirmed::Denied => (
-                ErrorCode::PromptCancelled,
-                "the user denied it in this node's own confirm".to_owned(),
-            ),
-            Confirmed::Cancelled => (
-                ErrorCode::PromptCancelled,
-                "the user cancelled this node's own confirm".to_owned(),
-            ),
-            Confirmed::TimedOut => (
-                ErrorCode::PromptCancelled,
-                format!(
-                    "nobody answered this node's own confirm within {} s",
-                    LOCAL_CONFIRM_WITHIN.as_secs()
-                ),
-            ),
-            Confirmed::Unavailable => (
+        let (code, why) = match crate::config::daemon::node_exec_mode(&self.env) {
+            Ok(ExecMode::Unattended) => return true,
+            Ok(ExecMode::Off) => (
                 ErrorCode::OpFailed,
-                "this node has no local approver (the Mac's helper, with Touch ID or a Mac password), \
-                 and an approved machine change runs on a node only once its user approves it there too"
-                    .to_owned(),
+                "this node's nodes.exec is off; it runs no machine changes".to_owned(),
             ),
+            Err(e) => (ErrorCode::OpFailed, e.message().to_owned()),
+            Ok(ExecMode::Approve) => {
+                let answer = self
+                    .approver
+                    .confirm(
+                        LOCAL_CONFIRM_TITLE,
+                        &run.confirm_text(),
+                        LOCAL_CONFIRM_WITHIN,
+                    )
+                    .await;
+                match answer {
+                    Confirmed::Approved => return true,
+                    Confirmed::Denied => (
+                        ErrorCode::PromptCancelled,
+                        "the user denied it in this node's own confirm".to_owned(),
+                    ),
+                    Confirmed::Cancelled => (
+                        ErrorCode::PromptCancelled,
+                        "the user cancelled this node's own confirm".to_owned(),
+                    ),
+                    Confirmed::TimedOut => (
+                        ErrorCode::PromptCancelled,
+                        format!(
+                            "nobody answered this node's own confirm within {} s",
+                            LOCAL_CONFIRM_WITHIN.as_secs()
+                        ),
+                    ),
+                    Confirmed::Unavailable => (
+                        ErrorCode::OpFailed,
+                        "this node has no local approver (the Mac's helper, with Touch ID or a Mac password), \
+                         and an approved machine change runs on a node only once its user approves it there too"
+                            .to_owned(),
+                    ),
+                }
+            }
         };
         self.answer_run(
             &run.of,

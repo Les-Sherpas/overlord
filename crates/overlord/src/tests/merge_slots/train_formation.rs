@@ -562,7 +562,7 @@ fn a_slot_takes_only_a_pull_request_of_its_own_repository() {
 #[test]
 fn a_train_s_own_slot_never_waits_on_the_slots_it_carries_and_is_called_once_ready() {
     let s = Suite::new();
-    let _id = s.declared_from_ordered_slots();
+    let id = s.declared_from_ordered_slots();
     for (slot, pr, head) in [(1, 10, SHA), (2, 11, HEAD2)] {
         s.pr_body(REPO, pr, "OPEN", "main", head, "Ticket: fix-one\n");
         assert_eq!(s.attach(slot, pr).code, 0);
@@ -589,6 +589,26 @@ fn a_train_s_own_slot_never_waits_on_the_slots_it_carries_and_is_called_once_rea
             rusqlite::params![KEY, train_slot],
         )
         .unwrap();
+    let db = s.db();
+    let before = s.slot(train_slot);
+    let declared = train_of_id(&db, KEY, id).unwrap().unwrap();
+    let members = active_members(&db, KEY).unwrap();
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10, #11, #999\n");
+    let refused = s.attach(train_slot, 20);
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    assert!(
+        refused.error().contains("#999 has no slot"),
+        "{}",
+        refused.out
+    );
+    assert_eq!(s.slot(train_slot), before);
+    assert_eq!(train_of_id(&db, KEY, id).unwrap(), Some(declared));
+    assert_eq!(active_members(&db, KEY).unwrap(), members);
+    assert_eq!(
+        count_events(&db, KEY, train_slot, "dependency-waived").unwrap(),
+        0
+    );
+
     s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10, #11\n");
     assert_eq!(s.attach(train_slot, 20).code, 0);
     assert_eq!(s.slot(train_slot).depends, Vec::<i64>::new());

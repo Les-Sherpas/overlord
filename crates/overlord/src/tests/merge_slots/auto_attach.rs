@@ -5,6 +5,9 @@
 use super::*;
 
 use crate::merge::attach::{AttachCtx, attach_found};
+use crate::merge::slots::{count_events, event_kind::ATTACHED};
+use crate::merge::train::{carried_prs, train_of_pr};
+use crate::store::history;
 use crate::tests::notice_support::{Told, body};
 
 impl Suite {
@@ -152,4 +155,55 @@ async fn a_refused_attach_is_told_once_per_reason_the_link_waits_and_the_fix_att
         .attach_found_at(1, T0 + 180.0, &[("feat/fix-one", 10)])
         .await;
     assert_eq!(attached.and_then(|a| a.pr), Some(10));
+}
+
+#[tokio::test]
+async fn invalid_carriages_roll_back_auto_attach_and_the_corrected_train_retries() {
+    let s = Suite::new();
+    s.pr(REPO, 10, "OPEN", "main", SHA);
+    let carriage = s.order("fix-one", &[]).slot();
+    assert_eq!(s.attach(carriage, 10).code, 0);
+    let slot = s.order("fix-two", &["--branch", "pr-20"]).slot();
+    let ordered = s.slot(slot);
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #999\n");
+
+    let (none, sent) = s.attach_found_at(slot, T0 + 60.0, &[("pr-20", 20)]).await;
+    assert!(none.is_none());
+    let refused = to(&sent, ANN);
+    assert_eq!(refused.len(), 1, "{sent:?}");
+    assert!(body(&refused[0]).contains(&format!("{STORED}#999 has no slot")));
+    assert!(to(&sent, ORCH).is_empty(), "{sent:?}");
+
+    let db = s.db();
+    assert_eq!(s.slot(slot), ordered);
+    assert_eq!(s.links("fix-two"), ["pending pr-20 pr=- slot=2 merge-slot"]);
+    assert_eq!(count_events(&db, KEY, slot, ATTACHED).unwrap(), 0);
+    assert!(
+        history::page(&db, KEY, "fix-two", None, history::PAGE_DEFAULT)
+            .unwrap()
+            .entries
+            .iter()
+            .all(|e| e.kind != "pr_opened")
+    );
+    assert!(train_of_pr(&db, KEY, REPO, 20).unwrap().is_none());
+
+    // This refusal occurs after #10 has been registered provisionally, not just before registration.
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10, #20\n");
+    let (none, sent) = s.attach_found_at(slot, T0 + 120.0, &[("pr-20", 20)]).await;
+    assert!(none.is_none());
+    assert!(sent.iter().any(|m| body(m).contains("cannot carry itself")));
+    assert_eq!(s.slot(slot), ordered);
+    assert!(train_of_pr(&db, KEY, REPO, 20).unwrap().is_none());
+    assert_eq!(count_events(&db, KEY, carriage, "carried").unwrap(), 0);
+
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10\n");
+    let (attached, _) = s.attach_found_at(slot, T0 + 180.0, &[("pr-20", 20)]).await;
+    let attached = attached.expect("the corrected train attaches on the same pending slot");
+    assert_eq!(
+        (attached.pr, attached.state.as_str()),
+        (Some(20), "preparing")
+    );
+    assert_eq!(s.links("fix-two"), ["open pr-20 pr=20 slot=2 merge-slot"]);
+    assert_eq!(count_events(&db, KEY, slot, ATTACHED).unwrap(), 1);
+    assert_eq!(carried_prs(&db, KEY, REPO, 20).unwrap(), [10]);
 }
