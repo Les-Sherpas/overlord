@@ -836,7 +836,6 @@ impl PlacedSessions {
     pub(crate) fn stop_failed(&self, session: &str, mark: LegacyStopId) {
         if let Some(placed) = self.sessions().get_mut(session)
             && placed.legacy_stop == Some(mark)
-            && placed.stop_admission.is_none()
         {
             placed.stopping = None;
             placed.legacy_stop = None;

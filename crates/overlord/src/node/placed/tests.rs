@@ -535,6 +535,39 @@ fn assert_legacy_stop_retry(mode: AfterStop, status_before_ack: bool) {
 }
 
 #[test]
+fn a_refused_move_does_not_leave_a_stop_marker_when_member_admission_also_fails() {
+    const WORKSPACE: &str = "/test/workspace";
+    let db = Arc::new(Mutex::new(testdb()));
+    {
+        let conn = db.lock().unwrap();
+        init_workspace(&conn, WORKSPACE, "Lead", 1.0, &WorkspaceFields::default()).unwrap();
+        add_node_session(&conn, WORKSPACE, "A", "laptop", None, 1.0).unwrap();
+    }
+    let placed = reloaded(&db);
+    placed.place("A", &laptop(), "laptop", "folders/a").unwrap();
+    let (claim, _) = placed.claimed("A").unwrap();
+    let old = placed
+        .stopping_if("A", AfterStop::Keep, Some(claim))
+        .unwrap();
+
+    let member_stop = placed.begin_node_stop("A", claim, WORKSPACE).unwrap();
+    assert!(
+        placed
+            .with_stop::<()>("A", claim, Some(old), || panic!("move sent"))
+            .is_err()
+    );
+    placed.stop_failed("A", old);
+    assert!(
+        placed
+            .with_stop::<()>("A", claim, None, || Err(Error::refused("link closed")))
+            .is_err()
+    );
+    drop(member_stop);
+    assert!(reloaded(&db).get("A").unwrap().stopping.is_none());
+    placed.begin_node_stop("A", claim, WORKSPACE).unwrap();
+}
+
+#[test]
 fn an_old_move_timeout_cannot_erase_a_new_stop_on_the_same_claim() {
     let placed = fresh();
     let node = laptop();
