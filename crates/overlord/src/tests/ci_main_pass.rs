@@ -750,6 +750,52 @@ async fn a_failed_rerun_waits_for_a_newly_failing_gate_to_replace_its_old_skip()
 }
 
 #[tokio::test]
+async fn a_failed_release_job_does_not_keep_its_green_gate_pending() {
+    let w = world();
+    let host = w.host();
+    let baseline = reads(&[commit(
+        7,
+        "change 7 (#7)",
+        &[
+            item("main / rust", "SUCCESS", 10),
+            item("release / please", "FAILURE", 9),
+            item("release / release-pr", "SKIPPED", 9),
+        ],
+    )]);
+    assert_eq!(
+        w.pass(&host, &baseline).await.unwrap(),
+        CiOutcome::Restarted(9)
+    );
+
+    let rollup = [commit(
+        7,
+        "change 7 (#7)",
+        &[
+            item("main / rust", "SUCCESS", 10),
+            item_at("release / please", "SUCCESS", 9, 2),
+            item_at("release / release-pr", "FAILURE", 9, 2),
+        ],
+    )];
+    let head = sha(7);
+    let next = FakeExec::new()
+        .on("graphql", history_ran(&rollup))
+        .on(
+            "/actions/runs/9/attempts/2/jobs",
+            job_page(&[
+                attempt_job(&head, 9, 2, 5201, "please", "SUCCESS"),
+                attempt_job(&head, 9, 2, 5202, "release-pr", "FAILURE"),
+            ]),
+        )
+        .on(
+            "/actions/runs/9",
+            run_metadata(REPO, &head, 9, 2, "completed", "failure"),
+        );
+    assert_eq!(w.pass(&host, &next).await.unwrap(), CiOutcome::Flaky(9));
+    assert_eq!(reruns(&next), 0);
+    assert_eq!(host.dispatched.lock().unwrap().len(), 0);
+}
+
+#[tokio::test]
 async fn unrelated_runs_do_not_settle_the_reserved_attempt() {
     let w = world();
     let host = w.host();

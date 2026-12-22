@@ -179,6 +179,33 @@ impl AttemptJobs {
         self.matching(repo, check, false).map(|job| job.id)
     }
 
+    /// A failed workflow can have a green gate. Only exact, completed non-gating release
+    /// checks explain that failure; a missing or stale failed job cannot.
+    pub(super) fn failures_are_non_gating(
+        &self,
+        repo: &str,
+        commit: &super::github::Commit,
+    ) -> bool {
+        let mut failed_jobs = self
+            .pages
+            .iter()
+            .flat_map(|page| &page.jobs)
+            .filter(|row| {
+                row.job
+                    .conclusion
+                    .as_deref()
+                    .and_then(CheckState::completed)
+                    .is_some_and(CheckState::red)
+            })
+            .peekable();
+        failed_jobs.peek().is_some()
+            && failed_jobs.all(|row| {
+                commit
+                    .failed_release_checks()
+                    .any(|check| self.job_id(repo, check) == Some(row.job.id))
+            })
+    }
+
     pub(super) async fn log(
         &self,
         exec: &dyn Exec,

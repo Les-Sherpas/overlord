@@ -593,12 +593,10 @@ async fn verify_rerun(
         return Ok(None);
     };
     let history = main_history(deps.exec, deps.gh_env, repo, BRANCH).await?;
-    let Some(head) = history
-        .first()
-        .filter(|commit| commit.sha == sha)
-        .and_then(|commit| Run::of(commit, repo))
-        .filter(|run| run.verdict != Verdict::Running)
-    else {
+    let Some(commit) = history.first().filter(|commit| commit.sha == sha) else {
+        return Ok(None);
+    };
+    let Some(head) = Run::of(commit, repo).filter(|run| run.verdict != Verdict::Running) else {
         return Ok(None);
     };
     let checks: Vec<_> = head
@@ -618,8 +616,9 @@ async fn verify_rerun(
         return Ok(None);
     }
     let red = checks.iter().any(|check| check.state.red());
-    // The rollup can still show an old skipped job after its replacement failed.
-    if red != current.failed {
+    if red && !current.failed
+        || !red && current.failed && !jobs.failures_are_non_gating(repo, commit)
+    {
         return Ok(None);
     }
     let verdict = if red { Verdict::Red } else { Verdict::Green };
