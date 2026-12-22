@@ -138,6 +138,19 @@ pub fn args_of(target: Option<&str>) -> BTreeMap<String, String> {
         .unwrap_or_default()
 }
 
+/// The persisted card name of the catalog condition (catalog lookup wins over a custom definition).
+pub(crate) const TICKET_CLOSED_CARD: &str = "probe:ticket-closed";
+
+/// Extract the exact ticket argument of a card already identified as [`TICKET_CLOSED_CARD`].
+pub(crate) fn ticket_closed_target(target: Option<&str>) -> Option<String> {
+    let mut args = args_of(target);
+    if args.len() != 1 {
+        return None;
+    }
+    args.remove("ticket")
+        .filter(|ticket| !ticket.is_empty() && ticket.trim() == ticket)
+}
+
 /// Run `condition` once with `token` (minted by the caller, revoked by it after): `since` is the card's raise time.
 pub async fn run_with_token(
     env: &overlord_core::Env,

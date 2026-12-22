@@ -131,6 +131,12 @@ pub fn raise(db: &Db, key: &str, b: &NewBlocker<'_>, now: f64) -> Result<(i64, b
         if let Some(id) = open {
             return Ok((id, false));
         }
+        if matches!(b.kind, BlockerKind::Wait | BlockerKind::Parked)
+            && b.name == crate::conditions::watch::TICKET_CLOSED_CARD
+            && let Some(target) = crate::conditions::watch::ticket_closed_target(b.target)
+        {
+            super::task_deps::check_watched_ticket(conn, key, b.slug, &target)?;
+        }
         conn.execute(
             "INSERT INTO blockers (workspace, slug, kind, name, target, prose, detail, owner, raised_by, raised_ts,
                                    next_ts, every_s)

@@ -2664,6 +2664,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_ticket_closed_watch_ends_on_plain_closure_even_with_an_unmerged_pr() {
+        let fx = Fixture::new();
+        fx.db()
+            .conn()
+            .execute(
+                "INSERT INTO task_links (workspace, slug, repo, pr, state, how, seen_ts)
+                 VALUES (?1, 'b', 'o/r', 3, 'closed', 'branch', 0)",
+                params![KEY],
+            )
+            .unwrap();
+        let id = card(&fx, "a", "probe:ticket-closed", Some(r#"{"ticket":"b"}"#));
+        blockers::set_next(&fx.db(), KEY, id, Some(T0 + 1.0)).unwrap();
+        close_ticket(&fx, "b");
+        let ops = FakeOps::default();
+        ops.probes
+            .lock()
+            .unwrap()
+            .push_back(ProbeRun::Held("ticket b closed".to_owned()));
+        round(&fx, &ops, &mut Memory::default(), T0 + 10.0).await;
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("held"));
+        assert!(blockers::open_of(&fx.db(), KEY, "a").unwrap().is_empty());
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].1.contains("ticket b closed"), "{sent:?}");
+    }
+
+    #[tokio::test]
     async fn a_closed_ticket_has_its_cards_cleared_and_nobody_is_woken() {
         let fx = Fixture::new();
         let id = card(&fx, "a", "node-online", Some("laptop"));

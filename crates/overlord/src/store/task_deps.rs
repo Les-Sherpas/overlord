@@ -1,17 +1,18 @@
 //! A task that waits on another task (spec 2b, `docs/specs/2026-12-17-agent-idleness.md`): one `task_deps` row per
-//! (waiter, target) pair, open while `resolved_ts` is null. The open rows are the dependency graph. A link is a Blockers
-//! entry like a card: `card_id` is its `B<n>`, from the cards' own sequence ([`blockers::next_card_id`]), new each time
-//! the pair is declared. Every write publishes [`DaemonEvent::BlockerMoved`].
+//! (waiter, target) pair, open while `resolved_ts` is null. Open links and exact `ticket-closed` watches between open
+//! tickets share the hard wait graph, not their settlement rules. A link is a Blockers entry like a card: `card_id`
+//! is its `B<n>`, from the cards' own sequence ([`blockers::next_card_id`]), new each time the pair is declared.
 
 use std::collections::{HashMap, VecDeque};
 
 use overlord_core::Error;
+use overlord_core::json::repr;
 use overlord_db::Db;
-use rusqlite::{Row, params};
+use rusqlite::{Connection, OptionalExtension as _, Row, params};
 
+use crate::conditions::watch::{TICKET_CLOSED_CARD, ticket_closed_target};
 use crate::daemon::events::{DaemonEvent, publish};
 use crate::store::blockers;
-use crate::store::tickets::record_of;
 
 /// One link: `slug` waits on `on_slug` because `reason`.
 #[derive(Debug, Clone, PartialEq)]
@@ -47,11 +48,44 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<DepRow> {
     })
 }
 
-/// The path of open links from `from` to `to`, both ends included, if one exists.
-fn path(db: &Db, key: &str, from: &str, to: &str) -> Result<Option<Vec<String>>, Error> {
+fn ticket_open(conn: &Connection, key: &str, slug: &str) -> rusqlite::Result<Option<bool>> {
+    conn.prepare_cached("SELECT closed_ts IS NULL FROM subjects WHERE workspace=?1 AND slug=?2")?
+        .query_row([key, slug], |r| r.get(0))
+        .optional()
+}
+
+/// The path of hard waits from `from` to `to`, both ends included. Read on the connection admitting the edge.
+fn path(conn: &Connection, key: &str, from: &str, to: &str) -> Result<Option<Vec<String>>, Error> {
+    let mut stmt = conn.prepare(
+        "SELECT d.slug AS src, d.on_slug AS dest, 0 AS watch, d.declared_ts AS since
+         FROM task_deps d
+         JOIN subjects s ON s.workspace=d.workspace AND s.slug=d.slug AND s.closed_ts IS NULL
+         JOIN subjects t ON t.workspace=d.workspace AND t.slug=d.on_slug AND t.closed_ts IS NULL
+         WHERE d.workspace=?1 AND d.resolved_ts IS NULL
+         UNION ALL
+         SELECT b.slug, b.target, 1, b.raised_ts
+         FROM blockers b
+         JOIN subjects s ON s.workspace=b.workspace AND s.slug=b.slug AND s.closed_ts IS NULL
+         WHERE b.workspace=?1 AND b.cleared_ts IS NULL AND b.kind IN ('wait', 'parked')
+           AND b.name=?2 AND b.target IS NOT NULL
+         ORDER BY since, src, dest",
+    )?;
+    let mut rows = stmt.query([key, TICKET_CLOSED_CARD])?;
     let mut edges: HashMap<String, Vec<String>> = HashMap::new();
-    for d in open_all(db, key)? {
-        edges.entry(d.slug).or_default().push(d.on_slug);
+    while let Some(row) = rows.next()? {
+        let target = row.get::<_, String>(1)?;
+        let target = if row.get::<_, bool>(2)? {
+            let Some(target) = ticket_closed_target(Some(&target)) else {
+                continue;
+            };
+            if ticket_open(conn, key, &target)? != Some(true) {
+                continue;
+            }
+            target
+        } else {
+            target
+        };
+        edges.entry(row.get(0)?).or_default().push(target);
     }
     let mut came: HashMap<&str, &str> = HashMap::new();
     let mut queue: VecDeque<&str> = VecDeque::from([from]);
@@ -76,6 +110,52 @@ fn path(db: &Db, key: &str, from: &str, to: &str) -> Result<Option<Vec<String>>,
     Ok(None)
 }
 
+fn reject_self(slug: &str, target: &str, instead: &str) -> Result<(), Error> {
+    if slug == target {
+        return Err(Error::refused(format!(
+            "{slug} cannot wait on itself: {instead} ({slug} → {slug})"
+        )));
+    }
+    Ok(())
+}
+
+fn reject_cycle(conn: &Connection, key: &str, slug: &str, target: &str) -> Result<(), Error> {
+    if let Some(mut cycle) = path(conn, key, target, slug)? {
+        cycle.push(target.to_owned());
+        return Err(Error::refused(format!(
+            "that wait closes a cycle, {}: tasks cannot wait on each other. Clear one of those waits, or wait on another task",
+            cycle.join(" → ")
+        )));
+    }
+    Ok(())
+}
+
+/// Recheck both endpoints after the first evaluation, in the transaction inserting a new watched card.
+pub(super) fn check_watched_ticket(
+    conn: &Connection,
+    key: &str,
+    slug: &str,
+    target: &str,
+) -> Result<(), Error> {
+    reject_self(slug, target, "name another ticket")?;
+    for s in [slug, target] {
+        match ticket_open(conn, key, s)? {
+            Some(true) => {}
+            Some(false) => {
+                return Err(Error::refused(format!("{s} is closed: no hold was added")));
+            }
+            None => {
+                return Err(Error::refused(format!(
+                    "no subject {} in workspace {}: no hold was added",
+                    repr(s),
+                    repr(key)
+                )));
+            }
+        }
+    }
+    reject_cycle(conn, key, slug, target)
+}
+
 /// Record that `slug` waits on `on_slug`. Refused: itself, an unknown or closed task on either side, an open duplicate,
 /// and a link that closes a cycle (the refusal names the path). Declaring a resolved pair again reopens it.
 pub fn declare(
@@ -87,39 +167,43 @@ pub fn declare(
     by: &str,
     now: f64,
 ) -> Result<DepRow, Error> {
-    if slug == on_slug {
-        return Err(Error::refused(format!(
-            "{slug} cannot wait on itself: name another task with --on"
-        )));
-    }
+    reject_self(slug, on_slug, "name another task with --on")?;
     if reason.trim().is_empty() {
         return Err(Error::refused(
             "a link needs a --reason: one sentence saying why the wait holds".to_owned(),
         ));
     }
-    // The checks read inside the write transaction: another process cannot commit a duplicate or the opposite link
-    // between them and the insert.
+    // Neither an endpoint closing nor a concurrent edge can slip between validation and the insert.
     let card_id = db.tx(|conn| -> Result<i64, Error> {
         for s in [slug, on_slug] {
-            if !record_of(db, key, s)?.is_open() {
-                return Err(Error::refused(format!(
-                    "{s} is closed: a closed task never reopens, so a link to it never resolves. Wait on an open task, or on nothing"
-                )));
+            match ticket_open(conn, key, s)? {
+                Some(true) => {}
+                Some(false) => {
+                    return Err(Error::refused(format!(
+                        "{s} is closed: a closed task never reopens, so a link to it never resolves. Wait on an open task, or on nothing"
+                    )));
+                }
+                None => {
+                    return Err(Error::refused(format!(
+                        "no subject {} in workspace {}",
+                        repr(s),
+                        repr(key)
+                    )));
+                }
             }
         }
-        if open_of(db, key, slug)?.iter().any(|d| d.on_slug == on_slug) {
+        let duplicate: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM task_deps
+             WHERE workspace=?1 AND slug=?2 AND on_slug=?3 AND resolved_ts IS NULL)",
+            [key, slug, on_slug],
+            |r| r.get(0),
+        )?;
+        if duplicate {
             return Err(Error::refused(format!(
                 "{slug} already waits on {on_slug}: clear that link first to change its reason"
             )));
         }
-        if let Some(back) = path(db, key, on_slug, slug)? {
-            let mut cycle = back;
-            cycle.push(on_slug.to_owned());
-            return Err(Error::refused(format!(
-                "that link closes a cycle, {}: two tasks cannot wait on each other. Clear one of those links, or wait on another task",
-                cycle.join(" → ")
-            )));
-        }
+        reject_cycle(conn, key, slug, on_slug)?;
         let card_id = blockers::next_card_id(conn)?;
         conn.execute(
             "INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts, card_id)
@@ -260,18 +344,240 @@ mod tests {
     const KEY: &str = "/test/deps";
     const T0: f64 = 1_800_000_000.0;
 
-    fn world(slugs: &[&str]) -> Db {
-        let db = testdb();
-        init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
+    fn seed(db: &Db, key: &str, slugs: &[&str]) {
+        init_workspace(db, key, "Lead", T0, &WorkspaceFields::default()).unwrap();
         for s in slugs {
             db.conn()
                 .execute(
                     "INSERT INTO subjects (workspace, slug, created_ts) VALUES (?, ?, ?)",
-                    params![KEY, s, T0],
+                    params![key, s, T0],
                 )
                 .unwrap();
         }
+    }
+
+    fn world(slugs: &[&str]) -> Db {
+        let db = testdb();
+        seed(&db, KEY, slugs);
         db
+    }
+
+    use blockers::{BlockerKind, NewBlocker};
+
+    #[derive(Debug, Clone, Copy)]
+    enum Edge {
+        Dep,
+        Wait,
+        Park,
+    }
+
+    impl Edge {
+        const ALL: [Self; 3] = [Self::Dep, Self::Wait, Self::Park];
+
+        fn add(self, db: &Db, key: &str, from: &str, to: &str) -> Result<(i64, bool), Error> {
+            let kind = match self {
+                Self::Dep => {
+                    return declare(db, key, from, to, "needs it", "Ada", T0)
+                        .map(|row| (row.card_id, true));
+                }
+                Self::Wait => BlockerKind::Wait,
+                Self::Park => BlockerKind::Parked,
+            };
+            raise_card(
+                db,
+                key,
+                from,
+                kind,
+                "probe:ticket-closed",
+                &serde_json::json!({"ticket": to}).to_string(),
+            )
+        }
+    }
+
+    fn raise_card(
+        db: &Db,
+        key: &str,
+        slug: &str,
+        kind: BlockerKind,
+        name: &str,
+        target: &str,
+    ) -> Result<(i64, bool), Error> {
+        blockers::raise(
+            db,
+            key,
+            &NewBlocker {
+                slug,
+                kind,
+                name,
+                target: Some(target),
+                prose: "needs it",
+                detail: None,
+                owner: (kind == BlockerKind::Parked).then_some("user"),
+                raised_by: "Ada",
+                next_ts: Some(T0),
+                every_s: Some(300.0),
+            },
+            T0,
+        )
+    }
+
+    #[test]
+    fn ticket_waits_share_one_cycle_witness_in_every_insertion_order() {
+        for first in Edge::ALL {
+            for second in Edge::ALL {
+                let db = world(&["a", "b", "c"]);
+                first.add(&db, KEY, "a", "b").unwrap();
+                let back = second.add(&db, KEY, "b", "a").unwrap_err();
+                assert!(
+                    back.message().contains("a → b → a"),
+                    "{first:?} then {second:?}: {back}"
+                );
+                assert_eq!(
+                    crate::daemon::events::drain(&db).unwrap(),
+                    [DaemonEvent::BlockerMoved]
+                );
+
+                for reverse in [false, true] {
+                    let db = world(&["a", "b", "c"]);
+                    let mut edges = [(first, "a", "b"), (second, "b", "c")];
+                    if reverse {
+                        edges.reverse();
+                    }
+                    for (edge, from, to) in edges {
+                        edge.add(&db, KEY, from, to).unwrap();
+                    }
+                    for third in Edge::ALL {
+                        let back = third.add(&db, KEY, "c", "a").unwrap_err();
+                        assert!(
+                            back.message().contains("a → b → c → a"),
+                            "{edges:?} then {third:?}: {back}"
+                        );
+                    }
+                    assert_eq!(open_of(&db, KEY, "c").unwrap(), []);
+                    assert_eq!(blockers::open_of(&db, KEY, "c").unwrap(), []);
+                    let events = crate::daemon::events::drain(&db).unwrap();
+                    assert_eq!(events, vec![DaemonEvent::BlockerMoved; 2]);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn ticket_waits_ignore_closed_endpoints_and_other_workspaces() {
+        let db = world(&["a", "b", "c", "d"]);
+        let other = "/test/other-deps";
+        seed(&db, other, &["a", "b"]);
+        Edge::Wait.add(&db, KEY, "a", "b").unwrap();
+        Edge::Dep.add(&db, KEY, "b", "c").unwrap();
+        Edge::Park.add(&db, other, "b", "a").unwrap();
+        db.conn()
+            .execute(
+                "UPDATE subjects SET closed_ts=1 WHERE workspace=?1 AND slug='b'",
+                [KEY],
+            )
+            .unwrap();
+        for kind in Edge::ALL {
+            let closed = kind.add(&db, KEY, "d", "b").unwrap_err();
+            assert!(closed.message().contains("b is closed"), "{closed}");
+            assert!(kind.add(&db, KEY, "b", "d").is_err());
+            assert!(kind.add(&db, KEY, "d", "missing").is_err());
+            assert!(kind.add(&db, KEY, "c", "a").unwrap().1);
+        }
+    }
+
+    #[test]
+    fn ticket_waits_do_not_infer_edges_from_opaque_or_malformed_rows() {
+        let db = world(&["a", "b"]);
+        for (kind, name, target) in [
+            (
+                BlockerKind::Wait,
+                "probe:custom-condition",
+                r#"{"ticket":"b"}"#,
+            ),
+            (BlockerKind::Wait, "ticket-closed", r#"{"ticket":"b"}"#),
+            (
+                BlockerKind::Rule,
+                "probe:ticket-closed",
+                r#"{"ticket":"b"}"#,
+            ),
+            (
+                BlockerKind::Parked,
+                "probe:ticket-closed",
+                r#"{"ticket":"b","extra":"c"}"#,
+            ),
+            (
+                BlockerKind::Wait,
+                "probe:ticket-closed",
+                r#"{"ticket":false}"#,
+            ),
+            (BlockerKind::Wait, "probe:ticket-closed", "b"),
+        ] {
+            assert!(raise_card(&db, KEY, "a", kind, name, target).unwrap().1);
+        }
+        assert!(Edge::Dep.add(&db, KEY, "b", "a").unwrap().1);
+    }
+
+    #[test]
+    fn a_legacy_cycle_is_not_rewritten_on_an_idempotent_raise_and_can_be_cleared() {
+        let db = world(&["a", "b"]);
+        let (id, _) = Edge::Wait.add(&db, KEY, "a", "b").unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO blockers (workspace, slug, kind, name, target, prose, raised_by, raised_ts)
+                 VALUES (?1, 'b', 'parked', 'probe:ticket-closed', ?2, 'legacy', 'Ada', ?3)",
+                params![KEY, r#"{"ticket":"a"}"#, T0],
+            )
+            .unwrap();
+        let legacy = db.conn().last_insert_rowid();
+        crate::daemon::events::drain(&db).unwrap();
+        assert_eq!(Edge::Wait.add(&db, KEY, "a", "b").unwrap(), (id, false));
+        assert_eq!(crate::daemon::events::drain(&db).unwrap(), []);
+        assert_eq!(blockers::open_of(&db, KEY, "b").unwrap()[0].id, legacy);
+        assert!(blockers::clear(&db, KEY, legacy, "user", "cleared", T0).unwrap());
+        assert!(blockers::clear(&db, KEY, id, "user", "cleared", T0).unwrap());
+        let (new_id, fresh) = Edge::Wait.add(&db, KEY, "a", "b").unwrap();
+        assert!(fresh);
+        assert_ne!(id, new_id);
+        assert_eq!(
+            blockers::get(&db, KEY, legacy)
+                .unwrap()
+                .unwrap()
+                .outcome
+                .as_deref(),
+            Some("cleared")
+        );
+    }
+
+    #[test]
+    fn reversed_ticket_wait_writers_cannot_both_commit() {
+        use std::sync::Barrier;
+
+        let world = overlord_testkit::World::new();
+        let path = overlord_db::path_in(&world.state_dir());
+        let open = || Db::open(&path, &world.env).unwrap();
+        let db = open();
+        seed(&db, KEY, &["a", "b"]);
+        let (dep_db, park_db) = (open(), open());
+        let start = Barrier::new(2);
+        let write = |db: Db, edge: Edge, from, to| {
+            start.wait();
+            edge.add(&db, KEY, from, to)
+        };
+        let (dep, park) = std::thread::scope(|scope| {
+            let dep = scope.spawn(|| write(dep_db, Edge::Dep, "a", "b"));
+            let park = scope.spawn(|| write(park_db, Edge::Park, "b", "a"));
+            (dep.join().unwrap(), park.join().unwrap())
+        });
+        let (loser, cycle) = match (dep, park) {
+            (Ok((_, true)), Err(e)) => (e, "a → b → a"),
+            (Err(e), Ok((_, true))) => (e, "b → a → b"),
+            other => panic!("expected exactly one committed edge: {other:?}"),
+        };
+        assert!(loser.message().contains(cycle), "{loser}");
+        assert_eq!(
+            open_all(&db, KEY).unwrap().len() + blockers::open_all(&db, KEY).unwrap().len(),
+            1
+        );
     }
 
     #[test]
