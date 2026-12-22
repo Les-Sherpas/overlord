@@ -218,6 +218,13 @@ export function SchedulesPage({
     }
   }, [shown]);
   useLayoutEffect(() => {
+    for (const { awaitingList, editor } of editors.values()) {
+      if (awaitingList !== null) {
+        editor?.rebaseEnabled(awaitingList.schedule.enabled);
+      }
+    }
+  }, [editors]);
+  useLayoutEffect(() => {
     setEditors((was) => {
       let next: Map<string, OpenEditor> | undefined;
       for (const [id, entry] of was) {

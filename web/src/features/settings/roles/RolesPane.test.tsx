@@ -750,6 +750,12 @@ describe("Settings → Roles", () => {
       },
       {
         advance: false,
+        conflict: false,
+        edit: "blank-next-save",
+        scenario: "a blank appended while saving that remains aligned on the next save",
+      },
+      {
+        advance: false,
         conflict: true,
         edit: "replace-submitted",
         scenario: "a row replaced before submitting and a blank appended",
@@ -759,8 +765,9 @@ describe("Settings → Roles", () => {
       { advance: false, conflict: false, edit: "undo", scenario: "undone in the same editor" },
     ])("settles acknowledged examples ($scenario)", async ({ advance, edit, conflict }) => {
       const first = holdResponse();
+      let reply = first;
       written = async ({ body }) => {
-        await first.promise;
+        await reply.promise;
         const worker = texts.worker as PartV1;
         if (typeof body !== "object" || body === null || !("examples" in body)) {
           throw new Error("Expected an examples edit");
@@ -860,7 +867,7 @@ describe("Settings → Roles", () => {
         await screen.findByText("An unrelated rule changed.");
       }
 
-      if (edit !== "undo") {
+      if (edit !== "undo" && edit !== "blank-next-save") {
         await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
         await open();
         expect(pass().value).toBe(originalPass);
@@ -880,7 +887,8 @@ describe("Settings → Roles", () => {
       } else {
         fireEvent.change(fail(), { target: { value: newer } });
       }
-      if (edit === "blank-reopened") {
+      const blank = edit === "blank-reopened" || edit === "blank-next-save";
+      if (blank) {
         await addFail();
       }
       await act(async () => first.release());
@@ -903,8 +911,12 @@ describe("Settings → Roles", () => {
         { kind: "fail", text: edit === "undo" ? originalFail : newer },
       ];
       expect([pass().value, fail().value]).toEqual(expected.map((example) => example.text));
-      if (edit === "blank-reopened") {
+      if (blank) {
         expect(failRows().map(({ value }) => value)).toEqual([newer, ""]);
+      }
+      const second = holdResponse();
+      if (edit === "blank-next-save") {
+        reply = second;
       }
       await userEvent.click(save);
       await vi.waitFor(() =>
@@ -914,6 +926,28 @@ describe("Settings → Roles", () => {
         }),
       );
       expect(writes()[1]?.body).not.toHaveProperty("text");
+
+      if (edit === "blank-next-save") {
+        await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+        await open();
+        expect(fail().value).toBe(originalFail);
+        const thirdPass = "The third, independently edited example.";
+        fireEvent.change(pass(), { target: { value: thirdPass } });
+        await act(async () => second.release());
+        await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+        expect([pass().value, fail().value]).toEqual([thirdPass, newer]);
+        expect(screen.queryByText("Changed since you opened it")).toBeNull();
+        await userEvent.click(screen.getByRole("button", { name: "Save" }));
+        await vi.waitFor(() =>
+          expect(writes()[2]?.body).toMatchObject({
+            confirm: { revision: 5 },
+            examples: [
+              { kind: "pass", text: thirdPass },
+              { kind: "fail", text: newer },
+            ],
+          }),
+        );
+      }
     });
 
     it("keeps a move back to the original position picked during a save", async () => {

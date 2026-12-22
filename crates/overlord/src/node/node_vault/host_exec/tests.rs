@@ -370,6 +370,7 @@ async fn a_definitive_probe_failure_revokes_capabilities_without_waiting_for_acc
 
     assert_eq!(world.log(), previous_cli_calls);
     assert_eq!(vault.facts().capabilities, Vec::<String>::new());
+    let previous_helper_calls = world.platform.calls();
     assert!(matches!(
         vault.host_exec(&run_call(HostExecMode::Ask)).await,
         HostExecAnswer::Refused {
@@ -377,6 +378,7 @@ async fn a_definitive_probe_failure_revokes_capabilities_without_waiting_for_acc
             ..
         }
     ));
+    assert_eq!(world.platform.calls(), previous_helper_calls);
 }
 
 #[tokio::test]

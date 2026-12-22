@@ -208,23 +208,30 @@ export function RuleRow({
         revision: written.revision,
         template: textConflicted ? current.base.template : text,
       };
-      const canRebaseShape =
-        current.exampleShape === current.base &&
-        !examplesConflicted &&
-        (reopened || base.examples === current.base.examples);
+      let exampleShape = current.exampleShape;
+      if (
+        examples === acknowledgedExamples ||
+        (change.change.examples !== undefined &&
+          current.examples === submitted.examples &&
+          current.examples.length === acknowledgedExamples.length)
+      ) {
+        exampleShape = null;
+      } else if (exampleShape === current.base && !examplesConflicted) {
+        const previousLength = current.base.examples.length;
+        if (
+          reopened ||
+          base.examples === current.base.examples ||
+          (acknowledgedExamples.length === previousLength &&
+            hasAlignedExamples(submitted, previousLength))
+        ) {
+          exampleShape = base;
+        }
+      }
       return {
         ...current,
         base,
         examples,
-        exampleShape:
-          examples === acknowledgedExamples ||
-          (change.change.examples !== undefined &&
-            current.examples === submitted.examples &&
-            current.examples.length === acknowledgedExamples.length)
-            ? null
-            : canRebaseShape
-              ? base
-              : current.exampleShape,
+        exampleShape,
         place,
         returnedTo: null,
         text: keepText ? current.text : text,

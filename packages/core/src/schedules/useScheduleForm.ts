@@ -51,6 +51,8 @@ type EditorState = {
 /** One form's state, held by its open item when moving the view would otherwise unmount it. */
 export type ScheduleEditor = {
   readonly acknowledge: (saved: UserSchedule, order: number) => void;
+  /** Follow an acknowledged fallback's enabled value unless the draft changed it. */
+  readonly rebaseEnabled: (enabled: boolean) => void;
   readonly read: () => EditorState;
   readonly update: (change: Partial<EditorState>) => void;
   readonly subscribe: (listener: () => void) => () => void;
@@ -74,14 +76,25 @@ export function createScheduleEditor(
     saving: false,
     schedule,
   };
+  let enabledSeed = state.draft.enabled;
   const listeners = new Set<() => void>();
   const editor: ScheduleEditor = {
     acknowledge: (saved, order) => {
       const created = state.schedule === null;
+      if (created) {
+        enabledSeed = saved.enabled;
+      }
       editor.update({ schedule: saved });
       onAcknowledged?.(saved, editor, created, order);
     },
     read: () => state,
+    rebaseEnabled: (enabled) => {
+      const previous = enabledSeed;
+      enabledSeed = enabled;
+      if (state.draft.enabled === previous && previous !== enabled) {
+        editor.update({ draft: { ...state.draft, enabled } });
+      }
+    },
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);

@@ -761,9 +761,14 @@ describe("the new schedule form", () => {
     deleteRefresh.finish(schedulesList([PAUSED]));
   });
 
-  it.each(["Pause", "Resume"] as const)(
-    "preserves the acknowledged %s when saving a title before the list sees the schedule",
-    async (action) => {
+  it.each([
+    { action: "Pause", edit: "after acknowledgement" },
+    { action: "Resume", edit: "after acknowledgement" },
+    { action: "Pause", edit: "before acknowledgement" },
+    { action: "Resume", edit: "before acknowledgement" },
+  ] as const)(
+    "preserves the acknowledged $action when editing $edit before the list sees the schedule",
+    async ({ action, edit }) => {
       const user = userEvent.setup();
       const toggle = holdResponse();
       const refresh = holdResponse<SchedulesList>();
@@ -807,7 +812,17 @@ describe("the new schedule form", () => {
           true,
         ),
       );
-      expect(within(panel).getByRole("button", { name: action })).toBeTruthy();
+      const openEdit = async () => {
+        await user.click(within(panel).getByRole("button", { name: "Edit" }));
+        await user.type(within(panel).getByLabelText("Title"), " updated");
+      };
+      if (edit === "before acknowledgement") {
+        await openEdit();
+        expect(within(panel).getByRole("switch", { name: "Start enabled" })).toHaveProperty(
+          "ariaChecked",
+          String(!enabled),
+        );
+      }
 
       const reads = () =>
         calls.filter(({ method, path }) => method === "GET" && path === "/api/schedules").length;
@@ -818,8 +833,9 @@ describe("the new schedule form", () => {
         await waitFor(() => expect(reads()).toBeGreaterThan(readsBeforeToggle));
         expect(within(table()).queryByText(created.title)).toBeNull();
 
-        await user.click(within(panel).getByRole("button", { name: "Edit" }));
-        await user.type(within(panel).getByLabelText("Title"), " updated");
+        if (edit === "after acknowledgement") {
+          await openEdit();
+        }
         await submit(panel);
         const write = () =>
           calls.find(({ method, path }) => method === "PUT" && path === "/api/schedules/new-one");
