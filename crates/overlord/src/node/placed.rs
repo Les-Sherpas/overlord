@@ -349,16 +349,16 @@ impl PlacedSessions {
         self.sessions().get(session).map(|p| p.id) == expected
     }
 
-    /// Validate the move or start's exact claim while enqueueing its spawn.
+    /// Enqueue only for the exact claim; a queued spawn invalidates a prior stopped projection.
     pub(crate) fn with_spawn<T>(
         &self,
         session: &str,
         claim: PlacementId,
         enqueue: impl FnOnce() -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let sessions = self.sessions();
+        let mut sessions = self.sessions();
         let placed = sessions
-            .get(session)
+            .get_mut(session)
             .filter(|p| p.id == claim)
             .ok_or_else(|| {
                 Error::refused(format!("{session}'s placement changed before its spawn"))
@@ -369,9 +369,12 @@ impl PlacedSessions {
                 placed.node_name
             )));
         }
-        let sent = enqueue();
-        drop(sessions);
-        sent
+        let sent = enqueue()?;
+        if placed.status.as_ref().is_some_and(|status| !status.running) {
+            placed.status = None;
+            self.persist_one(session, placed);
+        }
+        Ok(sent)
     }
 
     /// The node refused admission of a spawn on this placement. An execution outcome is reported separately.

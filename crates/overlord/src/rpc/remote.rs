@@ -379,7 +379,7 @@ impl RemoteBackend {
             }
             None => self.send_quiet_stop(session, node).await,
         };
-        if sent.is_err() && (claim.is_none() || !matches!(&sent, Err(Error::Unanswered(_)))) {
+        if sent.is_err() {
             if let Some(claim) = claim {
                 self.links.placed.stop_failed_if(session, Some(claim));
             } else {

@@ -473,8 +473,19 @@ fn a_restarted_nodes_spawn_failure_replaces_the_old_stopped_status() {
     let node = laptop();
     placed.place("A", &node, "laptop", "folders/a").unwrap();
     placed.event(&node, "laptop", not_running(9));
-    let (claim, _) = placed.claimed("A").unwrap();
+    let (claim, stopped) = placed.claimed("A").unwrap();
+    assert!(
+        placed
+            .with_spawn::<()>("A", claim, || Err(Error::Unavailable(
+                "not queued".to_owned()
+            )))
+            .is_err()
+    );
+    assert_eq!(placed.get("A").unwrap().status, stopped.status);
     placed.with_spawn("A", claim, || Ok(())).unwrap();
+
+    let other = NodeId("other".to_owned());
+    assert!(placed.place("A", &other, "box", "folders/a").is_err());
 
     let mut failed = SessionStatus::not_running(None);
     failed.failed = Some("model not available".to_owned());
@@ -489,9 +500,7 @@ fn a_restarted_nodes_spawn_failure_replaces_the_old_stopped_status() {
         ),
     );
     assert_eq!(placed.get("A").unwrap().status, Some(failed));
-    placed
-        .place("A", &NodeId("other".to_owned()), "box", "folders/a")
-        .unwrap();
+    placed.place("A", &other, "box", "folders/a").unwrap();
 }
 
 #[test]
