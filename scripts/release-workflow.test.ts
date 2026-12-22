@@ -86,9 +86,115 @@ it("cuts only the pending release merged by the triggering push", async () => {
   expect(await readFile(output, "utf8")).toBe("");
 });
 
+it("authorizes only the missing v17.9.0 recovery at the attested main merge", async () => {
+  dir = await mkdtemp(join(tmpdir(), "release-recovery-"));
+  const bin = join(dir, "bin");
+  const output = join(dir, "outputs");
+  const sha = "8560d4f2479853fc961c616bbdc483e66868f618";
+  const tree = "b86111b5f0c7ad3ed75a89d799d0a6576f9cfbca";
+  const notes = "b519879215acc987b3536d66f983c35fd76e587c9a01f71c630ff01e14b6c5e0";
+  const pr = {
+    number: 452,
+    user: { id: 369241850, login: "les-sherpas-release[bot]", type: "Bot" },
+    base: { ref: "main" },
+    merged: true,
+    merge_commit_sha: sha,
+    labels: [{ name: "autorelease: pending" }],
+  };
+  await installShims(bin, {
+    gh: `case "$*" in
+      "api repos/example/overlord/pulls/452") printf '%s' "$PR" ;;
+      "api repos/example/overlord/compare/$CUT_SHA...current-main")
+        printf '{"status":"%s","merge_base_commit":{"sha":"%s"}}' "$COMPARE" "$MERGE_BASE" ;;
+      "api repos/example/overlord/git/commits/$CUT_SHA")
+        printf '{"sha":"%s","tree":{"sha":"%s"}}' "$CUT_SHA" "$TREE" ;;
+      "api -H Accept: application/vnd.github.raw+json repos/example/overlord/contents/.release-please-manifest.json?ref=$CUT_SHA")
+        printf '{".":"%s"}' "$MANIFEST" ;;
+      *) exit 2 ;;
+    esac`,
+    curl: `case "$*" in
+      *"/repos/example/overlord/git/ref/tags/v17.9.0") printf '%s' "$REF_CODE" ;;
+      *"/repos/example/overlord/releases/tags/v17.9.0") printf '%s' "$RELEASE_CODE" ;;
+      *) exit 2 ;;
+    esac`,
+  });
+  const env = {
+    CI_REPO: "example/overlord",
+    COMPARE: "ahead",
+    CUT_SHA: sha,
+    DRY_RUN: "",
+    GH_TOKEN: "synthetic-token",
+    GITHUB_OUTPUT: output,
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_SHA: "current-main",
+    MANIFEST: "17.9.0",
+    MERGE_BASE: sha,
+    PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+    PR: JSON.stringify(pr),
+    REF_CODE: "404",
+    RELEASE_CODE: "404",
+    TAG: "v17.9.0",
+    TREE: tree,
+  };
+  const run = async (overrides: Record<string, string>) => {
+    await writeFile(output, "");
+    return runStep("please", "recovery", { ...env, ...overrides });
+  };
+  const ok = await run({});
+  expect(ok.stderr.toString()).toBe("");
+  expect(ok.exitCode).toBe(0);
+  expect(await readFile(output, "utf8")).toBe(
+    `cut=true\nrelease_pr=452\nsha=${sha}\ntag=v17.9.0\nnotes_sha256=${notes}\n`,
+  );
+  expect((await run({ DRY_RUN: "1" })).exitCode).toBe(0);
+  expect(await readFile(output, "utf8")).toBe("");
+  for (const [invalid, error] of [
+    [{ GITHUB_REF: "refs/tags/v17.9.0" }, "dispatch on main"],
+    [{ GITHUB_REF: "refs/heads/other" }, "dispatch on main"],
+    [{ TAG: "v17.9.1" }, "dispatch on main"],
+    [
+      { PR: JSON.stringify({ ...pr, user: { ...pr.user, id: 1 } }) },
+      "expected pending release App merge",
+    ],
+    [{ PR: JSON.stringify({ ...pr, merged: false }) }, "expected pending release App merge"],
+    [
+      { PR: JSON.stringify({ ...pr, base: { ref: "other" } }) },
+      "expected pending release App merge",
+    ],
+    [{ PR: JSON.stringify({ ...pr, labels: [] }) }, "expected pending release App merge"],
+    [
+      { PR: JSON.stringify({ ...pr, merge_commit_sha: "other" }) },
+      "expected pending release App merge",
+    ],
+    [{ COMPARE: "behind" }, "release commit is not on this main revision"],
+    [{ MERGE_BASE: "other" }, "release commit is not on this main revision"],
+    [{ TREE: "other" }, "release tree does not match"],
+    [{ MANIFEST: "17.9.1" }, "release manifest does not match"],
+    [{ REF_CODE: "200" }, "git/ref/tags/v17.9.0 must be absent"],
+    [{ REF_CODE: "422" }, "git/ref/tags/v17.9.0 must be absent"],
+    [{ RELEASE_CODE: "200" }, "releases/tags/v17.9.0 must be absent"],
+    [{ RELEASE_CODE: "403" }, "releases/tags/v17.9.0 must be absent"],
+  ] as const) {
+    const rejected = await run(invalid);
+    expect(rejected.stderr.toString()).toContain(error);
+    expect(rejected.exitCode).toBe(1);
+    expect(await readFile(output, "utf8")).toBe("");
+  }
+});
+
 describe("release candidate selection", () => {
-  const exact = { pullRequest: { number: 7, sha: "first" }, sha: "first", tag: "v10.6.0" };
-  const newer = { pullRequest: { number: 9, sha: "later" }, sha: "later", tag: "v10.7.0" };
+  const exact = {
+    pullRequest: { number: 7, sha: "first" },
+    sha: "first",
+    tag: "v10.6.0",
+    notes: "authorized release notes",
+  };
+  const newer = {
+    ...exact,
+    pullRequest: { number: 9, sha: "later" },
+    sha: "later",
+    tag: "v10.7.0",
+  };
 
   async function cut(
     candidates: readonly (typeof exact)[],
