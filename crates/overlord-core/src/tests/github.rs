@@ -11,7 +11,7 @@
 use crate::exec::{CallEnv, Ran};
 use crate::github::{
     CheckState, Ci, GithubRepo, PrChecks, PrState, RollupItem, branch_pr, check_reads, checks_of,
-    ci_of, logins, repo_of, url_pr,
+    ci_of, logins, repo_of, url_pr, url_pr_with,
 };
 use crate::{Error, FakeExec};
 use serde_json::{Value, json};
@@ -114,7 +114,7 @@ impl crate::Exec for Scripted {
         let ran = self.inner.run(call);
         let tokened = matches!(&call.env, CallEnv::Add(v) if v.get("GH_TOKEN").is_some_and(|t| t == self.readable_by));
         if call.argv.get(1).is_some_and(|a| a == "pr") && !tokened {
-            return Ran::code(1).with_err("Could not resolve");
+            return Ran::code(1).with_err("GraphQL: Could not resolve to a PullRequest");
         }
         ran
     }

@@ -209,6 +209,35 @@ async fn what_does_not_exist_is_a_404_naming_it() {
 }
 
 #[tokio::test]
+async fn pull_conditions_report_gh_absence_but_not_failed_reads_as_missing() {
+    let url = "https://github.com/o/r/pull/404";
+    let path = format!("/api/pulls?{}&url={url}", p());
+
+    for (reply, status, message) in [
+        (
+            Ran::code(1).with_err("GraphQL: Could not resolve to a PullRequest"),
+            StatusCode::NOT_FOUND,
+            format!("GitHub has no pull request {url}"),
+        ),
+        (
+            Ran::code(1).with_err("connection reset by peer"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "connection reset by peer".to_owned(),
+        ),
+        (
+            Ran::ok("not json"),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "malformed gh reply".to_owned(),
+        ),
+    ] {
+        let t = api(FakeExec::new().on("gh pr view", reply));
+        let answer = t.get(&path).await;
+        assert_eq!(answer.status, status, "{}", answer.text);
+        assert!(answer.error().contains(&message), "{}", answer.text);
+    }
+}
+
+#[tokio::test]
 async fn a_condition_token_reaches_nothing_but_gets_of_the_public_api_of_its_workspace() {
     let t = api(gh());
     let q = p();

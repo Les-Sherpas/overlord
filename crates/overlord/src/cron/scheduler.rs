@@ -47,32 +47,29 @@ pub async fn fire(
     name: &str,
     deps: &FireDeps,
 ) -> Result<Option<String>, Error> {
-    let row = find_row(&lock(db), key, name)?;
-    let row = match row {
-        Some(row) if row.enabled => row,
-        other => {
-            let why = if other.is_some() { "disabled" } else { "gone" };
-            tracing::info!(at = deps.clock.now(), "cron: {key}#{name} skipped: {why}");
-            return Ok(None);
-        }
-    };
-    let mut job = None;
-    let status = match queue_row(db, &row, deps.clock.now()) {
-        Ok(id) => {
-            let status = format!("queued {id}");
-            job = Some(id);
-            status
-        }
-        Err(e) => format!("enqueue failed: {}", e.message()),
-    };
-    let status = slice_utf16(&status, STATUS_MAX).to_owned();
+    let db = lock(db);
     let now = deps.clock.now();
-    lock(db).tx(|conn| {
+    // Consumers on other connections must never see a job before its cron row names it.
+    let (job, status) = db.tx(|conn| -> Result<_, Error> {
+        let row = match find_row(&db, key, name)? {
+            Some(row) if row.enabled => row,
+            other => {
+                let why = if other.is_some() { "disabled" } else { "gone" };
+                return Ok((None, format!("skipped: {why}")));
+            }
+        };
+        let (job, status) = match queue_row(&db, &row, now) {
+            Ok(id) => {
+                let status = format!("queued {id}");
+                (Some(id), status)
+            }
+            Err(e) => (None, format!("enqueue failed: {}", e.message())),
+        };
         conn.execute(
             "UPDATE crons SET last_run_ts=?, last_status=? WHERE workspace=? AND name=?",
-            rusqlite::params![now, status, key, name],
-        )
-        .map(|_| ())
+            rusqlite::params![now, slice_utf16(&status, STATUS_MAX), key, name],
+        )?;
+        Ok((job, status))
     })?;
     tracing::info!(at = now, "cron: {key}#{name} {status}");
     Ok(job)
@@ -114,11 +111,11 @@ async fn fire_scheduled(
 }
 
 /// The job a firing of `row` queues at `now`: its args plus `cron` and `key`.
-fn queue_row(db: &Arc<Mutex<Db>>, row: &CronDbRow, now: f64) -> Result<String, Error> {
+fn queue_row(db: &Db, row: &CronDbRow, now: f64) -> Result<String, Error> {
     let mut payload: Map<String, Value> = serde_json::from_str(&row.args)?;
     payload.insert("cron".to_owned(), Value::from(row.name.as_str()));
     payload.insert("key".to_owned(), Value::from(row.workspace.as_str()));
-    enqueue(&lock(db), &row.action, &payload, now)
+    enqueue(db, &row.action, &payload, now)
 }
 
 #[derive(Debug)]

@@ -11,7 +11,7 @@ use crate::store::asks::{
     pending_ask_json, pending_asks, raise_question, reopen_ask, settle_ask, tool_answer_text,
     undelivered_ask, withdraw_ask, withdraw_question,
 };
-use crate::store::sessions::{NewSession, add_worker};
+use crate::store::sessions::{NewSession, add_worker, session_file_of, set_session_file};
 use crate::store::tickets::{self, NewTicket};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use overlord_core::FakeClock;
@@ -644,6 +644,76 @@ fn a_moved_main_session_leaves_its_questions_gone_and_a_restart_every_form_but_n
         AskState::Gone
     );
     assert_eq!(ask_of(&db, tool).unwrap().unwrap().state, AskState::Gone);
+}
+
+#[test]
+fn main_rename_retires_only_the_previous_conversations_pending_asks() {
+    let db = world();
+    set_session_file(&db, KEY, "Lead", Some("/test/lead.jsonl")).unwrap();
+    let question = ask(&db, "Lead", "ship-it", T0).unwrap();
+    let tool = legacy_tool_ask(&db, "Lead", "call-1", T0);
+    let answered = ask(&db, "Lead", "pick-name", T0).unwrap();
+    settle_ask(
+        &db,
+        answered,
+        AskState::Answered,
+        Some("{}"),
+        Some("user"),
+        T0 + 1.0,
+    )
+    .unwrap();
+    let history = ask_of(&db, answered).unwrap().unwrap();
+    keep_ask(&db, &form("Lead", 7, "native"), T0).unwrap();
+    hold(&db, "Ann", "fix-it");
+    let worker = ask(&db, "Ann", "ship-it", T0).unwrap();
+
+    init_workspace(&db, KEY, "Lead", T0 + 2.0, &WorkspaceFields::default()).unwrap();
+    for id in [question, tool] {
+        assert_eq!(ask_of(&db, id).unwrap().unwrap().state, AskState::Pending);
+    }
+    assert_eq!(
+        session_file_of(&db, KEY, "Lead").unwrap().as_deref(),
+        Some("/test/lead.jsonl")
+    );
+
+    init_workspace(&db, KEY, "Next", T0 + 3.0, &WorkspaceFields::default()).unwrap();
+    assert_eq!(session_file_of(&db, KEY, "Next").unwrap(), None);
+    for id in [question, tool] {
+        assert_eq!(ask_of(&db, id).unwrap().unwrap().state, AskState::Gone);
+    }
+    let row = ask_of(&db, answered).unwrap().unwrap();
+    assert_eq!(
+        (row.state, row.answer, row.answered_by, row.answered_ts),
+        (
+            history.state,
+            history.answer,
+            history.answered_by,
+            history.answered_ts
+        )
+    );
+    assert_eq!(
+        ask_of(&db, worker).unwrap().unwrap().state,
+        AskState::Pending
+    );
+    assert_eq!(
+        asks_by_request(&db, "native").unwrap()[0].state,
+        AskState::Pending
+    );
+}
+
+#[test]
+fn main_rename_preserves_asks_with_an_ambiguous_legacy_session_name() {
+    let db = world();
+    let other = "/test/other-asks";
+    init_workspace(&db, other, "Lead", T0, &WorkspaceFields::default()).unwrap();
+    let question = raise_question(&db, other, "Lead", &go("ship-it", "Ship?"), None, T0).unwrap();
+
+    init_workspace(&db, KEY, "Next", T0 + 1.0, &WorkspaceFields::default()).unwrap();
+
+    assert_eq!(
+        ask_of(&db, question).unwrap().unwrap().state,
+        AskState::Pending
+    );
 }
 
 #[test]

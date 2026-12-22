@@ -281,11 +281,6 @@ fn pull_url(url: &str) -> Option<(String, u64)> {
         .map(|n| (format!("{owner}/{name}"), n))
 }
 
-fn gh_gone(e: &Error) -> bool {
-    let text = e.message().to_lowercase();
-    text.contains("could not resolve") || text.contains("not found") || text.contains("404")
-}
-
 #[utoipa::path(
     get,
     path = "/pulls",
@@ -312,12 +307,9 @@ async fn pull(
     };
     let s = &call.deps.swarm;
     let exec = call.deps.seams.conditions.exec(&call.deps.env);
-    let pr = s.github.url_pr(&exec, &url).await.map_err(|e| {
-        if gh_gone(&e) {
-            Error::NotFound(format!("GitHub has no pull request {url}"))
-        } else {
-            e
-        }
+    let pr = s.github.url_pr(&exec, &url).await.map_err(|e| match e {
+        Error::NotFound(_) => Error::NotFound(format!("GitHub has no pull request {url}")),
+        other => other,
     })?;
     let (mut state, mut merge_commit) = (pr.state, pr.merge_sha.clone());
     if state == PrState::Closed {

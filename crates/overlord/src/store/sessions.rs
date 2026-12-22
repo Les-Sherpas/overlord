@@ -731,6 +731,16 @@ pub fn write_main(
     if let Some(old) = had.as_deref()
         && old != main
     {
+        // Asks have no workspace column. Normal launches reserve names globally, but legacy rows can share
+        // one across workspaces; in that case we cannot tell whose conversation raised the asks.
+        let shared_name: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE name=? AND workspace<>?)",
+            [old, key],
+            |r| r.get(0),
+        )?;
+        if !shared_name {
+            crate::store::asks::gone_tool_asks(db, old)?;
+        }
         rename_session(conn, key, old, main, now)?;
         // One declared train per driver per base: where the new name already declares one, the old name's cannot
         // follow, and no session would drive it under the old name.

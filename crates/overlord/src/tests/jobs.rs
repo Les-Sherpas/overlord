@@ -518,13 +518,12 @@ async fn two_consumers_never_claim_the_same_job() {
     assert_eq!(ids.len(), 25);
 }
 
-/// A restart: the rows the previous overlordd's consumers held on this host (`mac-…`, a gate consumer the new boot
-/// no longer runs included) are released at boot and run on the next pass, not ten minutes later; one out of
-/// deliveries goes dead; another host's fresh claim is left to its consumer; a queued row stays queued.
+/// A restart releases this host's prior consumer indices even when the new boot starts fewer consumers.
+/// A host whose name extends ours keeps its claims, including names with `-gate` in them.
 #[tokio::test]
 async fn a_restart_releases_its_previous_runs_claims_and_never_another_consumers() {
     let s = Suite::new();
-    for i in 1..=5 {
+    for i in 1..=6 {
         s.enqueue(OK, json!({ "n": i }));
     }
     let claim = |id: i64, by: &str, deliveries: i64| {
@@ -536,12 +535,13 @@ async fn a_restart_releases_its_previous_runs_claims_and_never_another_consumers
             )
             .unwrap();
     };
-    claim(1, "mac-0", 1);
-    claim(2, "mac-gate-3", 1);
+    claim(1, "mac-12", 1);
+    claim(2, "mac-build-0", 1);
     claim(3, "other-0", 1);
     claim(4, "mac-1", MAX_DELIVERIES);
+    claim(6, "mac-gate-3", 1);
     let released = release_claims(&s.db(), "mac").unwrap();
-    assert_eq!(released.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 2, 4]);
+    assert_eq!(released.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 4]);
     assert!(released.iter().all(|r| r.kind == OK));
     s.clock.advance(Duration::from_secs(1));
     let opts = WorkOpts {
@@ -555,7 +555,6 @@ async fn a_restart_releases_its_previous_runs_claims_and_never_another_consumers
         out,
         outcomes(&[
             ("1", Outcome::Done),
-            ("2", Outcome::Done),
             ("4", Outcome::Dead),
             ("5", Outcome::Done),
         ])
@@ -566,6 +565,8 @@ async fn a_restart_releases_its_previous_runs_claims_and_never_another_consumers
     );
     // Released once: a second boot finds nothing of its own left.
     assert_eq!(release_claims(&s.db(), "mac").unwrap(), []);
+    let released = release_claims(&s.db(), "mac-build").unwrap();
+    assert_eq!(released.iter().map(|r| r.id).collect::<Vec<_>>(), [2]);
 }
 
 #[tokio::test]

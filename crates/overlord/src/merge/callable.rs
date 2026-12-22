@@ -27,7 +27,7 @@ use overlord_core::{Error, Exec};
 use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 
-use super::ci::{admission_ci, slot_ci, verdict_over};
+use super::ci::{admission_ci, ci_gating, slot_ci, verdict_over};
 use super::ecluse::{Lane, Lanes};
 use super::policy::{AutoMerge, auto_merge, auto_merge_for};
 use super::sequenced::Sequenced;

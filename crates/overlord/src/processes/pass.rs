@@ -240,15 +240,16 @@ fn plan_queue(deps: &PassDeps<'_>) -> QueuePlan {
     let mut running = Vec::new();
     let mut services = Vec::new();
     let mut waiting = Vec::new();
-    for one in listed
-        .requests
-        .into_iter()
-        // Done is its runner's to remove; a cancelled non-service is its runner's to stop. A cancelled service stays:
-        // its runner is gone, so the pass kills it (a stop button, or its session's shutdown).
-        .filter(|l| !l.done && (!l.cancelled || l.request.service))
-    {
+    for one in listed.requests {
+        if !(deps.alive)(one.request.pid) {
+            stale.push(one.id);
+            continue;
+        }
+        // A live runner owns its done or cancelled files. A cancelled service still needs the pass to stop it.
+        if one.done || (one.cancelled && !one.request.service) {
+            continue;
+        }
         match place(deps, &one) {
-            Placement::Stale => stale.push(one.id),
             Placement::Foreign => foreign.push(one.id),
             Placement::Kill => {
                 let pid = one.request.pid;
@@ -298,7 +299,6 @@ fn plan_queue(deps: &PassDeps<'_>) -> QueuePlan {
 
 /// Which of a [`QueuePlan`]'s lists one listed request goes to.
 enum Placement {
-    Stale,
     Foreign,
     Kill,
     Service,
@@ -306,13 +306,10 @@ enum Placement {
     Waiting { priced: Priced, held: bool },
 }
 
-/// Where `one` goes this pass. A request whose session the workspace cannot be asked about is kept as it is: a
-/// service stays, an admitted run runs, anything else waits held, priced without the ranking.
+/// Where a live `one` goes this pass. A request whose session the workspace cannot be asked about is kept as it is:
+/// a service stays, an admitted run runs, anything else waits held, priced without the ranking.
 fn place(deps: &PassDeps<'_>, one: &Listed) -> Placement {
     let request = &one.request;
-    if !(deps.alive)(request.pid) {
-        return Placement::Stale;
-    }
     let known = match request.session.as_deref() {
         None => true,
         Some(session) => match (deps.known)(&request.workspace, session) {
@@ -386,12 +383,13 @@ fn admissions_of(
     } in waiting
     {
         let untracked = listed.untracked.is_some();
-        let price = cost(priced.load);
         if *held {
-            blocked.get_or_insert_with(|| Held::Unread {
-                id: listed.id.clone(),
-            });
-            break;
+            if !untracked {
+                blocked.get_or_insert_with(|| Held::Unread {
+                    id: listed.id.clone(),
+                });
+            }
+            continue;
         }
         if untracked {
             // Untracked: starts at once, takes no slot. It never blocks on the pool or on the tracked queue ahead of it.
@@ -408,6 +406,7 @@ fn admissions_of(
         if blocked.is_some() {
             continue;
         }
+        let price = cost(priced.load);
         if on && !pool.fits(price) {
             blocked = Some(short_of(&pool, price, &listed.id));
             continue;
@@ -981,6 +980,10 @@ mod tests {
         let alive = |pid: u32| pid != 99;
         ask_with(dir.path(), "dead", "bun test", 1.0, |r| r.pid = 99);
         admit(dir.path(), "dead", 2.0, Load::Heavy);
+        ask_with(dir.path(), "finished", "bun test", 2.0, |r| r.pid = 99);
+        write_done(dir.path(), "finished", 0);
+        ask_with(dir.path(), "cancelled", "bun test", 3.0, |r| r.pid = 99);
+        write_cancel(dir.path(), "cancelled").unwrap();
         process_pass(&PassDeps {
             alive: &alive,
             ..world(dir.path())

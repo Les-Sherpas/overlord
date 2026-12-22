@@ -7,6 +7,7 @@
 //! adding one breaks nothing. A plugin whose `plugin.json` is absent or carries no Overlord block is not ours and is
 //! not listed.
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use overlord_core::Env;
@@ -16,7 +17,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use super::NAMESPACE;
-use super::check::{block_state, check_folder, read_plugin_json};
+use super::check::{FolderReport, block_state, check_folder, read_plugin_json};
 use super::dev::{DEV_MARKETPLACE, dev_dirs, dev_id};
 use super::manifest::{ContractVersion, ManifestIssue, PluginManifestV1};
 use crate::skill_sources::Omp;
@@ -172,7 +173,11 @@ impl Loader {
             .filter_map(load)
             .collect();
         let dirs = dev_dirs(env).map_err(|e| PluginListError::DevDirs(e.message().to_owned()))?;
-        plugins.extend(dirs.iter().map(|dir| load_dev(dir)));
+        let dev = select_dev_folders(dirs, &plugins, |root| {
+            let mut report = check_folder(root);
+            (report.name.take(), report)
+        });
+        plugins.extend(dev.into_iter().map(load_dev));
         plugins.sort_by(|a, b| a.id.cmp(&b.id));
         plugins.dedup_by(|a, b| a.id == b.id);
         Ok(plugins)
@@ -281,16 +286,59 @@ pub(crate) fn load(found: &InstalledPlugin) -> Option<LoadedPlugin> {
     })
 }
 
-/// A dev folder as a plugin, whatever is wrong with it: its author named it, so a missing or broken `plugin.json` is
-/// listed as invalid rather than left out. Its name falls back to the folder's.
-fn load_dev(root: &Path) -> LoadedPlugin {
-    let report = check_folder(root);
-    let name = report.name.unwrap_or_else(|| {
-        root.file_name()
-            .map_or_else(|| "plugin".to_owned(), |n| n.to_string_lossy().into_owned())
-    });
+/// A dev folder chosen for its ID, with whatever manifest information the caller read.
+#[derive(Debug)]
+pub(crate) struct DevFolder<T> {
+    name: String,
+    pub root: PathBuf,
+    manifest: T,
+}
+
+/// A named installed plugin wins an ID collision; otherwise the first dev folder wins (configured order, then
+/// personal). Broken manifests still have an ID: use the manifest name if readable, then the folder name.
+pub(crate) fn select_dev_folders<T>(
+    dirs: Vec<PathBuf>,
+    listed: &[LoadedPlugin],
+    mut read: impl FnMut(&Path) -> (Option<String>, T),
+) -> BTreeMap<String, DevFolder<T>> {
+    let installed: HashSet<_> = listed
+        .iter()
+        .filter(|plugin| !plugin.dev)
+        .map(|plugin| plugin.id.as_str())
+        .collect();
+    let mut selected = BTreeMap::new();
+    for root in dirs {
+        let (name, manifest) = read(&root);
+        let name = name.unwrap_or_else(|| {
+            root.file_name()
+                .map_or_else(|| "plugin".to_owned(), |n| n.to_string_lossy().into_owned())
+        });
+        let id = dev_id(&name);
+        if !installed.contains(id.as_str()) {
+            selected.entry(id).or_insert(DevFolder {
+                name,
+                root,
+                manifest,
+            });
+        }
+    }
+    selected
+}
+
+/// Reads identity without checking the manifest schema or the screen files on every stream tick.
+pub(crate) fn dev_manifest_name(root: &Path) -> Option<String> {
+    text(&read_plugin_json(root).ok()?, "name")
+}
+
+/// A selected dev folder is listed even when its manifest is invalid.
+fn load_dev((id, folder): (String, DevFolder<FolderReport>)) -> LoadedPlugin {
+    let DevFolder {
+        name,
+        root,
+        manifest,
+    } = folder;
     LoadedPlugin {
-        id: dev_id(&name),
+        id,
         name,
         version: report.version.unwrap_or_else(|| DEV_MARKETPLACE.to_owned()),
         description: report.description,
@@ -298,6 +346,6 @@ fn load_dev(root: &Path) -> LoadedPlugin {
         enabled: true,
         dev: true,
         source: PluginSource::Dev,
-        state: report.state,
+        state: manifest.state,
     }
 }

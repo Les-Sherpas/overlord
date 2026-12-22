@@ -8,7 +8,7 @@ use regex::Regex;
 use serde::Deserialize;
 
 use crate::errors::Error;
-use crate::exec::{Call, Exec};
+use crate::exec::{Call, Exec, Ran};
 use crate::json::js_trim;
 
 /// A GitHub repository, spelled as the remote or URL naming it spells it.
@@ -485,40 +485,40 @@ fn other_logins(status: &str) -> Vec<String> {
         .collect()
 }
 
-/// A `gh` read's output. The active `gh` account is tried first, then the token of every other working signed-in
-/// account in turn (`gh auth status` read once, on the first failure): a repository one account cannot see, another
-/// may. Errors when none can read it, so the caller keeps what it last knew.
-fn gh_read(exec: &dyn Exec, argv: &[String], what: &str) -> Result<String, Error> {
-    let mut out = exec.run(&Call::new(argv.iter().cloned()));
+/// A `gh` read's final attempt. Try the active account first, then each other working account until one succeeds:
+/// a repository one account cannot see, another may.
+fn gh_read(exec: &dyn Exec, mut call: Call) -> Ran {
+    let mut out = exec.run(&call);
     if out.code != 0 {
         // `auth status` exits 1 when any account's token is broken; its JSON still lists the working ones.
         let status = exec.run(&Call::new(["gh", "auth", "status", "--json", "hosts"]));
-        for account in &other_logins(&status.out) {
-            if out.code == 0 {
-                break;
-            }
-            if let Ok(token) = account_token(exec, account) {
-                out = exec.run(&Call::new(argv.iter().cloned()).env_add("GH_TOKEN", token));
+        for account in other_logins(&status.out) {
+            if let Ok(token) = account_token(exec, &account) {
+                call = call.env_add("GH_TOKEN", token);
+                out = exec.run(&call);
+                if out.code == 0 {
+                    break;
+                }
             }
         }
     }
-    if out.code != 0 {
-        let text = if out.err.is_empty() {
-            &out.out
-        } else {
-            &out.err
-        };
-        return Err(Error::internal(format!("{what}: {}", js_trim(text))));
-    }
-    Ok(out.out)
+    out
+}
+
+fn gh_failure_text(out: &Ran) -> &str {
+    js_trim(if out.err.is_empty() {
+        &out.out
+    } else {
+        &out.err
+    })
 }
 
 fn malformed(what: &str, e: &serde_json::Error) -> Error {
     Error::internal(format!("{what}: malformed gh reply: {e}"))
 }
 
-/// The newest pull request whose head is `branch`, or `None` when there is none. Errors as `gh_read` does. Only the
-/// tests read a pull request by branch: they pin the `PR_FIELDS` reply parsing [`url_pr`] shares.
+/// The newest pull request whose head is `branch`, or `None` when there is none. Only the tests read a pull request
+/// by branch: they pin the `PR_FIELDS` reply parsing [`url_pr`] shares.
 #[cfg(test)]
 pub fn branch_pr(
     exec: &dyn Exec,
@@ -526,13 +526,11 @@ pub fn branch_pr(
     branch: &str,
 ) -> Result<Option<PullRequest>, Error> {
     let name = repo_name(repo);
-    let argv: Vec<String> = [
+    let call = Call::new([
         "gh", "pr", "list", "--repo", &name, "--head", branch, "--state", "all", "--limit", "1",
         "--json", PR_FIELDS,
-    ]
-    .iter()
-    .map(|s| (*s).to_owned())
-    .collect();
+    ]);
+    let out = gh_read(exec, call);
     let what = format!("gh pr list {name} {branch}");
     let out = gh_read(exec, &argv, &what)?;
     let prs: Vec<PrJson> = serde_json::from_str(&out).map_err(|e| malformed(&what, &e))?;
@@ -559,29 +557,12 @@ pub fn url_pr_with(
         Call::new(["gh", "pr", "view", url, "--json", PR_FIELDS]),
         |call, (name, value)| call.env_add(name, value.clone()),
     );
-    let what = format!("gh pr view {url}");
-    let out = exec.run(&call);
-    if out.code != 0 {
-        let text = if out.err.is_empty() {
-            &out.out
-        } else {
-            &out.err
-        };
-        return Err(Error::internal(format!("{what}: {}", js_trim(text))));
-    }
-    let pr: PrJson = serde_json::from_str(&out.out).map_err(|e| malformed(&what, &e))?;
-    Ok(pull_request_of(pr))
+    pr_reply(&exec.run(&call), url)
 }
 
 /// The pull request at `url` (`gh pr view --json PR_FIELDS`), read as the active account, then each other working
-/// account. Errors as `gh_read` does.
+/// account. An explicit missing pull request or repository in the final attempt is [`Error::NotFound`].
 pub fn url_pr(exec: &dyn Exec, url: &str) -> Result<PullRequest, Error> {
-    let argv: Vec<String> = ["gh", "pr", "view", url, "--json", PR_FIELDS]
-        .iter()
-        .map(|s| (*s).to_owned())
-        .collect();
-    let what = format!("gh pr view {url}");
-    let out = gh_read(exec, &argv, &what)?;
-    let pr: PrJson = serde_json::from_str(&out).map_err(|e| malformed(&what, &e))?;
-    Ok(pull_request_of(pr))
+    let call = Call::new(["gh", "pr", "view", url, "--json", PR_FIELDS]);
+    pr_reply(&gh_read(exec, call), url)
 }
