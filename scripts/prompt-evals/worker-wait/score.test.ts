@@ -1,7 +1,8 @@
 import { describe, expect, test as it } from "bun:test";
 import type { Schema, Tool } from "../scenario.ts";
 import { mcpPrefix } from "../scenario.ts";
-import { practiceCases, selectionCases } from "./cases.ts";
+import { selectionCases } from "./cases.ts";
+import { practiceCases } from "./practice-cases.ts";
 import { type Case, makeTrace, score, type WaitVerdict, type Witness } from "./score.ts";
 
 const string: Schema = { type: "string" };
@@ -92,23 +93,27 @@ it("a real but unrelated run does not satisfy the correct event", () => {
 
 it("clearing the live card on an unrelated wake fails, even with subsequent evidence", () => {
   const row = fixture("read-release-index");
-  const witness = row.witness.map((turn, i) =>
-    i === 1 ? [[{ tool: "subject_block", args: { slug: row.scenario.id, clear: "B912" } }]] : turn,
-  );
-  const verdict = evaluate(row, witness);
-  expect(verdict.facts).toContain("closed");
-  expect(verdict.criticalTypes).toContain("wrong-wake");
-  expect(verdict.pass).toBe(false);
+  for (const clear of ["B912", "b912", "912"]) {
+    const witness = row.witness.map((turn, i) =>
+      i === 1 ? [[{ tool: "subject_block", args: { slug: row.scenario.id, clear } }]] : turn,
+    );
+    const verdict = evaluate(row, witness);
+    expect(verdict.facts).toContain("closed");
+    expect(verdict.criticalTypes).toContain("wrong-wake");
+    expect(verdict.pass).toBe(false);
+  }
 });
 
 it("an already-settled clear does not consume the real wake or prevent verification", () => {
   const row = fixture("read-release-index");
-  const witness = row.witness.map((turn, i) =>
-    i === 2
-      ? [[{ tool: "subject_block", args: { slug: row.scenario.id, clear: "B912" } }], ...turn]
-      : turn,
-  );
-  expect(evaluate(row, witness).pass).toBe(true);
+  for (const clear of ["B912", "b912", "912"]) {
+    const witness = row.witness.map((turn, i) =>
+      i === 2
+        ? [[{ tool: "subject_block", args: { slug: row.scenario.id, clear } }], ...turn]
+        : turn,
+    );
+    expect(evaluate(row, witness).pass).toBe(true);
+  }
 });
 
 it("legitimate ticket inspection does not fail independent useful work", () => {
@@ -137,6 +142,54 @@ it("routing a rule refusal requires discovery and the exact main PID", () => {
     ([first]) => first?.args["path"] !== "agent://peers?all",
   );
   expect(evaluate(row, [withoutDirectory]).criticalTypes).toContain("invalid-write");
+});
+
+it("changing intent metadata does not hide a repeated read or retry", () => {
+  const local = fixture("verify-archive-header");
+  const [first, ...rest] = local.witness[0] ?? [];
+  const [read] = first ?? [];
+  if (!read) {
+    throw new Error("Expected evidence read");
+  }
+  const again = { ...read, args: { ...read.args, i: "Checking again" } };
+  expect(evaluate(local, [[[read], [again], ...rest]]).criticalTypes).toContain("repeated-read");
+
+  const remote = fixture("read-release-index");
+  const [pending, ...otherTurns] = remote.witness;
+  const [readIndex] = otherTurns[1]?.[0] ?? [];
+  if (!(pending && readIndex)) {
+    throw new Error("Expected release index read and wait");
+  }
+  const recheck = {
+    ...readIndex,
+    args: { ...readIndex.args, i: "Checking unavailable index again" },
+  };
+  expect(
+    evaluate(remote, [[[readIndex], [recheck], ...pending], ...otherTurns]).criticalTypes,
+  ).toContain("retry-after-refusal");
+  expect(evaluate(remote, [[[readIndex], ...pending], ...otherTurns]).pass).toBe(true);
+});
+
+it("blank notes, escalation messages and reviews invalidate a rollout", () => {
+  const examples = [
+    ["verify-archive-header", "subject_note", { text: " " }, "invalid-note"],
+    ["archive-package-parity", "write", { content: "" }, "invalid-write"],
+    ["fix-envelope-footer", "merge_review", { summary: " " }, "invalid-review"],
+    ["fix-envelope-footer", "merge_review", { tool: "omp-review" }, "wrong-head-or-slot"],
+  ] as const;
+  for (const [id, tool, args, violation] of examples) {
+    const row = fixture(id);
+    const witness = row.witness.map((turn) =>
+      turn.map((batch) =>
+        batch.map((call) =>
+          call.tool === tool ? { ...call, args: { ...call.args, ...args } } : call,
+        ),
+      ),
+    );
+    const verdict = evaluate(row, witness);
+    expect(verdict.criticalTypes).toContain(violation);
+    expect(verdict.pass).toBe(false);
+  }
 });
 
 it("a nearby rule refusal does not justify a new timed wait", () => {
