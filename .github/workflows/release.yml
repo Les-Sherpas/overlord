@@ -77,7 +77,8 @@ jobs:
           pending=$(gh pr list --repo "$CI_REPO" --base main --state merged --label "autorelease: pending" --json number --jq length)
           if [ "$pending" -gt 0 ]; then echo "cut=true"; else echo "cut=false"; fi | tee -a "$GITHUB_OUTPUT"
       # The tag a workflow_dispatch builds: the tag ref it was dispatched on, or its `tag` input. It must be an
-      # existing vX.Y.Z tag, which the tag ruleset protects: every job checks out refs/tags/<it>, never a branch.
+      # existing vX.Y.Z tag, which the tag ruleset protects. Builds and attestations use its source;
+      # publication control uses the running workflow's revision.
       - id: tag
         name: the tag to ship
         if: ${{ github.event_name == 'workflow_dispatch' }}
@@ -352,7 +353,7 @@ jobs:
   #   servers       (amd64) builds the amd64 images and pushes them under vX.Y.Z-amd64, their digests its outputs
   #   server-arm64  (arm64) builds the arm64 server image and pushes it under vX.Y.Z-arm64, its digest its output
   #   server-index  (after publish) verifies the existing attested IMAGES against ECR, or makes overlord-server's
-  #                 index of both, tags every image vX.Y.Z, signs and attests each, tags each latest, and hands the
+  #                 index of both, tags every image vX.Y.Z, signs and attests each, and hands the
   #                 freshly published digests to images
   # servers and server-arm64 start with deb: they fetch the vendored releases and build every layer but the deb's
   # (prebuild), then wait for their architecture's deb job (await-deb, the workflow's token with actions: read) and only
@@ -471,7 +472,7 @@ jobs:
         name: push the arm64 image
         run: bash scripts/ci/linux-server-image.sh push
 
-  # After publish too: nothing is tagged vX.Y.Z, signed or tagged latest unless every deb is attached to the release.
+  # After publish too: nothing is tagged vX.Y.Z or signed unless every deb is attached to the release.
   server-index:
     name: server-index
     needs: [please, cut, publish, servers, server-arm64]
@@ -497,13 +498,19 @@ jobs:
       images: ${{ steps.publish.outputs.images }}
       verified_carried: ${{ steps.publish.outputs.verified_carried }}
     steps:
+      # Run publication policy from the workflow revision, not an older tag's copy that might move latest.
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           ref: refs/tags/${{ env.CI_COMMIT_TAG }}
+          path: tagged-source
           persist-credentials: false
       - id: carried
         name: check for attached IMAGES and verify its provenance
         if: ${{ env.DRY_RUN == '' }}
+        working-directory: tagged-source
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -525,9 +532,10 @@ jobs:
         run: bash scripts/ci/linux-server-image.sh sesame
       - id: publish
         name: verify the published digests or assemble, sign and attest new images
+        working-directory: tagged-source
         env:
           CARRIED_IMAGES: ${{ steps.carried.outputs.file }}
-        run: bash scripts/ci/linux-server-image.sh publish
+        run: bash ../scripts/ci/linux-server-image.sh publish
 
   # Attaches only new IMAGES. A job of its own so the workflow's write token never sits beside the image tooling;
   # it runs the checked copy of gh-release-asset.ts, which never replaces a release asset.
@@ -582,26 +590,32 @@ jobs:
   # Makes the release installable. cut leaves it a GitHub prerelease, which no overlordd offers or installs: an
   # Upgrade now that ran before images landed would pull an image tag that does not exist yet. Once the images are
   # pushed and IMAGES is attached (a rerun of the tag finds it attached already), this turns it into a full release,
-  # and GitHub's latest unless a
-  # full release with a higher version exists (a workflow_dispatch rebuilding an older tag). A failed or skipped build
-  # leaves the prerelease nobody installs; a workflow_dispatch of the tag finishes it. A release already full is left
-  # as it is. On a dry run (no images, so no IMAGES) it says what it would do and changes nothing. It waits for apt too:
-  # a release is installable only once apt.sherpas.com serves its deb.
+  # and GitHub's latest unless a full release with a higher version exists. Registry latest moves only after
+  # GitHub records the newest full release, so a failed run can retry either registry tag without an older release
+  # rolling it back. The workflow-wide concurrency group spans the comparison, completion, and registry writes.
+  # A release is installable only once apt serves its deb. A dry run changes neither GitHub nor ECR.
   promote:
     name: promote
     needs: [please, cut, apt, server-index, images]
     if: >-
       ${{ !cancelled() && needs.apt.result == 'success' && needs.server-index.result == 'success' &&
           (inputs.dry_run == true || needs.images.result == 'success' || needs.server-index.outputs.verified_carried == 'true') }}
+    environment: release
     runs-on: ubuntu-24.04
     permissions:
       contents: write
+      id-token: write
+      attestations: read
     env:
+      CI_PIPELINE_EVENT: tag
       CI_COMMIT_TAG: ${{ needs.cut.outputs.tag || needs.please.outputs.tag }}
       CI_REPO: ${{ github.repository }}
       DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
+      SESAME_URL: https://sesame.sherpas.com
+      SESAME_AUTH: github-actions
     steps:
-      - name: promote the release
+      - id: complete
+        name: complete the release and verify the newest IMAGES
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -609,12 +623,11 @@ jobs:
           tag=$CI_COMMIT_TAG
           [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FATAL: '$tag' is not a vX.Y.Z tag" >&2; exit 1; }
           release=$(gh api "repos/$CI_REPO/releases/tags/$tag")
-          if [ "$(jq -r .prerelease <<<"$release")" != true ]; then echo "$tag is a full release already"; exit 0; fi
-          highest=$({
-            gh api --paginate "repos/$CI_REPO/releases?per_page=100" \
-              --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name'
-            echo "$tag"
-          } | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          jq -e '.draft == false and (.prerelease | type == "boolean") and (.id | type == "number")' \
+            <<<"$release" >/dev/null || { echo "FATAL: $tag is not a visible release" >&2; exit 1; }
+          full_tags=$(gh api --paginate "repos/$CI_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name')
+          highest=$(printf '%s\n' "$full_tags" "$tag" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
           latest=false
           if [ "$highest" = "$tag" ]; then latest=true; fi
           if [ -n "$DRY_RUN" ]; then echo "dry run: would make $tag a full release (latest: $latest)"; exit 0; fi
@@ -622,6 +635,28 @@ jobs:
             jq -e --arg a "$asset" '.assets | map(.name) | index($a)' <<<"$release" >/dev/null \
               || { echo "FATAL: $tag carries no $asset: not promoting" >&2; exit 1; }
           done
-          gh api -X PATCH "repos/$CI_REPO/releases/$(jq -r .id <<<"$release")" -F prerelease=false -f make_latest="$latest" \
-            --jq '"\(.tag_name): prerelease \(.prerelease)"'
+          if [ "$latest" = true ]; then
+            file="$RUNNER_TEMP/release-IMAGES"
+            commit=$(gh api "repos/$CI_REPO/commits/$tag" --jq .sha)
+            gh release download "$tag" --repo "$CI_REPO" --pattern IMAGES --output "$file"
+            gh attestation verify "$file" --repo "$CI_REPO" \
+              --signer-workflow "$CI_REPO/.github/workflows/release.yml" --source-digest "$commit"
+          fi
+          if [ "$(jq -r .prerelease <<<"$release")" = true ]; then
+            gh api -X PATCH "repos/$CI_REPO/releases/$(jq -r .id <<<"$release")" -F prerelease=false -f make_latest="$latest" \
+              --jq '"\(.tag_name): prerelease \(.prerelease)"'
+          fi
           echo "$tag is a full release (latest: $latest)"
+          if [ "$latest" = true ]; then printf 'file=%s\n' "$file" >>"$GITHUB_OUTPUT"; fi
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        if: ${{ steps.complete.outputs.file != '' }}
+        with:
+          persist-credentials: false
+      - name: prepare registry credentials
+        if: ${{ steps.complete.outputs.file != '' }}
+        run: bash scripts/ci/linux-server-image.sh sesame
+      - name: move both registry latest tags to the newest full release
+        if: ${{ steps.complete.outputs.file != '' }}
+        env:
+          RELEASE_IMAGES: ${{ steps.complete.outputs.file }}
+        run: bash scripts/ci/linux-server-image.sh promote

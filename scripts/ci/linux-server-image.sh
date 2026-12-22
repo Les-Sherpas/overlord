@@ -27,9 +27,11 @@
 #   publish       if the workflow supplied the attested CARRIED_IMAGES, checks those exact bytes against the current
 #                 ECR version digests, without publishing or claiming new provenance. Otherwise checks that the
 #                 digests the push jobs handed over match the vX.Y.Z-<arch> tags, assembles the server index, tags
-#                 both images vX.Y.Z, signs and attests each (role overlord-signer), tags each latest, and writes
-#                 dist-images/IMAGES as the `images` step output for attachment.
-#   A dry run (DRY_RUN=1) builds, and stops before push and publish.
+#                 both images vX.Y.Z, signs and attests each (role overlord-signer), and writes dist-images/IMAGES
+#                 as the `images` step output for attachment.
+#   promote       tags the digests of the newest completed release latest, after verifying its attested RELEASE_IMAGES
+#                 against both version tags. The workflow alone chooses the release while holding its global lock.
+#   A dry run (DRY_RUN=1) builds without pushing, publishing, or promoting.
 # Credentials come from the credential broker's public listener (SESAME_URL, SESAME_AUTH=github-actions): the job's
 # GitHub OIDC token proves the sesame workload overlord-release, whose registry entry federates exactly the subject
 # repo:Les-Sherpas@80389571/overlord@1494274056:environment:release, so only a job in the `release` environment gets
@@ -238,20 +240,18 @@ attest() {
   cosign attest "${sign[@]}" --type slsaprovenance1 --predicate "$work/provenance.json" "$1"
 }
 
-# release <image> <digest>: signs and attests <image>@<digest> (already under vX.Y.Z), tags it latest, and lists it in
-# IMAGES.
+# release <image> <digest>: signs and attests <image>@<digest> (already under vX.Y.Z) and lists it in IMAGES.
 # shellcheck disable=SC2154 # login sets registry
 release() {
   local ref=$registry/$1@$2
   attest "$ref"
-  crane tag "$ref" latest
   echo "$1@$2" >>dist-images/IMAGES
   echo "$1:$tag $ref"
   echo "- \`$1:$tag\` \`$ref\`" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 }
 
 # shellcheck disable=SC2154 # login sets registry
-verify_carried() {
+verified_digests() {
   local server chrome
   server=$(crane digest "$registry/overlord-server:$tag")
   chrome=$(crane digest "$registry/overlord-chrome:$tag")
@@ -261,8 +261,18 @@ verify_carried() {
     echo "FATAL: $tag's attached IMAGES disagrees with ECR version tags: not republishing or promoting" >&2
     return 1
   fi
-  echo "$tag's attached IMAGES matches both ECR version tags"
-  echo "verified_carried=true" >>"${GITHUB_OUTPUT:-/dev/null}"
+  printf '%s %s\n' "$server" "$chrome"
+}
+
+# shellcheck disable=SC2154 # login sets registry
+promote() {
+  dry_run && return
+  local pair server chrome
+  login
+  pair=$(verified_digests "${RELEASE_IMAGES:?attested RELEASE_IMAGES is required}")
+  read -r server chrome <<<"$pair"
+  crane tag "$registry/overlord-server@$server" latest
+  crane tag "$registry/overlord-chrome@$chrome" latest
 }
 
 publish() {
@@ -271,7 +281,9 @@ publish() {
   login
   # Check before any registry write: the attached bytes cannot be replaced if the rebuild yields new digests.
   if [ -n "${CARRIED_IMAGES:-}" ]; then
-    verify_carried "$CARRIED_IMAGES"
+    verified_digests "$CARRIED_IMAGES" >/dev/null
+    echo "$tag's attached IMAGES matches both ECR version tags"
+    echo "verified_carried=true" >>"${GITHUB_OUTPUT:-/dev/null}"
     return
   fi
   fetch "https://github.com/sigstore/cosign/releases/download/v3.1.6/$cosign_asset" "$cosign_sha256" cosign
@@ -311,5 +323,6 @@ case ${1:-} in
   build) build ;;
   push) push ;;
   publish) publish ;;
-  *) echo "usage: linux-server-image.sh sesame|vendor|prebuild|await-deb|dist|build|push|publish" >&2; exit 2 ;;
+  promote) promote ;;
+  *) echo "usage: linux-server-image.sh sesame|vendor|prebuild|await-deb|dist|build|push|publish|promote" >&2; exit 2 ;;
 esac

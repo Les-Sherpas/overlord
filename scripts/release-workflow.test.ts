@@ -14,16 +14,28 @@ afterEach(async () => {
   }
 });
 
+type Step = {
+  id?: string;
+  run?: string;
+  "working-directory"?: string;
+  with?: Record<string, string>;
+};
+
+async function releaseWorkflow() {
+  return Bun.YAML.parse(await readFile(join(ROOT, ".github/workflows/release.yml"), "utf8")) as {
+    concurrency: { group: string; queue: string };
+    jobs: Record<string, { steps: Step[] }>;
+  };
+}
+
 async function runStep(job: string, id: string, env: Record<string, string>) {
-  const workflow = Bun.YAML.parse(
-    await readFile(join(ROOT, ".github/workflows/release.yml"), "utf8"),
-  ) as { jobs: Record<string, { steps: { id?: string; run?: string }[] }> };
-  const script = workflow.jobs[job]?.steps.find((step) => step.id === id)?.run;
-  if (script === undefined) {
+  const workflow = await releaseWorkflow();
+  const step = workflow.jobs[job]?.steps.find((candidate) => candidate.id === id);
+  if (step?.run === undefined) {
     throw new Error(`Missing release workflow step ${job}/${id}`);
   }
-  return Bun.spawnSync(["bash", "-euo", "pipefail", "-c", script], {
-    cwd: dir,
+  return Bun.spawnSync(["bash", "-euo", "pipefail", "-c", step.run], {
+    cwd: join(dir, step["working-directory"] ?? ""),
     env: { PATH: process.env["PATH"] ?? "", ...env },
   });
 }
@@ -96,7 +108,11 @@ const IMAGE_SHIMS = {
       esac ;;
     index) echo "write index $5" >>"$EVENTS"; echo "$REGISTRY/overlord-server@${REBUILT_INDEX}" ;;
     manifest) echo '{"manifests":[{"platform":{"os":"linux","architecture":"amd64"}},{"platform":{"os":"linux","architecture":"arm64"}}]}' ;;
-    tag) echo "write tag $2 $3" >>"$EVENTS" ;;
+    tag)
+      if [[ "$2" == */overlord-chrome@* && "$3" = latest && "\${CHROME_WRITE_FAIL:-0}" = 1 ]]; then
+        exit 1
+      fi
+      echo "write tag $2 $3" >>"$EVENTS" ;;
     *) exit 1 ;;
   esac`,
 };
@@ -134,6 +150,8 @@ async function imageFixture() {
     output,
     publish: (extra: Record<string, string>) =>
       Bun.spawnSync(["bash", script, "publish"], { cwd: dir, env: { ...env, ...extra } }),
+    promote: (extra: Record<string, string>) =>
+      Bun.spawnSync(["bash", script, "promote"], { cwd: dir, env: { ...env, ...extra } }),
   };
 }
 
@@ -143,6 +161,7 @@ it("accepts carried bytes only after provenance verification and refuses new una
   dir = await mkdtemp(join(tmpdir(), "release-provenance-"));
   const bin = join(dir, "bin");
   const output = join(dir, "outputs");
+  await mkdir(join(dir, "tagged-source"));
   await installShims(bin, {
     git: "echo synthetic-commit",
     gh: `case "$1/$2" in
@@ -212,9 +231,9 @@ describe("server index publication", () => {
     const result = publish({});
     expect(result.stderr.toString()).toBe("");
     expect(result.exitCode).toBe(0);
-    const signed = (await readFile(events, "utf8"))
-      .split("\n")
-      .filter((line) => line.startsWith("cosign "));
+    const writes = (await readFile(events, "utf8")).split("\n");
+    expect(writes.filter((line) => line.endsWith(" latest"))).toEqual([]);
+    const signed = writes.filter((line) => line.startsWith("cosign "));
     expect(signed).toEqual(
       [
         `overlord-server@${REBUILT_AMD}`,
@@ -227,4 +246,135 @@ describe("server index publication", () => {
       `images<<IMAGES\noverlord-server@${REBUILT_INDEX}\noverlord-chrome@${REBUILT_CHROME}\nIMAGES\n`,
     );
   });
+});
+
+it("runs current publication policy with the historical checkout as its evidence", async () => {
+  dir = await mkdtemp(join(tmpdir(), "release-policy-"));
+  await mkdir(join(dir, "scripts/ci"), { recursive: true });
+  await mkdir(join(dir, "tagged-source/scripts/ci"), { recursive: true });
+  await writeFile(
+    join(dir, "scripts/ci/linux-server-image.sh"),
+    'printf "%s:%s" "${PWD##*/}" "$1"',
+  );
+  await writeFile(join(dir, "tagged-source/scripts/ci/linux-server-image.sh"), "exit 77");
+  const workflow = await releaseWorkflow();
+  expect(workflow.concurrency).toEqual({ group: "release", queue: "max" });
+  expect(
+    workflow.jobs["server-index"]?.steps.find((step) => step.with?.["path"] === "tagged-source")
+      ?.with?.["ref"],
+  ).toBe("refs/tags/${{ env.CI_COMMIT_TAG }}");
+  const dryPublish = await runStep("server-index", "publish", { DRY_RUN: "1" });
+  expect(dryPublish.stderr.toString()).toBe("");
+  expect(dryPublish.exitCode).toBe(0);
+  expect(dryPublish.stdout.toString()).toBe("tagged-source:publish");
+});
+
+describe("latest registry promotion", () => {
+  it("inventories both versions before the first write and retries after a partial retag", async () => {
+    const { events, manifest, promote } = await imageFixture();
+    await writeFile(manifest, CARRIED);
+    const server = `write tag ${REGISTRY}/overlord-server@${SERVER} latest\n`;
+    const chrome = `write tag ${REGISTRY}/overlord-chrome@${CHROME} latest\n`;
+    expect(promote({ RELEASE_IMAGES: manifest, CHROME_WRITE_FAIL: "1" }).exitCode).toBe(1);
+    expect(await readFile(events, "utf8")).toBe(`${TAG_READS}${server}`);
+    const retry = promote({ RELEASE_IMAGES: manifest });
+    expect(retry.stderr.toString()).toBe("");
+    expect(retry.exitCode).toBe(0);
+    expect(await readFile(events, "utf8")).toBe(
+      `${TAG_READS}${server}${TAG_READS}${server}${chrome}`,
+    );
+  });
+
+  it("does not retag either image when an attached digest disagrees", async () => {
+    const { events, manifest, promote } = await imageFixture();
+    await writeFile(manifest, CARRIED);
+    const result = promote({ RELEASE_IMAGES: manifest, LIVE_CHROME: REBUILT_CHROME });
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("attached IMAGES");
+    expect(await readFile(events, "utf8")).toBe(TAG_READS);
+  });
+});
+
+async function promotionFixture() {
+  dir = await mkdtemp(join(tmpdir(), "release-promotion-"));
+  const bin = join(dir, "bin");
+  const output = join(dir, "outputs");
+  const events = join(dir, "events");
+  const manifest = join(dir, "release-IMAGES");
+  await installShims(bin, {
+    gh: `case "$1/$2" in
+      api/repos/example/overlord/releases/tags/v10.6.0)
+        [ "\${VISIBLE:-1}" = 1 ] || exit 4
+        printf '{"id":7,"draft":%s,"prerelease":%s,"assets":[{"name":"overlord_10.6.0_amd64.deb"},{"name":"%s"}]}' "\${DRAFT:-false}" "$PRERELEASE" "\${ASSET:-IMAGES}" ;;
+      api/--paginate)
+        [ "$3" = "repos/example/overlord/releases?per_page=100" ] || exit 3
+        printf '%s\\n' "$FULL_TAGS" "\${SECOND_PAGE:-}"; exit "\${LIST_EXIT:-0}" ;;
+      api/repos/example/overlord/commits/v10.6.0) echo synthetic-commit ;;
+      release/download) printf '%s' "$ATTACHED" >"\${*: -1}" ;;
+      attestation/verify)
+        [ "$PROVENANCE" = ok ] && [ "\${*: -1}" = synthetic-commit ] &&
+          [ "$(cat "$3")" = "\${ATTACHED%$'\\n'}" ] ;;
+      api/-X) printf '%s\\n' "$*" >>"$EVENTS" ;;
+      *) exit 1 ;;
+    esac`,
+  });
+  const env = {
+    ATTACHED: CARRIED,
+    CI_COMMIT_TAG: "v10.6.0",
+    CI_REPO: "example/overlord",
+    DRY_RUN: "",
+    EVENTS: events,
+    FULL_TAGS: "v10.5.0",
+    GITHUB_OUTPUT: output,
+    PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+    PRERELEASE: "true",
+    PROVENANCE: "ok",
+    RUNNER_TEMP: dir,
+  };
+  return {
+    events,
+    manifest,
+    output,
+    run: async (extra: Record<string, string>) => {
+      await writeFile(output, "");
+      await writeFile(events, "");
+      await rm(manifest, { force: true });
+      return runStep("promote", "complete", { ...env, ...extra });
+    },
+  };
+}
+
+it("completes older releases without offering either registry write, even on a rerun", async () => {
+  const { events, output, run } = await promotionFixture();
+  const older = { FULL_TAGS: "v10.5.0", SECOND_PAGE: "v10.20.0" };
+  expect((await run(older)).exitCode).toBe(0);
+  expect(await readFile(events, "utf8")).toContain("make_latest=false");
+  expect(await readFile(output, "utf8")).toBe("");
+  expect((await run({ ...older, PRERELEASE: "false" })).exitCode).toBe(0);
+  expect(await readFile(events, "utf8")).toBe("");
+  expect(await readFile(output, "utf8")).toBe("");
+});
+
+it("allows only the highest full release's attested images, including a retry after GitHub promotion", async () => {
+  const { events, manifest, output, run } = await promotionFixture();
+  for (const blocked of [
+    { VISIBLE: "0" },
+    { DRAFT: "true" },
+    { ASSET: "unrelated" },
+    { LIST_EXIT: "1" },
+    { PROVENANCE: "bad" },
+  ]) {
+    expect((await run(blocked)).exitCode).toBeGreaterThan(0);
+    expect(await readFile(events, "utf8")).toBe("");
+    expect(await readFile(output, "utf8")).toBe("");
+  }
+  expect((await run({ DRY_RUN: "1" })).exitCode).toBe(0);
+  expect(await readFile(events, "utf8")).toBe("");
+  expect(await readFile(output, "utf8")).toBe("");
+  expect((await run({})).exitCode).toBe(0);
+  expect(await readFile(events, "utf8")).toContain("make_latest=true");
+  expect(await readFile(output, "utf8")).toBe(`file=${manifest}\n`);
+  expect((await run({ PRERELEASE: "false", FULL_TAGS: "v10.5.0\nv10.6.0" })).exitCode).toBe(0);
+  expect(await readFile(events, "utf8")).toBe("");
+  expect(await readFile(output, "utf8")).toBe(`file=${manifest}\n`);
 });
