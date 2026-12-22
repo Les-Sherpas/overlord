@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { type ArtifactFrame, frameKey } from "@overlord/api/artifacts/api";
 import { setPlatform } from "@overlord/api/platform";
 import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
 import { testPlatform } from "@overlord/api/testing/platform";
@@ -48,26 +49,40 @@ function visibilityChanged(): void {
 }
 
 /** The hook in a fresh client, its first frame answered; `framed()` counts the frames asked for. */
-async function mounted() {
+async function mounted(pending?: Promise<ArtifactFrame>) {
   frames = 0;
   calls = serve({
     "GET /api/artifacts": () => [listed()],
     "POST /api/artifacts/:id/frame": () => {
       frames += 1;
-      return {
-        revision: frames,
-        src: `/lavish/v/c/artifact/k/index.html?artifact_load_token=tok-${frames}`,
-        state,
-        title: "Billing options",
-      };
+      return frames === 2 && pending !== undefined ? pending : frameOf(frames);
     },
   });
   const client = new QueryClient();
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client }, children);
-  const hook = renderHook(() => useArtifactFrame(PROJECT, ID, "light"), { wrapper });
-  await act(() => vi.advanceTimersByTimeAsync(10));
-  return { client, hook };
+  const mount = () => renderHook(() => useArtifactFrame(PROJECT, ID, "light"), { wrapper });
+  const hook = mount();
+  await tick(10);
+  return { client, hook, mount };
+}
+
+function frameOf(revision: number) {
+  return {
+    revision,
+    src: `/lavish/v/c/artifact/k/index.html?artifact_load_token=tok-${revision}`,
+    state,
+    title: "Billing options",
+  };
+}
+
+async function startLapsedRenewal() {
+  visibility("hidden");
+  await tick(LAPSE_MS + 1);
+  visibility("visible");
+  act(visibilityChanged);
+  await tick(10);
+  expect(framed()).toBe(2);
 }
 
 const tick = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
@@ -150,4 +165,35 @@ describe("useArtifactFrame keep-alive", () => {
     await tick(KEEP_ALIVE_MS * 3);
     expect(framed()).toBe(1);
   });
+
+  it.each(["closed", "reopened", "refreshed"] as const)(
+    "discards a late renewal when the panel was %s",
+    async (transition) => {
+      const renewal = Promise.withResolvers<ArtifactFrame>();
+      const { client, hook, mount } = await mounted(renewal.promise);
+      await startLapsedRenewal();
+
+      if (transition !== "refreshed") {
+        hook.unmount();
+        await tick(10);
+        expect(client.getQueryState(frameKey(PROJECT, ID))).toBeUndefined();
+      } else {
+        act(() => hook.result.current.retry());
+        await tick(10);
+      }
+      const active = transition === "reopened" ? mount() : hook;
+      if (transition !== "closed") {
+        await tick(10);
+        expect(active.result.current.frame?.src).toBe(frameOf(3).src);
+      }
+
+      renewal.resolve({ ...frameOf(2), state: "open" });
+      await tick(10);
+      if (transition === "closed") {
+        expect(client.getQueryState(frameKey(PROJECT, ID))).toBeUndefined();
+      } else {
+        expect(active.result.current.frame?.src).toBe(frameOf(3).src);
+      }
+    },
+  );
 });

@@ -2,11 +2,12 @@ import {
   artifactFrameQuery,
   artifactsQuery,
   frameArtifact,
+  frameKey,
   setArtifactFrame,
 } from "@overlord/api/artifacts/api";
 import { platform } from "@overlord/api/platform";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useEffectEvent, useRef } from "react";
+import { useLayoutEffect } from "react";
 import type { Scheme } from "./kit/messages";
 
 /**
@@ -36,41 +37,55 @@ export function useArtifactFrame(project: string, id: string, scheme: Scheme | u
   const listed = useQuery(artifactsQuery(project)).data?.find((a) => a.id === id)?.state;
   const state = listed ?? read.data?.state ?? null;
   const open = state === "open";
-  const answeredAt = useRef(0);
-  const asking = useRef(false);
-  useEffect(() => {
-    answeredAt.current = read.dataUpdatedAt;
-  }, [read.dataUpdatedAt]);
-  const keepAlive = useEffectEvent(async () => {
-    if (platform().visibility.isHidden() || asking.current || scheme === undefined) {
+  useLayoutEffect(() => {
+    if (!open || scheme === undefined) {
       return;
     }
-    asking.current = true;
-    const lapsed = Date.now() - answeredAt.current > LAPSE_MS;
-    try {
-      const fresh = await frameArtifact(project, id, scheme);
-      if (lapsed) {
-        setArtifactFrame(queryClient, project, id, fresh);
-      } else {
-        answeredAt.current = Date.now();
+    const queryKey = frameKey(project, id);
+    const cache = queryClient.getQueryCache();
+    let active = true;
+    let asking = false;
+    let answeredAt = 0;
+    const renew = async (): Promise<void> => {
+      if (!active || asking || platform().visibility.isHidden()) {
+        return;
       }
-    } catch {
-      // A missed keep-alive costs nothing the next one does not make up.
-    } finally {
-      asking.current = false;
-    }
-  });
-  useEffect(() => {
-    if (!open) {
-      return;
-    }
-    const timer = setInterval(() => void keepAlive(), KEEP_ALIVE_MS);
-    const unsubscribe = platform().visibility.subscribe(() => void keepAlive());
+      const query = cache.find({ queryKey });
+      if (query === undefined) {
+        return;
+      }
+      const { dataUpdatedAt, dataUpdateCount } = query.state;
+      const lapsed = Date.now() - Math.max(answeredAt, dataUpdatedAt) > LAPSE_MS;
+      asking = true;
+      try {
+        const fresh = await frameArtifact(project, id, scheme);
+        // Renewals belong to this mount and may not replace an intervening frame.
+        if (
+          !active ||
+          cache.find({ queryKey }) !== query ||
+          query.state.dataUpdateCount !== dataUpdateCount
+        ) {
+          return;
+        }
+        if (lapsed) {
+          setArtifactFrame(queryClient, project, id, fresh);
+        }
+        answeredAt = Date.now();
+      } catch {
+        // A missed keep-alive costs nothing the next one does not make up.
+      } finally {
+        asking = false;
+      }
+    };
+    const keepAlive = () => void renew();
+    const timer = setInterval(keepAlive, KEEP_ALIVE_MS);
+    const unsubscribe = platform().visibility.subscribe(keepAlive);
     return () => {
+      active = false;
       clearInterval(timer);
       unsubscribe();
     };
-  }, [open]);
+  }, [id, open, project, queryClient, scheme]);
   return {
     error: read.error,
     frame: read.data,

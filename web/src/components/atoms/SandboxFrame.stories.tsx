@@ -8,7 +8,12 @@ const PAGE = `data:text/html,${encodeURIComponent(
   `<body style="font:14px system-ui;margin:16px"><p>A page in an opaque-origin frame. It tells its host it is ready.</p><script>parent.postMessage({type:"ready"},"*")</script></body>`,
 )}`;
 
-function Demo() {
+const NOT_READY = `data:text/html,${encodeURIComponent("<p>The second document has no bridge.</p>")}`;
+const NAVIGATING_PAGE = `data:text/html,${encodeURIComponent(
+  `<a href="${NOT_READY}">Open the next document</a><script>parent.postMessage({type:"ready"},"*")</script>`,
+)}`;
+
+function Demo({ src = PAGE }: { readonly src?: string }) {
   const frame = useRef<HTMLIFrameElement | null>(null);
   const pages = useRef(new Map<string, HTMLIFrameElement>());
   const [shown, setShown] = useState<string | null>(null);
@@ -29,7 +34,7 @@ function Demo() {
         }
         sandbox="allow-scripts"
         shown={shown}
-        src={PAGE}
+        src={src}
         title="Sandboxed page"
       />
       {failed ? (
@@ -50,3 +55,6 @@ type Story = StoryObj;
 
 /** The frame artifacts and plugin screens share: an opaque origin, the page shown once loaded, ready reported by message. */
 export const Default: Story = {};
+
+/** The same iframe navigates from a ready document to one with no bridge. */
+export const UnreadyNavigation: Story = { render: () => <Demo src={NAVIGATING_PAGE} /> };

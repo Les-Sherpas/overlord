@@ -1,9 +1,13 @@
+import { type ArtifactView, artifactsQuery } from "@overlord/api/artifacts/api";
+import snapshot from "@overlord/api/testing/fixtures/snapshot.json";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { useEffect } from "react";
+import type { QueryClient } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
 import { expect, within } from "storybook/test";
-import { useDock } from "@/features/dock/DockProvider";
+import { Button } from "@/components/atoms/Button";
+import { useDock, useDockCites } from "@/features/dock/DockProvider";
 import { NEVER_ANSWERED } from "../../../.storybook/app";
-import { withDock, withDockFrame, withDockTab } from "../../../.storybook/dock";
+import { STORY_PROJECT, withDock, withDockFrame, withDockTab } from "../../../.storybook/dock";
 import { ArtifactPanel } from "./ArtifactPanel";
 
 const ID = "art-k3j9x2qd";
@@ -31,6 +35,33 @@ const LONG_PAGE = `data:text/html,${encodeURIComponent(
 
 type State = "open" | "ended" | "archived";
 
+const REVIEW_PAGE = `data:text/html,${encodeURIComponent(`
+  <body style="font:14px system-ui;margin:1.5rem">
+    <h1>Billing options</h1>
+    <button id="answer">Queue sample answer</button>
+    <button id="sample">Sample paragraph</button>
+    <p id="picker">Picker off</p>
+    <script>
+      const tell = (data) => parent.postMessage({ ...data, artifact_load_token: "story" }, "*");
+      let picking = false;
+      window.addEventListener("message", ({ data }) => {
+        if (data.type === "overlord:citeElement") {
+          picking = data.on;
+          document.querySelector("#picker").textContent = picking ? "Picker on" : "Picker off";
+        }
+      });
+      document.querySelector("#answer").onclick = () =>
+        tell({ type: "lavish:queuePrompt", prompt: { prompt: "Sample answer" } });
+      document.querySelector("#sample").onclick = ({ currentTarget }) => {
+        if (!picking) return;
+        const { x, y, width, height } = currentTarget.getBoundingClientRect();
+        tell({ type: "overlord:element", rect: { x, y, width, height },
+          selector: "#sample", tag: "button", text: "Sample paragraph" });
+      };
+      tell({ type: "overlord:ready" });
+    </script><!--
+`)}?artifact_load_token=story`;
+
 /** What overlordd answers for the artifact: its list row and its frame. */
 function served(state: State, src = PAGE) {
   return {
@@ -51,7 +82,7 @@ function served(state: State, src = PAGE) {
         title: "Billing options",
         updatedTs: 1_800_000_000,
       },
-    ],
+    ] satisfies ArtifactView[],
     [`POST /api/artifacts/${ID}/frame`]: {
       revision: 1,
       src,
@@ -62,7 +93,7 @@ function served(state: State, src = PAGE) {
 }
 
 const meta = {
-  args: { artifactId: ID, project: "/test/workspace" },
+  args: { artifactId: ID, project: STORY_PROJECT },
   component: ArtifactPanel,
   decorators: [withDockTab, withDock],
   parameters: { api: served("open"), docs: { story: { inline: false } }, layout: "fullscreen" },
@@ -100,6 +131,54 @@ export const Ended: Story = {
       await within(canvasElement).findByText(/This review has ended/u),
     ).toBeInTheDocument();
   },
+};
+
+function ReviewClosureDemo({ artifactId, project }: { artifactId: string; project: string }) {
+  const { registerCiteChannel } = useDockCites();
+  const [chat, setChat] = useState(false);
+  const [answers, setAnswers] = useState(0);
+  useEffect(() => {
+    if (!chat) {
+      return;
+    }
+    return registerCiteChannel("Ann", {
+      cite: () => setAnswers((count) => count + 1),
+      queued: new Set<string>(),
+    });
+  }, [chat, registerCiteChannel]);
+  return (
+    <>
+      <ArtifactPanel artifactId={artifactId} project={project} />
+      {chat ? (
+        <p role="status">Chat received {answers} answers.</p>
+      ) : (
+        <Button onClick={() => setChat(true)} size="inline">
+          Mount author chat
+        </Button>
+      )}
+    </>
+  );
+}
+
+const review = served("open", REVIEW_PAGE);
+
+/** A synthetic review with an offline author chat and Agentation enabled. */
+export const ReviewClosure: Story = {
+  parameters: {
+    api: {
+      ...review,
+      "GET /api/artifacts": served("ended")["GET /api/artifacts"],
+      "GET /api/snapshot": {
+        ...snapshot,
+        sections: { ...snapshot.sections, agentation: true },
+      },
+      [`POST /api/artifacts/${ID}/end`]: null,
+    },
+    host: "page",
+    seed: (client: QueryClient) =>
+      client.setQueryData(artifactsQuery(STORY_PROJECT).queryKey, review["GET /api/artifacts"]),
+  },
+  render: (args) => <ReviewClosureDemo {...args} />,
 };
 
 export const Archived: Story = {
