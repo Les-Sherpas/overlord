@@ -14,7 +14,8 @@ const PROJECT = "/test/workspace";
 const status = (percent: number | null): SessionStatus => ({
   asks: [],
   compacting: true,
-  context: { percent, tokens: Math.round(percent * 2000), window: 200_000 },
+  context:
+    percent === null ? null : { percent, tokens: Math.round(percent * 2000), window: 200_000 },
   ready: true,
   main: false,
   session_file: "s",
