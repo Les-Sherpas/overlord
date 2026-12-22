@@ -24,11 +24,11 @@
 #                 tarballs dist-images/<image>-<arch>.tar, overlord-server checked by mac-node-image-check.sh; holds no credential
 #   push          pushes every tarball in dist-images/ under <image>:vX.Y.Z-<arch> (role image-push-overlord), and writes
 #                 each digest to $GITHUB_OUTPUT as <server|chrome>_<arch>; nothing is signed or tagged vX.Y.Z yet
-#   publish       (any one runner, after both architectures pushed) takes the digests the push jobs handed over
-#                 (SERVER_AMD64, SERVER_ARM64, CHROME_AMD64), checks each is what its vX.Y.Z-<arch> tag
-#                 holds, pushes overlord-server's index of both under vX.Y.Z and tags overlord-chrome vX.Y.Z, signs and
-#                 attests each (role overlord-signer), tags each latest, and writes dist-images/IMAGES, also handed on
-#                 as the step output `images` (the `images` job attaches it to the release)
+#   publish       if the workflow supplied the attested CARRIED_IMAGES, checks those exact bytes against the current
+#                 ECR version digests, without publishing or claiming new provenance. Otherwise checks that the
+#                 digests the push jobs handed over match the vX.Y.Z-<arch> tags, assembles the server index, tags
+#                 both images vX.Y.Z, signs and attests each (role overlord-signer), tags each latest, and writes
+#                 dist-images/IMAGES as the `images` step output for attachment.
 #   A dry run (DRY_RUN=1) builds, and stops before push and publish.
 # Credentials come from the credential broker's public listener (SESAME_URL, SESAME_AUTH=github-actions): the job's
 # GitHub OIDC token proves the sesame workload overlord-release, whose registry entry federates exactly the subject
@@ -172,13 +172,14 @@ dry_run() {
   case ${DRY_RUN:-} in '' | 0 | false) return 1 ;; *) echo "dry run: nothing pushed or signed for $tag" ;; esac
 }
 
-# login: cosign and crane on PATH, AWS credentials of the signing role in the environment, crane logged in to the
+# login: crane on PATH, AWS credentials of the signing role in the environment, crane logged in to the
 # registry (in $registry) in a DOCKER_CONFIG under $work.
 login() {
-  tools=$(mktemp -d) work=$(mktemp -d -p "$RUNNER_TEMP")
+  work=$(mktemp -d -p "$RUNNER_TEMP")
+  trap 'rm -rf "$work"' EXIT
+  tools="$work/bin"
+  mkdir "$tools"
   fetch() { curl -fsSL --retry 3 -o "$work/$3" "$1"; echo "$2  $work/$3" | sha256sum -c --quiet -; }
-  fetch "https://github.com/sigstore/cosign/releases/download/v3.1.6/$cosign_asset" "$cosign_sha256" cosign
-  install -m 0755 "$work/cosign" "$tools/cosign"
   fetch "https://github.com/google/go-containerregistry/releases/download/v0.22.1/$crane_asset" "$crane_sha256" crane.tar.gz
   tar -xzf "$work/crane.tar.gz" -C "$tools" crane
   export PATH="$tools:$PATH" DOCKER_CONFIG="$work/docker"
@@ -217,7 +218,6 @@ push() {
     digest=$(digest_of "crane push of $base" "${pushed##*@}")
     echo "${name#overlord-}_$a=$digest" | tee -a "${GITHUB_OUTPUT:-/dev/null}"
   done
-  rm -rf "$work"
 }
 
 # handed <image> <arch> <variable>: the digest the push job handed over in <variable>, once it is what
@@ -250,10 +250,32 @@ release() {
   echo "- \`$1:$tag\` \`$ref\`" >>"${GITHUB_STEP_SUMMARY:-/dev/null}"
 }
 
+# shellcheck disable=SC2154 # login sets registry
+verify_carried() {
+  local server chrome
+  server=$(crane digest "$registry/overlord-server:$tag")
+  chrome=$(crane digest "$registry/overlord-chrome:$tag")
+  server=$(digest_of "overlord-server:$tag" "$server")
+  chrome=$(digest_of "overlord-chrome:$tag" "$chrome")
+  if ! printf 'overlord-server@%s\noverlord-chrome@%s\n' "$server" "$chrome" | cmp -s "$1" -; then
+    echo "FATAL: $tag's attached IMAGES disagrees with ECR version tags: not republishing or promoting" >&2
+    return 1
+  fi
+  echo "$tag's attached IMAGES matches both ECR version tags"
+  echo "verified_carried=true" >>"${GITHUB_OUTPUT:-/dev/null}"
+}
+
 publish() {
   dry_run && return
   local server_amd64 server_arm64 chrome index platforms
   login
+  # Check before any registry write: the attached bytes cannot be replaced if the rebuild yields new digests.
+  if [ -n "${CARRIED_IMAGES:-}" ]; then
+    verify_carried "$CARRIED_IMAGES"
+    return
+  fi
+  fetch "https://github.com/sigstore/cosign/releases/download/v3.1.6/$cosign_asset" "$cosign_sha256" cosign
+  install -m 0755 "$work/cosign" "$tools/cosign"
   sign=(--key awskms:///alias/overlord-release-signing --signing-config "$work/signing-config.json" --yes)
   echo '{"mediaType":"application/vnd.dev.sigstore.signingconfig.v0.2+json","rekorTlogConfig":{},"tsaConfig":{}}' \
     >"$work/signing-config.json"
@@ -278,7 +300,6 @@ publish() {
   release overlord-chrome "$chrome"
   cat dist-images/IMAGES
   { echo 'images<<IMAGES'; cat dist-images/IMAGES; echo IMAGES; } >>"${GITHUB_OUTPUT:-/dev/null}"
-  rm -rf "$work"
 }
 
 case ${1:-} in

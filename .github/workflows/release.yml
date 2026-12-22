@@ -6,10 +6,10 @@
 # image holds besides the deb, waits for its architecture's deb job, then builds and pushes its images under
 # vX.Y.Z-<arch> tags, which nothing installs. Only when every build passed does publish attach the debs to the release;
 # then apt publishes the amd64 deb to apt.sherpas.com and server-index tags and signs the server images, whose digests
-# images attaches as IMAGES: a failed build releases nothing anywhere. cut leaves the release a GitHub
-# prerelease, which no overlordd installs, until promote makes it a full release once images attached IMAGES: an
-# Upgrade now never sees a release whose images are not pushed yet. publish and images attest every
-# file's build provenance before attaching it. No apt or AWS key is a GitHub secret: apt, servers, server-arm64 and
+# images attaches as IMAGES: a failed build releases nothing anywhere. A retry with IMAGES already attached verifies
+# its provenance and the ECR version tags instead of replacing those tags. cut leaves the release a GitHub prerelease,
+# which no overlordd installs, until apt succeeds and IMAGES is attached or verified. publish and images attest every
+# new file's build provenance before attaching it. No apt or AWS key is a GitHub secret: apt, servers, server-arm64 and
 # server-index reach the credential broker, whose signing oracle holds the apt key, with their OIDC token. A
 # workflow_dispatch names a `tag` to (re)build and an optional `dry_run`, and checks the tag out itself, so no
 # tag-push webhook relays anything; a dispatch that publishes to apt runs on the tag ref (`gh workflow run
@@ -43,6 +43,12 @@ on:
 
 permissions:
   contents: read
+
+# A push and a tag dispatch can target the same release. Hold the lock from the asset lookup through
+# version-tag publication, attachment and promotion; a job-level lock would leave gaps between those jobs.
+concurrency:
+  group: release
+  queue: max
 
 defaults:
   run:
@@ -90,10 +96,6 @@ jobs:
     needs: please
     if: ${{ needs.please.outputs.cut == 'true' }}
     environment: release
-    # Two quick pushes both see the merged release pull request: the second cut waits, then finds the release made.
-    concurrency:
-      group: release-cut
-      cancel-in-progress: false
     runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.release.outputs.tag }}
@@ -261,31 +263,38 @@ jobs:
           pattern: deb-*
           merge-multiple: true
           path: dist/deb
-      - name: attest the build provenance
+      - id: packages
+        name: select the new packages to attest and attach
         if: ${{ env.DRY_RUN == '' }}
+        run: |
+          {
+            echo 'debs<<DEBS'
+            for arch in amd64 arm64; do
+              deb="dist/deb/overlord_${CI_COMMIT_TAG#v}_$arch.deb"
+              if [ -f "$deb" ]; then printf '%s\n' "$deb"; fi
+            done
+            echo DEBS
+          } >>"$GITHUB_OUTPUT"
+      - name: attest the build provenance
+        if: ${{ steps.packages.outputs.debs != '' }}
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: |
-            dist/deb/*.deb
+          subject-path: ${{ steps.packages.outputs.debs }}
       # The deb was built by third-party code on another runner: the upload runs the copy of gh-release-asset.ts
       # checked against the sha256 this step pins, from a temporary directory, with nothing else in its environment;
       # the debs are the only workspace files it reads, and the workflow's token reaches it as a file outside the workspace.
       - name: attach the packages
-        if: ${{ env.DRY_RUN == '' }}
+        if: ${{ steps.packages.outputs.debs != '' }}
         env:
           GH_TOKEN: ${{ github.token }}
+          DEBS: ${{ steps.packages.outputs.debs }}
         run: |
           set -eu
-          tag="$CI_COMMIT_TAG"
-          debs=""
-          for arch in amd64 arm64; do
-            deb="$PWD/dist/deb/overlord_${tag#v}_$arch.deb"
-            if [ -f "$deb" ]; then debs="$debs $deb"; fi
-          done
-          if [ -z "$debs" ]; then echo "no deb to attach: $tag carries its own"; exit 0; fi
+          readarray -t debs <<<"$DEBS"
+          workspace="$PWD"
           t=$(mktemp -d)
           # One token file per upload: the script deletes the one it read.
-          for deb in $debs; do (umask 077 && printf '%s' "$GH_TOKEN" >"$t/token-$(basename "$deb")"); done
+          for deb in "${debs[@]}"; do (umask 077 && printf '%s' "$GH_TOKEN" >"$t/token-$(basename "$deb")"); done
           unset GH_TOKEN
           curl -fsSLo "$t/bun.zip" https://github.com/oven-sh/bun/releases/download/bun-v1.4.4/bun-linux-x64.zip
           echo "bf8ccbfb2b0b80159e0f9a6d15c55317add8077534dbc6130a3edb52fccb395c  $t/bun.zip" | sha256sum -c -
@@ -293,9 +302,9 @@ jobs:
           cp scripts/gh-release-asset.ts "$t/"
           echo "1b8eed1f0a917ec70a9b31fee0307559cd185bf483b18e27871a9a3524b5277a  $t/gh-release-asset.ts" | sha256sum -c -
           cd "$t"
-          for deb in $debs; do
-            env -i HOME="$t" PATH=/usr/bin:/bin "$t/bun-linux-x64/bun" gh-release-asset.ts --repo "$CI_REPO" --tag "$tag" \
-              --file "$deb" --token-file "$t/token-$(basename "$deb")"
+          for deb in "${debs[@]}"; do
+            env -i HOME="$t" PATH=/usr/bin:/bin "$t/bun-linux-x64/bun" gh-release-asset.ts --repo "$CI_REPO" \
+              --tag "$CI_COMMIT_TAG" --file "$workspace/$deb" --token-file "$t/token-$(basename "$deb")"
           done
 
   # apt.sherpas.com's suite `overlord`: the amd64 deb publish attached, signed by the broker's oracle. After publish, so
@@ -342,8 +351,9 @@ jobs:
   # natively, assembled into one index; overlord-chrome for linux/amd64 alone.
   #   servers       (amd64) builds the amd64 images and pushes them under vX.Y.Z-amd64, their digests its outputs
   #   server-arm64  (arm64) builds the arm64 server image and pushes it under vX.Y.Z-arm64, its digest its output
-  #   server-index  (after publish) makes overlord-server's index of both, tags every image vX.Y.Z, signs and attests
-  #                 each, tags each latest, and hands the published digests to images
+  #   server-index  (after publish) verifies the existing attested IMAGES against ECR, or makes overlord-server's
+  #                 index of both, tags every image vX.Y.Z, signs and attests each, tags each latest, and hands the
+  #                 freshly published digests to images
   # servers and server-arm64 start with deb: they fetch the vendored releases and build every layer but the deb's
   # (prebuild), then wait for their architecture's deb job (await-deb, the workflow's token with actions: read) and only
   # then take its artifact. A failed deb fails them; what they pushed under vX.Y.Z-<arch> is then tagged, signed or listed
@@ -471,6 +481,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
+      attestations: read
     env:
       CI_PIPELINE_EVENT: tag
       CI_COMMIT_TAG: ${{ needs.cut.outputs.tag || needs.please.outputs.tag }}
@@ -482,22 +493,44 @@ jobs:
       SERVER_ARM64: ${{ needs.server-arm64.outputs.server_arm64 }}
       CHROME_AMD64: ${{ needs.servers.outputs.chrome_amd64 }}
     outputs:
-      # IMAGES' lines, `<image>@sha256:…` each; empty on a dry run.
+      # Exactly one of these applies on a real run: publish new IMAGES or use the verified, attached one.
       images: ${{ steps.publish.outputs.images }}
+      verified_carried: ${{ steps.publish.outputs.verified_carried }}
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           ref: refs/tags/${{ env.CI_COMMIT_TAG }}
           persist-credentials: false
+      - id: carried
+        name: check for attached IMAGES and verify its provenance
+        if: ${{ env.DRY_RUN == '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          assets=$(gh release view "$CI_COMMIT_TAG" --repo "$CI_REPO" --json assets --jq '.assets[].name')
+          commit=$(git rev-parse HEAD)
+          if grep -qxF IMAGES <<<"$assets"; then
+            file="$RUNNER_TEMP/attached-IMAGES"
+            gh release download "$CI_COMMIT_TAG" --repo "$CI_REPO" --pattern IMAGES --output "$file"
+            gh attestation verify "$file" --repo "$CI_REPO" \
+              --signer-workflow "$CI_REPO/.github/workflows/release.yml" --source-digest "$commit"
+            printf 'file=%s\n' "$file" >>"$GITHUB_OUTPUT"
+          elif [ "$GITHUB_SHA" != "$commit" ]; then
+            echo "FATAL: this run cannot attest new IMAGES at $CI_COMMIT_TAG's commit; dispatch from the tag ref" >&2
+            exit 1
+          fi
       - name: sesame
+        if: ${{ env.DRY_RUN == '' }}
         run: bash scripts/ci/linux-server-image.sh sesame
       - id: publish
-        name: assemble, sign and attest the images
+        name: verify the published digests or assemble, sign and attest new images
+        env:
+          CARRIED_IMAGES: ${{ steps.carried.outputs.file }}
         run: bash scripts/ci/linux-server-image.sh publish
 
-  # Attaches IMAGES, the digests server-index published, to the release. A job of its own so the workflow's write token
-  # never sits beside the image tooling; it runs nothing but the checked copy of gh-release-asset.ts, which refuses to
-  # replace an IMAGES a rebuild of a published tag would leave stale.
+  # Attaches only new IMAGES. A job of its own so the workflow's write token never sits beside the image tooling;
+  # it runs the checked copy of gh-release-asset.ts, which never replaces a release asset.
   images:
     name: images
     needs: [please, cut, server-index]
@@ -557,12 +590,9 @@ jobs:
   promote:
     name: promote
     needs: [please, cut, apt, server-index, images]
-    # server-index, not images: a rerun of the tag cannot attach IMAGES twice, so images fails there; the assets check
-    # below stands in for it.
-    if: ${{ !cancelled() && needs.apt.result == 'success' && needs.server-index.result == 'success' }}
-    concurrency:
-      group: release-promote
-      cancel-in-progress: false
+    if: >-
+      ${{ !cancelled() && needs.apt.result == 'success' && needs.server-index.result == 'success' &&
+          (inputs.dry_run == true || needs.images.result == 'success' || needs.server-index.outputs.verified_carried == 'true') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
