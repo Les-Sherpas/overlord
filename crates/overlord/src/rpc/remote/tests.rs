@@ -134,8 +134,17 @@ async fn a_node_s_session_starts_reports_takes_messages_and_stops_as_a_local_one
     );
     assert_eq!(
         status.argv,
-        ["omp", "--mode", "rpc-ui", "--no-ui", "--model", "p/m:high"],
-        "no central file"
+        [
+            "omp",
+            "--mode",
+            "rpc-ui",
+            "--no-ui",
+            "--model",
+            "p/m:high",
+            "--thinking",
+            "auto"
+        ],
+        "literal model and effort are independent; no central file"
     );
     assert_eq!(rig.node_rpc.lock().unwrap().specs[0]["label"], "a home");
     assert_eq!(rig.node_rpc.lock().unwrap().specs[0]["thinking"], "auto");

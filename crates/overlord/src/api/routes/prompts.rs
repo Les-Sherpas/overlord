@@ -629,8 +629,8 @@ fn role_v1(
     })
 }
 
-fn effort_v1(level: ThinkingLevel) -> Result<schema::EffortV1, Error> {
-    Ok(match level {
+fn effort_v1(level: ThinkingLevel) -> Result<Option<schema::EffortV1>, Error> {
+    Ok(Some(match level {
         ThinkingLevel::Off => schema::EffortV1::Off,
         ThinkingLevel::Minimal => schema::EffortV1::Minimal,
         ThinkingLevel::Low => schema::EffortV1::Low,
@@ -638,14 +638,14 @@ fn effort_v1(level: ThinkingLevel) -> Result<schema::EffortV1, Error> {
         ThinkingLevel::High => schema::EffortV1::High,
         ThinkingLevel::Xhigh => schema::EffortV1::Xhigh,
         ThinkingLevel::Max => schema::EffortV1::Max,
-        ThinkingLevel::Persistent => schema::EffortV1::Persistent,
+        ThinkingLevel::Persistent => return Ok(None),
         ThinkingLevel::Auto => schema::EffortV1::Auto,
         ThinkingLevel::Inherit => {
             return Err(Error::internal(
                 "a stored effort is inherit, which is no level",
             ));
         }
-    })
+    }))
 }
 
 const fn effort_level(effort: schema::EffortV1) -> ThinkingLevel {
@@ -657,7 +657,6 @@ const fn effort_level(effort: schema::EffortV1) -> ThinkingLevel {
         schema::EffortV1::High => ThinkingLevel::High,
         schema::EffortV1::Xhigh => ThinkingLevel::Xhigh,
         schema::EffortV1::Max => ThinkingLevel::Max,
-        schema::EffortV1::Persistent => ThinkingLevel::Persistent,
         schema::EffortV1::Auto => ThinkingLevel::Auto,
     }
 }
@@ -670,7 +669,11 @@ fn role_model_v1(
 ) -> Result<schema::RoleModelV1, Error> {
     Ok(schema::RoleModelV1 {
         model: setting.model.clone(),
-        effort: setting.effort.map(effort_v1).transpose()?,
+        effort: setting.effort.map(effort_v1).transpose()?.flatten(),
+        configured_effort: setting
+            .effort
+            .filter(|level| *level == ThinkingLevel::Persistent)
+            .map(|level| level.name().to_owned()),
         starts_on: launch_model(db, key, role)?,
     })
 }
@@ -1085,6 +1088,15 @@ async fn role_model_set(
     Json(body): Json<schema::RoleModelBodyV1>,
 ) -> Result<Reply, ApiError> {
     call.user_only(MODEL_WRITE)?;
+    let effort = match (body.effort, body.configured_effort.as_deref()) {
+        (legacy, None) => legacy.map(effort_level),
+        (None, Some("persistent")) => Some(ThinkingLevel::Persistent),
+        _ => {
+            return Err(
+                Error::refused("set effort or a supported configuredEffort, not both").into(),
+            );
+        }
+    };
     let db = call.deps.db();
     assert_workspace(&db, &project)?;
     let setting = write_role_model(
@@ -1093,7 +1105,7 @@ async fn role_model_set(
         role,
         &RoleModel {
             model: body.model,
-            effort: body.effort.map(effort_level),
+            effort,
         },
         call.now(),
     )?;

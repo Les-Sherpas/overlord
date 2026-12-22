@@ -24121,7 +24121,6 @@
           "high",
           "xhigh",
           "max",
-          "persistent",
           "auto"
         ]
       },
@@ -32785,12 +32784,19 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/EffortV1",
-                "description": "Null: the main session's"
+                "description": "Null: follow the main session's, unless `configuredEffort` is supplied."
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "configuredEffort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A newer OMP effort, supplied with `effort: null`."
           }
         },
         "additionalProperties": false
@@ -32815,12 +32821,19 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/EffortV1",
-                "description": "The effort; null: the main session's (for the main session: the one its own session records, else omp's\ndefault)"
+                "description": "A legacy effort. Null follows the main session unless `configuredEffort` supplies a newer OMP effort."
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "configuredEffort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Configured OMP effort, when it is not part of the legacy v1 enum."
           },
           "startsOn": {
             "type": [

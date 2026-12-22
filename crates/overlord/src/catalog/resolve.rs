@@ -82,6 +82,7 @@ pub fn resolve_key<'a, 's>(
 
 fn effort<'s>(suffix: &'s str, levels: &[String]) -> Option<&'s str> {
     match ThinkingLevel::parse(suffix) {
+        Some(ThinkingLevel::Persistent) if !levels.iter().any(|level| level == suffix) => None,
         Some(level) => Some(level.name()),
         None => levels.iter().any(|name| name == suffix).then_some(suffix),
     }

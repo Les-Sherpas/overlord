@@ -48,7 +48,7 @@ impl ThinkingLevel {
     }
 
     /// `suffix` as a level: a level's name, `auto`, or a unique prefix of 2+ characters of a name (`hi`, `xh`, `med`);
-    /// `None` otherwise (the suffix then belongs to the model id). `auto` is only ever whole.
+    /// `None` otherwise (the suffix then belongs to the model id). `auto` and `persistent` are only ever whole.
     pub fn parse(suffix: &str) -> Option<ThinkingLevel> {
         if let Some(level) = Self::ALL.into_iter().find(|l| l.name() == suffix) {
             return Some(level);
@@ -56,9 +56,10 @@ impl ThinkingLevel {
         if suffix.chars().count() < 2 {
             return None;
         }
-        let mut matches = Self::ALL
-            .into_iter()
-            .filter(|l| *l != ThinkingLevel::Auto && l.name().starts_with(suffix));
+        let mut matches = Self::ALL.into_iter().filter(|l| {
+            !matches!(l, ThinkingLevel::Auto | ThinkingLevel::Persistent)
+                && l.name().starts_with(suffix)
+        });
         match (matches.next(), matches.next()) {
             (Some(level), None) => Some(level),
             _ => None,
