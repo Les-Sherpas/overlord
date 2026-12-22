@@ -1221,7 +1221,7 @@ async fn a_local_home_reopened_during_copy_is_neither_bounced_nor_placed_remotel
     );
     assert_eq!(
         laptop.rpc.lock().unwrap().specs,
-        [] as [serde_json::Value; 0]
+        Vec::<serde_json::Value>::new()
     );
     assert_eq!(rig.links.placed.get("S"), None);
     assert_eq!(rig.lease_holder(), None);

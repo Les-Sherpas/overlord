@@ -793,7 +793,7 @@ async fn kill_and_quiet_return_the_same_backend_stop_error() {
     ));
     assert_eq!(killed.await, failure);
     assert_eq!(waiting.await, failure);
-    assert_eq!(node.sent.events(), [] as [(String, u64, &str); 0]);
+    assert_eq!(node.sent.events(), Vec::<(String, u64, &str)>::new());
 }
 
 #[tokio::test]

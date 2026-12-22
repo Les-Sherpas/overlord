@@ -559,7 +559,7 @@ mod tests {
             (0, 0, 1, 1)
         );
         assert_eq!(hits(&db, "cinnamon"), [id]);
-        assert_eq!(hits(&db, "vanilla"), [] as [i64; 0]);
+        assert_eq!(hits(&db, "vanilla"), Vec::<i64>::new());
         assert_eq!(
             store::vectors(&db, OLD_KEY, "fake").unwrap(),
             [(id, vec![1.0, 0.0])]
@@ -572,7 +572,7 @@ mod tests {
         std::fs::remove_file(&file).unwrap();
         let (count, reads) = sync_corpus(&db, OLD_KEY, true).unwrap();
         assert_eq!((count.deleted, reads), (1, 0));
-        assert_eq!(hits(&db, "cinnamon"), [] as [i64; 0]);
+        assert_eq!(hits(&db, "cinnamon"), Vec::<i64>::new());
         assert_eq!(hits(&db, "pumpkin OR nutmeg OR cumin").len(), 3);
     }
 
@@ -608,7 +608,7 @@ mod tests {
             (0, 1, 1, 1)
         );
         assert_eq!(hits(&db, "lavender"), [id]);
-        assert_eq!(hits(&db, "cinnamon"), [] as [i64; 0]);
+        assert_eq!(hits(&db, "cinnamon"), Vec::<i64>::new());
         assert_eq!(
             store::doc(&db, OLD_KEY, id).unwrap().unwrap().reference,
             before.reference
@@ -627,7 +627,7 @@ mod tests {
         old_cursor(db.conn(), &file);
         let (count, reads) = sync_corpus(&db, OLD_KEY, true).unwrap();
         assert_eq!((count.deleted, reads), (1, 1));
-        assert_eq!(hits(&db, "lavender"), [] as [i64; 0]);
+        assert_eq!(hits(&db, "lavender"), Vec::<i64>::new());
     }
 
     #[test]
@@ -693,7 +693,7 @@ mod tests {
         write_at(&paths[1], message(&"spearmint ".repeat(12)).as_bytes(), 100);
         let (count, reads) = sync_corpus(&db, OLD_KEY, true).unwrap();
         assert_eq!((count.inserted, count.deleted, reads), (1, 1, 1));
-        assert_eq!(hits(&db, "chamomile"), [] as [i64; 0]);
+        assert_eq!(hits(&db, "chamomile"), Vec::<i64>::new());
         let second = store::doc(&db, OLD_KEY, hits(&db, "spearmint")[0])
             .unwrap()
             .unwrap();
@@ -701,7 +701,7 @@ mod tests {
         assert_ne!(first.id, second.id);
         assert_eq!(
             store::vectors(&db, OLD_KEY, "fake").unwrap(),
-            [] as [(i64, Vec<f32>); 0]
+            Vec::<(i64, Vec<f32>)>::new()
         );
     }
 
@@ -734,7 +734,7 @@ mod tests {
             .unwrap();
 
         old_forget(db.conn(), &paths[0]);
-        assert_eq!(hits(&db, "cinnamon"), [] as [i64; 0]);
+        assert_eq!(hits(&db, "cinnamon"), Vec::<i64>::new());
         assert_eq!(hits(&db, "lavender"), [survivor.id]);
         assert_eq!(
             sync_corpus(&db, OLD_KEY, true).unwrap(),
@@ -751,7 +751,7 @@ mod tests {
         // Predecessor's disabled branch forgets every cursor, then clears the source.
         old_forget(db.conn(), &paths[1]);
         old_sync_empty(db.conn(), "");
-        assert_eq!(hits(&db, "lavender"), [] as [i64; 0]);
+        assert_eq!(hits(&db, "lavender"), Vec::<i64>::new());
         assert_eq!(hits(&db, "reviewed").len(), 1);
         assert!(store::files(&db, OLD_KEY).unwrap().is_empty());
         assert_eq!(sync_corpus(&db, OLD_KEY, true).unwrap().1, 1);
