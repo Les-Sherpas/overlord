@@ -243,7 +243,7 @@ export function useSessionEvents(
   const committed = useRef({ chat: state, cursor, page });
   useEffect(() => {
     committed.current = { chat: state, cursor, page };
-  });
+  }, [state, cursor, page]);
   const sends = useRef(0);
   const begin = useCallback((body: PromptBody): string => {
     sends.current += 1;
@@ -292,11 +292,14 @@ export function useSessionEvents(
      * starts at its cursor: the first read is only what came after it.
      */
     const kept = conversations.conversation(project, session);
+    const drawn = committed.current;
     let held: string | null = kept?.cursor ?? null;
-    if (kept !== null && committed.current.cursor === null) {
-      // Drawn empty, yet the cache holds the conversation: another chat of this session left it in the very commit
-      // that mounted this one, after this one rendered (a route change that remounts the page renders the new chat
-      // before the old one's cleanup keeps). Draw what it kept and read on from its cursor.
+    const restoring =
+      kept !== null &&
+      (kept.cursor !== drawn.cursor || kept.chat !== drawn.chat || kept.page !== drawn.page);
+    if (restoring) {
+      // During a route remount the old chat can keep a newer snapshot after this one rendered. Restore that whole
+      // snapshot before appending reads after its cursor, even when this chat already drew an earlier cached page.
       dispatch({ held: kept, shows: showsKey(project, session), type: "open" });
       setLoaded(true);
     }
@@ -472,16 +475,15 @@ export function useSessionEvents(
       readAbove(cursor, (read) => depths.keep(project, session, read.above));
     void join();
     return () => {
-      // A chat that drew nothing yet (its first read pending) leaves the cache as it is: it may hold the conversation
-      // another chat of this session kept, which a remount during a route change must not lose.
-      const kept = committed.current;
+      // A chat that leaves before it draws the cached snapshot must not replace it with what it first drew.
+      const latest = committed.current;
       if (rewound) {
         conversations.forget(project, session);
-      } else if (kept.cursor !== null) {
+      } else if (latest.cursor !== null && (!restoring || latest !== drawn)) {
         conversations.keep(project, session, {
-          chat: kept.chat,
-          cursor: kept.cursor,
-          page: kept.page,
+          chat: latest.chat,
+          cursor: latest.cursor,
+          page: latest.page,
         });
       }
       stopped = true;
