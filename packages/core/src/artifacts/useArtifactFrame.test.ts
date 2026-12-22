@@ -61,7 +61,14 @@ async function mounted(pending?: Promise<ArtifactFrame>) {
   const client = new QueryClient();
   const wrapper = ({ children }: { children: ReactNode }) =>
     createElement(QueryClientProvider, { client }, children);
-  const mount = () => renderHook(() => useArtifactFrame(PROJECT, ID, "light"), { wrapper });
+  const mount = () =>
+    renderHook(
+      ({ scheme }: { scheme: "light" | "dark" }) => useArtifactFrame(PROJECT, ID, scheme),
+      {
+        initialProps: { scheme: "light" },
+        wrapper,
+      },
+    );
   const hook = mount();
   await tick(10);
   return { client, hook, mount };
@@ -118,6 +125,35 @@ describe("useArtifactFrame keep-alive", () => {
     await tick(KEEP_ALIVE_MS);
     expect(framed()).toBe(3);
     expect(hook.result.current.frame?.revision).toBe(1);
+  });
+
+  it("keeps the active page and renewal cadence when the theme changes", async () => {
+    const { hook } = await mounted();
+    await tick(KEEP_ALIVE_MS);
+    await tick(KEEP_ALIVE_MS / 2);
+    hook.rerender({ scheme: "dark" });
+
+    await tick(KEEP_ALIVE_MS / 2);
+
+    expect(framed()).toBe(3);
+    expect(calls.at(-1)?.body).toEqual({ scheme: "dark" });
+    expect(hook.result.current.frame?.src).toBe(frameOf(1).src);
+  });
+
+  it("recovers a lapsed frame with the current theme, not a pending answer for the previous theme", async () => {
+    const renewal = Promise.withResolvers<ArtifactFrame>();
+    const { hook } = await mounted(renewal.promise);
+    await startLapsedRenewal();
+    hook.rerender({ scheme: "dark" });
+
+    renewal.resolve(frameOf(2));
+    await tick(10);
+    expect(hook.result.current.frame?.src).toBe(frameOf(1).src);
+
+    act(visibilityChanged);
+    await tick(10);
+    expect(calls.at(-1)?.body).toEqual({ scheme: "dark" });
+    expect(hook.result.current.frame?.src).toBe(frameOf(3).src);
   });
 
   it("does not frame while the page is hidden, and frames at once when it shows again, replacing the page after a lapse", async () => {

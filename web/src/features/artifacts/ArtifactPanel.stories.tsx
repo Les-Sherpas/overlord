@@ -1,7 +1,6 @@
-import { type ArtifactView, artifactsQuery } from "@overlord/api/artifacts/api";
+import type { ArtifactView } from "@overlord/api/artifacts/api";
 import snapshot from "@overlord/api/testing/fixtures/snapshot.json";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import type { QueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { expect, within } from "storybook/test";
 import { Button } from "@/components/atoms/Button";
@@ -11,6 +10,7 @@ import { STORY_PROJECT, withDock, withDockFrame, withDockTab } from "../../../.s
 import { ArtifactPanel } from "./ArtifactPanel";
 
 const ID = "art-k3j9x2qd";
+const FRAME_ROUTE = `POST /api/artifacts/${ID}/frame`;
 
 /**
  * The artifact's page as a story draws it (Storybook runs no lavish): a data URL that says `overlord:ready` as the bridge
@@ -83,7 +83,7 @@ function served(state: State, src = PAGE) {
         updatedTs: 1_800_000_000,
       },
     ] satisfies ArtifactView[],
-    [`POST /api/artifacts/${ID}/frame`]: {
+    [FRAME_ROUTE]: {
       revision: 1,
       src,
       state,
@@ -114,7 +114,7 @@ export const Loading: Story = {
   parameters: {
     api: {
       "GET /api/artifacts": NEVER_ANSWERED,
-      [`POST /api/artifacts/${ID}/frame`]: NEVER_ANSWERED,
+      [FRAME_ROUTE]: NEVER_ANSWERED,
     },
   },
   play: async ({ canvasElement }) => {
@@ -160,23 +160,25 @@ function ReviewClosureDemo({ artifactId, project }: { artifactId: string; projec
   );
 }
 
-const review = served("open", REVIEW_PAGE);
-
 /** A synthetic review with an offline author chat and Agentation enabled. */
 export const ReviewClosure: Story = {
   parameters: {
-    api: {
-      ...review,
-      "GET /api/artifacts": served("ended")["GET /api/artifacts"],
-      "GET /api/snapshot": {
-        ...snapshot,
-        sections: { ...snapshot.sections, agentation: true },
-      },
-      [`POST /api/artifacts/${ID}/end`]: null,
+    api: () => {
+      let review = served("open", REVIEW_PAGE);
+      return {
+        "GET /api/artifacts": () => Response.json(review["GET /api/artifacts"]),
+        "GET /api/snapshot": {
+          ...snapshot,
+          sections: { ...snapshot.sections, agentation: true },
+        },
+        [FRAME_ROUTE]: () => Response.json(review[FRAME_ROUTE]),
+        [`POST /api/artifacts/${ID}/end`]: () => {
+          review = served("ended", REVIEW_PAGE);
+          return Response.json(null);
+        },
+      };
     },
     host: "page",
-    seed: (client: QueryClient) =>
-      client.setQueryData(artifactsQuery(STORY_PROJECT).queryKey, review["GET /api/artifacts"]),
   },
   render: (args) => <ReviewClosureDemo {...args} />,
 };
@@ -221,7 +223,7 @@ export const Failed: Story = {
   parameters: {
     api: {
       ...served("open"),
-      [`POST /api/artifacts/${ID}/frame`]: {
+      [FRAME_ROUTE]: {
         body: { error: "lavish is not answering" },
         status: 502,
       },

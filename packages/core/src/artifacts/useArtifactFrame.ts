@@ -7,7 +7,7 @@ import {
 } from "@overlord/api/artifacts/api";
 import { platform } from "@overlord/api/platform";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useLayoutEffect } from "react";
+import { useEffectEvent, useLayoutEffect } from "react";
 import type { Scheme } from "./kit/messages";
 
 /**
@@ -36,9 +36,10 @@ export function useArtifactFrame(project: string, id: string, scheme: Scheme | u
   const read = useQuery(artifactFrameQuery(project, id, scheme));
   const listed = useQuery(artifactsQuery(project)).data?.find((a) => a.id === id)?.state;
   const state = listed ?? read.data?.state ?? null;
-  const open = state === "open";
+  const watching = state === "open" && scheme !== undefined;
+  const currentScheme = useEffectEvent(() => scheme);
   useLayoutEffect(() => {
-    if (!open || scheme === undefined) {
+    if (!watching) {
       return;
     }
     const queryKey = frameKey(project, id);
@@ -50,8 +51,9 @@ export function useArtifactFrame(project: string, id: string, scheme: Scheme | u
       if (!active || asking || platform().visibility.isHidden()) {
         return;
       }
+      const scheme = currentScheme();
       const query = cache.find({ queryKey });
-      if (query === undefined) {
+      if (scheme === undefined || query === undefined) {
         return;
       }
       const { dataUpdatedAt, dataUpdateCount } = query.state;
@@ -59,11 +61,12 @@ export function useArtifactFrame(project: string, id: string, scheme: Scheme | u
       asking = true;
       try {
         const fresh = await frameArtifact(project, id, scheme);
-        // Renewals belong to this mount and may not replace an intervening frame.
+        // Renewals belong to this mount and may not replace an intervening frame or recover a lapse in the old theme.
         if (
           !active ||
           cache.find({ queryKey }) !== query ||
-          query.state.dataUpdateCount !== dataUpdateCount
+          query.state.dataUpdateCount !== dataUpdateCount ||
+          (lapsed && currentScheme() !== scheme)
         ) {
           return;
         }
@@ -85,7 +88,7 @@ export function useArtifactFrame(project: string, id: string, scheme: Scheme | u
       clearInterval(timer);
       unsubscribe();
     };
-  }, [id, open, project, queryClient, scheme]);
+  }, [id, project, queryClient, watching]);
   return {
     error: read.error,
     frame: read.data,
