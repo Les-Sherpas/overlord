@@ -230,9 +230,42 @@ describe("the live view of a server-browser tab", () => {
     await user.tab();
     expect(document.activeElement).toBe(page);
     await user.tab();
+    expect(document.activeElement).toBe(
+      screen.getByRole("button", { name: "Send Tab to the page" }),
+    );
+    await user.tab();
+    await user.tab();
+    await user.tab();
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "After browser" }));
     expect(socket.sent.filter(({ key }) => key === "Tab")).toEqual([]);
   });
+
+  it.each([
+    { code: "Tab", keyCode: 9, label: "Tab", modifiers: 0 },
+    { code: "Tab", keyCode: 9, label: "Shift+Tab", modifiers: 8 },
+    { code: "Escape", keyCode: 27, label: "Escape", modifiers: 0 },
+  ])(
+    "explicitly sends $label to the remote page as a complete keystroke",
+    async ({ code, keyCode, label, modifiers }) => {
+      const user = userEvent.setup();
+      const socket = openView();
+      const name = `Send ${label} to the page`;
+      expect(screen.queryByRole("button", { name })).toBeNull();
+
+      say(socket, { tab: tab({ held: true }), type: "state" });
+      screen.getByRole("button", { name }).focus();
+      await user.keyboard("{Enter}");
+
+      const key = { code, key: code, keyCode, modifiers, type: "key" };
+      expect(socket.sent).toEqual([
+        code === "Tab" ? { ...key, event: "keyDown", text: "\t" } : { ...key, event: "rawKeyDown" },
+        { ...key, event: "keyUp" },
+      ]);
+
+      say(socket, { tab: tab(), type: "state" });
+      expect(screen.queryByRole("button", { name })).toBeNull();
+    },
+  );
 
   it("lets Escape focus Hand back without sending Escape or releasing the remote tab", async () => {
     const user = userEvent.setup();
@@ -319,6 +352,32 @@ describe("the live view of a server-browser tab", () => {
     expect(screen.queryByRole("alert")).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("application"));
   });
+
+  it.each(["submit", "cancel"])(
+    "resumes remote keyboard input after prompt %s on a held tab",
+    async (action) => {
+      const user = userEvent.setup();
+      const dialog = { defaultPrompt: "Reader", kind: "prompt", message: "Your name?" };
+      const socket = openView(tab({ dialog, held: true }));
+      if (action === "submit") {
+        screen.getByRole("textbox", { name: "Prompt response" }).focus();
+      } else {
+        screen.getByRole("button", { name: "Cancel" }).focus();
+      }
+      await user.keyboard("{Enter}");
+      say(socket, { tab: tab({ held: true }), type: "state" });
+
+      expect(document.activeElement).toBe(screen.getByRole("application"));
+      await user.keyboard("a");
+      expect(socket.sent).toEqual([
+        action === "submit"
+          ? { accept: true, promptText: "Reader", type: "dialog" }
+          : { accept: false, type: "dialog" },
+        expect.objectContaining({ event: "keyDown", key: "a" }),
+        expect.objectContaining({ event: "keyUp", key: "a" }),
+      ]);
+    },
+  );
 
   it.each([" café ", ""])("accepts the exact edited prompt response %j", async (response) => {
     const user = userEvent.setup();

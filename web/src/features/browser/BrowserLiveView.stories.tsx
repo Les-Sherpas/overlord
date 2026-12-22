@@ -1,7 +1,7 @@
 import type { BrowserTab } from "@overlord/api/browser/browser";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
-import { expect, screen, userEvent } from "storybook/test";
+import { expect, fn, screen, userEvent } from "storybook/test";
 import { Button } from "@/components/atoms/Button";
 import { useDock } from "@/features/dock/DockProvider";
 import { withDock, withDockFrame, withDockTab } from "../../../.storybook/dock";
@@ -36,6 +36,7 @@ type Script = {
   readonly held: boolean;
   readonly gone: string | null;
   readonly dialog?: BrowserTab["dialog"];
+  readonly onKey?: (message: unknown) => void;
 };
 
 const TAB: BrowserTab = {
@@ -52,7 +53,7 @@ class ScriptedSocket extends EventTarget {
   private held: boolean;
   private dialog: Script["dialog"];
   private readonly startup: number;
-  constructor(script: Script) {
+  constructor(private readonly script: Script) {
     super();
     this.held = script.held;
     this.dialog = script.dialog;
@@ -82,6 +83,8 @@ class ScriptedSocket extends EventTarget {
     } else if (message.type === "dialog") {
       this.dialog = null;
       this.state();
+    } else if (message.type === "key") {
+      this.script.onKey?.(message);
     }
   }
   close() {
@@ -182,12 +185,68 @@ export const TakeOverAndHandBack: Story = {
 /** Already held when the tab opens. */
 export const Held: Story = { parameters: { script: { gone: null, held: true } } };
 
+const onKey = fn<(message: unknown) => void>();
+
+/** Local focus keys leave the picture; the named controls forward them to the scripted page instead. */
+export const KeyboardControls: Story = {
+  parameters: { script: { gone: null, held: true, onKey } satisfies Script },
+  play: async () => {
+    const handBack = await screen.findByRole("button", { name: "Hand back" });
+    const page = screen.getByRole("application");
+    onKey.mockClear();
+    page.focus();
+    await userEvent.tab({ shift: true });
+    await expect(handBack).toHaveFocus();
+    await userEvent.tab();
+    await expect(page).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await expect(handBack).toHaveFocus();
+    await expect(onKey).not.toHaveBeenCalledWith(expect.objectContaining({ key: "Tab" }));
+    await expect(onKey).not.toHaveBeenCalledWith(expect.objectContaining({ key: "Escape" }));
+    onKey.mockClear();
+
+    await userEvent.tab();
+    for (const label of ["Tab", "Shift+Tab", "Escape"]) {
+      await userEvent.tab();
+      await expect(screen.getByRole("button", { name: `Send ${label} to the page` })).toHaveFocus();
+      await userEvent.keyboard("{Enter}");
+    }
+    await expect(onKey.mock.calls.map(([message]) => message)).toEqual([
+      expect.objectContaining({ event: "keyDown", key: "Tab", modifiers: 0 }),
+      expect.objectContaining({ event: "keyUp", key: "Tab", modifiers: 0 }),
+      expect.objectContaining({ event: "keyDown", key: "Tab", modifiers: 8 }),
+      expect.objectContaining({ event: "keyUp", key: "Tab", modifiers: 8 }),
+      expect.objectContaining({ event: "rawKeyDown", key: "Escape", modifiers: 0 }),
+      expect.objectContaining({ event: "keyUp", key: "Escape", modifiers: 0 }),
+    ]);
+    await userEvent.tab();
+    await expect(screen.getByRole("button", { name: "After browser" })).toHaveFocus();
+  },
+  render: ({ id }) => (
+    <>
+      <BrowserLiveView id={id} />
+      <Button variant="outline">After browser</Button>
+    </>
+  ),
+};
+
 /** A prompt from the remote page can be answered in the dock. */
 export const Prompt: Story = {
   parameters: {
     script: {
       dialog: { defaultPrompt: "Reader", kind: "prompt", message: "What name should we display?" },
     },
+  },
+};
+
+/** A held tab can resume keyboard input as soon as the prompt is answered or cancelled. */
+export const HeldPrompt: Story = {
+  parameters: {
+    script: {
+      dialog: { defaultPrompt: "Reader", kind: "prompt", message: "What name should we display?" },
+      gone: null,
+      held: true,
+    } satisfies Script,
   },
 };
 
