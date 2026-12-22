@@ -8598,7 +8598,7 @@
             }
           },
           "409": {
-            "description": "Already admitted, or this runner does not support queued-only removal",
+            "description": "A panel user session is required, the process is already admitted, or this runner does not support queued-only removal",
             "content": {
               "application/json": {
                 "schema": {

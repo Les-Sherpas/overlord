@@ -1,7 +1,6 @@
 //! `run_process`, as the agent's tool and `overlord guard run-process` run it: queue the command on the processing queue ([`super::queue`]: overlordd's, through
-//! its API), wait for its admit, run it in its own process group, and always remove its request. A queue that goes
-//! off or out of reach while it waits ends the wait and runs the command at once (no overlordd admits, or the queue
-//! was switched off).
+//! its API), wait for admission, run in a process group, and remove the request. An opted-in runner whose queue
+//! goes off claims dispatch before running; an ambiguous response does not authorize dispatch.
 
 use std::collections::VecDeque;
 use std::process::Stdio;
@@ -533,9 +532,10 @@ async fn wait_admission(
         };
     }
     let since = (deps.now)();
+    let elapsed = || ms_to_s((deps.now)() - since).round();
     loop {
-        let waited = ms_to_s((deps.now)() - since);
-        if abort.is_some_and(Abort::is_aborted) || waited.round() >= queued_s {
+        let waited = elapsed();
+        if abort.is_some_and(Abort::is_aborted) || waited >= queued_s {
             return Admission::Cancelled;
         }
         let Some(state) = settled_or_tick(deps, abort).await else {
@@ -557,7 +557,7 @@ async fn wait_admission(
                 .await
                 .ok()
                 .flatten();
-            if abort.is_some_and(Abort::is_aborted) {
+            if abort.is_some_and(Abort::is_aborted) || elapsed() >= queued_s {
                 return Admission::Cancelled;
             }
             match dispatch {
@@ -569,7 +569,7 @@ async fn wait_admission(
             }
         }
         if let Some(update) = on_update {
-            update(&format!("queued, {}s", waited.round()));
+            update(&format!("queued, {waited}s"));
         }
     }
 }
@@ -833,6 +833,7 @@ mod tests {
     struct UncertainQueue {
         availability: super::Availability,
         recorded: bool,
+        advance_clock_on_claim: Option<Arc<AtomicBool>>,
     }
 
     impl crate::processes::queue::Queue for UncertainQueue {
@@ -850,7 +851,10 @@ mod tests {
             super::QueueState::default()
         }
         fn claim_dispatch(&self, _: &str) -> Option<super::Dispatch> {
-            None
+            self.advance_clock_on_claim.as_ref().map(|expired| {
+                expired.store(true, Ordering::SeqCst);
+                super::Dispatch::Admitted
+            })
         }
         fn done(&self, _: &str, _: i32) {}
         fn cancel(&self, _: &str) {}
@@ -878,6 +882,7 @@ mod tests {
                 queue: Arc::new(UncertainQueue {
                     availability: super::Availability::ClaimDispatch,
                     recorded,
+                    advance_clock_on_claim: None,
                 }),
                 ..base.clone()
             };
@@ -894,6 +899,7 @@ mod tests {
             queue: Arc::new(UncertainQueue {
                 availability: super::Availability::Legacy,
                 recorded: true,
+                advance_clock_on_claim: None,
             }),
             ..base
         };
@@ -902,6 +908,42 @@ mod tests {
             Outcome::Ran { code: 0, .. }
         ));
         assert!(ran.exists());
+    }
+
+    #[tokio::test]
+    async fn dispatch_claim_returning_after_the_queue_deadline_does_not_start_the_command() {
+        let s = setup();
+        let expired = Arc::new(AtomicBool::new(false));
+        let clock_expired = Arc::clone(&expired);
+        let deps = RunnerDeps {
+            now: Arc::new(move || {
+                if clock_expired.load(Ordering::SeqCst) {
+                    2_000.0
+                } else {
+                    0.0
+                }
+            }),
+            queue: Arc::new(UncertainQueue {
+                availability: super::Availability::ClaimDispatch,
+                recorded: true,
+                advance_clock_on_claim: Some(expired),
+            }),
+            ..deps(&s, "e.late")
+        };
+        let params = Params {
+            command: "touch ran".to_owned(),
+            cwd: s.cwd.clone(),
+            timeout_s: Some(1.0),
+            service: false,
+            port: None,
+            ticket: None,
+            on_move: None,
+        };
+        assert_eq!(
+            run_process(&deps, &params, None, None).await,
+            Outcome::Refused("cancelled before admission".to_owned())
+        );
+        assert!(!Path::new(&s.cwd).join("ran").exists());
     }
 
     /// Admits at once, but each `state` takes `slow` (a slow round trip to overlordd); records the calls it gets.

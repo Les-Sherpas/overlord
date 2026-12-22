@@ -270,7 +270,7 @@ pub(super) struct RemovedQueuedProcess {
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
         (status = 404, description = "No such process is queued", body = schema::Error),
-        (status = 409, description = "Already admitted, or this runner does not support queued-only removal", body = schema::Error),
+        (status = 409, description = "A panel user session is required, the process is already admitted, or this runner does not support queued-only removal", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )
@@ -285,7 +285,12 @@ pub(super) async fn process_remove_queued(
         "only the user's panel removes a queued process; sessions abort their own requests",
     )?;
     let dir = processes_dir(state_dir(&call.deps)?.path());
-    match remove_queued(&dir, &id).map_err(Error::internal)? {
+    let process = id.clone();
+    let removal = tokio::task::spawn_blocking(move || remove_queued(&dir, &process))
+        .await
+        .map_err(Error::internal)?
+        .map_err(Error::internal)?;
+    match removal {
         QueuedRemoval::Removed => ok(RemovedQueuedProcess { ok: true }),
         QueuedRemoval::Started => {
             Err(Error::refused("This process was admitted already. It was not stopped.").into())
@@ -388,7 +393,12 @@ pub(super) async fn process_force(
         }),
         load: entry.load,
     };
-    if !write_admit(&dir, &id, &admit).map_err(Error::internal)? {
+    let process = id.clone();
+    let admitted = tokio::task::spawn_blocking(move || write_admit(&dir, &process, &admit))
+        .await
+        .map_err(Error::internal)?
+        .map_err(Error::internal)?;
+    if !admitted {
         return Err(Error::refused(format!("{id} is no longer waiting")).into());
     }
     ok(state.entry_view(

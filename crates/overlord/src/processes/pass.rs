@@ -730,7 +730,7 @@ mod tests {
                 .iter()
                 .any(|entry| entry.id == "x1" && entry.running)
         );
-        assert!(admitted_ids(dir.path()).is_empty());
+        assert_eq!(admitted_ids(dir.path()), Vec::<String>::new());
     }
 
     fn admitted_ids(dir: &Path) -> Vec<String> {
