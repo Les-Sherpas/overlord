@@ -24,6 +24,8 @@ function ticket(points: readonly [number, number][], closed = 660): Ticket {
 }
 
 const SVG = /^<svg xmlns="http:\/\/www\.w3\.org\/2000\/svg"/u;
+const ZERO_GRIDLINE = /<line\b[^>]* y1="(?<baseline>[^"]+)"[^>]*>\s*<text\b[^>]*>0<\/text>/u;
+const DATA_BAR = /<rect\b(?=[^>]* y="(?<top>[^"]+)")(?=[^>]* height="(?<height>[^"]+)")[^>]*>/gu;
 
 describe("the series' arithmetic", () => {
   it("measures the elapsed share and the first claim at a level", () => {
@@ -99,21 +101,36 @@ describe("the charts", () => {
     expect(svg).toContain("smallest third");
     expect(svg).toContain("largest third");
   });
+});
+
+describe("the eval chart", () => {
+  function report(calibrationError: number, plateau: number) {
+    return {
+      candidate: "synthetic",
+      model: "synthetic",
+      n: 1,
+      calibration: calibrationError,
+      plateau,
+      per_fixture: [],
+    };
+  }
 
   it("draws both eval arms from their reports", () => {
-    function report(calibration_: number, plateau: number) {
-      return {
-        candidate: "c",
-        model: "mimic/x",
-        n: 1,
-        calibration: calibration_,
-        plateau,
-        per_fixture: [],
-      };
-    }
     const svg = evalScores(report(0.3, 0.08), report(0.24, 0.03));
     expect(svg).toMatch(SVG);
     expect(svg).toContain("0.3");
     expect(svg).toContain("0.03");
+  });
+
+  it("ends all eval bars at the zero gridline", () => {
+    const svg = evalScores(report(0.3, 0.15), report(0.15, 0.45));
+    const baseline = Number(ZERO_GRIDLINE.exec(svg)?.groups?.["baseline"]);
+    expect(Number.isFinite(baseline)).toBe(true);
+    // The full-frame background has no y coordinate; the data rectangles do.
+    const bars = [...svg.matchAll(DATA_BAR)];
+    expect(bars).toHaveLength(4);
+    for (const { groups } of bars) {
+      expect(Number(groups?.["top"]) + Number(groups?.["height"])).toBeCloseTo(baseline, 1);
+    }
   });
 });
