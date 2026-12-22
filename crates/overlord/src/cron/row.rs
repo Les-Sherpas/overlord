@@ -56,6 +56,15 @@ impl CronDbRow {
         })
     }
 
+    /// The positive, canonical queue id named by the last firing.
+    pub(crate) fn witnessed_job_id(&self) -> Option<i64> {
+        let job = self.last_status.as_deref()?.strip_prefix("queued ")?;
+        if !job.starts_with(|c| matches!(c, '1'..='9')) {
+            return None;
+        }
+        job.parse().ok()
+    }
+
     fn visible_args(&self) -> Result<Value, Error> {
         let mut args: Value = serde_json::from_str(&self.args)?;
         if self.action == SCHEDULE_ACTION
@@ -85,17 +94,28 @@ pub(crate) fn ensure_schedule_incarnation(db: &Db, row: &CronDbRow) -> Result<i6
         "UPDATE crons SET args=json_set(args, ?1, ?2) WHERE workspace=?3 AND name=?4",
         rusqlite::params![SCHEDULE_INCARNATION_PATH, id, row.workspace, row.name],
     )?;
-    if let Some(status) = &row.last_status
-        && let Some(job) = status
-            .strip_prefix("queued ")
-            .and_then(|n| n.parse::<i64>().ok())
-    {
+    if let Some(job) = row.witnessed_job_id() {
+        let params = rusqlite::params![
+            SCHEDULE_INCARNATION_PATH,
+            id,
+            job,
+            SCHEDULE_ACTION,
+            row.workspace,
+            row.name
+        ];
         db.conn().execute(
             "UPDATE jobs SET payload=json_set(payload, ?1, ?2)
-             WHERE id=?3 AND type=?4 AND ?5='queued ' || id
+             WHERE id=?3 AND type=?4
                AND CASE WHEN json_valid(payload) THEN json_type(payload, ?1) IS NULL
-                   AND json_extract(payload, '$.key')=?6 AND json_extract(payload, '$.cron')=?7 END",
-            rusqlite::params![SCHEDULE_INCARNATION_PATH, id, job, SCHEDULE_ACTION, status, row.workspace, row.name],
+                   AND json_extract(payload, '$.key')=?5 AND json_extract(payload, '$.cron')=?6 END",
+            params,
+        )?;
+        db.conn().execute(
+            "UPDATE jobs_dead SET payload=json_set(payload, ?1, ?2)
+             WHERE job_id=?3 AND type=?4
+               AND CASE WHEN json_valid(payload) THEN json_type(payload, ?1) IS NULL
+                   AND json_extract(payload, '$.key')=?5 AND json_extract(payload, '$.cron')=?6 END",
+            params,
         )?;
     }
     Ok(id)

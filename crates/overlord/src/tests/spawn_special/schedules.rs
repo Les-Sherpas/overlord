@@ -9,7 +9,7 @@ use crate::cron::scheduler::FireDeps;
 use crate::cron::user::{
     self, Author, RepoLookup, SCHEDULE_ACTION, ScheduleDraft, ScheduleRunStatus,
 };
-use crate::jobs::queue::{ClaimFilter, WorkOpts, work_once};
+use crate::jobs::queue::{ClaimFilter, WorkOpts, requeue, work_once};
 use crate::jobs::{JobDeps, JobPayload, JobTables, handler};
 use crate::swarm::worktree::{WORKTREE_COMMAND, WORKTREES_ROOT};
 use crate::tests::schedules::{OnExec, clone_at};
@@ -83,8 +83,11 @@ async fn run_now(fx: &Fx, name: &str) -> JobPayload {
     let (_, job) = user::run_now(&fx.swarm.db, KEY, name, &Author::User, &deps)
         .await
         .unwrap();
-    let (kind, payload): (String, String) = fx
-        .db()
+    queued_schedule_payload(&fx.db(), &job)
+}
+
+fn queued_schedule_payload(db: &Db, job: &str) -> JobPayload {
+    let (kind, payload): (String, String) = db
         .conn()
         .query_row(
             "SELECT type, payload FROM jobs WHERE id = ?",
@@ -93,7 +96,9 @@ async fn run_now(fx: &Fx, name: &str) -> JobPayload {
         )
         .unwrap();
     assert_eq!(kind, SCHEDULE_ACTION);
-    serde_json::from_str(&payload).unwrap()
+    let mut payload: JobPayload = serde_json::from_str(&payload).unwrap();
+    payload.insert("job".to_owned(), Value::from(job));
+    payload
 }
 
 #[tokio::test]
@@ -416,19 +421,9 @@ async fn only_a_provable_legacy_job_survives_a_schedule_edit() {
                 [SCHEDULE_INCARNATION_PATH],
             )
             .unwrap();
-        let mut jobs = db
-            .conn()
-            .prepare("SELECT id FROM jobs WHERE type='schedule.dispatch' ORDER BY id")
-            .unwrap();
-        let ids = jobs
-            .query_map([], |r| r.get::<_, i64>(0))
-            .unwrap()
-            .collect::<rusqlite::Result<Vec<_>>>()
-            .unwrap();
-        for (payload, id) in [(&mut unproven, ids[0]), (&mut proven, ids[1])] {
-            payload.remove(SCHEDULE_INCARNATION);
-            payload.insert("job".to_owned(), Value::from(id.to_string()));
-        }
+    }
+    for payload in [&mut unproven, &mut proven] {
+        payload.remove(SCHEDULE_INCARNATION);
     }
 
     let exec = FakeExec::new();
@@ -459,6 +454,149 @@ async fn only_a_provable_legacy_job_survives_a_schedule_edit() {
         "{finished}"
     );
     assert_eq!(user::show(&fx.db(), KEY, "digest").unwrap().runs.len(), 1);
+}
+
+fn manual_schedule_payload() -> Value {
+    json!({
+        "key": KEY,
+        "cron": "digest",
+        "title": "Manually requested summary",
+        "profile": "documentalist",
+        "prompt": "Write a one-page summary."
+    })
+}
+
+#[tokio::test]
+async fn direct_schedule_job_enqueue_binds_only_the_requested_existing_schedule() {
+    let world = World::new();
+    std::fs::create_dir_all(world.state_dir()).unwrap();
+    let db = Db::open(&overlord_db::path_in(&world.state_dir()), &world.env).unwrap();
+    let fx = Fx::over(Arc::new(Mutex::new(db)), |local| local);
+    add(&fx, "digest", "documentalist");
+    let enqueue = |payload: &Value| {
+        verb_support::Cli::new(&world)
+            .args([
+                "job",
+                "enqueue",
+                "--project",
+                KEY,
+                "--type",
+                SCHEDULE_ACTION,
+            ])
+            .stdin(payload.to_string())
+            .run_local()
+    };
+    let mut payload = manual_schedule_payload();
+    payload["key"] = json!("/a-different-workspace");
+    let exec = FakeExec::new();
+
+    let accepted = enqueue(&payload);
+    assert_eq!(accepted.code, 0, "{}{}", accepted.stdout, accepted.stderr);
+    let accepted: Value = serde_json::from_str(&accepted.stdout).unwrap();
+    let queued = queued_schedule_payload(&fx.db(), accepted["id"].as_str().unwrap());
+    let finished = dispatch_schedule(&fx.swarm, &exec, &queued).await.unwrap();
+    let ticket = finished["ticket"].as_str().unwrap();
+    let ticket = crate::store::tickets::record_of(&fx.db(), KEY, ticket).unwrap();
+    assert_eq!(ticket.title, "Manually requested summary");
+
+    user::remove(&fx.db(), KEY, "digest").unwrap();
+    add(&fx, "digest", "documentalist");
+    let skipped = dispatch_schedule(&fx.swarm, &exec, &queued).await.unwrap();
+    assert!(skipped.get("error").is_some(), "{skipped}");
+
+    let before = fx.count("SELECT count(*) FROM jobs", []);
+    let replacement = find_row(&fx.db(), KEY, "digest").unwrap().unwrap();
+    payload[SCHEDULE_INCARNATION] = json!(replacement.schedule_incarnation.unwrap());
+    let forged = enqueue(&payload);
+    assert_ne!(forged.code, 0, "{}{}", forged.stdout, forged.stderr);
+    assert!(
+        format!("{}{}", forged.stdout, forged.stderr).contains("reserved for the schedule queue")
+    );
+    payload = manual_schedule_payload();
+    payload["cron"] = json!("absent");
+    let missing = enqueue(&payload);
+    assert_ne!(missing.code, 0, "{}{}", missing.stdout, missing.stderr);
+    assert_eq!(fx.count("SELECT count(*) FROM jobs", []), before);
+    assert!(user::runs(&fx.db(), KEY, "digest", 20).unwrap().is_empty());
+}
+
+/// A previous version left two dead letters. Only original job 73 is witnessed; the other letter's
+/// own id is 73, not its original job id.
+fn legacy_dead_schedule(fx: &Fx) {
+    add(fx, "digest", "documentalist");
+    let db = fx.db();
+    db.conn()
+        .execute(
+            "UPDATE crons SET args=json_remove(args, ?1), last_status='queued 73'
+             WHERE workspace=?2 AND name='digest'",
+            rusqlite::params![SCHEDULE_INCARNATION_PATH, KEY],
+        )
+        .unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO jobs_dead (id, job_id, type, payload, enqueued, dead, error)
+             VALUES (11, 73, ?1, ?2, ?3, ?3, 'failed'), (73, 74, ?1, ?2, ?3, ?3, 'failed')",
+            rusqlite::params![SCHEDULE_ACTION, manual_schedule_payload().to_string(), T],
+        )
+        .unwrap();
+}
+
+fn retry_schedule_job(fx: &Fx, dead_id: &str) -> JobPayload {
+    let db = fx.db();
+    let retried = requeue(&db, dead_id, T).unwrap();
+    queued_schedule_payload(&db, retried["id"].as_str().unwrap())
+}
+
+#[tokio::test]
+async fn requeue_before_enrollment_preserves_the_original_schedule_witness() {
+    let fx = Fx::new();
+    legacy_dead_schedule(&fx);
+    let retried = retry_schedule_job(&fx, "11");
+    let out = dispatch_schedule(&fx.swarm, &FakeExec::new(), &retried)
+        .await
+        .unwrap();
+    assert_eq!(out["ticket"], json!("digest-20270115-0900"), "{out}");
+}
+
+#[tokio::test]
+async fn enrollment_preserves_only_the_witnessed_dead_letter_after_a_new_firing() {
+    let fx = Fx::new();
+    legacy_dead_schedule(&fx);
+    run_now(&fx, "digest").await; // Enrolls the schedule and replaces its last queued id.
+    let exec = FakeExec::new();
+    let unproven = retry_schedule_job(&fx, "73");
+    let skipped = dispatch_schedule(&fx.swarm, &exec, &unproven)
+        .await
+        .unwrap();
+    assert!(skipped.get("error").is_some(), "{skipped}");
+
+    let proven = retry_schedule_job(&fx, "11");
+    let out = dispatch_schedule(&fx.swarm, &exec, &proven).await.unwrap();
+    assert_eq!(out["ticket"], json!("digest-20270115-0900"), "{out}");
+}
+
+#[tokio::test]
+async fn a_legacy_dead_letter_never_rebinds_to_a_same_clock_replacement() {
+    for enroll in [false, true] {
+        let fx = Fx::new();
+        legacy_dead_schedule(&fx);
+        if enroll {
+            run_now(&fx, "digest").await;
+        }
+        user::remove(&fx.db(), KEY, "digest").unwrap();
+        add(&fx, "digest", "documentalist");
+
+        let retried = retry_schedule_job(&fx, "11");
+        let out = dispatch_schedule(&fx.swarm, &FakeExec::new(), &retried)
+            .await
+            .unwrap();
+        assert!(out.get("error").is_some(), "{out}");
+        assert_eq!(
+            fx.count("SELECT count(*) FROM subjects WHERE workspace=?", [KEY]),
+            0
+        );
+        assert!(user::runs(&fx.db(), KEY, "digest", 20).unwrap().is_empty());
+    }
 }
 
 #[test]

@@ -8,6 +8,8 @@ use overlord_core::json::js_trim;
 use serde_json::{Value, json};
 
 use super::{Ctx, Handler, Output, Registry};
+use crate::cron::row::{SCHEDULE_INCARNATION, ensure_schedule_incarnation};
+use crate::cron::user::{SCHEDULE_ACTION, user_row};
 use crate::guard::session::state_dir;
 use crate::jobs::JobPayload;
 use crate::jobs::queue::{dead, enqueue, requeue, stats};
@@ -44,11 +46,29 @@ fn requeue_verb(ctx: &Ctx) -> Result<Output, Error> {
 }
 
 fn enqueue_verb(ctx: &Ctx) -> Result<Output, Error> {
-    let key = ctx.key()?.to_owned();
+    let key = ctx.key()?;
     let kind = ctx.required("type")?;
     let mut payload = read_stdin_json(ctx)?;
     payload.insert("key".to_owned(), Value::from(key));
-    let id = enqueue(ctx.db()?, kind, &payload, ctx.now)?;
+    let db = ctx.db()?;
+    let id = if kind == SCHEDULE_ACTION {
+        if payload.contains_key(SCHEDULE_INCARNATION) {
+            return Err(Error::refused(format!(
+                "{SCHEDULE_INCARNATION} is reserved for the schedule queue"
+            )));
+        }
+        db.tx(|_| {
+            let name = payload.get("cron").and_then(Value::as_str).ok_or_else(|| {
+                Error::refused("a schedule.dispatch job names no schedule (`cron`)")
+            })?;
+            let row = user_row(db, key, name)?;
+            let id = ensure_schedule_incarnation(db, &row)?;
+            payload.insert(SCHEDULE_INCARNATION.to_owned(), Value::from(id));
+            enqueue(db, kind, &payload, ctx.now)
+        })?
+    } else {
+        enqueue(db, kind, &payload, ctx.now)?
+    };
     Ok(Output::Json(json!({ "id": id })))
 }
 

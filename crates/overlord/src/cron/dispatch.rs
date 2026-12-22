@@ -104,15 +104,15 @@ fn firing_owner(
         let Some(row) = user_row()? else {
             return Ok(None);
         };
-        if row.schedule_incarnation.is_none()
-            && row.last_status.as_deref() != Some(format!("queued {job_id}").as_str())
-        {
+        if row.schedule_incarnation.is_none() && row.witnessed_job_id() != Some(job_id) {
             return Ok(None);
         }
         let owns_job = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM jobs WHERE id=?1 AND type=?2
                AND CASE WHEN json_valid(payload) THEN json_extract(payload, '$.key')=?3
-                   AND json_extract(payload, '$.cron')=?4 AND json_extract(payload, ?5) IS ?6 END)",
+                   AND json_extract(payload, '$.cron')=?4
+                   AND CASE WHEN ?6 IS NULL THEN json_type(payload, ?5) IS NULL
+                            ELSE json_extract(payload, ?5)=?6 END END)",
             rusqlite::params![
                 job_id,
                 SCHEDULE_ACTION,

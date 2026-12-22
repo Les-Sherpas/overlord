@@ -331,7 +331,7 @@ fn check_free(db: &Db, key: &str, name: &str) -> Result<(), Error> {
 }
 
 /// A user schedule's row, refused when it is a system row, 404 when the workspace has no row `name`.
-fn user_row(db: &Db, key: &str, name: &str) -> Result<CronDbRow, Error> {
+pub(crate) fn user_row(db: &Db, key: &str, name: &str) -> Result<CronDbRow, Error> {
     assert_workspace(db, key)?;
     let row = find_row(db, key, name)?.ok_or_else(|| {
         Error::NotFound(format!(
