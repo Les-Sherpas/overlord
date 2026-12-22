@@ -11,9 +11,11 @@
 # which no overlordd installs, until apt succeeds and IMAGES is attached or verified. publish and images attest every
 # new file's build provenance before attaching it. No apt or AWS key is a GitHub secret: apt, servers, server-arm64 and
 # server-index reach the credential broker, whose signing oracle holds the apt key, with their OIDC token. A
-# workflow_dispatch names a `tag` to (re)build and an optional `dry_run`, and checks the tag out itself, so no
-# tag-push webhook relays anything; a dispatch that publishes to apt runs on the tag ref (`gh workflow run
-# release.yml --ref vX.Y.Z`): the oracle signs for the commit the run's token names.
+# dispatch on main (`gh workflow run release.yml --ref main -f tag=vX.Y.Z`) retries completion using the already
+# published package and images without rebuilding or invoking the apt publisher. With `-F dry_run=true` it only
+# builds and checks. To publish from a manual run, the selected tag must already contain this guarded workflow;
+# the apt oracle signs for the commit the run's token names. Never dispatch an older workflow from its tag ref:
+# GitHub loads the YAML at that ref, and this policy and lock do not apply to it.
 #
 # Every secret lives in the `release` environment, never in the repository: it deploys from main and v* tags only
 # (no reviewer: merging the release pull request is the approval), so a branch's own workflow gets none. Only cut and
@@ -33,7 +35,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: The vX.Y.Z tag to build and ship
+        description: The vX.Y.Z release to recover on main or build from its guarded tag
         required: true
         type: string
       dry_run:
@@ -44,7 +46,7 @@ on:
 permissions:
   contents: read
 
-# A push and a tag dispatch can target the same release. Hold the lock from the asset lookup through
+# A push and either kind of dispatch can target the same release. Hold the lock from the asset lookup through
 # version-tag publication, attachment and promotion; a job-level lock would leave gaps between those jobs.
 concurrency:
   group: release
@@ -66,6 +68,7 @@ jobs:
     outputs:
       cut: ${{ steps.pending.outputs.cut }}
       tag: ${{ steps.tag.outputs.tag }}
+      retry: ${{ steps.tag.outputs.retry }}
     steps:
       - id: pending
         name: is a merged release pull request waiting for its tag
@@ -76,20 +79,26 @@ jobs:
         run: |
           pending=$(gh pr list --repo "$CI_REPO" --base main --state merged --label "autorelease: pending" --json number --jq length)
           if [ "$pending" -gt 0 ]; then echo "cut=true"; else echo "cut=false"; fi | tee -a "$GITHUB_OUTPUT"
-      # The tag a workflow_dispatch builds: the tag ref it was dispatched on, or its `tag` input. It must be an
-      # existing vX.Y.Z tag, which the tag ruleset protects. Builds and attestations use its source;
-      # publication control uses the running workflow's revision.
+      # The input names an existing protected tag. Dispatching on main uses this revision's policy and cannot
+      # mint provenance or sign apt for another commit. A guarded tag dispatch can build and publish its own tag.
       - id: tag
         name: the tag to ship
         if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
           GH_TOKEN: ${{ github.token }}
           CI_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_type == 'tag' && github.ref_name || inputs.tag }}
+          TAG: ${{ inputs.tag }}
+          DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
         run: |
           [[ $TAG =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "FATAL: '$TAG' is not a vX.Y.Z tag" >&2; exit 1; }
+          retry=false
+          case "$GITHUB_REF" in
+            refs/heads/main) if [ -z "$DRY_RUN" ]; then retry=true; fi ;;
+            "refs/tags/$TAG") ;;
+            *) echo "FATAL: dispatch on main, or on refs/tags/$TAG if it contains this guarded workflow" >&2; exit 1 ;;
+          esac
           gh api "repos/$CI_REPO/git/ref/tags/$TAG" --silent || { echo "FATAL: no tag $TAG" >&2; exit 1; }
-          echo "tag=$TAG" >>"$GITHUB_OUTPUT"
+          printf 'tag=%s\nretry=%s\n' "$TAG" "$retry" >>"$GITHUB_OUTPUT"
 
   # Tags and releases the merged release pull request as the GitHub App.
   cut:
@@ -190,7 +199,7 @@ jobs:
   deb:
     name: deb (${{ matrix.arch }})
     needs: [please, cut]
-    if: ${{ !cancelled() && (needs.cut.outputs.tag || needs.please.outputs.tag) != '' }}
+    if: ${{ !cancelled() && needs.please.outputs.retry != 'true' && (needs.cut.outputs.tag || needs.please.outputs.tag) != '' }}
     strategy:
       fail-fast: true
       matrix:
@@ -235,8 +244,8 @@ jobs:
 
   publish:
     name: publish
-    # Nothing is attached unless every build passed: a failed or skipped deb skips publish, and with it apt and
-    # server-index. No step here runs repository or third-party build code: it attaches the builds' files as they are, with
+    # Nothing is attached unless every deb build passed; normal apt publication and image assembly both depend
+    # on this job. No step here runs repository or third-party build code: it attaches the builds' files as they are, with
     # the workflow's token, which this job alone may write the repository's contents with. It first attests their
     # build provenance (Sigstore, through the workflow's OIDC token): `gh attestation verify <file> --repo
     # Les-Sherpas/overlord` proves a file came out of this workflow at the tag's commit.
@@ -309,11 +318,12 @@ jobs:
           done
 
   # apt.sherpas.com's suite `overlord`: the amd64 deb publish attached, signed by the broker's oracle. After publish, so
-  # apt never holds a deb its release lacks; beside the images, which it needs nothing of.
+  # apt never holds a deb its release lacks; beside the images, which it needs nothing of. A main-ref dry run checks
+  # the build but cannot call the tag-ref apt script.
   apt:
     name: apt
     needs: [please, cut, publish]
-    if: ${{ !cancelled() && needs.publish.result == 'success' }}
+    if: ${{ !cancelled() && needs.publish.result == 'success' && (inputs.dry_run != true || github.ref_type == 'tag') }}
     environment: release
     runs-on: ubuntu-24.04
     permissions:
@@ -348,6 +358,53 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends apt-utils >/dev/null
           bash scripts/ci/linux-apt.sh
 
+  # The main-ref recovery cannot re-sign apt for an older commit. Require the exact attested GitHub asset to
+  # already be downloadable from apt's signed index. This job has no publishing credentials.
+  retry-apt:
+    name: verify the published apt package
+    needs: please
+    if: ${{ needs.please.outputs.retry == 'true' }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      attestations: read
+    env:
+      CI_COMMIT_TAG: ${{ needs.please.outputs.tag }}
+      CI_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          persist-credentials: false
+      - id: verify
+        name: verify the exact asset from apt.sherpas.com
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          version=${CI_COMMIT_TAG#v}
+          deb="overlord_${version}_amd64.deb"
+          digest=$(gh api "repos/$CI_REPO/releases/tags/$CI_COMMIT_TAG" \
+            --jq ".assets[] | select(.name == \"$deb\") | .digest")
+          [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] \
+            || { echo "FATAL: $CI_COMMIT_TAG has no exact GitHub asset digest for $deb" >&2; exit 1; }
+          work=$(mktemp -d "$RUNNER_TEMP/overlord-apt.XXXXXXXX")
+          trap 'rm -rf "$work"' EXIT
+          mkdir "$work/lists" "$work/cache"
+          printf 'deb [arch=amd64 signed-by=%s] https://apt.sherpas.com overlord main\n' \
+            "$PWD/scripts/ci/sherpas-apt.asc" >"$work/sources.list"
+          apt_options=(
+            "-oDir::Etc::sourcelist=$work/sources.list" -oDir::Etc::sourceparts=-
+            "-oDir::State::lists=$work/lists" "-oDir::Cache=$work/cache" -oAPT::Update::Error-Mode=any
+          )
+          apt-get "${apt_options[@]}" update
+          (cd "$work" && apt-get "${apt_options[@]}" download "overlord:amd64=$version")
+          actual=$(openssl dgst -sha256 -r "$work/$deb")
+          [ "sha256:${actual%% *}" = "$digest" ] \
+            || { echo "FATAL: apt's $deb differs from the GitHub release asset" >&2; exit 1; }
+          commit=$(gh api "repos/$CI_REPO/commits/$CI_COMMIT_TAG" --jq .sha)
+          gh attestation verify "$work/$deb" --repo "$CI_REPO" \
+            --signer-workflow "$CI_REPO/.github/workflows/release.yml" --source-digest "$commit"
+
   # The server images (scripts/ci/linux-server-image.sh): overlord-server for linux/amd64 and linux/arm64, each built
   # natively, assembled into one index; overlord-chrome for linux/amd64 alone.
   #   servers       (amd64) builds the amd64 images and pushes them under vX.Y.Z-amd64, their digests its outputs
@@ -368,7 +425,7 @@ jobs:
   servers:
     name: servers
     needs: [please, cut]
-    if: ${{ !cancelled() && (needs.cut.outputs.tag || needs.please.outputs.tag) != '' }}
+    if: ${{ !cancelled() && needs.please.outputs.retry != 'true' && (needs.cut.outputs.tag || needs.please.outputs.tag) != '' }}
     environment: release
     runs-on: ubuntu-24.04
     permissions:
@@ -422,7 +479,7 @@ jobs:
   server-arm64:
     name: server-arm64
     needs: [please, cut]
-    if: ${{ !cancelled() && (needs.cut.outputs.tag || needs.please.outputs.tag) != '' }}
+    if: ${{ !cancelled() && needs.please.outputs.retry != 'true' && (needs.cut.outputs.tag || needs.please.outputs.tag) != '' }}
     environment: release
     runs-on: ubuntu-24.04-arm
     permissions:
@@ -472,11 +529,14 @@ jobs:
         name: push the arm64 image
         run: bash scripts/ci/linux-server-image.sh push
 
-  # After publish too: nothing is tagged vX.Y.Z or signed unless every deb is attached to the release.
+  # After publish: nothing is tagged vX.Y.Z or signed unless every deb is attached to the release. A main-ref
+  # retry only verifies the existing attested IMAGES and its digests; it never enters the assembly path.
   server-index:
     name: server-index
     needs: [please, cut, publish, servers, server-arm64]
-    if: ${{ !cancelled() && needs.publish.result == 'success' && needs.servers.result == 'success' && needs.server-arm64.result == 'success' }}
+    if: >-
+      ${{ !cancelled() && (needs.please.outputs.retry == 'true' ||
+          (needs.publish.result == 'success' && needs.servers.result == 'success' && needs.server-arm64.result == 'success')) }}
     environment: release
     runs-on: ubuntu-24.04
     permissions:
@@ -488,6 +548,7 @@ jobs:
       CI_COMMIT_TAG: ${{ needs.cut.outputs.tag || needs.please.outputs.tag }}
       CI_REPO: ${{ github.repository }}
       DRY_RUN: ${{ inputs.dry_run == true && '1' || '' }}
+      RETRY: ${{ needs.please.outputs.retry }}
       SESAME_URL: https://sesame.sherpas.com
       SESAME_AUTH: github-actions
       SERVER_AMD64: ${{ needs.servers.outputs.server_amd64 }}
@@ -523,8 +584,11 @@ jobs:
             gh attestation verify "$file" --repo "$CI_REPO" \
               --signer-workflow "$CI_REPO/.github/workflows/release.yml" --source-digest "$commit"
             printf 'file=%s\n' "$file" >>"$GITHUB_OUTPUT"
+          elif [ "${RETRY:-}" = true ]; then
+            echo "FATAL: $CI_COMMIT_TAG has no attached IMAGES; recovery on main cannot publish a replacement" >&2
+            exit 1
           elif [ "$GITHUB_SHA" != "$commit" ]; then
-            echo "FATAL: this run cannot attest new IMAGES at $CI_COMMIT_TAG's commit; dispatch from the tag ref" >&2
+            echo "FATAL: this run cannot attest new IMAGES at $CI_COMMIT_TAG's commit; use a guarded run at the tag's commit" >&2
             exit 1
           fi
       - name: sesame
@@ -593,13 +657,17 @@ jobs:
   # and GitHub's latest unless a full release with a higher version exists. Registry latest moves only after
   # GitHub records the newest full release, so a failed run can retry either registry tag without an older release
   # rolling it back. The workflow-wide concurrency group spans the comparison, completion, and registry writes.
-  # A release is installable only once apt serves its deb. A dry run changes neither GitHub nor ECR.
+  # A release is installable only once apt serves its deb; recovery on main verifies this without re-signing.
+  # A dry run changes neither GitHub nor ECR.
   promote:
     name: promote
-    needs: [please, cut, apt, server-index, images]
+    needs: [please, cut, apt, retry-apt, server-index, images]
     if: >-
-      ${{ !cancelled() && needs.apt.result == 'success' && needs.server-index.result == 'success' &&
-          (inputs.dry_run == true || needs.images.result == 'success' || needs.server-index.outputs.verified_carried == 'true') }}
+      ${{ !cancelled() && needs.server-index.result == 'success' &&
+          (inputs.dry_run == true ||
+           (needs.retry-apt.result == 'success' && needs.server-index.outputs.verified_carried == 'true') ||
+           (needs.apt.result == 'success' &&
+            (needs.images.result == 'success' || needs.server-index.outputs.verified_carried == 'true'))) }}
     environment: release
     runs-on: ubuntu-24.04
     permissions:

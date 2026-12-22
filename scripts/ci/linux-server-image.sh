@@ -177,7 +177,7 @@ dry_run() {
 # login: crane on PATH, AWS credentials of the signing role in the environment, crane logged in to the
 # registry (in $registry) in a DOCKER_CONFIG under $work.
 login() {
-  work=$(mktemp -d -p "$RUNNER_TEMP")
+  work=$(mktemp -d "$RUNNER_TEMP/overlord-release.XXXXXXXX")
   trap 'rm -rf "$work"' EXIT
   tools="$work/bin"
   mkdir "$tools"

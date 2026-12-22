@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test as it } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import process from "node:process";
@@ -24,7 +25,7 @@ type Step = {
 async function releaseWorkflow() {
   return Bun.YAML.parse(await readFile(join(ROOT, ".github/workflows/release.yml"), "utf8")) as {
     concurrency: { group: string; queue: string };
-    jobs: Record<string, { steps: Step[] }>;
+    jobs: Partial<Record<string, { steps: Step[] }>>;
   };
 }
 
@@ -39,6 +40,86 @@ async function runStep(job: string, id: string, env: Record<string, string>) {
     env: { PATH: process.env["PATH"] ?? "", ...env },
   });
 }
+
+it("routes a historical retry through main without switching to its tag workflow", async () => {
+  dir = await mkdtemp(join(tmpdir(), "release-dispatch-"));
+  const bin = join(dir, "bin");
+  const output = join(dir, "output");
+  await installShims(bin, {
+    gh: '[ "$*" = "api repos/example/overlord/git/ref/tags/v10.6.0 --silent" ]',
+  });
+  const env = {
+    CI_REPO: "example/overlord",
+    DRY_RUN: "",
+    GITHUB_OUTPUT: output,
+    GITHUB_REF: "refs/heads/main",
+    PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+    TAG: "v10.6.0",
+  };
+  for (const [extra, expected] of [
+    [{}, "tag=v10.6.0\nretry=true\n"],
+    [{ DRY_RUN: "1" }, "tag=v10.6.0\nretry=false\n"],
+    [{ GITHUB_REF: "refs/tags/v10.6.0" }, "tag=v10.6.0\nretry=false\n"],
+  ] as const) {
+    await writeFile(output, "");
+    expect((await runStep("please", "tag", { ...env, ...extra })).exitCode).toBe(0);
+    expect(await readFile(output, "utf8")).toBe(expected);
+  }
+  for (const ref of ["refs/heads/arbitrary", "refs/tags/v10.5.0"]) {
+    await writeFile(output, "");
+    expect((await runStep("please", "tag", { ...env, GITHUB_REF: ref })).exitCode).toBe(1);
+    expect(await readFile(output, "utf8")).toBe("");
+  }
+});
+
+it("accepts only the exact published, attested amd64 package for a historical retry", async () => {
+  dir = await mkdtemp(join(tmpdir(), "release-apt-proof-"));
+  const bin = join(dir, "bin");
+  const digest = createHash("sha256").update("published deb").digest("hex");
+  await installShims(bin, {
+    "apt-get": `set -eu
+      sources=\${1#-oDir::Etc::sourcelist=}
+      [ "$2" = "-oDir::Etc::sourceparts=-" ] &&
+      grep -Fx "deb [arch=amd64 signed-by=$FIXTURE_DIR/scripts/ci/sherpas-apt.asc] https://apt.sherpas.com overlord main" "$sources"
+      case "\${*: -1}" in
+        update) [ "$APT_TRUSTED" = yes ] ;;
+        overlord:amd64=10.6.0) [ "\${*: -2:1}" = download ] && printf '%s' "$PACKAGE" >overlord_10.6.0_amd64.deb ;;
+        *) exit 1 ;;
+      esac`,
+    gh: `case "$1/$2" in
+      api/repos/example/overlord/releases/tags/v10.6.0) printf 'sha256:%s\\n' "$ASSET_DIGEST" ;;
+      api/repos/example/overlord/commits/v10.6.0) echo synthetic-commit ;;
+      attestation/verify)
+        [ "$(cat "$3")" = "published deb" ] &&
+        [ "$4 $5 $6 $7 $8 $9" = "--repo example/overlord --signer-workflow example/overlord/.github/workflows/release.yml --source-digest synthetic-commit" ] &&
+        [ "$PROVENANCE" = ok ] ;;
+      *) exit 1 ;;
+    esac`,
+  });
+  const env = {
+    APT_TRUSTED: "yes",
+    ASSET_DIGEST: digest,
+    CI_COMMIT_TAG: "v10.6.0",
+    CI_REPO: "example/overlord",
+    FIXTURE_DIR: await realpath(dir),
+    PACKAGE: "published deb",
+    PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+    PROVENANCE: "ok",
+    RUNNER_TEMP: dir,
+  };
+  for (const extra of [
+    { APT_TRUSTED: "no" },
+    { ASSET_DIGEST: "" },
+    { PACKAGE: "wrong deb" },
+    { PROVENANCE: "bad" },
+  ]) {
+    const blocked = await runStep("retry-apt", "verify", { ...env, ...extra });
+    expect(blocked.exitCode).toBeGreaterThan(0);
+  }
+  const exact = await runStep("retry-apt", "verify", env);
+  expect(exact.stderr.toString()).toBe("");
+  expect(exact.exitCode).toBe(0);
+});
 
 it("selects only this tag's downloaded debs for attestation and attachment", async () => {
   dir = await mkdtemp(join(tmpdir(), "release-packages-"));
@@ -200,6 +281,14 @@ it("accepts carried bytes only after provenance verification and refuses new una
     ASSET: "",
     GITHUB_SHA: "synthetic-commit",
   });
+  const retryWithoutAsset = await runStep("server-index", "carried", {
+    ...env,
+    ASSET: "",
+    GITHUB_SHA: "synthetic-commit",
+    RETRY: "true",
+  });
+  expect(retryWithoutAsset.exitCode).toBe(1);
+  expect(retryWithoutAsset.stderr.toString()).toContain("no attached IMAGES");
   expect(tagRun.stderr.toString()).toBe("");
   expect(tagRun.exitCode).toBe(0);
   expect(await readFile(output, "utf8")).toBe("");
@@ -254,7 +343,7 @@ it("runs current publication policy with the historical checkout as its evidence
   await mkdir(join(dir, "tagged-source/scripts/ci"), { recursive: true });
   await writeFile(
     join(dir, "scripts/ci/linux-server-image.sh"),
-    'printf "%s:%s" "${PWD##*/}" "$1"',
+    `printf "%s:%s" "\${PWD##*/}" "$1"`,
   );
   await writeFile(join(dir, "tagged-source/scripts/ci/linux-server-image.sh"), "exit 77");
   const workflow = await releaseWorkflow();
@@ -262,7 +351,7 @@ it("runs current publication policy with the historical checkout as its evidence
   expect(
     workflow.jobs["server-index"]?.steps.find((step) => step.with?.["path"] === "tagged-source")
       ?.with?.["ref"],
-  ).toBe("refs/tags/${{ env.CI_COMMIT_TAG }}");
+  ).toBe("refs/tags/$" + "{{ env.CI_COMMIT_TAG }}");
   const dryPublish = await runStep("server-index", "publish", { DRY_RUN: "1" });
   expect(dryPublish.stderr.toString()).toBe("");
   expect(dryPublish.exitCode).toBe(0);
