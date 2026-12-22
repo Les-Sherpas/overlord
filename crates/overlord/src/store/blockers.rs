@@ -118,6 +118,7 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<BlockerRow> {
 }
 
 pub(crate) const PROVIDER_REFUSAL: &str = "provider-refusal";
+pub(crate) const PROVIDER_REFUSAL_PROSE: &str = " ended its turn on a provider refusal (";
 
 /// Provenance of one failed assistant turn, stored as a broken-agent card's internal `target`.
 #[derive(Debug, serde::Serialize, serde::Deserialize)]
@@ -127,6 +128,21 @@ pub(crate) struct RefusalTurn<'a> {
     #[serde(borrow)]
     pub entry: std::borrow::Cow<'a, str>,
     pub since: f64,
+}
+
+/// The session that actually failed and the earliest time its transcript can prove recovery. Old rows lack a turn
+/// identity but name the original session in the supervisor's fixed sentence. An unrecognizable row proves neither.
+pub(crate) fn provider_refusal_origin(
+    row: &BlockerRow,
+) -> Result<Option<(std::borrow::Cow<'_, str>, f64)>, Error> {
+    if let Some(target) = row.target.as_deref() {
+        let turn: RefusalTurn<'_> = serde_json::from_str(target)?;
+        return Ok(Some((turn.session, turn.since)));
+    }
+    Ok(row
+        .prose
+        .split_once(PROVIDER_REFUSAL_PROSE)
+        .map(|(session, _)| (session.into(), row.raised_ts)))
 }
 
 /// Record a refused turn only once, even after its card or ticket is gone. A legacy card can be bound when its exact

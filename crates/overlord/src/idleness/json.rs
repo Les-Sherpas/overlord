@@ -14,7 +14,9 @@ use super::engine::pr_label;
 use crate::conditions::watch::{args_of, lookup};
 use crate::config::stored::{PROBE_BROKEN_RUNS, PROBE_BROKEN_RUNS_SETTING};
 use crate::guard::rule_grants::{self, RuleGrant, switch_id, switched_on};
-use crate::store::blockers::{self, BlockerKind, BlockerRow, PROVIDER_REFUSAL, RefusalTurn};
+use crate::store::blockers::{
+    self, BlockerKind, BlockerRow, PROVIDER_REFUSAL, provider_refusal_origin,
+};
 use crate::store::stored::stored_int;
 use crate::store::task_deps;
 use crate::store::task_links::primary_pr;
@@ -161,18 +163,13 @@ fn card_clears(
         }
         (BlockerKind::Rule, _) => ClearsJson::new("moved-on", Some(row.raised_by.clone())),
         (BlockerKind::BrokenAgent, _) if row.name == PROVIDER_REFUSAL => {
-            let from_previous_holder = row
-                .target
-                .as_deref()
-                .map(serde_json::from_str::<RefusalTurn<'_>>)
-                .transpose()?
-                .is_some_and(|turn| Some(turn.session.as_ref()) != session);
+            let origin = provider_refusal_origin(row)?;
             match session {
                 None => ClearsJson::new("hand", None),
-                Some(holder) if from_previous_holder => {
-                    ClearsJson::new("declared", Some(holder.to_owned()))
+                Some(holder) if origin.as_ref().is_some_and(|(name, _)| name == holder) => {
+                    broken_clears(&row.name, session)
                 }
-                Some(_) => broken_clears(&row.name, session),
+                Some(holder) => ClearsJson::new("declared", Some(holder.to_owned())),
             }
         }
         (BlockerKind::BrokenInfra | BlockerKind::BrokenAgent, _) => {

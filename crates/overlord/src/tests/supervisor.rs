@@ -406,6 +406,57 @@ async fn reassignment_does_not_prevent_a_declared_wait_from_ending_the_old_refus
 }
 
 #[tokio::test]
+async fn a_legacy_refusal_needs_a_turn_from_the_original_session() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    let other = fx.session.with_file_name("b.jsonl");
+    write_session(&fx.session, &[turn(t0 + 5.0)]);
+    write_session(&other, &[turn(t0 + 4.0)]);
+    {
+        let db = fx.db.lock().unwrap();
+        add_worker(
+            &db,
+            KEY,
+            NewSession {
+                name: "AgentB",
+                ..NewSession::default()
+            },
+            t0,
+        )
+        .unwrap();
+        crate::store::sessions::set_session_file(&db, KEY, "AgentB", other.to_str()).unwrap();
+        crate::store::tickets::assign(&db, KEY, "a", "AgentB", t0 + 3.0).unwrap();
+    }
+    exec(
+        &fx,
+        "INSERT INTO blockers (workspace, slug, kind, name, prose, raised_by, raised_ts)
+         VALUES (?, 'a', 'broken-agent', 'provider-refusal', ?, 'overlord', ?)",
+        &[
+            &KEY,
+            &"AgentA ended its turn on a provider refusal (perso/main): provider returned error",
+            &(t0 + 2.0),
+        ],
+    );
+    fx.pass(t0 + 5.0).await;
+    assert_eq!(
+        cards_of_a(&fx),
+        [("broken-agent".to_owned(), "provider-refusal".to_owned())]
+    );
+    {
+        let db = fx.db.lock().unwrap();
+        let card = crate::idleness::json::blockers_json(&db, KEY, t0 + 5.0)
+            .unwrap()
+            .into_iter()
+            .find(|card| card.name == "provider-refusal")
+            .unwrap();
+        assert_eq!(card.clears.kind, "declared");
+        crate::store::tickets::assign(&db, KEY, "a", "AgentA", t0 + 6.0).unwrap();
+    }
+    fx.pass(t0 + 7.0).await;
+    assert!(cards_of_a(&fx).is_empty());
+}
+
+#[tokio::test]
 async fn a_manually_cleared_legacy_refusal_is_not_raised_again_after_upgrade() {
     let fx = Fixture::new();
     let t0 = t0();

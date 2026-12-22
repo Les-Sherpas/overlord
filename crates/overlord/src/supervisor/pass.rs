@@ -41,7 +41,10 @@ use crate::profile::Profile;
 use crate::role_models::lead_selector;
 use crate::rpc::Backend;
 use crate::session_files::entry::tail_error;
-use crate::store::blockers::{self, BlockerKind, PROVIDER_REFUSAL, RefusalTurn};
+use crate::store::blockers::{
+    self, BlockerKind, PROVIDER_REFUSAL, PROVIDER_REFUSAL_PROSE, RefusalTurn,
+    provider_refusal_origin,
+};
 use crate::store::job_state::mark_end;
 use crate::store::sessions::{
     ListOptions, ListScope, list_sessions, live_session_file_of, main_name, main_session,
@@ -291,19 +294,12 @@ fn sync_refusal_cards(
             blockers::clear(db, key, card.id, "overlord", "cleared", now)?;
             continue;
         }
-        let turn = card
-            .target
-            .as_deref()
-            .map(serde_json::from_str::<RefusalTurn<'_>>)
-            .transpose()?;
-        if turn
-            .as_ref()
-            .is_some_and(|turn| turn.session.as_ref() != session.name)
-        {
+        let Some((origin, since)) = provider_refusal_origin(card)? else {
+            continue;
+        };
+        if origin != session.name {
             continue;
         }
-        // Cards without a recorded turn predate provenance. Only a success after the card was observed is proof.
-        let since = turn.as_ref().map_or(card.raised_ts, |turn| turn.since);
         let outcome = if success.is_some_and(|at| at > since) {
             "session completed a turn after the provider refusal"
         } else if refusal.as_ref().is_some_and(|r| r.since > since) {
@@ -315,7 +311,7 @@ fn sync_refusal_cards(
     }
     if !declared && let Some(r) = refusal {
         let prose = format!(
-            "{} ended its turn on a provider refusal ({}): {}",
+            "{}{PROVIDER_REFUSAL_PROSE}{}): {}",
             session.name, r.model, r.message
         );
         blockers::raise_provider_refusal(
