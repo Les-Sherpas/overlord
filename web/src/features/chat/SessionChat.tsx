@@ -234,6 +234,7 @@ export function SessionChat({
             data-slot="chat-queue"
           >
             <Queued
+              key={JSON.stringify([project, session])}
               deliver={deliver}
               dismiss={dismiss}
               listed={chat.listed}

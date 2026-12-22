@@ -50,6 +50,22 @@ export function kept(box: Box, frame: { readonly width: number; readonly height:
   };
 }
 
+function resizeBox(
+  box: Box,
+  dx: number,
+  dy: number,
+  frame: { readonly width: number; readonly height: number },
+): Box {
+  const minWidth = Math.min(MIN_W, frame.width);
+  const minHeight = Math.min(MIN_H, frame.height);
+  // Only the bottom-left corner moves: constrain the size to the room below and left of the fixed edges.
+  const right = clamp(box.x + box.w, minWidth, frame.width);
+  const y = clamp(box.y, 0, frame.height - minHeight);
+  const w = clamp(box.w - dx, minWidth, right);
+  const h = clamp(box.h + dy, minHeight, frame.height - y);
+  return { h, w, x: right - w, y };
+}
+
 function frameSize(frame: RefObject<HTMLDivElement | null>) {
   const at = frame.current?.getBoundingClientRect();
   return { height: at?.height ?? 0, width: at?.width ?? 0 };
@@ -131,14 +147,11 @@ export function SpinoffWindow({
     }
     const dx = event.clientX - d.px;
     const dy = event.clientY - d.py;
-    // The resize handle is the bottom-left corner: the window is anchored by its right edge and head.
+    const bounds = size();
     setBox(
-      kept(
-        d.resize
-          ? { ...d.from, h: d.from.h + dy, w: d.from.w - dx, x: d.from.x + dx }
-          : { ...d.from, x: d.from.x + dx, y: d.from.y + dy },
-        size(),
-      ),
+      d.resize
+        ? resizeBox(d.from, dx, dy, bounds)
+        : kept({ ...d.from, x: d.from.x + dx, y: d.from.y + dy }, bounds),
     );
   };
   const end = () => {
@@ -156,13 +169,11 @@ export function SpinoffWindow({
       return;
     }
     event.preventDefault();
+    const bounds = size();
     setBox(
-      kept(
-        resize
-          ? { ...box, h: box.h + dy, w: box.w - dx, x: box.x + dx }
-          : { ...box, x: box.x + dx, y: box.y + dy },
-        size(),
-      ),
+      resize
+        ? resizeBox(box, dx, dy, bounds)
+        : kept({ ...box, x: box.x + dx, y: box.y + dy }, bounds),
     );
   };
 

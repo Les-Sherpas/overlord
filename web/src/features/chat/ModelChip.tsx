@@ -102,11 +102,10 @@ function ModelThinkingChip({
       title={title === null ? change : `${title}\n${change}`}
       tone={tone}
     >
-      {/* On touch the chip's room goes to the model's name: the chip's place in the row says what it is. Under 300px of
-          row the name goes (`ChipValue`), and the glyph comes back, so the chip is never an empty box. */}
+      {/* On touch the glyph gives its room to the model's name, but only where ChipValue is visible. */}
       <CpuIcon
         aria-hidden="true"
-        className="size-3.25 shrink-0 text-muted-foreground pointer-coarse:@min-[300px]:hidden"
+        className="size-3.25 shrink-0 text-muted-foreground pointer-coarse:@min-[345px]:hidden"
       />
       <ChipValue>{value ?? "…"}</ChipValue>
       {/* A served model that takes no effort has no level: its dot goes with it. */}

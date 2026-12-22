@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { createRef } from "react";
-import { fn } from "storybook/test";
+import { createRef, useState } from "react";
+import { expect, fn } from "storybook/test";
 import { ModelChip } from "./ModelChip";
 
 const SESSION = "Ann";
@@ -83,6 +83,27 @@ type Story = StoryObj<typeof meta>;
 
 /** The session's own model and thinking level. */
 export const Chosen: Story = {};
+
+/** A 320px composer column, including on a touch device with a much wider screen. */
+export const Narrow: Story = {
+  render: function NarrowPicker(args) {
+    const [open, setOpen] = useState(false);
+    return (
+      <div className="@container w-80">
+        <ModelChip
+          {...args}
+          open={open}
+          onClose={() => setOpen(false)}
+          onOpen={() => setOpen(true)}
+        />
+      </div>
+    );
+  },
+  play: async ({ canvas }) => {
+    const trigger = await canvas.findByRole("button", { name: /Change model and thinking/u });
+    await expect(trigger.querySelector("svg.lucide-cpu")).toBeVisible();
+  },
+};
 
 /** Open: the search, the models (Recent first) and the thinking levels. */
 export const Open: Story = { args: { open: true } };

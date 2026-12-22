@@ -2,7 +2,7 @@ import { type Handler, serve } from "@overlord/api/testing/fakeOverlordd";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useRef, useState } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { FakeEventSource } from "@/test/fakeEventSource";
 import { SpinoffWindow } from "./SpinoffWindow";
 
@@ -69,6 +69,35 @@ function refused() {
 
 const draft = () =>
   screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message to the spin-off" });
+
+it("holds the spin-off's top and right edges when keyboard resize reaches both frame limits", () => {
+  serveFork(() => ({ prompted: true }));
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 900, 600),
+  );
+  render(<WindowHost />);
+  fireEvent.click(screen.getByRole("button", { name: "Spin off from the next excerpt" }));
+  const window = screen.getByRole("region", { name: "Spin-off" });
+  const resize = screen.getByRole("button", { name: "Resize the spin-off (arrow keys)" });
+  const edge = () => Number.parseFloat(window.style.left) + Number.parseFloat(window.style.width);
+  const right = edge();
+  const top = window.style.top;
+
+  for (let i = 0; i < 10; i += 1) {
+    fireEvent.keyDown(resize, { key: "ArrowRight" });
+  }
+  expect(window.style.width).toBe("260px");
+  expect(edge()).toBe(right);
+
+  for (let i = 0; i < 60; i += 1) {
+    fireEvent.keyDown(resize, { key: "ArrowLeft" });
+    fireEvent.keyDown(resize, { key: "ArrowDown" });
+  }
+  expect(window.style.left).toBe("0px");
+  expect(edge()).toBe(right);
+  expect(window.style.top).toBe(top);
+  expect(Number.parseFloat(window.style.top) + Number.parseFloat(window.style.height)).toBe(600);
+});
 
 describe("spin-off lifecycle", () => {
   it("restores the original draft and quote on refusal, then lets the user send them", async () => {
