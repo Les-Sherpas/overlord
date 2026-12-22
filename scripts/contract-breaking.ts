@@ -86,7 +86,8 @@ class Walk {
             (key) =>
               !(
                 h === head &&
-                (Object.hasOwn(ANNOTATIONS, key) ||
+                (key === "$defs" ||
+                  Object.hasOwn(ANNOTATIONS, key) ||
                   (h === this.#head && key === "$schema" && h[key] === CONTRACT_DIALECT))
               ),
           ));

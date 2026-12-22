@@ -86,33 +86,34 @@ it("cuts only the pending release merged by the triggering push", async () => {
   expect(await readFile(output, "utf8")).toBe("");
 });
 
-it("creates a prerelease only for the selected PR, tag and commit, not newer candidates", async () => {
-  dir = await mkdtemp(join(tmpdir(), "release-cut-"));
-  const library = join(dir, "node_modules/release-please");
-  await mkdir(library, { recursive: true });
-  const script = join(dir, "cut.cjs");
-  await copyFile(join(ROOT, "scripts/ci/release-please/cut.cjs"), script);
-  await writeFile(
-    join(library, "index.js"),
-    `exports.GitHub = { create: () => ({}) };
-    exports.Manifest = { fromManifest: () => ({
-      buildReleases: async () => JSON.parse(process.env.CANDIDATES).map((candidate) => ({
-        ...candidate, tag: { toString: () => candidate.tag },
-      })),
-      createReleases: async function () {
-        for (const release of await this.buildReleases()) {
-          console.log(JSON.stringify({
-            number: release.pullRequest.number, sha: release.sha, tag: release.tag.toString(),
-            prerelease: release.prerelease, makeLatest: release.makeLatest,
-          }));
-        }
-      },
-    }) };`,
-  );
+describe("release candidate selection", () => {
   const exact = { pullRequest: { number: 7, sha: "first" }, sha: "first", tag: "v10.6.0" };
   const newer = { pullRequest: { number: 9, sha: "later" }, sha: "later", tag: "v10.7.0" };
-  const run = (candidates: unknown[], extra: readonly string[] = []) =>
-    Bun.spawnSync(["node", script, exact.tag, ...extra], {
+
+  async function cut(candidates: readonly (typeof exact)[], extra: readonly string[] = []) {
+    dir = await mkdtemp(join(tmpdir(), "release-cut-"));
+    const library = join(dir, "node_modules/release-please");
+    await mkdir(library, { recursive: true });
+    const script = join(dir, "cut.cjs");
+    await copyFile(join(ROOT, "scripts/ci/release-please/cut.cjs"), script);
+    await writeFile(
+      join(library, "index.js"),
+      `exports.GitHub = { create: () => ({}) };
+      exports.Manifest = { fromManifest: () => ({
+        buildReleases: async () => JSON.parse(process.env.CANDIDATES).map((candidate) => ({
+          ...candidate, tag: { toString: () => candidate.tag },
+        })),
+        createReleases: async function () {
+          for (const release of await this.buildReleases()) {
+            console.log(JSON.stringify({
+              pullRequest: release.pullRequest, sha: release.sha, tag: release.tag.toString(),
+              prerelease: release.prerelease, makeLatest: release.makeLatest,
+            }));
+          }
+        },
+      }) };`,
+    );
+    return Bun.spawnSync(["node", script, exact.tag, ...extra], {
       env: {
         CANDIDATES: JSON.stringify(candidates),
         CI_REPO: "example/overlord",
@@ -121,24 +122,41 @@ it("creates a prerelease only for the selected PR, tag and commit, not newer can
         RELEASE_PR: "7",
       },
     });
-  const cut = run([newer, exact]);
-  expect(cut.stderr.toString()).toBe("");
-  expect(cut.exitCode).toBe(0);
-  expect(JSON.parse(cut.stdout.toString())).toEqual({
-    number: 7,
-    sha: "first",
-    tag: exact.tag,
-    prerelease: true,
-    makeLatest: false,
-  });
-  for (const candidates of [[newer], [{ ...exact, sha: "later" }], [exact, exact]]) {
-    const refused = run(candidates);
-    expect(refused.exitCode).toBe(1);
-    expect(refused.stdout.toString()).toBe("");
   }
-  const dryRun = run([exact], ["--dry-run"]);
-  expect(dryRun.exitCode).toBe(0);
-  expect(dryRun.stdout.toString()).toContain(`would create ${exact.tag}`);
+
+  it("creates only the matching prerelease when a newer candidate exists", async () => {
+    const result = await cut([newer, exact]);
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toEqual({
+      ...exact,
+      prerelease: true,
+      makeLatest: false,
+    });
+  });
+
+  it.each([
+    ["a newer candidate only", [newer]],
+    ["a different release SHA", [{ ...exact, sha: "later" }]],
+    [
+      "a different PR merge SHA",
+      [{ ...exact, pullRequest: { ...exact.pullRequest, sha: "later" } }],
+    ],
+    ["a different PR number", [{ ...exact, pullRequest: { ...exact.pullRequest, number: 9 } }]],
+    ["a different tag", [{ ...exact, tag: "v10.7.0" }]],
+    ["two exact candidates", [exact, exact]],
+  ] as const)("refuses %s without creating a release", async (_reason, candidates) => {
+    const result = await cut(candidates);
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toBe(`expected one release ${exact.tag} for PR #7 at first\n`);
+    expect(result.stdout.toString()).toBe("");
+  });
+
+  it("reports the exact candidate without creating it in a dry run", async () => {
+    const result = await cut([exact], ["--dry-run"]);
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.toString()).toBe(`would create ${exact.tag} from PR #7 at first\n`);
+  });
 });
 
 it("exports only a prerelease whose tag resolves to the triggering commit", async () => {

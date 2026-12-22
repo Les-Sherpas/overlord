@@ -220,6 +220,13 @@ describe("annotations on boolean schema replacements", () => {
     ).toBe(0);
   });
 
+  it("allows unused definitions when replacing true, but not a reference to a rejecting definition", () => {
+    const definitions = { ["$defs"]: { Reserved: false } };
+    expect(check(...roots(true, definitions, false)).code).toBe(0);
+    const referenced = { ...definitions, ["$ref"]: "#/$defs/Reserved" };
+    expect(check(...roots(true, referenced, false)).code).toBe(1);
+  });
+
   it("still rejects assertions, unknown keywords, and unknown dialects added to true", () => {
     for (const keyword of [
       { minLength: 1 },
