@@ -5,7 +5,7 @@
 // A sandboxed page has only the kit's script, so this module imports nothing at runtime.
 /**
  * Renders the workspace name and sets the tab's badge and subtitle.
- * @param {PluginHost} host
+ * @param {Pick<PluginHost, "plugin" | "setBadge" | "setSubtitle">} host
  * @param {{ querySelector(selector: string): { textContent: string | null } | null }} page
  */
 export async function start(host, page) {
@@ -23,12 +23,9 @@ if (kit !== undefined) {
   kit.ready.then((init) =>
     start(
       {
-        host: init.host,
-        onTheme: kit.onTheme,
         plugin: init.plugin,
         setBadge: kit.setBadge,
         setSubtitle: kit.setSubtitle,
-        theme: init.theme,
       },
       document,
     ),
