@@ -3,12 +3,9 @@
 // /api/vault/clean` before it is saved in the session file, sent to the provider or relayed to Mimic: each text block
 // comes back with every form of every handed-out value replaced by `[secret]`, and `content` is patched with the answer.
 //
-// Cleaning is inactive until the first value is handed out, which is the common case: the extension then costs one
-// cheap `GET /api/vault/clean` at most every `ACTIVE_TTL_MS`. Once the answer is active it stays so (the cleaner is active until
-// overlordd restarts, and the next POST would say as much). It fails closed: while overlordd cannot say whether the
-// cleaner is active, or cannot clean a result (unreachable, an error status, an answer this file cannot read), every
-// text block of the result is replaced by a placeholder that says it was withheld, with one warning per outage. Only
-// an answer of `active: false` lets results pass untouched.
+// Until cleaning is confirmed active, each result with text gets its own `GET /api/vault/clean` status check: the
+// vault may hand out its first value between results. A confirmed active state keeps sending text to the cleaner.
+// If status is unreadable or a result cannot be cleaned, every text block is withheld, with one warning per outage.
 //
 // Active in a session overlord started (`OVERLORD_URL` and `OVERLORD_TOKEN` from its environment); registers
 // `/overlord-clean`, which overlordd's supervisor reads from `get_available_commands` to log whether it loaded.
@@ -16,12 +13,23 @@ import process from "node:process";
 import type { ExtensionAPI, ExtensionContext, ToolResultEvent } from "@oh-my-pi/pi-coding-agent";
 import { endpointOf, identity } from "./lib/overlord.ts";
 
-/** How long an answer of "not active" holds before overlordd is asked again. */
-const ACTIVE_TTL_MS = 5000;
 /** How long one call to overlordd's cleaner may take. */
 const CLEAN_TIMEOUT_MS = 10_000;
 
 type Block = ToolResultEvent["content"][number];
+
+/** Only an explicit boolean status can tell us whether cleaning is active. */
+function activeOf(value: unknown): boolean {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("active" in value) ||
+    typeof value.active !== "boolean"
+  ) {
+    throw new Error("overlordd answered a cleaner status this extension cannot read");
+  }
+  return value.active;
+}
 
 /** The `texts` of a `{ "texts": [...] }` answer, or null for any other shape. */
 function textsOf(value: unknown): string[] | null {
@@ -60,21 +68,13 @@ async function ask(
   return res.json();
 }
 
-/** `fetcher` and `now` are the network and the clock: tests hand in their own. */
-export default function (
-  pi: ExtensionAPI,
-  fetcher: typeof fetch = fetch,
-  now: () => number = Date.now,
-): void {
+export default function (pi: ExtensionAPI, fetcher: typeof fetch = fetch): void {
   const endpoint = identity(process.env) === null ? null : endpointOf(process.env);
   if (endpoint === null) {
     return;
   }
   const base = endpoint.url.replace(/\/+$/u, "");
-  let state: "inactive" | "unknown" | "active" = "inactive";
-  let reason = "";
-  let checkedAt = Number.NEGATIVE_INFINITY;
-  let checking: Promise<void> | null = null;
+  let state: "inactive" | "unknown" | "active" = "unknown";
   let warned = false;
 
   pi.registerCommand("overlord-clean", {
@@ -94,34 +94,7 @@ export default function (
     }
   };
 
-  /** Whether cleaning is active, inactive, or unknown: the answer held for `ACTIVE_TTL_MS` unless active, which holds for good. */
-  const stateOf = async (ctx: ExtensionContext): Promise<typeof state> => {
-    if (state !== "active" && now() - checkedAt >= ACTIVE_TTL_MS) {
-      checking ??= (async () => {
-        try {
-          const answer = await ask(fetcher, base, endpoint.token, "GET");
-          const on =
-            typeof answer === "object" && answer !== null && Reflect.get(answer, "active") === true;
-          state = on ? "active" : "inactive";
-          warned = false;
-        } catch (e) {
-          state = "unknown";
-          reason = e instanceof Error ? e.message : String(e);
-          warn(ctx, e);
-        }
-        checkedAt = now();
-        checking = null;
-      })();
-    }
-    await checking;
-    return state;
-  };
-
   pi.on("tool_result", async (event: ToolResultEvent, ctx: ExtensionContext) => {
-    const known = await stateOf(ctx);
-    if (known === "inactive") {
-      return undefined;
-    }
     const at = event.content.flatMap((b, i) => (b.type === "text" ? [i] : []));
     if (at.length === 0) {
       return undefined;
@@ -133,10 +106,18 @@ export default function (
       }
       return { content };
     };
-    if (known === "unknown") {
-      return withhold(reason);
-    }
     try {
+      const active =
+        state === "active" || activeOf(await ask(fetcher, base, endpoint.token, "GET"));
+      if (active) {
+        state = "active";
+      }
+      // A late inactive answer must not replace a concurrent confirmation of activity.
+      if (state !== "active") {
+        state = "inactive";
+        warned = false;
+        return undefined;
+      }
       const sent = at.map((i) => (event.content[i] as { text: string }).text);
       const cleaned = textsOf(await ask(fetcher, base, endpoint.token, "POST", { texts: sent }));
       if (cleaned === null || cleaned.length !== sent.length) {
@@ -152,6 +133,9 @@ export default function (
       });
       return { content };
     } catch (e) {
+      if (state !== "active") {
+        state = "unknown";
+      }
       warn(ctx, e);
       return withhold(e instanceof Error ? e.message : String(e));
     }
