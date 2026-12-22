@@ -33,10 +33,16 @@ function useInvalidateSchedules(project: string): () => Promise<void> {
   };
 }
 
+/** The stored schedule and the order in which the user submitted its write. */
+export type ScheduleAcknowledgement = (schedule: UserSchedule, order: number) => void;
+
+// Saves and toggles share submission order even though their replies can arrive in either order.
+let scheduleWriteOrder = 0;
+
 /** The one-step writes on a user schedule, by name; each throws overlordd's refusal and re-reads the list once done. */
 export type ScheduleWrites = {
-  readonly pause: (name: string) => Promise<UserSchedule>;
-  readonly resume: (name: string) => Promise<UserSchedule>;
+  /** Orders the toggle at submission, then hands the panel action its request. */
+  readonly toggle: (name: string, enabled: boolean) => () => Promise<UserSchedule>;
   readonly runNow: (name: string) => Promise<unknown>;
   /** Acknowledges a successful deletion before the list refresh. */
   readonly remove: (name: string, onConfirmed?: () => void) => Promise<unknown>;
@@ -46,15 +52,18 @@ export type ScheduleWrites = {
  * `POST /api/schedules/{name}/pause|resume|run` and `DELETE /api/schedules/{name}` in `project`, each followed by a
  * re-read of what it changed (whether it went through or not), so the page draws the row as overlordd holds it.
  */
-export function useScheduleWrites(project: string): ScheduleWrites {
+export function useScheduleWrites(
+  project: string,
+  onToggled?: ScheduleAcknowledgement,
+): ScheduleWrites {
   const invalidate = useInvalidateSchedules(project);
   const settled = async <T>(
     write: Promise<{ readonly data: T }>,
-    onConfirmed?: () => void,
+    onConfirmed?: (data: T) => void,
   ): Promise<T> => {
     try {
       const { data } = await write;
-      onConfirmed?.();
+      onConfirmed?.(data);
       return data;
     } finally {
       await invalidate();
@@ -62,21 +71,23 @@ export function useScheduleWrites(project: string): ScheduleWrites {
   };
   const query = { project };
   return {
-    pause: (name) =>
-      settled(postApiSchedulesByNamePause({ path: { name }, query, throwOnError: true })),
     remove: (name, onConfirmed) =>
       settled(deleteApiSchedulesByName({ path: { name }, query, throwOnError: true }), onConfirmed),
-    resume: (name) =>
-      settled(postApiSchedulesByNameResume({ path: { name }, query, throwOnError: true })),
     runNow: (name) =>
       settled(postApiSchedulesByNameRun({ path: { name }, query, throwOnError: true })),
+    toggle: (name, enabled) => {
+      const order = ++scheduleWriteOrder;
+      const write = enabled ? postApiSchedulesByNameResume : postApiSchedulesByNamePause;
+      return () =>
+        settled(write({ path: { name }, query, throwOnError: true }), (schedule) =>
+          onToggled?.(schedule, order),
+        );
+    },
   };
 }
 
 /** A save of the form: a new schedule (`name` null) or the schedule `name` rewritten. */
 export type ScheduleSave = { readonly name: string | null; readonly input: UserScheduleInput };
-
-let scheduleSaveOrder = 0;
 
 /**
  * `POST /api/schedules` (a new one) or `PUT /api/schedules/{name}` (an edit) in `project`. The mutation's error is
@@ -84,11 +95,11 @@ let scheduleSaveOrder = 0;
  */
 export function useScheduleSave(
   project: string,
-  onSaved: (saved: UserSchedule, order: number) => void = () => undefined,
-) {
+  onSaved: ScheduleAcknowledgement,
+): (save: ScheduleSave) => Promise<UserSchedule> {
   const invalidate = useInvalidateSchedules(project);
-  return useMutation({
-    mutationFn: async ({ name, input }: ScheduleSave): Promise<UserSchedule> => {
+  const { mutateAsync } = useMutation({
+    mutationFn: async ({ name, input }: ScheduleSave & { readonly order: number }) => {
       const query = { project };
       const answer =
         name === null
@@ -96,10 +107,10 @@ export function useScheduleSave(
           : await putApiSchedulesByName({ body: input, path: { name }, query, throwOnError: true });
       return answer.data;
     },
-    onMutate: () => ++scheduleSaveOrder,
     onSettled: invalidate,
-    onSuccess: (saved, _variables, order) => onSaved(saved, order),
+    onSuccess: (saved, { order }) => onSaved(saved, order),
   });
+  return ({ name, input }) => mutateAsync({ name, input, order: ++scheduleWriteOrder });
 }
 
 /**

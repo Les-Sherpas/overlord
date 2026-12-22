@@ -1,5 +1,5 @@
 import type { UserSchedule } from "@overlord/api/client/types.gen";
-import { useScheduleWrites } from "@overlord/api/schedules";
+import { type ScheduleAcknowledgement, useScheduleWrites } from "@overlord/api/schedules";
 import { usePanel } from "@overlord/core/panel/context";
 import { EllipsisIcon } from "lucide-react";
 import { Button } from "@/components/atoms/Button";
@@ -27,9 +27,10 @@ export type ScheduleActions = {
 export function useScheduleActions(
   schedule: UserSchedule,
   onDeleted?: () => void,
+  onToggled?: ScheduleAcknowledgement,
 ): ScheduleActions {
   const { act, prompt, project } = usePanel();
-  const writes = useScheduleWrites(project);
+  const writes = useScheduleWrites(project, onToggled);
   const { name, title } = schedule;
   const proposal = schedule.proposed_by !== null;
   const on = schedule.enabled && !proposal;
@@ -62,7 +63,7 @@ export function useScheduleActions(
             act({
               failed: `pause ${title}`,
               label: `Paused ${title}`,
-              run: () => writes.pause(name),
+              run: writes.toggle(name, false),
             }),
           word: "Pause",
         }
@@ -71,7 +72,7 @@ export function useScheduleActions(
             act({
               failed: `${proposal ? "enable" : "resume"} ${title}`,
               label: `${proposal ? "Enabled" : "Resumed"} ${title}`,
-              run: () => writes.resume(name),
+              run: writes.toggle(name, true),
             }),
           word: proposal ? "Enable" : "Resume",
         },

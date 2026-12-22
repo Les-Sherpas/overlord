@@ -761,6 +761,77 @@ describe("the new schedule form", () => {
     deleteRefresh.finish(schedulesList([PAUSED]));
   });
 
+  it.each(["Pause", "Resume"] as const)(
+    "preserves the acknowledged %s when saving a title before the list sees the schedule",
+    async (action) => {
+      const user = userEvent.setup();
+      const toggle = holdResponse();
+      const refresh = holdResponse<SchedulesList>();
+      const stale = schedulesList([PAUSED]);
+      const enabled = action === "Resume";
+      const created = userSchedule({ enabled: !enabled, name: "new-one", title: "Digest" });
+      const toggled = { ...created, enabled };
+      const title = "Digest updated";
+      const togglePath = `/api/schedules/new-one/${action.toLowerCase()}`;
+      let listed: SchedulesList | Promise<SchedulesList> = stale;
+      const { calls, client } = await renderDockedSchedules(
+        { live: true, shown: "new" },
+        {
+          "GET /api/schedules": () => listed,
+          "POST /api/schedules": () => created,
+          [`POST /api/schedules/:name/${action.toLowerCase()}`]: () => toggle.pending,
+          "PUT /api/schedules/:name": () => ({ ...toggled, title }),
+        },
+      );
+      await screen.findByRole("link", { name: PAUSED.title });
+      await fill(user);
+      const submit = async (container: HTMLElement) => {
+        await user.click(within(container).getByRole("button", { name: "Explain" }));
+        const save = within(container).getByRole("button", { name: "Save" });
+        await waitFor(() => expect(save).toHaveProperty("disabled", false));
+        await user.click(save);
+      };
+      const draft = screen.getByRole("tabpanel", { name: "New schedule" });
+      if (enabled) {
+        await user.click(within(draft).getByRole("switch", { name: "Start enabled" }));
+      }
+      await submit(draft);
+
+      const panel = await screen.findByRole("tabpanel", { name: created.title });
+      expect(
+        calls.find(({ method, path }) => method === "POST" && path === "/api/schedules"),
+      ).toMatchObject({ body: { enabled: !enabled } });
+      await user.click(await within(panel).findByRole("button", { name: action }));
+      await waitFor(() =>
+        expect(calls.some(({ method, path }) => method === "POST" && path === togglePath)).toBe(
+          true,
+        ),
+      );
+      expect(within(panel).getByRole("button", { name: action })).toBeTruthy();
+
+      const reads = () =>
+        calls.filter(({ method, path }) => method === "GET" && path === "/api/schedules").length;
+      const readsBeforeToggle = reads();
+      listed = refresh.pending;
+      toggle.finish(toggled);
+      try {
+        await waitFor(() => expect(reads()).toBeGreaterThan(readsBeforeToggle));
+        expect(within(table()).queryByText(created.title)).toBeNull();
+
+        await user.click(within(panel).getByRole("button", { name: "Edit" }));
+        await user.type(within(panel).getByLabelText("Title"), " updated");
+        await submit(panel);
+        const write = () =>
+          calls.find(({ method, path }) => method === "PUT" && path === "/api/schedules/new-one");
+        await waitFor(() => expect(write()).toBeDefined());
+        expect(write()?.body).toMatchObject({ enabled, title });
+      } finally {
+        refresh.finish(stale);
+        await waitFor(() => expect(client.isMutating()).toBe(0));
+      }
+    },
+  );
+
   it("returns to the latest acknowledged schedule when canceling a newer draft before list catch-up", async () => {
     const user = userEvent.setup();
     const update = holdResponse();

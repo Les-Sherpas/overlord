@@ -744,6 +744,12 @@ describe("Settings → Roles", () => {
       },
       {
         advance: false,
+        conflict: false,
+        edit: "blank-reopened",
+        scenario: "a blank appended after reopening",
+      },
+      {
+        advance: false,
         conflict: true,
         edit: "replace-submitted",
         scenario: "a row replaced before submitting and a blank appended",
@@ -798,8 +804,15 @@ describe("Settings → Roles", () => {
       const open = () => userEvent.click(screen.getByRole("button", { name: "Edit rule ask" }));
       const pass = () =>
         screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Pass: the rule followed" });
-      const fail = () =>
-        screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Fail: the rule broken" });
+      const failRows = () =>
+        screen.getAllByRole<HTMLTextAreaElement>("textbox", { name: "Fail: the rule broken" });
+      const fail = () => {
+        const first = failRows()[0];
+        if (!first) {
+          throw new Error("Missing first fail example");
+        }
+        return first;
+      };
       const text = () => screen.getByRole("textbox", { name: "Rule ask: text" });
       await open();
       const originalPass = pass().value;
@@ -867,6 +880,9 @@ describe("Settings → Roles", () => {
       } else {
         fireEvent.change(fail(), { target: { value: newer } });
       }
+      if (edit === "blank-reopened") {
+        await addFail();
+      }
       await act(async () => first.release());
       await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
 
@@ -887,6 +903,9 @@ describe("Settings → Roles", () => {
         { kind: "fail", text: edit === "undo" ? originalFail : newer },
       ];
       expect([pass().value, fail().value]).toEqual(expected.map((example) => example.text));
+      if (edit === "blank-reopened") {
+        expect(failRows().map(({ value }) => value)).toEqual([newer, ""]);
+      }
       await userEvent.click(save);
       await vi.waitFor(() =>
         expect(writes()[1]?.body).toMatchObject({

@@ -350,6 +350,36 @@ async fn a_busy_probe_retries_without_advertising_unknown_or_authorizing_cached_
 }
 
 #[tokio::test]
+async fn a_definitive_probe_failure_revokes_capabilities_without_waiting_for_account_discovery() {
+    let world = FakeVaultWorld::new();
+    floor(&world, Some(HostExecMode::Ask));
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let vault = world.vault_node(Authenticate::Biometric, Arc::new(Sent(tx)));
+    vault.probe().await;
+    assert!(
+        vault
+            .facts()
+            .capabilities
+            .iter()
+            .any(|c| c == CAPABILITY_HOST_EXEC)
+    );
+    let previous_cli_calls = world.log();
+
+    floor(&world, None);
+    vault.probe().await;
+
+    assert_eq!(world.log(), previous_cli_calls);
+    assert_eq!(vault.facts().capabilities, Vec::<String>::new());
+    assert!(matches!(
+        vault.host_exec(&run_call(HostExecMode::Ask)).await,
+        HostExecAnswer::Refused {
+            code: HostExecRefusal::Unavailable,
+            ..
+        }
+    ));
+}
+
+#[tokio::test]
 async fn the_vault_node_asks_its_helper_with_the_central_s_mode_and_answers_on_the_uplink() {
     let world = FakeVaultWorld::new();
     floor(&world, Some(HostExecMode::NeverAsk));

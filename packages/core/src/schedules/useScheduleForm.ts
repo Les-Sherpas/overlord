@@ -155,7 +155,7 @@ export function useScheduleForm({
   const key = whenKey(draft.when);
   const read = useScheduleReading(project, editor, key);
   // Adopt the returned identity before the invalidated list can make the row editable.
-  const { mutateAsync: save } = useScheduleSave(project, editor.acknowledge);
+  const save = useScheduleSave(project, editor.acknowledge);
   return {
     blocker: saveBlocker(draft, preview),
     draft,

@@ -151,20 +151,24 @@ export function SchedulesPage({
   } | null>(null);
   // Bridge the render between the dock changing identities and the route committing the new URL.
   const [promoted, setPromoted] = useState<string | null>(null);
+  const acknowledgeUpdate = useCallback((saved: UserSchedule, order: number) => {
+    const id = scheduleId("user", saved.name);
+    setEditors((was) => {
+      const entry = was.get(id);
+      // A late reply cannot replace a newer acknowledged write or a row already seen in the list.
+      if (!entry?.awaitingList || entry.awaitingList.order > order) {
+        return was;
+      }
+      return new Map(was).set(id, { ...entry, awaitingList: { schedule: saved, order } });
+    });
+  }, []);
   const acknowledge = useCallback(
     (saved: UserSchedule, editor: ScheduleEditor, created: boolean, order: number) => {
-      const id = scheduleId("user", saved.name);
       if (!created) {
-        setEditors((was) => {
-          const entry = was.get(id);
-          // A dismissed editor may still succeed, but never undo a newer accepted save.
-          if (!entry?.awaitingList || entry.awaitingList.order > order) {
-            return was;
-          }
-          return new Map(was).set(id, { ...entry, awaitingList: { schedule: saved, order } });
-        });
+        acknowledgeUpdate(saved, order);
         return;
       }
+      const id = scheduleId("user", saved.name);
       const active = current.current;
       const key = itemTabOf("schedule", NEW_SCHEDULE_ID);
       if (
@@ -187,7 +191,7 @@ export function SchedulesPage({
         active.show(id);
       }
     },
-    [],
+    [acknowledgeUpdate],
   );
   const [editors, setEditors] = useState<ReadonlyMap<string, OpenEditor>>(() =>
     shown === NEW_SCHEDULE_ID
@@ -387,6 +391,7 @@ export function SchedulesPage({
                 onEdit={() => edit(selected)}
                 onLeaveEdit={() => discard(selected, editor)}
                 onSaved={(saved) => discard(scheduleId("user", saved.name), editor)}
+                onToggled={acknowledgeUpdate}
                 ref={peek}
                 roles={mine.roles}
                 row={openRow}

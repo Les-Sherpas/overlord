@@ -38,6 +38,15 @@ function sameTrimmedExamples(a: readonly ExampleV1[], b: readonly ExampleV1[]): 
   );
 }
 
+/** Persisted rows still align when the only shape change was appending blanks that saves omit. */
+function hasAlignedExamples(draft: RuleRowDraft, length: number): boolean {
+  return (
+    (draft.exampleShape === null || draft.exampleShape === draft.base) &&
+    draft.examples.length >= length &&
+    draft.examples.every(({ text }, i) => (text.trim() === "") === i >= length)
+  );
+}
+
 function reconcileReopenedExamples(
   current: RuleRowDraft,
   submitted: RuleRowDraft,
@@ -50,23 +59,21 @@ function reconcileReopenedExamples(
   ) {
     return { conflicted: false, examples: acknowledged };
   }
+  const length = beforeExamples.length;
   if (
-    current.exampleShape !== null ||
-    current.examples.length !== beforeExamples.length ||
-    acknowledged.length !== beforeExamples.length ||
-    (submitted.exampleShape !== null && submitted.exampleShape !== submitted.base) ||
-    // Only trailing blank appends can disappear from the payload without shifting the original rows.
-    submitted.examples.some(({ text }, i) => (text.trim() === "") !== i >= beforeExamples.length)
+    acknowledged.length !== length ||
+    !hasAlignedExamples(current, length) ||
+    !hasAlignedExamples(submitted, length)
   ) {
     return { conflicted: true, examples: current.examples };
   }
 
   let conflicted = false;
   let merged: ExampleV1[] | undefined;
-  for (const [i, example] of current.examples.entries()) {
-    const before = beforeExamples[i];
+  for (const [i, before] of beforeExamples.entries()) {
+    const example = current.examples[i];
     const after = acknowledged[i];
-    if (before?.kind !== example.kind || after?.kind !== example.kind) {
+    if (example?.kind !== before.kind || after?.kind !== before.kind) {
       return { conflicted: true, examples: current.examples };
     }
     const localText = example.text.trim();
@@ -194,15 +201,20 @@ export function RuleRow({
           : picked === null || placeKey(picked) === placeKey(writtenPlace)
             ? null
             : picked;
+      // Keep a conflicted field's old base so DraftMoved still requires an explicit decision.
+      const base = {
+        ...current.base,
+        examples: examplesConflicted ? current.base.examples : acknowledgedExamples,
+        revision: written.revision,
+        template: textConflicted ? current.base.template : text,
+      };
+      const canRebaseShape =
+        current.exampleShape === current.base &&
+        !examplesConflicted &&
+        (reopened || base.examples === current.base.examples);
       return {
         ...current,
-        // Keep a conflicted field's old base so DraftMoved still requires an explicit decision.
-        base: {
-          ...current.base,
-          examples: examplesConflicted ? current.base.examples : acknowledgedExamples,
-          revision: written.revision,
-          template: textConflicted ? current.base.template : text,
-        },
+        base,
         examples,
         exampleShape:
           examples === acknowledgedExamples ||
@@ -210,7 +222,9 @@ export function RuleRow({
             current.examples === submitted.examples &&
             current.examples.length === acknowledgedExamples.length)
             ? null
-            : current.exampleShape,
+            : canRebaseShape
+              ? base
+              : current.exampleShape,
         place,
         returnedTo: null,
         text: keepText ? current.text : text,

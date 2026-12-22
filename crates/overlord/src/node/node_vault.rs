@@ -329,10 +329,17 @@ impl NodeVault {
     /// `capabilities` answer on a biometric vault node; always on an SSH one), and the Mac's `host-exec` floor (none on
     /// an SSH one, which has no Mac helper).
     pub async fn probe(&self) {
-        let (unlockable, host_exec, create) = match self.authenticate {
+        let (host_exec, create) = match self.authenticate {
             Authenticate::Biometric => match self.platform.capabilities().await {
-                Ok(Some(caps)) => (true, Some(caps.host_exec), caps.create),
-                Ok(None) => (false, None, false),
+                Ok(Some(caps)) => (Some(caps.host_exec), caps.create),
+                Ok(None) => {
+                    // Without a helper no biometric operation is available. Revoke before any
+                    // account lookup can delay that decision.
+                    let mut state = self.state();
+                    state.probed = Probed::default();
+                    state.advertised_during_contention = None;
+                    return;
+                }
                 Err(_) => {
                     let mut state = self.state();
                     if state.advertised_during_contention.is_none() {
@@ -342,7 +349,7 @@ impl NodeVault {
                     return;
                 }
             },
-            Authenticate::Ssh => (true, None, false),
+            Authenticate::Ssh => (None, false),
         };
         let op = if self.clis.find(Tool::Op).is_some() {
             onepassword::account(&self.clis)
@@ -364,7 +371,7 @@ impl NodeVault {
         state.probed = Probed {
             op,
             bw,
-            unlockable,
+            unlockable: true,
             host_exec,
             create,
         };
