@@ -21,6 +21,7 @@
 
 mod called;
 mod calls;
+mod dependencies;
 mod notices;
 mod plan;
 mod queries;

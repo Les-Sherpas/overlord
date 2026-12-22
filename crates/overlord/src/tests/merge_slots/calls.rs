@@ -355,6 +355,75 @@ fn slot_numbers_are_per_workspace_monotonic_and_never_reused() {
 }
 
 #[test]
+fn an_order_whose_pending_link_fails_does_not_consume_a_slot_number_or_log_an_event() {
+    let s = Suite::new();
+    let db = s.db();
+    db.conn()
+        .execute_batch(
+            "CREATE TEMP TRIGGER fail_slot_link BEFORE INSERT ON task_links
+             BEGIN SELECT RAISE(ABORT, 'synthetic pending-link failure'); END;",
+        )
+        .unwrap();
+    let order = crate::merge::slots::NewOrder {
+        repo: REPO,
+        base: "main",
+        default_base: "main",
+        slug: "fix-one",
+        session: ANN,
+        branch: "feat/synthetic-slot",
+        areas: &[],
+        size: crate::merge::slots::Size::Medium,
+        eta_minutes: None,
+        depends: &[],
+        note: None,
+    };
+    let failed = crate::merge::slots::order(&db, KEY, &order, T0);
+    assert!(
+        failed
+            .unwrap_err()
+            .message()
+            .contains("synthetic pending-link failure")
+    );
+    assert_eq!(crate::merge::slots::slot_of_no(&db, KEY, 1).unwrap(), None);
+    assert_eq!(count_events(&db, KEY, 1, "ordered").unwrap(), 0);
+
+    db.conn()
+        .execute_batch("DROP TRIGGER fail_slot_link")
+        .unwrap();
+    let retried = crate::merge::slots::order(&db, KEY, &order, T0).unwrap();
+    assert_eq!(retried.slot_no, 1);
+    assert_eq!(count_events(&db, KEY, 1, "ordered").unwrap(), 1);
+}
+
+#[test]
+fn a_workspace_at_the_maximum_slot_number_refuses_another_order() {
+    let s = Suite::new();
+    let db = s.db();
+    db.conn()
+        .execute(
+            "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, state, ordered_ts, updated_ts)
+             VALUES (?1, ?2, ?3, 'main', 'fix-one', ?4, 'ordered', ?5, ?5)",
+            rusqlite::params![KEY, i64::MAX, REPO, ANN, T0],
+        )
+        .unwrap();
+    let failed = s.order("fix-two", &[]);
+    assert_eq!(failed.code, 1);
+    assert!(
+        failed.error().contains("no merge slot numbers left"),
+        "{}",
+        failed.out
+    );
+    let still_live = crate::merge::slots::live_slots(&db, KEY).unwrap();
+    assert_eq!(
+        still_live
+            .iter()
+            .map(|slot| slot.slot_no)
+            .collect::<Vec<_>>(),
+        [i64::MAX]
+    );
+}
+
+#[test]
 fn only_the_orchestrator_calls_a_ready_slot_on_its_current_head_once() {
     let s = Suite::new();
     let slot = s.ready("fix-one", 10, SHA, &[]);

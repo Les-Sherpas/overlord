@@ -2,9 +2,9 @@
 
 use super::calls::{
     SharedChange, approved, areas_meet, deploy_effect, shared_area, shared_change, slot_head_facts,
-    train_lands_together,
 };
-use super::rows::{Slot, SlotState, live_slots};
+use super::dependencies::{Dependencies, cycle_label};
+use super::rows::{Slot, SlotState, live_slots, slot_of_no};
 use super::self_review::self_review_label;
 use crate::merge::facts::HeadFacts;
 use crate::merge::policy::{AutoMerge, auto_merge};
@@ -69,31 +69,16 @@ pub struct Plan {
 /// riding a merge train.
 pub fn plan(db: &Db, key: &str, now: f64) -> Result<Plan, Error> {
     let slots = live_slots(db, key)?;
-    let states: BTreeMap<i64, SlotState> = slots.iter().map(|s| (s.slot_no, s.state)).collect();
-    let ordered_of: BTreeMap<i64, f64> = slots
-        .iter()
-        .filter(|s| s.state == SlotState::Ordered)
-        .map(|s| (s.slot_no, s.ordered_ts))
-        .collect();
-    let depends_of: BTreeMap<i64, Vec<i64>> = slots
-        .iter()
-        .map(|s| (s.slot_no, s.depends.clone()))
-        .collect();
+    let mut deps = Dependencies::new(db, key, &slots);
     let mode = auto_merge(db, key)?;
-    let mut queues: BTreeMap<(String, String), Vec<Slot>> = BTreeMap::new();
+    let mut queues: BTreeMap<(String, String), Vec<&Slot>> = BTreeMap::new();
     let mut out_of_order: Vec<Place> = Vec::new();
-    let read = DependsRead {
-        states: &states,
-        depends_of: &depends_of,
-        ordered_of: &ordered_of,
-        now,
-    };
-    for slot in slots {
-        if let Some((waiting, after)) = out_of_order_reason(db, key, &slot, mode, &read)? {
+    for slot in &slots {
+        if let Some((waiting, after)) = out_of_order_reason(db, key, slot, mode, &mut deps, now)? {
             out_of_order.push(Place {
                 waiting,
                 after,
-                ..base_place(&slot)
+                ..base_place(slot)
             });
             continue;
         }
@@ -105,7 +90,7 @@ pub fn plan(db: &Db, key: &str, now: f64) -> Result<Plan, Error> {
     let mut places = Vec::new();
     let mut callable = Vec::new();
     for (_, mut queue) in queues {
-        queue.sort_by(queue_order);
+        queue.sort_by(|left, right| queue_order(left, right));
         place_queue(db, key, queue, mode, now, &mut places, &mut callable)?;
     }
     places.extend(out_of_order);
@@ -121,17 +106,6 @@ pub fn plan(db: &Db, key: &str, now: f64) -> Result<Plan, Error> {
     Ok(Plan { places, callable })
 }
 
-/// What the plan reads of the live slots to say why a dependency holds one back.
-struct DependsRead<'a> {
-    /// Every live slot's state, by number.
-    states: &'a BTreeMap<i64, SlotState>,
-    /// Every live slot's `depends`, by number.
-    depends_of: &'a BTreeMap<i64, Vec<i64>>,
-    /// When each live slot with no pull request yet (`ordered`) was ordered, by number.
-    ordered_of: &'a BTreeMap<i64, f64>,
-    now: f64,
-}
-
 /// Why a live slot stays out of the order, as its plan line says it, with the unmerged dependency it waits behind; None
 /// when it joins its queue.
 fn out_of_order_reason(
@@ -139,14 +113,9 @@ fn out_of_order_reason(
     key: &str,
     slot: &Slot,
     mode: AutoMerge,
-    read: &DependsRead<'_>,
+    deps: &mut Dependencies<'_>,
+    now: f64,
 ) -> Result<Option<(String, Option<SlotAfter>)>, Error> {
-    let DependsRead {
-        states,
-        depends_of,
-        ordered_of,
-        now,
-    } = *read;
     if mode == AutoMerge::No {
         return Ok(Some((
             format!(
@@ -157,43 +126,55 @@ fn out_of_order_reason(
             None,
         )));
     }
-    if crate::merge::train::carrying_slot(db, key, slot.slot_no)?.is_some() {
+    if deps.trains.is_carried(slot.slot_no)? {
         return Ok(Some((
             String::from("rides a merge train: the train's own slot is called"),
             None,
         )));
     }
-    // The plan reads live slots only: a dependency among them has not merged, one absent merged or was cancelled.
-    let mut unmet = None;
-    for dep in slot.depends.iter().filter(|d| states.contains_key(d)) {
-        if !train_lands_together(db, key, slot.slot_no, *dep)? {
-            unmet = Some(*dep);
-            break;
-        }
-    }
-    let Some(unmet) = unmet else {
+    if slot.state == SlotState::Called {
         return Ok(None);
-    };
-    let held = states.get(&unmet).map_or("live", |st| st.as_str());
-    let after = SlotAfter {
-        slot: unmet,
-        file: None,
-        area: None,
-    };
-    let line = if depends_loop(depends_of, slot.slot_no) {
-        format!(
-            "must land after slot #{unmet} ({held}), which has not merged: its dependencies loop back to this \
-             slot, so none can move until the orchestrator drops one (`merge waive`)"
-        )
-    } else if let Some(ordered_ts) = ordered_of.get(&unmet) {
-        // A dependency with no pull request waits on its session's work, not on the merge: say whose and for how long.
-        super::stalled::no_pr_wait(unmet, *ordered_ts, now)
-    } else {
-        format!(
-            "must land after slot #{unmet} ({held}), which has not merged: its session named it in depends"
-        )
-    };
-    Ok(Some((line, Some(after))))
+    }
+    if let Some(path) = deps.cycle(slot.slot_no, &slot.depends)?
+        && let Some(&next) = path.get(1)
+    {
+        let line = format!(
+            "merge slot dependencies loop back to this slot: {}; the orchestrator can drop an edge (`merge waive`)",
+            cycle_label(&path)
+        );
+        return Ok(Some(after_dependency(next, line)));
+    }
+    for &dep in &slot.depends {
+        if deps.trains.lands_together(slot.slot_no, dep)? {
+            continue;
+        }
+        let line = match deps.live(dep) {
+            Some(target) if target.state == SlotState::Ordered => {
+                super::stalled::no_pr_wait(dep, target.ordered_ts, now)
+            }
+            Some(target) => format!(
+                "must land after slot #{dep} ({}), which has not merged: its session named it in depends",
+                target.state.as_str()
+            ),
+            None if slot_of_no(db, key, dep)?.is_some() => continue,
+            None => format!(
+                "depends on slot #{dep}, which this workspace no longer has: `merge waive` can drop it"
+            ),
+        };
+        return Ok(Some(after_dependency(dep, line)));
+    }
+    Ok(None)
+}
+
+fn after_dependency(slot: i64, line: String) -> (String, Option<SlotAfter>) {
+    (
+        line,
+        Some(SlotAfter {
+            slot,
+            file: None,
+            area: None,
+        }),
+    )
 }
 
 /// The order of one queue: by [`order_rank`], called slots in the order they were called, then small before large,
@@ -221,7 +202,7 @@ fn queue_order(left: &Slot, right: &Slot) -> std::cmp::Ordering {
 fn place_queue(
     db: &Db,
     key: &str,
-    queue: Vec<Slot>,
+    queue: Vec<&Slot>,
     mode: AutoMerge,
     now: f64,
     places: &mut Vec<Place>,
@@ -233,16 +214,16 @@ fn place_queue(
         .filter(|o| o.pr.is_none())
         .map(|o| (o.label(), o.areas.clone()))
         .collect();
-    let mut ahead: Vec<(Slot, Option<HeadFacts>)> = Vec::new();
+    let mut ahead: Vec<(&Slot, Option<HeadFacts>)> = Vec::new();
     for slot in queue {
-        let facts = slot_head_facts(db, key, &slot)?;
+        let facts = slot_head_facts(db, key, slot)?;
         // A ready slot waits behind the first ready or called slot ahead of it it shares a change with; sharing
         // none, it is callable beside a call in flight, as `call` checks the same.
         let blocker = ahead
             .iter()
             .filter(|(p, _)| matches!(p.state, SlotState::Ready | SlotState::Called))
             .find_map(|(p, p_facts)| {
-                shared_change(p, p_facts.as_ref(), &slot, facts.as_ref()).map(|shared| (p, shared))
+                shared_change(p, p_facts.as_ref(), slot, facts.as_ref()).map(|shared| (p, shared))
             });
         let after = blocker
             .as_ref()
@@ -262,7 +243,7 @@ fn place_queue(
             (SlotState::Ordered, _) => String::from("no pull request attached yet"),
             (SlotState::Preparing, _) => match slot.hold.as_deref() {
                 Some(reason) => format!("held by its session: {reason}"),
-                None => preparing_waiting(db, key, &slot, now)?,
+                None => preparing_waiting(db, key, slot, now)?,
             },
             (SlotState::Expired, _) => {
                 String::from("its call ran out: its session marks it ready again to requeue it")
@@ -273,7 +254,7 @@ fn place_queue(
             }
             (SlotState::Ready, None) => {
                 callable.push(slot.slot_no);
-                ready_waiting(db, key, &slot, mode, &unattached)?
+                ready_waiting(db, key, slot, mode, &unattached)?
             }
             (SlotState::Merged | SlotState::Cancelled, _) => String::new(),
         };
@@ -281,7 +262,7 @@ fn place_queue(
             position: Some(ahead.len() + 1),
             waiting,
             after,
-            ..base_place(&slot)
+            ..base_place(slot)
         };
         ahead.push((slot, facts));
         places.push(place);
@@ -333,23 +314,6 @@ fn ready_waiting(
         ));
     }
     Ok(line)
-}
-
-/// Whether the live slots' `depends` lead from `start` back to `start`.
-fn depends_loop(depends: &BTreeMap<i64, Vec<i64>>, start: i64) -> bool {
-    let mut seen = vec![start];
-    let mut todo = depends.get(&start).cloned().unwrap_or_default();
-    while let Some(next) = todo.pop() {
-        if next == start {
-            return true;
-        }
-        if seen.contains(&next) {
-            continue;
-        }
-        seen.push(next);
-        todo.extend(depends.get(&next).into_iter().flatten().copied());
-    }
-    false
 }
 
 /// Where a slot reads in its queue's order: called first, then ready, preparing, ordered, and an expired call last.
