@@ -10,7 +10,7 @@
 //!
 //! Slice W of docs/plans/2026-12-17-agent-idleness.md owns this file.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use overlord_core::Error;
@@ -501,10 +501,25 @@ impl EngineOps for RealOps {
     }
 }
 
-/// What the pass remembers between rounds: when each card's outside fact was last read.
+/// What the pass remembers between rounds: when each card last tried an outside read.
 #[derive(Debug, Default)]
 pub struct Memory {
     read: HashMap<i64, f64>,
+}
+
+impl Memory {
+    /// Record the attempt before querying, so a failed read is throttled too.
+    fn start_poll(&mut self, card_id: i64, now: f64) -> bool {
+        if self
+            .read
+            .get(&card_id)
+            .is_some_and(|at| now - at < NETWORK_TTL_SECONDS)
+        {
+            return false;
+        }
+        self.read.insert(card_id, now);
+        true
+    }
 }
 
 /// The boot loop's `blockers` pass.
@@ -545,6 +560,8 @@ pub async fn settle_all(s: &Swarm, ops: &dyn EngineOps, memory: &mut Memory, now
             return;
         }
     };
+    // Card ids are global. Keep all workspaces' attempts until they no longer affect throttling.
+    memory.read.retain(|_, at| now - *at < NETWORK_TTL_SECONDS);
     for key in keys {
         if let Err(e) = settle_workspace(s, ops, memory, &key, now).await {
             tracing::info!("blockers: {key}: {}", e.message());
@@ -569,8 +586,6 @@ async fn settle_workspace(
 
     settle_reviews(s, key, now).await?;
     let open = blockers::open_all(&s.db(), key)?;
-    let ids: HashSet<i64> = open.iter().map(|c| c.id).collect();
-    memory.read.retain(|id, _| ids.contains(id));
     for card in open.iter().filter(|c| c.kind == BlockerKind::Wait) {
         if matches!(Case::parse(&card.name), Ok(Case::Probe(_))) {
             continue;
@@ -742,17 +757,17 @@ fn run_repo(url: &str) -> Option<&str> {
 }
 
 /// Read what `case` needs for `card`. The store's facts are read at once; the outside ones through `ops`.
-/// Returns `(facts, polled_network)`: `polled_network` is true when an outside system was queried so the caller can
-/// throttle re-reads with [`NETWORK_TTL_SECONDS`].
+/// `None` when a PR-check wait has no matching PR or its fallback poll isn't due yet. The flag with the facts
+/// marks a fallback poll, whose next read is throttled even though linked PR checks can be read on every pass.
 async fn read_facts(
     s: &Swarm,
     ops: &dyn EngineOps,
-    memory: &Memory,
+    memory: &mut Memory,
     key: &str,
     card: &BlockerRow,
     case: &Case,
     now: f64,
-) -> Result<(CaseFacts, bool), Error> {
+) -> Result<Option<(CaseFacts, bool)>, Error> {
     let mut facts = CaseFacts {
         slug: card.slug.clone(),
         target: card.target.clone(),
@@ -812,12 +827,8 @@ async fn read_facts(
             if let Some(url) = fallback_url {
                 // Either no `task_links` row holds this PR (e.g. a bot-opened release PR) or the link has no checks
                 // recorded yet: poll GitHub directly, throttled by `NETWORK_TTL_SECONDS`.
-                if memory
-                    .read
-                    .get(&card.id)
-                    .is_some_and(|at| now - at < NETWORK_TTL_SECONDS)
-                {
-                    return Ok((facts, false));
+                if !memory.start_poll(card.id, now) {
+                    return Ok(None);
                 }
                 let (state, checks) = ops.pr_checks(s, key, &url).await?;
                 facts.link = Some(LinkState::from(state));
@@ -826,13 +837,15 @@ async fn read_facts(
             } else if stored_link.is_some() {
                 facts.link = stored_link;
                 facts.checks = stored_verdict;
+            } else {
+                return Ok(None);
             }
         }
         Case::TrunkChecksDone => {
             let merged = {
                 let db = s.db();
                 let Some((repo, n)) = target.and_then(pr_ref) else {
-                    return Ok((facts, false));
+                    return Ok(None);
                 };
                 links_of(&db, key, &card.slug)?
                     .into_iter()
@@ -841,16 +854,11 @@ async fn read_facts(
             };
             if let Some((repo, sha)) = merged {
                 facts.checks = Some(ops.commit_checks(s, key, &repo, &sha).await?);
-                polled_network = true;
-            } else if let Some(url) = target {
-                let (repo, sha) = match (pr_ref(url), ops.pr_state(s, key, url).await?) {
-                    (Some((repo, _)), (PrState::Merged, Some(sha))) => (Some(repo), Some(sha)),
-                    _ => (None, None),
-                };
-                if let (Some(repo), Some(sha)) = (repo, sha) {
-                    facts.checks = Some(ops.commit_checks(s, key, &repo, &sha).await?);
-                }
-                polled_network = true;
+            } else if let Some(url) = target
+                && let Some((repo, _)) = pr_ref(url)
+                && let (PrState::Merged, Some(sha)) = ops.pr_state(s, key, url).await?
+            {
+                facts.checks = Some(ops.commit_checks(s, key, &repo, &sha).await?);
             }
         }
         Case::RunDone => {
@@ -933,7 +941,7 @@ async fn read_facts(
         }
         Case::DatetimeReached | Case::WindowOpened | Case::Timeout | Case::Probe(_) => {}
     }
-    Ok((facts, polled_network))
+    Ok(Some((facts, polled_network)))
 }
 
 /// A `local-jobs-done` card that holds: its sentence and detail follow what runs now, and past
@@ -1051,18 +1059,11 @@ async fn settle_card(
         (Case::OutsidePrMerged, Some(url)) => settled_in_store(&s.db(), key, url)?,
         _ => None,
     };
-    if known.is_none() && networked(&case) {
-        if memory
-            .read
-            .get(&card.id)
-            .is_some_and(|at| now - at < NETWORK_TTL_SECONDS)
-        {
-            return Ok(());
-        }
-        memory.read.insert(card.id, now);
+    if known.is_none() && networked(&case) && !memory.start_poll(card.id, now) {
+        return Ok(());
     }
-    let (facts, polled_network) = match known {
-        Some(pr) => (
+    let (facts, polled_network) = if let Some(pr) = known {
+        (
             CaseFacts {
                 slug: card.slug.clone(),
                 target: card.target.clone(),
@@ -1070,22 +1071,13 @@ async fn settle_card(
                 ..CaseFacts::default()
             },
             false,
-        ),
-        None => read_facts(s, ops, memory, key, card, &case, now).await?,
+        )
+    } else {
+        let Some(read) = read_facts(s, ops, memory, key, card, &case, now).await? else {
+            return Ok(());
+        };
+        read
     };
-    let skipped_network = case == Case::PrChecksDone
-        && facts.link.is_none()
-        && !polled_network
-        && memory
-            .read
-            .get(&card.id)
-            .is_some_and(|at| now - at < NETWORK_TTL_SECONDS);
-    if skipped_network {
-        return Ok(());
-    }
-    if polled_network {
-        memory.read.insert(card.id, now);
-    }
     match decide(&case, &facts, now) {
         Settled::Ended(outcome, detail) => {
             let cleared = blockers::clear(&s.db(), key, card.id, "overlord", &outcome, now)?;
@@ -1116,13 +1108,7 @@ async fn settle_card(
             } else {
                 None
             };
-            // Only count a real evaluation: if an unlinked card had no target and no facts, checks stays 0 so the
-            // supervisor flags it.
-            let evaluated =
-                !(case == Case::PrChecksDone && facts.link.is_none() && !polled_network);
-            if evaluated {
-                blockers::record_check(&s.db(), key, card.id, card.checks + 1, next_ts, now)?;
-            }
+            blockers::record_check(&s.db(), key, card.id, card.checks + 1, next_ts, now)?;
             if let Some(jobs) = &facts.local_jobs {
                 keep_local_jobs(s, key, card, jobs, now).await?;
             }
@@ -1885,12 +1871,11 @@ mod tests {
             let url = url.to_owned();
             Box::pin(async move {
                 self.pr_checks_reads.lock().unwrap().push(url);
-                Ok(self
-                    .pr_checks
+                self.pr_checks
                     .lock()
                     .unwrap()
                     .clone()
-                    .expect("no pr_checks read scripted here"))
+                    .ok_or_else(|| Error::Unavailable("GitHub does not answer".to_owned()))
             })
         }
         fn sha_live<'a>(&'a self, _: &'a Swarm, _: &'a str) -> BoxFuture<'a, Option<bool>> {
@@ -2130,6 +2115,46 @@ mod tests {
                 sent[0].1
             );
         }
+    }
+
+    #[tokio::test]
+    async fn failed_pr_check_reads_respect_the_poll_interval_with_multiple_workspaces() {
+        let fx = Fixture::new();
+        crate::store::workspaces::init_workspace(
+            &fx.db(),
+            "/test/other-workspace",
+            "OtherLead",
+            T0,
+            &crate::store::workspaces::WorkspaceFields::default(),
+        )
+        .unwrap();
+        let id = card(
+            &fx,
+            "a",
+            "pr-checks-done",
+            Some("https://github.com/o/r/pull/7"),
+        );
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0).await;
+        assert_eq!(
+            row(&fx, id).checks,
+            0,
+            "an unavailable read is not an evaluation"
+        );
+        *ops.pr_checks.lock().unwrap() = Some((PrState::Open, Some(ChecksVerdict::Pending)));
+        round(&fx, &ops, &mut memory, T0 + 1.0).await;
+        assert_eq!(ops.pr_checks_reads.lock().unwrap().len(), 1);
+        round(&fx, &ops, &mut memory, T0 + NETWORK_TTL_SECONDS).await;
+        assert_eq!(row(&fx, id).checks, 1);
+        *ops.pr_checks.lock().unwrap() = Some((PrState::Open, Some(ChecksVerdict::Passed)));
+        round(&fx, &ops, &mut memory, T0 + NETWORK_TTL_SECONDS + 1.0).await;
+        assert_eq!(
+            row(&fx, id).cleared_ts,
+            None,
+            "another workspace cannot reset the poll interval"
+        );
+        round(&fx, &ops, &mut memory, T0 + 2.0 * NETWORK_TTL_SECONDS).await;
+        assert_eq!(row(&fx, id).outcome.as_deref(), Some("passed"));
     }
 
     #[tokio::test]

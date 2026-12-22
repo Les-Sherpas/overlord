@@ -285,7 +285,7 @@ pub async fn check_stalls(d: &StallDeps<'_>) -> Result<Vec<Push>, Error> {
         ("relaunch", relaunch_dead(d, &tickets).await),
         ("timeout audit", audit_timeouts(d, &tickets).await),
         ("undelivered", tell_undelivered(d, &tickets).await),
-        ("unchecked waits", audit_unchecked_waits(d, &tickets).await),
+        ("unchecked waits", audit_unchecked_waits(d).await),
     ] {
         match out {
             Ok(p) => pushed.extend(p),
@@ -847,38 +847,25 @@ fn unchecked_reason(db: &Db, key: &str, c: &BlockerRow, now: f64) -> Result<Opti
             // A pending custom probe legitimately has `next_ts = NULL` until the main session reviews it.
             return Ok(None);
         }
-        if c.next_ts.is_none() {
-            return Ok(Some(format!(
-                "B{} wait-{probe_name} has no `next_ts` despite being runnable (checks = {})",
-                c.id, c.checks
-            )));
-        }
-        let due_at = c.next_ts.unwrap_or(c.raised_ts);
-        if c.checks == 0 && now - due_at >= UNCHECKED_WAIT_SECONDS {
-            let overdue_min = minutes(now - due_at);
-            return Ok(Some(format!(
-                "B{} wait-{probe_name} has checks = 0 ({overdue_min}m past its scheduled run)",
-                c.id
-            )));
-        }
-        return Ok(None);
     }
-    if case.is_scheduled_future() {
-        if c.next_ts.is_none() {
+    let due_at = if case.requires_next_ts() {
+        let Some(due_at) = c.next_ts else {
             return Ok(Some(format!(
-                "B{} {} has no `next_ts` and can never fire",
+                "B{} {} has no `next_ts` and cannot run",
                 c.id,
                 case.slug()
             )));
-        }
-        return Ok(None);
-    }
-    if c.checks == 0 && now - c.raised_ts >= UNCHECKED_WAIT_SECONDS {
-        let age_min = minutes(now - c.raised_ts);
+        };
+        due_at
+    } else {
+        c.raised_ts
+    };
+    if c.checks == 0 && now - due_at >= UNCHECKED_WAIT_SECONDS {
         return Ok(Some(format!(
-            "B{} {} has checks = 0 after {age_min}m (never evaluated)",
+            "B{} {} has checks = 0 at least {}m after its first check was due",
             c.id,
-            case.slug()
+            case.slug(),
+            minutes(UNCHECKED_WAIT_SECONDS)
         )));
     }
     Ok(None)
@@ -887,85 +874,131 @@ fn unchecked_reason(db: &Db, key: &str, c: &BlockerRow, now: f64) -> Result<Opti
 /// Flag open wait cards whose condition never runs (`checks == 0` past [`UNCHECKED_WAIT_SECONDS`], or a scheduled/probe
 /// wait with `next_ts = NULL`): open a broken-infra [`UNCHECKED_WAIT_CAUSE`] card on the ticket and tell the main
 /// session once per card; clear the broken-infra card once every wait on the ticket is healthy again.
-async fn audit_unchecked_waits(d: &StallDeps<'_>, tickets: &[Held]) -> Result<Vec<Push>, Error> {
+async fn audit_unchecked_waits(d: &StallDeps<'_>) -> Result<Vec<Push>, Error> {
     let (key, now) = (d.push.key, d.push.now);
+    let notices = {
+        let db = lock(d.push.db);
+        unchecked_wait_notices(&db, key, now)?
+    };
     let mut pushed = Vec::new();
-    for t in tickets {
-        let mut bad: Vec<(i64, String)> = Vec::new();
-        {
-            let db = lock(d.push.db);
-            for card in &t.cards {
-                if let Some(reason) = unchecked_reason(&db, key, card, now)? {
-                    bad.push((card.id, reason));
-                }
-            }
-            if bad.is_empty() {
-                clear_broken(&db, key, &t.slug, UNCHECKED_WAIT_CAUSE, now)?;
-                continue;
-            }
-            let summary = bad
-                .iter()
-                .map(|(_, why)| why.as_str())
-                .collect::<Vec<_>>()
-                .join("; ");
-            let broken_id = open_broken(
-                &db,
-                key,
-                &t.slug,
-                BlockerKind::BrokenInfra,
-                UNCHECKED_WAIT_CAUSE,
-                &summary,
-                None,
-                now,
-            )?;
-            blockers::set_text(&db, key, broken_id, &summary, None)?;
-        }
-        for (card_id, why) in bad {
-            let mark = format!("unchecked:B{card_id}");
-            let already = {
-                let db = lock(d.push.db);
-                pushed_before(&db, key, UNCHECKED_WAIT_KIND, &t.slug, &mark)?
-            };
-            if already {
-                continue;
-            }
-            let subject = format!(
-                "unchecked wait: {} {} B{card_id}",
-                t.id.as_deref().unwrap_or("null"),
-                t.slug
+    for UncheckedWaitNotice {
+        slug,
+        ticket_id,
+        session,
+        card_id,
+        reason,
+        mark,
+    } in notices
+    {
+        let subject = format!(
+            "unchecked wait: {} {slug} B{card_id}",
+            ticket_id.as_deref().unwrap_or("null")
+        );
+        let body = format!(
+            "{reason}.\n\nThe wait card on {slug} is not running and may hold the ticket forever. Inspect it and \
+             clear it with `blocker_clear` if needed."
+        );
+        let notice = Notice {
+            tag: "supervisor",
+            subject: &subject,
+            from: OVERLORD,
+            body: &body,
+        };
+        if let Err(e) = tell_main(d.push.notify, d.push.db, key, &notice).await {
+            tracing::info!(
+                "supervisor: {slug} unchecked wait B{card_id} not told to main session: {}",
+                e.message()
             );
-            let body = format!(
-                "{why}.\n\nThe wait card on {} ({}) is not running and may hold the ticket forever. Inspect it and \
-                 clear it with `blocker_clear` if needed.",
-                t.slug, t.session
-            );
-            let notice = Notice {
-                tag: "supervisor",
-                subject: &subject,
-                from: OVERLORD,
-                body: &body,
-            };
-            if let Err(e) = tell_main(d.push.notify, d.push.db, key, &notice).await {
-                tracing::info!(
-                    "supervisor: {} unchecked wait B{card_id} not told to main session: {}",
-                    t.slug,
-                    e.message()
-                );
-                continue;
-            }
-            pushed.push(record(
-                &d.push,
-                Record {
-                    id: t.id.as_deref(),
-                    kind: UNCHECKED_WAIT_KIND,
-                    slug: &t.slug,
-                    session: Some(&t.session),
-                    mark: &mark,
-                    text: why,
-                },
-                "main",
-            )?);
+            continue;
         }
+        pushed.push(record(
+            &d.push,
+            Record {
+                id: ticket_id.as_deref(),
+                kind: UNCHECKED_WAIT_KIND,
+                slug: &slug,
+                session: session.as_deref(),
+                mark: &mark,
+                text: reason,
+            },
+            "main",
+        )?);
     }
     Ok(pushed)
+}
+
+struct UncheckedWaitNotice {
+    slug: String,
+    ticket_id: Option<String>,
+    session: Option<String>,
+    card_id: i64,
+    reason: String,
+    mark: String,
+}
+
+/// Read current cards after the other audits: a wait they just cleared cannot open an incident.
+/// Assignment is irrelevant to whether Overlord can run a wait or clear its incident.
+fn unchecked_wait_notices(db: &Db, key: &str, now: f64) -> Result<Vec<UncheckedWaitNotice>, Error> {
+    let mut by_ticket: BTreeMap<String, Vec<(i64, String)>> = BTreeMap::new();
+    for card in blockers::open_all(db, key)? {
+        if card.kind == BlockerKind::BrokenInfra && card.name == UNCHECKED_WAIT_CAUSE {
+            by_ticket.entry(card.slug).or_default();
+        } else if let Some(reason) = unchecked_reason(db, key, &card, now)? {
+            by_ticket
+                .entry(card.slug)
+                .or_default()
+                .push((card.id, reason));
+        }
+    }
+    let mut notices = Vec::new();
+    let mut ticket = db.conn().prepare(
+        "SELECT id, session FROM subjects WHERE workspace=?1 AND slug=?2 AND closed_ts IS NULL",
+    )?;
+    for (slug, bad) in by_ticket {
+        let meta = ticket
+            .query_row(params![key, slug], |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                ))
+            })
+            .optional()?;
+        let Some((ticket_id, session)) = meta else {
+            continue;
+        };
+        if bad.is_empty() {
+            clear_broken(db, key, &slug, UNCHECKED_WAIT_CAUSE, now)?;
+            continue;
+        }
+        let summary = bad
+            .iter()
+            .map(|(_, why)| why.as_str())
+            .collect::<Vec<_>>()
+            .join("; ");
+        let broken_id = open_broken(
+            db,
+            key,
+            &slug,
+            BlockerKind::BrokenInfra,
+            UNCHECKED_WAIT_CAUSE,
+            &summary,
+            None,
+            now,
+        )?;
+        blockers::set_text(db, key, broken_id, &summary, None)?;
+        for (card_id, reason) in bad {
+            let mark = format!("unchecked:B{card_id}");
+            if !pushed_before(db, key, UNCHECKED_WAIT_KIND, &slug, &mark)? {
+                notices.push(UncheckedWaitNotice {
+                    slug: slug.clone(),
+                    ticket_id: ticket_id.clone(),
+                    session: session.clone(),
+                    card_id,
+                    reason,
+                    mark,
+                });
+            }
+        }
+    }
+    Ok(notices)
 }

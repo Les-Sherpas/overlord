@@ -1887,6 +1887,75 @@ async fn a_scheduled_wait_with_null_next_ts_is_caught_immediately_while_a_valid_
 }
 
 #[tokio::test]
+async fn an_overdue_unassigned_wait_is_reported_then_its_incident_clears_with_the_wait() {
+    use crate::supervisor::stalls::{UNCHECKED_WAIT_CAUSE, UNCHECKED_WAIT_SECONDS};
+    let fx = Fixture::new();
+    let t0 = t0();
+    let id = wait_card(&fx, "timeout", Some("30m"), t0);
+    exec(
+        &fx,
+        "UPDATE subjects SET session=NULL WHERE workspace=? AND slug='a'",
+        &[&KEY],
+    );
+
+    let overdue = t0 + 1800.0 + UNCHECKED_WAIT_SECONDS;
+    fx.pass(overdue - 1.0).await;
+    assert!(
+        fx.heads_to("Lead").is_empty(),
+        "the scheduled wait has a grace period"
+    );
+    fx.pass(overdue).await;
+    assert_eq!(
+        fx.heads_to("Lead"),
+        [format!("[supervisor] unchecked wait: B a B{id}")]
+    );
+    assert!(
+        cards_of_a(&fx).contains(&("broken-infra".to_owned(), UNCHECKED_WAIT_CAUSE.to_owned()))
+    );
+
+    blockers::clear(
+        &fx.db.lock().unwrap(),
+        KEY,
+        id,
+        "overlord",
+        "elapsed",
+        overdue,
+    )
+    .unwrap();
+    fx.pass(overdue + 1.0).await;
+    assert!(
+        cards_of_a(&fx)
+            .iter()
+            .all(|(_, name)| name != UNCHECKED_WAIT_CAUSE)
+    );
+}
+
+#[tokio::test]
+async fn a_timeout_cleared_on_red_checks_is_not_reported_as_unchecked() {
+    let fx = Fixture::new();
+    let t0 = t0();
+    red_slot(&fx, t0, 0);
+    let id = wait_card(&fx, "timeout", Some("30m"), t0);
+    exec(
+        &fx,
+        "UPDATE blockers SET next_ts=NULL WHERE workspace=? AND id=?",
+        &[&KEY, &id],
+    );
+    fx.pass(t0 + 60.0).await;
+    assert!(
+        blockers::get(&fx.db.lock().unwrap(), KEY, id)
+            .unwrap()
+            .unwrap()
+            .cleared_ts
+            .is_some()
+    );
+    assert!(
+        fx.heads_to("Lead").is_empty(),
+        "the audit must see the wait already ended"
+    );
+}
+
+#[tokio::test]
 async fn accepting_a_pending_probe_schedules_its_cards_immediately_without_false_positive() {
     use crate::supervisor::stalls::UNCHECKED_WAIT_CAUSE;
     let fx = Fixture::new();

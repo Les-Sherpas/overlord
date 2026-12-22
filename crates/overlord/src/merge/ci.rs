@@ -155,18 +155,14 @@ pub fn link_verdict(db: &Db, key: &str, link_id: i64) -> Result<Option<PrChecks>
 }
 
 /// The gating verdict of a live GitHub `statusCheckRollup` under `merge.ignored-checks` and the `écluse` check rule
-/// ([`reads_of`], [`gates`]): `None` when no gating check exists, else `(PrChecks, first_failed_name)`.
+/// ([`ci_gating`]), including the first failed check's display name, if any.
 pub fn rollup_verdict(rollup: &[RollupItem], ignored: &[String]) -> (PrChecks, Option<String>) {
-    let gating: Vec<CheckRead> = reads_of(rollup)
-        .into_iter()
-        .map(|(_, read)| read)
-        .filter(|r| !is_ignored(ignored, &r.check.name) && gates(&r.check.name, r.state))
-        .collect();
-    if gating.is_empty() {
+    let ci = ci_gating(rollup, ignored);
+    if ci.total == 0 {
         (PrChecks::None, None)
-    } else if let Some(failed) = gating.iter().find(|r| r.state == CheckState::Fail) {
-        (PrChecks::Fail, Some(failed.check.name.clone()))
-    } else if gating.iter().any(|r| r.state == CheckState::Pending) {
+    } else if let Some(failed) = ci.red.into_iter().next() {
+        (PrChecks::Fail, Some(failed.name))
+    } else if !ci.pending.is_empty() {
         (PrChecks::Pending, None)
     } else {
         (PrChecks::Pass, None)
@@ -388,10 +384,10 @@ mod tests {
         };
         let rollup = vec![
             run("pr / rust", "COMPLETED", Some("SUCCESS")),
-            run("optional / flaky", "COMPLETED", Some("FAILURE")),
+            run("pr / docs-preview", "COMPLETED", Some("FAILURE")),
             run(ECLUSE_CHECK, "IN_PROGRESS", None),
         ];
-        let ignored = vec!["optional / flaky".to_owned()];
+        let ignored = vec!["pr / docs-*".to_owned()];
         assert_eq!(rollup_verdict(&rollup, &ignored), (PrChecks::Pass, None));
 
         let with_red_ecluse = vec![
