@@ -67,7 +67,10 @@ export function roleModelView({
   const same = role.role === "lead" ? "Not set" : `Same as the ${main}`;
   const unlisted = own.model !== null && !listed.includes(own.model);
   const groups = groupModels(listed);
-  const starts = splitSelector(own.startsOn ?? "");
+  const starts =
+    own.startsOnModel == null
+      ? splitSelector(own.startsOn ?? "")
+      : { effort: own.startsOnEffort ?? "", model: own.startsOnModel };
   const on =
     starts.model === ""
       ? "the agent's default model"
@@ -121,12 +124,10 @@ export function useRoleModel({
       model,
       role: role.role,
     });
-  const startsOn = stored.startsOn ?? "";
-  const effective =
-    stored.model ??
-    (models.data?.models.includes(startsOn) ? startsOn : splitSelector(startsOn).model);
+  const effective = stored.model ?? stored.startsOnModel;
   const allowPersistent =
-    view.effort === PERSISTENT || models.data?.thinking?.[effective]?.includes(PERSISTENT) === true;
+    view.effort === PERSISTENT ||
+    (effective != null && models.data?.thinking?.[effective]?.includes(PERSISTENT) === true);
   return {
     ...view,
     efforts: allowPersistent ? [...EFFORTS, PERSISTENT] : EFFORTS,

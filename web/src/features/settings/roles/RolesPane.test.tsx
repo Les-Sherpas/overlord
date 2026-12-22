@@ -121,6 +121,7 @@ let modelWritten: Handler;
 /** The roles, the parts and each part's text overlordd answers now: a test changes them as a write would. */
 let roles: readonly RoleV1[];
 let rolesAnswer: Handler;
+let listedModels: string[];
 let queryClient: QueryClient;
 let parts: readonly PartSummaryV1[];
 let texts: Readonly<Record<string, PartV1 | undefined>>;
@@ -264,13 +265,14 @@ beforeEach(() => {
   };
   roles = ROLES.roles;
   rolesAnswer = () => ({ roles });
+  listedModels = ["mimic/one", "mimic/two"];
   parts = PARTS;
   texts = PART_TEXTS;
   calls = serve({
     "DELETE /api/parts/:id": (r) => written(r),
     "DELETE /api/parts/:id/rules/:rule": (r) => written(r),
     "GET /api/models": () => ({
-      models: ["mimic/one", "mimic/two"],
+      models: listedModels,
       no_tool_choice: [],
       thinking: { "mimic/two": ["persistent"] },
     }),
@@ -1364,6 +1366,33 @@ describe("Settings → Roles", () => {
           configuredEffort: "persistent",
           effort: null,
           model: "mimic/two",
+        }),
+      );
+    });
+
+    it("uses the effective model, not an identically spelled literal ID, for inherited effort", async () => {
+      listedModels.push("mimic/two:auto");
+      roles = ROLES.roles.map((r) =>
+        r.role === "worker"
+          ? {
+              ...r,
+              model: {
+                effort: null,
+                model: null,
+                startsOn: "mimic/two:auto",
+                startsOnModel: "mimic/two",
+                startsOnEffort: "auto",
+              },
+            }
+          : r,
+      );
+      const worker = await modelTab("Worker");
+      await pick(worker, "Effort", /^persistent$/u);
+      await vi.waitFor(() =>
+        expect(modelWrites().at(-1)?.body).toEqual({
+          configuredEffort: "persistent",
+          effort: null,
+          model: null,
         }),
       );
     });

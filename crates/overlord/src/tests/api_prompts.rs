@@ -1617,7 +1617,7 @@ async fn a_role_s_model_and_effort_are_read_and_set_through_the_roles_api() {
     let roles = a.get("/roles").await;
     assert_eq!(
         role_of(&roles, "worker")["model"],
-        json!({ "model": null, "effort": null, "startsOn": "mimic/claude-opus-5-5:medium" })
+        json!({ "model": null, "effort": null, "startsOn": "mimic/claude-opus-5-5:medium", "startsOnModel": "mimic/claude-opus-5-5", "startsOnEffort": "medium" })
     );
 
     let set = a
@@ -1629,7 +1629,7 @@ async fn a_role_s_model_and_effort_are_read_and_set_through_the_roles_api() {
         .await;
     assert_eq!(
         set,
-        json!({ "model": "mimic/claude-sonnet-5-5", "effort": "auto", "startsOn": "mimic/claude-sonnet-5-5:auto" })
+        json!({ "model": "mimic/claude-sonnet-5-5", "effort": "auto", "startsOn": "mimic/claude-sonnet-5-5:auto", "startsOnModel": "mimic/claude-sonnet-5-5", "startsOnEffort": "auto" })
     );
     let (_, verb, target, _, _) = audit_rows(&a.f.open_db()).remove(0);
     assert_eq!(
@@ -1694,10 +1694,10 @@ async fn role_effort_persistent_round_trips_without_extending_the_legacy_enum() 
     assert_eq!(saved["configuredEffort"], "persistent");
     let roles = a.get("/roles").await;
     assert_eq!(role_of(&roles, "lead")["model"], saved);
-    assert_eq!(
-        role_of(&roles, "worker")["model"]["startsOn"],
-        "openai-codex/gpt-6.2-sol:persistent",
-    );
+    let worker = &role_of(&roles, "worker")["model"];
+    assert_eq!(worker["startsOn"], "openai-codex/gpt-6.2-sol:persistent");
+    assert_eq!(worker["startsOnModel"], "openai-codex/gpt-6.2-sol");
+    assert_eq!(worker["startsOnEffort"], "persistent");
     let mut conflicting = body;
     conflicting["effort"] = json!("high");
     assert_eq!(

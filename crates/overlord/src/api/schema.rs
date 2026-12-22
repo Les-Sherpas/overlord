@@ -2951,6 +2951,12 @@ pub struct RoleModelV1 {
     /// default model
     #[schema(required = true)]
     pub starts_on: Option<String>,
+    /// Effective provider/id, independent of any effort suffix in the display selector.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starts_on_model: Option<String>,
+    /// Effective configured effort, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub starts_on_effort: Option<String>,
 }
 
 /// A role's model and effort as a write sets them; null follows the main session's

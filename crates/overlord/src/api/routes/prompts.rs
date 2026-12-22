@@ -29,7 +29,8 @@ use crate::cli::tools::{Tool, for_role, tools};
 use crate::model::thinking::ThinkingLevel;
 use crate::omp::OVERLORD_SERVER;
 use crate::profile::Profile;
-use crate::role_models::{RoleModel, launch_model, read_role_model, write_role_model};
+use crate::role_models::{RoleModel, launch_choice, read_role_model, write_role_model};
+use crate::session_files::session::SessionModel;
 use crate::store::sessions::{ListOptions, ListScope, sessions};
 use crate::store::workspaces::assert_workspace;
 use crate::swarm::assembly::{
@@ -667,6 +668,10 @@ fn role_model_v1(
     role: Profile,
     setting: &RoleModel,
 ) -> Result<schema::RoleModelV1, Error> {
+    let choice = launch_choice(db, key, role)?;
+    let starts_on = choice.as_ref().map(SessionModel::label);
+    let (starts_on_model, starts_on_effort) =
+        choice.map_or((None, None), |choice| (Some(choice.model), choice.thinking));
     Ok(schema::RoleModelV1 {
         model: setting.model.clone(),
         effort: setting.effort.map(effort_v1).transpose()?.flatten(),
@@ -674,7 +679,9 @@ fn role_model_v1(
             .effort
             .filter(|level| *level == ThinkingLevel::Persistent)
             .map(|level| level.name().to_owned()),
-        starts_on: launch_model(db, key, role)?,
+        starts_on,
+        starts_on_effort,
+        starts_on_model,
     })
 }
 

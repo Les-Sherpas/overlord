@@ -17,8 +17,8 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use overlord_core::Error;
 use overlord_core::exec::{Call, Exec};
+use overlord_core::{Env, Error};
 
 use super::job::{HeadReviewer, ReviewAsk, Verdict};
 use crate::github_app::daemon::GhAuth;
@@ -26,8 +26,9 @@ use crate::merge::attach::repo_auth;
 use crate::model::{json_reply, model_failed};
 use crate::omp::{Contained, contained, omp_not_found, omp_program};
 use crate::profile::Profile;
-use crate::role_models::launch_model;
+use crate::role_models::launch_choice;
 use crate::rpc::backend::BoxFuture;
+use crate::session_files::session::SessionModel;
 use crate::swarm::Swarm;
 
 /// How long one review may run (`--max-time`); the call gets [`CALL_GRACE`] more to exit.
@@ -67,7 +68,7 @@ impl HeadReviewer for OmpReviewer {
     fn review<'a>(&'a self, s: &'a Swarm, ask: &'a ReviewAsk) -> BoxFuture<'a, Verdict> {
         Box::pin(async move {
             let auth = repo_auth(&s.db, &self.exec, &s.github, &ask.key, &ask.repo).await?;
-            let model = launch_model(&s.db(), &ask.key, Profile::Worker)?;
+            let model = launch_choice(&s.db(), &ask.key, Profile::Worker)?;
             let dir = tempfile::Builder::new()
                 .prefix("overlord-review-")
                 .tempdir_in(s.env.tmpdir())
@@ -86,9 +87,9 @@ impl HeadReviewer for OmpReviewer {
             std::fs::create_dir_all(&meta).map_err(|e| Error::io(&meta, &e))?;
             let files = RunFiles::write(&meta)?;
             let call = omp_call(
-                s,
+                &s.env,
                 &files,
-                model.as_deref(),
+                model.as_ref(),
                 &checkout,
                 &prompt(ask, &merge_base),
             );
@@ -248,14 +249,14 @@ fn prompt(ask: &ReviewAsk, merge_base: &str) -> String {
 
 /// `omp -p` in `checkout`, contained and bare but for the `task` tool, its verdict under `--output-schema`.
 fn omp_call(
-    s: &Swarm,
+    env: &Env,
     files: &RunFiles,
-    model: Option<&str>,
+    model: Option<&SessionModel>,
     checkout: &Path,
     prompt: &str,
 ) -> Call {
     let mut argv = vec![
-        omp_program(&s.env),
+        omp_program(env),
         "--config".to_owned(),
         files.session_overlay.clone(),
         "--config".to_owned(),
@@ -285,9 +286,12 @@ fn omp_call(
         RUN_TIMEOUT.as_secs().to_string(),
     ]);
     if let Some(model) = model {
-        argv.extend(["--model".to_owned(), model.to_owned()]);
+        argv.extend(["--model".to_owned(), model.model.clone()]);
+        if let Some(effort) = &model.thinking {
+            argv.extend(["--thinking".to_owned(), effort.clone()]);
+        }
     }
-    let Contained { env: vars, unset } = contained(&s.env);
+    let Contained { env: vars, unset } = contained(env);
     let mut call = Call::new(argv)
         .cwd(checkout)
         .stdin(prompt.to_owned())
@@ -317,6 +321,31 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use super::*;
+
+    #[test]
+    fn the_reviewer_launches_on_the_selected_model_and_effort_without_rewriting_its_id() {
+        let files = RunFiles {
+            session_overlay: "/synthetic/session.yml".to_owned(),
+            no_mcp_overlay: "/synthetic/no-mcp.yml".to_owned(),
+            schema: "/synthetic/verdict.schema.json".to_owned(),
+        };
+        let selection = SessionModel {
+            model: "openrouter/model:high".to_owned(),
+            thinking: Some("auto".to_owned()),
+        };
+        let call = omp_call(
+            &Env::empty(),
+            &files,
+            Some(&selection),
+            Path::new("/synthetic/repo"),
+            "Review",
+        );
+        assert!(
+            call.argv
+                .windows(4)
+                .any(|args| args == ["--model", "openrouter/model:high", "--thinking", "auto"])
+        );
+    }
 
     #[test]
     fn a_yielded_verdict_with_findings_parses_and_counts_only_p0_to_p2_as_blocking() {

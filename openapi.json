@@ -32841,6 +32841,20 @@
               "null"
             ],
             "description": "The `provider/id:effort` selector a new session of the role is started on (omp's `--model`); null: the agent's\ndefault model"
+          },
+          "startsOnModel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Effective provider/id, independent of any effort suffix in the display selector."
+          },
+          "startsOnEffort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Effective configured effort, if any."
           }
         }
       },
