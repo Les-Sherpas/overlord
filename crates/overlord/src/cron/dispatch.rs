@@ -22,7 +22,8 @@ use crate::daemon::boot::OpenSwarm;
 use crate::jobs::{JobHandler, JobPayload, handler, payload_key};
 use crate::store::tickets::TITLE_MAX;
 use crate::swarm::Swarm;
-use crate::swarm::dispatch::{Dispatch, dispatch};
+use crate::swarm::dispatch::{Dispatch, dispatch_with_model};
+use crate::swarm::models::{check_launch_choice, check_launch_selector};
 
 /// Held from picking a run's free slug until its ticket exists: two runs of one minute (a Run now beside the slot, or
 /// a job retried) pick their slugs one after the other, so the second gets `-2` instead of failing on the first's.
@@ -179,13 +180,40 @@ async fn run(
     let attempt = async {
         let slug = free_slug(s, key, &run_slug(name, now))?;
         let title = ticket_title(&args.title);
-        let role = crate::roles::ticket_role(&s.db(), key, &args.profile)?;
+        let (role, default) = {
+            let db = s.db();
+            let role = crate::roles::ticket_role(&db, key, &args.profile)?;
+            let inherits = args.model.is_none()
+                && role
+                    .custom
+                    .as_ref()
+                    .is_none_or(|custom| custom.model.is_none());
+            let default = if inherits {
+                crate::role_models::launch_choice(&db, key, role.profile)?
+            } else {
+                None
+            };
+            (role, default)
+        };
+        let model = args.model.as_deref().or_else(|| {
+            role.custom
+                .as_ref()
+                .and_then(|custom| custom.model.as_deref())
+        });
+        let choice = if let Some(selector) = model {
+            Some(check_launch_selector(&s.env, selector).await?)
+        } else {
+            if let Some(default) = &default {
+                check_launch_choice(&s.env, default).await?;
+            }
+            default
+        };
         let body = format!(
             "{}\n\n---\nScheduled run of `{name}` (`{schedule}`), fired {}.",
             args.prompt.trim_end(),
             format_paris_iso(now)
         );
-        let out = dispatch(
+        let out = dispatch_with_model(
             s,
             exec,
             key,
@@ -201,9 +229,10 @@ async fn run(
                 project: None,
                 profile: role.profile,
                 custom: role.custom.as_ref(),
-                model: args.model.as_deref(),
+                model,
                 placement: &NO_PLACEMENT_INPUTS,
             },
+            choice.as_ref(),
         )
         .await?;
         let session = out

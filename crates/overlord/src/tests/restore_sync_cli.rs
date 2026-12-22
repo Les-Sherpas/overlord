@@ -520,13 +520,21 @@ async fn restore_starts_a_session_on_its_session_file_else_fresh_on_its_prompt_f
 
 #[tokio::test]
 async fn restore_starts_a_main_with_no_live_home_on_a_fresh_session_in_a_home_it_opens() {
-    let f = Fixture::new(|_| {});
+    let model = "openai-codex/gpt-6.2-sol";
+    let f = Fixture::new(|db| {
+        crate::role_models::write_lead_selector(db, KEY, "anthropic/claude-opus-5.5:low", T0)
+            .unwrap();
+        crate::store::sessions::write_model(db, KEY, "Lead", Some(model), Some("persistent"))
+            .unwrap();
+    });
     let out = restore(&f.swarm, Duration::ZERO).await.unwrap();
     let main_session = out.workspaces[0].main.clone().unwrap();
     assert_eq!(main_session.action, "started: fresh session");
     let rpc = f.rpc.lock().unwrap();
     assert!(rpc.calls.contains(&"home Lead".to_owned()));
     assert_eq!(rpc.sessions["Lead"].label, format!("🧭 main · {KEY}"));
+    assert_eq!(rpc.specs[0]["model"], model);
+    assert_eq!(rpc.specs[0]["thinking"], "persistent");
 }
 
 #[tokio::test]

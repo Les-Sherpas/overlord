@@ -3,7 +3,7 @@
  * then one line saying what that is and that a live session keeps its own.
  */
 import type { RoleV1 } from "@overlord/api/client/types.gen";
-import { EFFORTS, SAME, useRoleModel } from "@overlord/core/prompts/roleModel";
+import { SAME, useRoleModel } from "@overlord/core/prompts/roleModel";
 import { MainModel } from "@overlord/core/settings/control";
 import { word } from "@overlord/core/vocab";
 import { type ReactNode, useContext, useId } from "react";
@@ -47,7 +47,7 @@ export function RoleModel({ project, role }: { readonly project: string; readonl
   const effortId = useId();
   const effortItems = [
     { label: form.sameEffort, value: SAME },
-    ...EFFORTS.map((e) => ({ label: e, value: e })),
+    ...form.efforts.map((e) => ({ label: e, value: e })),
   ];
   return (
     <div className="flex flex-col gap-2">

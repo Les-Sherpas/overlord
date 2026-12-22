@@ -20,6 +20,9 @@ pub struct SpawnSpec {
     pub env: BTreeMap<String, String>,
     pub label: Option<String>,
     pub model: Option<String>,
+    /// Configured thinking selector, separate from the model. When absent, the model may be a legacy selector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<String>,
     pub restore: Option<String>,
     /// The one file appended to the system prompt: the common prompt, then the session's profile (the agent keeps only
     /// the last `--append-system-prompt`).
@@ -58,6 +61,7 @@ impl SpawnSpec {
             env: BTreeMap::new(),
             label: None,
             model: None,
+            thinking: None,
             restore: None,
             append_system_prompt: Vec::new(),
             config: Vec::new(),
@@ -481,6 +485,18 @@ mod tests {
                 "appendSystemPrompt": [],
             })
         );
+    }
+
+    #[test]
+    fn a_legacy_model_selector_round_trips_without_adding_a_thinking_field() {
+        let wire = json!({
+            "session": "A", "cwd": null, "env": {}, "label": null, "model": "p/m:high",
+            "restore": null, "appendSystemPrompt": [],
+        });
+        let spec: SpawnSpec = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(spec.model.as_deref(), Some("p/m:high"));
+        assert_eq!(spec.thinking, None);
+        assert_eq!(serde_json::to_value(spec).unwrap(), wire);
     }
 
     #[test]

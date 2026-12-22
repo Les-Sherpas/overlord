@@ -1620,6 +1620,14 @@ END;",
              ) WITHOUT ROWID;",
         )
     },
+    // 148: live model choices already know the exact provider/id; their configured effort is not part of that id.
+    &|c: &Connection| {
+        c.execute_batch(
+            "ALTER TABLE sessions ADD COLUMN model_effort TEXT;
+             ALTER TABLE sessions ADD COLUMN model_exact INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE model_overrides ADD COLUMN back_effort TEXT;",
+        )
+    },
 ];
 
 fn task_link_wakes(c: &Connection) -> rusqlite::Result<()> {

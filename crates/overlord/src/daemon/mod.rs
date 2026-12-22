@@ -614,6 +614,7 @@ async fn serve(
         // supervisor starts it again, where an overlordd without its API would run on and look healthy to it.
         let tables = JobTables::compose(tables)?;
         let listener = listen(&env).await?;
+        let vigie_inference = crate::vigie::inference::Server::start(&env)?;
         let lavish = Arc::new(crate::lavish::Lavish::new(&env, Arc::clone(&clock)));
         let intake = VerbIntake::new(hosting.store_lock());
         let crate::api::DaemonApp {
@@ -650,6 +651,9 @@ async fn serve(
             spinoffs.close_all().await;
         };
         let ran = daemon.run(Some(listener), router, stop).await;
+        if let Some(server) = vigie_inference {
+            server.shutdown().await;
+        }
         mesh_relaying.abort();
         // A fault ended the run without the stop above.
         terminals.close_all().await;

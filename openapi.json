@@ -3104,7 +3104,7 @@
         "tags": [
           "commands"
         ],
-        "summary": "The agent's `set_model` on the running child, in place, then the model recorded on the session's row so a restart keeps it, and the provider fallback's temporary override dropped: a model set by hand is permanent. Takes a picked row (`provider` and `modelId`) or a whole selector (`model`). The main session may have no `sessions` row: then nothing is recorded, and its next start runs the workspace's model.",
+        "summary": "Switch the running child in place and record its selection for restart, independently of the role's launch default.\nA manual switch also ends any temporary provider fallback. Takes a picker row or a whole model selector.",
         "responses": {
           "200": {
             "description": "The child runs the model, `provider/id[:thinking]`",
@@ -32784,12 +32784,19 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/EffortV1",
-                "description": "Null: the main session's"
+                "description": "Null: follow the main session's, unless `configuredEffort` is supplied."
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "configuredEffort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A newer OMP effort, supplied with `effort: null`."
           }
         },
         "additionalProperties": false
@@ -32814,12 +32821,19 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/EffortV1",
-                "description": "The effort; null: the main session's (for the main session: the one its own session records, else omp's\ndefault)"
+                "description": "A legacy effort. Null follows the main session unless `configuredEffort` supplies a newer OMP effort."
               },
               {
                 "type": "null"
               }
             ]
+          },
+          "configuredEffort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Configured OMP effort, when it is not part of the legacy v1 enum."
           },
           "startsOn": {
             "type": [
@@ -32827,6 +32841,20 @@
               "null"
             ],
             "description": "The `provider/id:effort` selector a new session of the role is started on (omp's `--model`); null: the agent's\ndefault model"
+          },
+          "startsOnModel": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Effective provider/id, independent of any effort suffix in the display selector."
+          },
+          "startsOnEffort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Effective configured effort, if any."
           }
         }
       },
@@ -37092,6 +37120,7 @@
               "high",
               "xhigh",
               "max",
+              "persistent",
               "auto"
             ]
           }

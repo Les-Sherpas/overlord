@@ -538,7 +538,7 @@ async fn standing_sessions_view(
             profile: a.profile,
             pane: a.pane.clone(),
             home: a.home.clone(),
-            model: a.model.clone(),
+            model: a.model_label().map(std::borrow::Cow::into_owned),
             last_activity: iso(a.last_activity_ts),
             view: view(s, a.pane.as_deref()).await?,
         }));

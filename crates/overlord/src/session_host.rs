@@ -111,6 +111,7 @@ pub struct Home {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Launch {
     pub model: Option<String>,
+    pub thinking: Option<String>,
     /// Session file to resume, the same conversation continued.
     pub restore: Option<String>,
     /// Extra environment for the session process.
@@ -383,6 +384,7 @@ impl SessionHost for RpcHost {
                 env: launch.env.clone(),
                 label: home.map(|(_, label)| label),
                 model,
+                thinking: launch.thinking.clone(),
                 restore: launch.restore.clone(),
                 fork: None,
             };
@@ -579,8 +581,12 @@ pub async fn agent_pid(host: &dyn SessionHost, pane: &str) -> Result<Option<Agen
 
 /// The `--model` an agent argv names, or `None`.
 pub fn argv_model(argv: &[String]) -> Option<String> {
-    let at = argv.iter().position(|a| a == "--model")?;
-    argv.get(at + 1).cloned()
+    argv_value(argv, "--model").map(str::to_owned)
+}
+
+pub(crate) fn argv_value<'a>(argv: &'a [String], flag: &str) -> Option<&'a str> {
+    let at = argv.iter().position(|a| a == flag)?;
+    argv.get(at + 1).map(String::as_str)
 }
 
 #[cfg(test)]

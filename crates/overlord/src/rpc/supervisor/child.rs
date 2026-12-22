@@ -1367,6 +1367,15 @@ async fn collect_stderr(
     }
 }
 
+fn append_model_args(argv: &mut Vec<String>, spec: &SpawnSpec) {
+    if let Some(model) = spec.model.as_ref().filter(|m| !m.is_empty()) {
+        argv.extend(["--model".to_owned(), model.clone()]);
+    }
+    if let Some(thinking) = &spec.thinking {
+        argv.extend(["--thinking".to_owned(), thinking.clone()]);
+    }
+}
+
 /// The child's command line: `prefix` (omp with its overlay and extensions) in `rpc-ui` mode (a tool's `ask` reaches
 /// the host as a form), its model, its one prompt file, and the session it resumes (`--resume`).
 pub(super) fn child_argv(prefix: &[String], spec: &SpawnSpec, resume: Option<&str>) -> Vec<String> {
@@ -1375,9 +1384,7 @@ pub(super) fn child_argv(prefix: &[String], spec: &SpawnSpec, resume: Option<&st
     }
     let mut argv = prefix.to_vec();
     argv.extend(["--mode", "rpc-ui", "--no-ui"].map(str::to_owned));
-    if let Some(model) = spec.model.as_ref().filter(|m| !m.is_empty()) {
-        argv.extend(["--model".to_owned(), model.clone()]);
-    }
+    append_model_args(&mut argv, spec);
     for overlay in &spec.config {
         argv.extend(["--config".to_owned(), overlay.clone()]);
     }
@@ -1429,9 +1436,7 @@ fn spinoff_argv(prefix: &[String], spec: &SpawnSpec, fork: &Fork) -> Vec<String>
     argv.extend(["--tools".to_owned(), SPINOFF_TOOLS.to_owned()]);
     argv.extend(["--fork".to_owned(), fork.source.clone()]);
     argv.extend(["--session-dir".to_owned(), fork.session_dir.clone()]);
-    if let Some(model) = spec.model.as_ref().filter(|m| !m.is_empty()) {
-        argv.extend(["--model".to_owned(), model.clone()]);
-    }
+    append_model_args(&mut argv, spec);
     for overlay in &spec.config {
         argv.extend(["--config".to_owned(), overlay.clone()]);
     }
@@ -1449,7 +1454,7 @@ mod tests {
     #[test]
     fn the_argv_runs_omp_with_exactly_one_prompt_file() {
         let mut spec = SpawnSpec::blank("Ann");
-        spec.model = Some("p/m".to_owned());
+        spec.model = Some("p/m:high".to_owned());
         spec.append_system_prompt = vec!["/b/ann.md".to_owned()];
         assert_eq!(
             child_argv(
@@ -1467,7 +1472,7 @@ mod tests {
                 "rpc-ui",
                 "--no-ui",
                 "--model",
-                "p/m",
+                "p/m:high",
                 "--append-system-prompt",
                 "/b/ann.md",
                 "--resume",
@@ -1479,7 +1484,8 @@ mod tests {
     #[test]
     fn a_spinoff_keeps_only_the_guard_extension_and_forks_the_session_read_only() {
         let mut spec = SpawnSpec::blank("spinoff-a");
-        spec.model = Some("p/m".to_owned());
+        spec.model = Some("p/m:high".to_owned());
+        spec.thinking = Some("auto".to_owned());
         spec.append_system_prompt = vec!["/s/a/prompt.md".to_owned()];
         spec.config = vec!["/s/a/config.yml".to_owned()];
         spec.restore = Some("/never.jsonl".to_owned());
@@ -1520,7 +1526,9 @@ mod tests {
                 "--session-dir",
                 "/s/a/sessions",
                 "--model",
-                "p/m",
+                "p/m:high",
+                "--thinking",
+                "auto",
                 "--config",
                 "/s/a/config.yml",
                 "--append-system-prompt",

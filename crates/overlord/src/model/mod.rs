@@ -1,9 +1,7 @@
-//! One-shot model calls (titles, scout scans, reply drafts, footprint): one prompt, one text answer, no tool and no
-//! session. [`OneShot`] is the seam the callers hold; [`Omp`] runs `omp -p` contained, no tool and no session; its
-//! models are Mimic's (the generated `models.yml`); a failure or a timeout with Mimic configured and silent says
-//! `Mimic unreachable at <url>`, the look at Mimic taking part of the caller's `timeout`, never more. [`reply`] parses
-//! what came back.
+//! One-shot model calls (navigator, footprint, natural-language cron): one prompt, one text answer, no tools or
+//! session. Exact native selectors run through OMP's inference gateway; Mimic retains its contained print route.
 
+pub(crate) mod gateway;
 pub mod reply;
 pub mod thinking;
 
@@ -11,6 +9,7 @@ use std::time::Duration;
 
 use overlord_core::exec::{Call, Exec};
 use overlord_core::{Env, Error, RealExec};
+use serde_json::{Value, json};
 
 use crate::mimic::gateway::{EXPLAIN_TIMEOUT, explain_failure};
 use crate::omp::{Contained, contained, omp_program};
@@ -32,9 +31,7 @@ pub trait OneShot: Send + Sync + std::fmt::Debug {
 /// The whole system prompt of a one-shot call: the callers' prompts carry their own instructions.
 const ONESHOT_SYSTEM: &str = "Answer exactly as the user's message asks, with nothing else.";
 
-/// `omp -p` on the prompt, contained (`omp::contained`) and bare: no session, tool, skill, rule, context file,
-/// extension or LSP, run in a fresh temp dir so omp's project discovery finds nothing. Its failure is a
-/// [`model_failed`] carrying omp's last stderr line.
+/// Runs a standalone inference in Overlord's contained OMP configuration.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Omp;
 
@@ -46,9 +43,72 @@ impl OneShot for Omp {
         timeout: Duration,
         env: &'a Env,
     ) -> BoxFuture<'a, String> {
-        Box::pin(
-            async move { run_omp(&RealExec::new(env.clone()), model, prompt, timeout, env).await },
-        )
+        Box::pin(async move {
+            run_model(&RealExec::new(env.clone()), model, prompt, timeout, env).await
+        })
+    }
+}
+
+const OUTPUT_LIMIT: usize = 1024 * 1024;
+
+async fn run_model(
+    exec: &dyn Exec,
+    model: &str,
+    prompt: &str,
+    timeout: Duration,
+    env: &Env,
+) -> Result<String, Error> {
+    // Older manually entered settings can be unqualified OMP selectors; keep their CLI semantics.
+    if model.starts_with("mimic/") || !model.contains('/') {
+        return run_omp(exec, model, prompt, timeout, env).await;
+    }
+    let body = json!({"model": model, "input": prompt, "instructions": ONESHOT_SYSTEM});
+    let answer = gateway::infer(
+        exec,
+        env,
+        gateway::Route::Responses,
+        &body,
+        timeout,
+        OUTPUT_LIMIT,
+    )
+    .await
+    .and_then(|reply| reply.completed(model))
+    .map_err(|why| model_failed(format!("{model:?}: {why}")))?;
+    let mut text = String::new();
+    for content in answer
+        .get("output")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("message"))
+        .filter_map(|item| item.get("content").and_then(Value::as_array))
+        .flatten()
+    {
+        match content.get("type").and_then(Value::as_str) {
+            Some("output_text") => text.push_str(
+                content
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default(),
+            ),
+            Some("refusal") => {
+                return Err(model_failed(format!(
+                    "{model:?}: OMP model refused to answer"
+                )));
+            }
+            _ => {}
+        }
+    }
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(model_failed(format!(
+            "{model:?}: OMP model answered no text"
+        )));
+    }
+    if trimmed.len() == text.len() {
+        Ok(text)
+    } else {
+        Ok(trimmed.to_owned())
     }
 }
 
@@ -86,10 +146,16 @@ async fn run_omp(
         .tempdir_in(env.tmpdir())
         .map_err(|e| model_failed(format!("a temp dir for omp: {e}")))?;
     let Contained { env: vars, unset } = contained(env);
+    let mimic = model.starts_with("mimic/");
+    let reserve = if mimic {
+        EXPLAIN_TIMEOUT.min(timeout / 4)
+    } else {
+        Duration::ZERO
+    };
     let mut call = Call::new(std::iter::once(program.clone()).chain(omp_args(model)))
         .cwd(cwd.path())
         .stdin(prompt)
-        .timeout(timeout.saturating_sub(EXPLAIN_TIMEOUT.min(timeout / 4)));
+        .timeout(timeout.saturating_sub(reserve));
     for (name, value) in vars {
         call = call.env_add(&name, value);
     }
@@ -103,32 +169,23 @@ async fn run_omp(
     if ran.program_missing() {
         return Err(model_failed(crate::omp::omp_not_found(&program)));
     }
-    if ran.timed_out {
-        // A Mimic whose connections hang keeps omp silent until here: say so.
-        return Err(model_failed(
-            explain_failure(
-                env,
-                format!("omp did not answer within {timeout:?}"),
-                timeout.saturating_sub(started.elapsed()),
-            )
-            .await,
-        ));
-    }
-    if ran.code == 0 {
-        let answer = ran.out.trim().to_owned();
+    let failure = if ran.timed_out {
+        format!("omp did not answer within {timeout:?}")
+    } else if ran.code == 0 {
+        let answer = ran.out.trim();
         if answer.is_empty() {
             return Err(model_failed("omp printed no answer".to_owned()));
         }
-        return Ok(answer);
-    }
-    Err(model_failed(
-        explain_failure(
-            env,
-            failure_reason(&ran.err, ran.code),
-            timeout.saturating_sub(started.elapsed()),
-        )
-        .await,
-    ))
+        return Ok(answer.to_owned());
+    } else {
+        failure_reason(&ran.err, ran.code)
+    };
+    let failure = if mimic {
+        explain_failure(env, failure, timeout.saturating_sub(started.elapsed())).await
+    } else {
+        failure
+    };
+    Err(model_failed(failure))
 }
 
 /// Why a failed omp failed: the last non-empty line of what it wrote to stderr, else its exit code.
@@ -175,7 +232,7 @@ mod tests {
     use overlord_core::Env;
     use overlord_core::exec::{Call, CallEnv, Exec, Ran};
 
-    use super::run_omp;
+    use super::{run_model, run_omp};
 
     /// What one call saw of its world while it ran: its working directory.
     #[derive(Debug, Clone)]
@@ -246,9 +303,10 @@ mod tests {
     async fn a_one_shot_runs_omp_bare_in_a_fresh_directory_with_the_prompt_on_stdin() {
         let (dir, env) = world();
         let exec = Omp::answering(Ran::ok("  A title \n"));
-        let answer = run_omp(
+        let model = "mimic/claude-haiku-5-5:high";
+        let answer = run_model(
             &exec,
-            "claude-haiku-5-5",
+            model,
             "name this",
             std::time::Duration::from_secs(60),
             &env,
@@ -258,7 +316,7 @@ mod tests {
         let seen = exec.only();
         let call = &seen.call;
         assert_eq!(call.argv[0], "/opt/omp");
-        assert_eq!(call.argv[1..], omp_args("claude-haiku-5-5"));
+        assert_eq!(call.argv[1..], omp_args(model));
         assert_eq!(call.stdin.as_deref(), Some(&b"name this"[..]));
         assert_eq!(call.timeout, std::time::Duration::from_secs(58));
         let cwd = call.cwd.clone().unwrap();
@@ -289,7 +347,7 @@ mod tests {
         let exec = Omp::answering(Ran::ok("done"));
         let answer = run_omp(
             &exec,
-            "m",
+            "mimic/m",
             "book it",
             std::time::Duration::from_secs(4),
             &env,
@@ -362,7 +420,9 @@ mod tests {
             },
         ] {
             let exec = Omp::answering(ran);
-            let e = run_omp(&exec, "m", "p", timeout, &env).await.unwrap_err();
+            let e = run_omp(&exec, "mimic/m", "p", timeout, &env)
+                .await
+                .unwrap_err();
             assert!(
                 e.message()
                     .starts_with(&format!("Mimic unreachable at {url}")),
@@ -373,7 +433,9 @@ mod tests {
         // A Mimic that answers leaves omp's own words.
         let env = fake.mimic_env(dir.path()).with("OVERLORD_OMP", "/opt/omp");
         let exec = Omp::answering(Ran::code(1).with_err("503 upstream\n"));
-        let e = run_omp(&exec, "m", "p", timeout, &env).await.unwrap_err();
+        let e = run_omp(&exec, "mimic/m", "p", timeout, &env)
+            .await
+            .unwrap_err();
         assert_eq!(e.message(), "503 upstream");
     }
 }

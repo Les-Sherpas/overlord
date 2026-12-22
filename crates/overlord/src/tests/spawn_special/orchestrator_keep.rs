@@ -60,8 +60,6 @@ async fn a_role_model_change_reaches_the_next_orchestrator_and_leaves_the_live_o
         .unwrap();
     pass.run(&fx.swarm).await.unwrap();
     let next = fx.special(Profile::Orchestrator).unwrap();
-    assert_eq!(
-        next.model.as_deref(),
-        Some("openrouter/other/new-model:high")
-    );
+    assert_eq!(next.model.as_deref(), Some("openrouter/other/new-model"));
+    assert_eq!(next.model_effort.as_deref(), Some("high"));
 }

@@ -103,7 +103,8 @@ async fn a_node_s_session_starts_reports_takes_messages_and_stops_as_a_local_one
     backend.place("A", LAPTOP, "folders/a").await.unwrap();
     backend.home("A", "/central/w", "a home").await.unwrap();
     let mut start = layered("A");
-    start.model = Some("m".to_owned());
+    start.model = Some("p/m:high".to_owned());
+    start.thinking = Some("auto".to_owned());
     start.cwd = Some("/central/w".to_owned());
     start.append_system_prompt = vec!["/central/brief.md".to_owned()];
     let layer = start.env.clone();
@@ -133,10 +134,20 @@ async fn a_node_s_session_starts_reports_takes_messages_and_stops_as_a_local_one
     );
     assert_eq!(
         status.argv,
-        ["omp", "--mode", "rpc-ui", "--no-ui", "--model", "m"],
-        "no central file"
+        [
+            "omp",
+            "--mode",
+            "rpc-ui",
+            "--no-ui",
+            "--model",
+            "p/m:high",
+            "--thinking",
+            "auto"
+        ],
+        "literal model and effort are independent; no central file"
     );
     assert_eq!(rig.node_rpc.lock().unwrap().specs[0]["label"], "a home");
+    assert_eq!(rig.node_rpc.lock().unwrap().specs[0]["thinking"], "auto");
     assert_eq!(
         rig.node_rpc.lock().unwrap().specs[0]["env"],
         serde_json::to_value(&layer).unwrap(),

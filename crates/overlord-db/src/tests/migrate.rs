@@ -4631,7 +4631,7 @@ fn step_102_rebuilds_every_table_on_an_empty_db_too_and_a_second_run_changes_not
         (
             "sessions",
             "workspace name profile main pane home brief model session_file created_ts joined_ts \
-             last_activity_ts retired_ts gone_ts idle_ts scan_start_ts scan_end_ts node",
+             last_activity_ts retired_ts gone_ts idle_ts scan_start_ts scan_end_ts node model_effort model_exact",
         ),
         ("jobs_dead", "id job_id type payload enqueued dead error"),
         ("session_names", "name"),

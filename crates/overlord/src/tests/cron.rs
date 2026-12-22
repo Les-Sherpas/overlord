@@ -683,7 +683,9 @@ async fn stale_timer_cannot_fire_or_advance_an_edited_or_recreated_user_schedule
     let edited = digest_draft("edited");
     let recreated = digest_draft("recreated");
     for draft in [&edited, &recreated] {
-        user::add(&fx.db, repos, KEY, draft, &Author::User, T0).unwrap();
+        user::add(&fx.db, repos, KEY, draft, &Author::User, T0)
+            .await
+            .unwrap();
     }
     assert_eq!(fx.apply(), 2);
     let old_due = fx.stored("recreated")[0].unwrap();
@@ -705,9 +707,12 @@ async fn stale_timer_cannot_fire_or_advance_an_edited_or_recreated_user_schedule
         &Author::User,
         T0,
     )
+    .await
     .unwrap();
     user::remove(&fx.db(), KEY, "recreated").unwrap();
-    user::add(&fx.db, repos, KEY, &recreated, &Author::User, T0).unwrap();
+    user::add(&fx.db, repos, KEY, &recreated, &Author::User, T0)
+        .await
+        .unwrap();
 
     // A reconciler can already have stored the new timers even though this scheduler has not read its feed.
     reconcile(&fx.db(), &fx.scheduler(), T0).unwrap();
@@ -823,14 +828,18 @@ async fn an_event_can_fire_a_recreated_user_schedule_before_the_feed_applies() {
         exec: &exec,
         env: &fx.world.env,
     };
-    user::add(&fx.db, repos, KEY, &draft, &Author::User, T0).unwrap();
+    user::add(&fx.db, repos, KEY, &draft, &Author::User, T0)
+        .await
+        .unwrap();
     fx.apply();
     let old = fire(&fx.db, KEY, "digest", &fx.deps())
         .await
         .unwrap()
         .unwrap();
     user::remove(&fx.db(), KEY, "digest").unwrap();
-    user::add(&fx.db, repos, KEY, &draft, &Author::User, T0).unwrap();
+    user::add(&fx.db, repos, KEY, &draft, &Author::User, T0)
+        .await
+        .unwrap();
     assert_eq!(fx.sched.fire_now("digest").await, 1);
     let queued = fx.queued();
     assert_eq!(queued.len(), 2);

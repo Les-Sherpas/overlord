@@ -1,14 +1,12 @@
-//! Where the local memory's vectors come from: the [`Embedder`] and [`Reranker`] seams, their two implementations
-//! (the in-process models of [`super::local_model`], and Mimic's `/v1/embeddings` over HTTP) and the choice between them
-//! by `memory.embedder` and `memory.rerank`. A choice that cannot be made (off, no ONNX Runtime library, no Mimic key)
-//! is a reason in words, not an error: the search is by keywords alone.
+//! Local memory embeddings: in-process ONNX, Mimic's HTTP endpoint, or an exact OMP embedding model. When the
+//! chosen embedder is unavailable, memory can still search by keywords. The reranker runs locally.
 
 use std::fmt::Debug;
 use std::sync::Arc;
 use std::time::Duration;
 
 use overlord_core::http::{HttpClient, JSON_CONTENT_TYPE};
-use overlord_core::{Env, Error};
+use overlord_core::{Env, Error, RealExec};
 use overlord_db::Db;
 use serde_json::{Value, json};
 
@@ -21,12 +19,15 @@ use crate::config::stored::{
 use crate::mimic::MimicError;
 use crate::mimic::config;
 use crate::mimic::gateway::http_error;
+use crate::model::gateway;
 use crate::rpc::backend::BoxFuture;
 use crate::store::stored::{stored_choice, stored_text};
 use crate::watcher::call::Transport;
 
 /// One embeddings request's patience.
 const API_TIMEOUT: Duration = Duration::from_secs(30);
+// A batch of 32 documents can return high-dimensional vectors as decimal JSON.
+const API_OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
 
 /// Turns text into unit vectors, every one of an embedder's of one length (384 for BGE small; the API model's own).
 pub trait Embedder: Send + Sync + Debug {
@@ -247,6 +248,53 @@ impl Embedder for ApiEmbedder {
     }
 }
 
+struct OmpEmbedder {
+    env: Env,
+    selector: String,
+    namespace: String,
+}
+
+impl Debug for OmpEmbedder {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OmpEmbedder")
+            .field("selector", &self.selector)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Embedder for OmpEmbedder {
+    fn model(&self) -> &str {
+        &self.namespace
+    }
+
+    fn embed(&self, texts: Vec<String>, _query: bool) -> BoxFuture<'_, Vec<Vec<f32>>> {
+        Box::pin(async move {
+            let count = texts.len();
+            let request = api_request(&self.selector, &texts);
+            let exec = RealExec::new(self.env.clone());
+            let reply = gateway::infer(
+                &exec,
+                &self.env,
+                gateway::Route::Embeddings,
+                &request,
+                API_TIMEOUT,
+                API_OUTPUT_LIMIT,
+            )
+            .await
+            .map_err(Error::internal)?;
+            if reply.status != 200 {
+                return Err(Error::internal(reply.diagnostic()));
+            }
+            if reply.body.get("model").and_then(Value::as_str) != Some(self.selector.as_str()) {
+                return Err(Error::internal(
+                    "OMP embeddings answered with a different model",
+                ));
+            }
+            api_vectors(&reply.body, count).map_err(Error::internal)
+        })
+    }
+}
+
 /// The embedder workspace `key`'s `memory.embedder` names, or why there is none.
 pub fn embedder_for(env: &Env, db: &Db, key: &str) -> Result<Arc<dyn Embedder>, String> {
     let choice = stored_choice(db, key, MEMORY_EMBEDDER, MEMORY_EMBEDDERS, "local")
@@ -254,12 +302,28 @@ pub fn embedder_for(env: &Env, db: &Db, key: &str) -> Result<Arc<dyn Embedder>, 
     match choice {
         "off" => Err(format!("{MEMORY_EMBEDDER} is off")),
         "api" => {
-            let http: Arc<dyn Transport> =
-                Arc::new(HttpClient::new(env).map_err(|e| e.message().to_owned())?);
-            config::load(env).map_err(|e| e.report())?;
-            let api_model = stored_text(db, key, MEMORY_API_MODEL, MEMORY_API_MODEL_DEFAULT)
+            let stored = stored_text(db, key, MEMORY_API_MODEL, MEMORY_API_MODEL_DEFAULT)
                 .map_err(|e| e.message().to_owned())?;
-            Ok(Arc::new(ApiEmbedder::new(env.clone(), http, &api_model)))
+            let selected = match stored.trim() {
+                "" => MEMORY_API_MODEL_DEFAULT,
+                model => model,
+            };
+            let mimic_id = selected
+                .strip_prefix("mimic/")
+                .or_else(|| (!selected.contains('/')).then_some(selected));
+            if let Some(id) = mimic_id {
+                if id.is_empty() {
+                    return Err(format!("{MEMORY_API_MODEL} must name a model"));
+                }
+                config::load(env).map_err(|e| e.report())?;
+                let http = Arc::new(HttpClient::new(env).map_err(|e| e.message().to_owned())?);
+                return Ok(Arc::new(ApiEmbedder::new(env.clone(), http, id)));
+            }
+            Ok(Arc::new(OmpEmbedder {
+                env: env.clone(),
+                namespace: format!("omp:{selected}"),
+                selector: selected.to_owned(),
+            }))
         }
         _ => {
             local_model::availability(env)?;
@@ -404,6 +468,21 @@ mod tests {
             .with("OVERLORD_MIMIC_URL", "http://mimic.test");
         config::write_key(&env, "secret").unwrap();
         env
+    }
+
+    #[test]
+    fn legacy_and_qualified_mimic_embedding_models_keep_their_vector_namespace() {
+        let (db, key) = test_db();
+        let home = tempfile::tempdir().unwrap();
+        let env = mimic_env(home.path());
+        store_value(&db, &key, MEMORY_EMBEDDER, "api", 0.0).unwrap();
+        for model in ["", "potion-base-8M", "mimic/potion-base-8M"] {
+            store_value(&db, &key, MEMORY_API_MODEL, model, 0.0).unwrap();
+            assert_eq!(
+                embedder_for(&env, &db, &key).unwrap().model(),
+                "mimic:potion-base-8M"
+            );
+        }
     }
 
     async fn embed_with(

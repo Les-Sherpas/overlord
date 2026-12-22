@@ -23,6 +23,7 @@ pub struct ModelOverride {
     pub configured: Option<String>,
     /// The selector to go back to: `configured`, else the model it inherits (never empty).
     pub back: String,
+    pub back_effort: Option<String>,
     /// The fallback it runs now.
     pub model: String,
     /// Why, in the mail's words: `<kind>: <the error's first line>`.
@@ -51,7 +52,10 @@ impl From<&ModelOverride> for ModelOverrideView {
             session: o.session.clone(),
             slug: o.slug.clone(),
             configured: o.configured.clone(),
-            back: o.back.clone(),
+            back: o
+                .back_effort
+                .as_ref()
+                .map_or_else(|| o.back.clone(), |effort| format!("{}:{effort}", o.back)),
             model: o.model.clone(),
             reason: o.reason.clone(),
             since: iso(Some(o.since)).unwrap_or_default(),
@@ -59,7 +63,7 @@ impl From<&ModelOverride> for ModelOverrideView {
     }
 }
 
-const COLUMNS: &str = "session, slug, configured, back, model, reason, set_ts";
+const COLUMNS: &str = "session, slug, configured, back, model, reason, set_ts, back_effort";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ModelOverride> {
     Ok(ModelOverride {
@@ -70,6 +74,7 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ModelOverride> {
         model: r.get(4)?,
         reason: r.get(5)?,
         since: r.get(6)?,
+        back_effort: r.get(7)?,
     })
 }
 
@@ -99,11 +104,11 @@ pub fn overrides_of(db: &Db, key: &str) -> Result<BTreeMap<String, ModelOverride
 /// Record `over` as the session's override, replacing any it had (one session, one override).
 pub fn put_override(db: &Db, key: &str, over: &ModelOverride) -> Result<(), Error> {
     db.conn().execute(
-        "INSERT INTO model_overrides (workspace, session, slug, configured, back, model, reason, set_ts)
-         VALUES (?,?,?,?,?,?,?,?)
+        "INSERT INTO model_overrides (workspace, session, slug, configured, back, model, reason, set_ts, back_effort)
+         VALUES (?,?,?,?,?,?,?,?,?)
          ON CONFLICT(workspace, session) DO UPDATE SET
            slug=excluded.slug, configured=excluded.configured, back=excluded.back,
-           model=excluded.model, reason=excluded.reason, set_ts=excluded.set_ts",
+           model=excluded.model, reason=excluded.reason, set_ts=excluded.set_ts, back_effort=excluded.back_effort",
         rusqlite::params![
             key,
             over.session,
@@ -112,7 +117,8 @@ pub fn put_override(db: &Db, key: &str, over: &ModelOverride) -> Result<(), Erro
             over.back,
             over.model,
             over.reason,
-            over.since
+            over.since,
+            over.back_effort,
         ],
     )?;
     Ok(())

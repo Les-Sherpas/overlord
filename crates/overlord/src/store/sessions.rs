@@ -22,6 +22,7 @@ use crate::config::stored::CAPACITY_SCALE_IN;
 use crate::merge::slots::Slot;
 use crate::merge::train::Train;
 use crate::profile::Profile;
+use crate::session_files::session::SessionModel;
 
 /// The default idle minutes before scale-in; a workspace's `capacity.scale-in` setting overrides it.
 pub const SCALE_IN_MINUTES: i64 = 15;
@@ -41,6 +42,8 @@ pub struct Session {
     pub brief: Option<String>,
     /// Its own model; none runs the workspace's.
     pub model: Option<String>,
+    #[serde(skip)]
+    pub model_effort: Option<String>,
     pub session_file: Option<String>,
     pub created_ts: f64,
     pub joined_ts: Option<f64>,
@@ -52,8 +55,18 @@ pub struct Session {
     pub scan_end_ts: Option<f64>,
 }
 
+impl Session {
+    /// Display only: a concatenated label may also be another model's literal ID.
+    pub(crate) fn model_label(&self) -> Option<std::borrow::Cow<'_, str>> {
+        self.model.as_deref().map(|model| match &self.model_effort {
+            Some(effort) => std::borrow::Cow::Owned(format!("{model}:{effort}")),
+            None => std::borrow::Cow::Borrowed(model),
+        })
+    }
+}
+
 const COLUMNS: &str = "workspace, name, profile, main, pane, home, brief, model, session_file, created_ts, \
-                       joined_ts, last_activity_ts, retired_ts, gone_ts, idle_ts, scan_start_ts, scan_end_ts";
+                       joined_ts, last_activity_ts, retired_ts, gone_ts, idle_ts, scan_start_ts, scan_end_ts, model_effort";
 
 fn session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let profile: Option<String> = r.get(2)?;
@@ -75,6 +88,7 @@ fn session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         idle_ts: r.get(14)?,
         scan_start_ts: r.get(15)?,
         scan_end_ts: r.get(16)?,
+        model_effort: r.get(17)?,
     })
 }
 
@@ -184,6 +198,7 @@ impl utoipa::ToSchema for SessionLoad {
 impl Serialize for SessionLoad {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let s = &self.session;
+        let model = s.model_label();
         LoadView {
             name: &s.name,
             profile: s.profile,
@@ -192,7 +207,7 @@ impl Serialize for SessionLoad {
             home: s.home.as_deref(),
             tab: None,
             brief: s.brief.as_deref(),
-            model: s.model.as_deref(),
+            model: model.as_deref(),
             joined: iso(s.joined_ts),
             last_activity: iso(s.last_activity_ts),
             retired: iso(s.retired_ts),
@@ -217,6 +232,7 @@ pub struct NewSession<'a> {
     pub brief: Option<&'a str>,
     /// The model it starts on.
     pub model: Option<&'a str>,
+    pub model_effort: Option<&'a str>,
 }
 
 /// Record where session `name` of `key` runs: the node named `node` (placed there at its spawn, or moved there), or
@@ -570,10 +586,12 @@ pub fn add_session(db: &Db, key: &str, s: NewSession<'_>, now: f64) -> Result<()
     }
     db.tx(|conn| {
         conn.execute(
-            "INSERT INTO sessions (workspace, name, profile, main, pane, home, brief, model, created_ts, joined_ts)
-             VALUES (?,?,?,?,?,?,?,?,?,?)
+            "INSERT INTO sessions (workspace, name, profile, main, pane, home, brief, model, model_effort, created_ts, joined_ts)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?)
              ON CONFLICT(workspace, name) DO UPDATE SET pane=COALESCE(excluded.pane, pane), home=COALESCE(excluded.home, home),
                brief=COALESCE(excluded.brief, brief), model=COALESCE(excluded.model, model),
+               model_effort=CASE WHEN excluded.model IS NULL THEN model_effort ELSE excluded.model_effort END,
+               model_exact=CASE WHEN excluded.model IS NULL THEN model_exact ELSE 0 END,
                retired_ts=NULL, node=CASE WHEN retired_ts IS NULL THEN node END",
             rusqlite::params![
                 key,
@@ -584,6 +602,7 @@ pub fn add_session(db: &Db, key: &str, s: NewSession<'_>, now: f64) -> Result<()
                 s.home,
                 s.brief,
                 s.model,
+                s.model_effort,
                 now,
                 now
             ],
@@ -609,19 +628,31 @@ pub fn name_held_elsewhere(
         .optional()?)
 }
 
+/// A supplied legacy selector, or a separately selected model ID and effort. `effort: None` on an exact ID
+/// still preserves the ID even when its last segment ends in a thinking suffix.
+#[derive(Clone, Copy)]
+pub(crate) enum RecordedModel<'a> {
+    Legacy(&'a str),
+    Exact {
+        model: &'a str,
+        effort: Option<&'a str>,
+    },
+}
+
 /// Record `name` as a worker of `key` running on the node named `node` (`overlord node spawn`), in one transaction
 /// with its checks, so two spawns of one name never both pass: refused for a name another workspace holds or a case
 /// variant of it ([`name_held_elsewhere`]), for a live session of `key` of that name, and for a retired one of another
 /// profile. A retired worker of that name comes back on the node. Restore never starts it on this machine
 /// ([`node_sessions`]); [`retire_node_session`] ends it.
-pub fn add_node_session(
+pub(crate) fn add_node_session(
     db: &Db,
     key: &str,
     name: &str,
     node: &str,
-    model: Option<&str>,
+    model: Option<RecordedModel<'_>>,
     now: f64,
 ) -> Result<(), Error> {
+    let (model, effort, exact) = model_columns(model);
     assert_workspace(db, key)?;
     db.tx(|conn| -> Result<(), Error> {
         if let Some(other) = name_held_elsewhere(conn, key, name)? {
@@ -649,9 +680,10 @@ pub fn add_node_session(
             Some(_) | None => {}
         }
         conn.execute(
-            "INSERT INTO sessions (workspace, name, profile, main, pane, model, node, created_ts, joined_ts)
-             VALUES (?,?,?,0,?,?,?,?,?)
+            "INSERT INTO sessions (workspace, name, profile, main, pane, model, model_effort, model_exact, node, created_ts, joined_ts)
+             VALUES (?,?,?,0,?,?,?,?,?,?,?)
              ON CONFLICT(workspace, name) DO UPDATE SET pane=excluded.pane, model=excluded.model,
+               model_effort=excluded.model_effort, model_exact=excluded.model_exact,
                node=excluded.node, retired_ts=NULL",
             rusqlite::params![
                 key,
@@ -659,6 +691,8 @@ pub fn add_node_session(
                 Profile::Worker.name(),
                 name,
                 model,
+                effort,
+                exact,
                 node,
                 now,
                 now
@@ -889,7 +923,7 @@ pub fn record_standing(
         rename_session(conn, key, name, s.name, now)?;
     }
     let renamed = conn.execute(
-        "UPDATE sessions SET name=?, pane=?, home=?, brief=?, model=?, session_file=NULL, joined_ts=?,
+        "UPDATE sessions SET name=?, pane=?, home=?, brief=?, model=?, model_effort=?, model_exact=0, session_file=NULL, joined_ts=?,
            last_activity_ts=NULL, gone_ts=NULL
          WHERE workspace=? AND profile=? AND retired_ts IS NULL",
         rusqlite::params![
@@ -898,6 +932,7 @@ pub fn record_standing(
             s.home,
             s.brief,
             s.model,
+            s.model_effort,
             now,
             key,
             profile.name()
@@ -905,8 +940,8 @@ pub fn record_standing(
     )?;
     if renamed == 0 {
         conn.execute(
-            "INSERT INTO sessions (workspace, name, profile, main, pane, home, brief, model, created_ts, joined_ts)
-             VALUES (?,?,?,0,?,?,?,?,?,?)",
+            "INSERT INTO sessions (workspace, name, profile, main, pane, home, brief, model, model_effort, created_ts, joined_ts)
+             VALUES (?,?,?,0,?,?,?,?,?,?,?)",
             rusqlite::params![
                 key,
                 s.name,
@@ -915,6 +950,7 @@ pub fn record_standing(
                 s.home,
                 s.brief,
                 s.model,
+                s.model_effort,
                 now,
                 now
             ],
@@ -989,13 +1025,54 @@ pub fn live_session_file_of(
 
 /// `None` gives the session no model of its own: it runs on the workspace's.
 pub fn set_model(db: &Db, key: &str, name: &str, model: Option<&str>) -> Result<(), Error> {
-    set_column(db, "model", key, name, &model)
+    update_model(db, key, name, model.map(RecordedModel::Legacy))
+}
+
+/// Store the exact model and its configured effort, without constructing a selector a literal model could shadow.
+pub(crate) fn write_model(
+    db: &Db,
+    key: &str,
+    name: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+) -> Result<(), Error> {
+    update_model(
+        db,
+        key,
+        name,
+        model.map(|model| RecordedModel::Exact { model, effort }),
+    )
+}
+
+fn model_columns(model: Option<RecordedModel<'_>>) -> (Option<&str>, Option<&str>, bool) {
+    match model {
+        None => (None, None, false),
+        Some(RecordedModel::Legacy(model)) => (Some(model), None, false),
+        Some(RecordedModel::Exact { model, effort }) => (Some(model), effort, true),
+    }
+}
+
+fn update_model(
+    db: &Db,
+    key: &str,
+    name: &str,
+    model: Option<RecordedModel<'_>>,
+) -> Result<(), Error> {
+    let (model, effort, exact) = model_columns(model);
+    db.conn().execute(
+        "UPDATE sessions SET model=?, model_effort=?, model_exact=? WHERE workspace=? AND name=?",
+        rusqlite::params![model, effort, exact, key, name],
+    )?;
+    Ok(())
 }
 
 /// The model the session's row records, none when it runs the workspace's: what a temporary override may have left
 /// behind, read without the listing's clocks.
 pub fn recorded_model(db: &Db, key: &str, name: &str) -> Result<Option<String>, Error> {
-    Ok(read_session(db, key, name)?.and_then(|s| s.model))
+    Ok(
+        read_session(db, key, name)?
+            .and_then(|s| s.model_label().map(std::borrow::Cow::into_owned)),
+    )
 }
 
 pub fn set_brief(db: &Db, key: &str, name: &str, brief: &str) -> Result<(), Error> {
@@ -1039,14 +1116,19 @@ pub fn pane_gone(db: &Db, key: &str, name: &str, absent: bool, now: f64) -> Resu
     Ok(since.is_some_and(|since| now - since >= GONE_SECONDS))
 }
 
-/// The model the main session's own row records, when the workspace has one.
-pub fn main_model(db: &Db, key: &str) -> Result<Option<String>, Error> {
+/// The Lead's own recorded model and whether its ID is already exact, rather than a legacy selector.
+pub(crate) fn main_model(db: &Db, key: &str) -> Result<Option<(SessionModel, bool)>, Error> {
     Ok(db
         .conn()
         .query_row(
-            "SELECT model FROM sessions WHERE workspace=? AND main=1",
+            "SELECT model, model_effort, model_exact FROM sessions WHERE workspace=? AND main=1",
             [key],
-            |r| r.get::<_, Option<String>>(0),
+            |r| {
+                let model: Option<String> = r.get(0)?;
+                let thinking: Option<String> = r.get(1)?;
+                let exact = r.get::<_, bool>(2)? || thinking.is_some();
+                Ok(model.map(|model| (SessionModel { model, thinking }, exact)))
+            },
         )
         .optional()?
         .flatten())
