@@ -5,10 +5,10 @@
 //!
 //! A hold ended by hand (a wait or parked card, or a task link, cleared by the main session, the user or anyone but
 //! overlord's own engine and the holder itself) leaves its holder unaware that its hold is gone. Until the holder's
-//! session takes a turn after that clear ([`hand_clear_unseen`]), the ticket is not done: the holder may still have work
-//! and must get the chance to declare its next hold. `blocker clear` tells it; once its activity moves past the clear
-//! and it settles with nothing declared, the next pass closes the ticket as before. A gone holder takes no turn: its
-//! ticket closes on the merges alone.
+//! session takes a turn after that clear or an answer to its main-session handoff ([`hold_end_unseen`]), the ticket is
+//! not done: the holder may still have work. A clear or answer notifies it; once its activity moves past that end
+//! and it settles with nothing declared, the next pass closes the ticket. A gone holder takes no turn: its ticket
+//! closes on the merges alone.
 //!
 //! An open `overlord-live` wait card (a commit live only once the user upgrades overlordd) never holds a merged ticket
 //! open on its own ([`nothing_holds`]); the hand-clear turn gate still applies.
@@ -18,6 +18,7 @@ use overlord_db::Db;
 
 use super::cases::Case;
 use super::records::covered;
+use crate::store::asks::handoff_answer_at;
 use crate::store::blockers::{self, BlockerKind};
 use crate::store::sessions::read_session;
 use crate::store::tickets::{self, Closed, OPEN_TICKET_SQL};
@@ -73,15 +74,17 @@ fn last_hand_clear(db: &Db, key: &str, slug: &str, session: &str) -> Result<Opti
     )?)
 }
 
-/// Whether `slug`'s latest hand-cleared hold ([`last_hand_clear`]) ended after `session`'s last recorded activity
-/// (`sessions.last_activity_ts`, which the reconcile pass moves to its newest turn, transcript write or working read):
-/// the holder has not yet taken a turn that could see its hold go.
-fn hand_clear_unseen(db: &Db, key: &str, slug: &str, session: &str) -> Result<bool, Error> {
-    let Some(cleared) = last_hand_clear(db, key, slug, session)? else {
-        return Ok(false);
-    };
+/// Whether a hold ended by hand or by an answer to main since the holder last took a turn.
+fn hold_end_unseen(
+    db: &Db,
+    key: &str,
+    ticket: &tickets::TicketRecord,
+    session: &str,
+) -> Result<bool, Error> {
     let active = read_session(db, key, session)?.and_then(|s| s.last_activity_ts);
-    Ok(active.is_none_or(|t| t <= cleared))
+    Ok(last_hand_clear(db, key, &ticket.slug, session)?
+        .is_some_and(|t| active.is_none_or(|a| a <= t))
+        || handoff_answer_at(db, key, &ticket.slug, active.unwrap_or(ticket.started()))?.is_some())
 }
 
 /// What the self-close pass read of a ticket's session on the session host.
@@ -120,8 +123,9 @@ pub fn candidates(db: &Db, key: &str, now: f64) -> Result<Vec<(String, String)>,
 
 /// Close `slug` by "overlord", why "every PR merged", when it is done: [`nothing_holds`] it and its session `holder`
 /// settled. An idle holder must also have taken a turn since the latest hold of `slug` cleared by hand
-/// ([`hand_clear_unseen`]), so it saw that hold go before its ticket closes; a gone holder never takes one, so that
-/// gate does not apply to it. `None` when it stays open. The close hooks are the caller's to run on what comes back.
+/// or ended with an answer to its main-session handoff ([`hold_end_unseen`]), so it saw that hold go before its ticket
+/// closes; a gone holder never takes one, so that gate does not apply to it. `None` when it stays open.
+/// The close hooks are the caller's to run on what comes back.
 pub fn autoclose(
     db: &Db,
     key: &str,
@@ -132,18 +136,14 @@ pub fn autoclose(
     if holder == Holder::Busy {
         return Ok(None);
     }
-    let ticket = tickets::get(db, key, slug)?;
-    let Some(session) = ticket
-        .session
-        .as_deref()
-        .filter(|_| ticket.closed.is_none())
-    else {
+    let ticket = tickets::record_of(db, key, slug)?;
+    let Some(session) = ticket.session.as_deref().filter(|_| ticket.is_open()) else {
         return Ok(None);
     };
     if !nothing_holds(db, key, slug, session, now)? {
         return Ok(None);
     }
-    if holder == Holder::Idle && hand_clear_unseen(db, key, slug, session)? {
+    if holder == Holder::Idle && hold_end_unseen(db, key, &ticket, session)? {
         return Ok(None);
     }
     Ok(Some(tickets::close(db, key, slug, CLOSER, WHY, now)?))

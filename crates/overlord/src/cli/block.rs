@@ -525,9 +525,9 @@ fn resolve_watch(
 ) -> Result<Watch, Error> {
     if name == "session-turn-started" {
         return Err(Error::refused(
-            "the `session-turn-started` wait was removed: a message already wakes a waiting session, so never wait on \
-             another session's turn. Message the session (the main session for a rule only it can act past) what you \
-             need and end your turn; its reply wakes you. When the answer is the user's, raise a `question` card instead",
+            "the `session-turn-started` wait was removed: never watch another session's turn. A message wakes you, \
+             but is not a stop record. Ask the main session to confirm a `question` with `for_ticket` or an approved \
+             watched condition on your ticket before you end your turn. Wait on the result, not the session",
         ));
     }
     let (db, key) = (ctx.db()?, ctx.key()?);

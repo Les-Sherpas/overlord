@@ -14,6 +14,7 @@ use rusqlite::OptionalExtension as _;
 use super::ladder::{LAST_RUNG, LadderOps, alert_prefix, step};
 use super::records::{Covered, clear_broken, covered, open_broken};
 use crate::config::stored::{GATE_GRACE_SECONDS, GATE_GRACE_SETTING};
+use crate::store::asks::handoff_answer_at;
 use crate::store::blockers::{self, BlockerKind, BlockerRow};
 use crate::store::host_alerts;
 use crate::store::sessions::{ListOptions, sessions};
@@ -196,8 +197,17 @@ async fn gate_session(
     let Some(last) = h.last_activity.filter(|t| *t >= started) else {
         return Ok(());
     };
-    let settled = (live == Live::Idle).then_some(last);
-    let cov = covered(&s.db(), key, &slug, Some(&h.name), now)?;
+    let mut settled = (live == Live::Idle).then_some(last);
+    let mut cov = covered(&s.db(), key, &slug, Some(&h.name), now)?;
+    if settled.is_some()
+        && !cov.ask
+        && let Some(answered) = handoff_answer_at(&s.db(), key, &slug, last)?
+    {
+        // The user released the hold, but its worker has not taken a turn since. Autoclose leaves the
+        // ticket open for that turn. If the wake doesn't lead to one, report it after the usual grace.
+        cov.merge_closes = false;
+        settled = Some(answered);
+    }
     match verdict(&cov, settled, grace, now) {
         // The hung pass clears `hung` when the session recovers.
         GateVerdict::Busy => recovered(s, ops, key, &slug, &h.name, last, now).await?,

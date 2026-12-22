@@ -366,6 +366,43 @@ async fn a_merged_ticket_whose_last_hold_was_cleared_by_hand_waits_for_its_sessi
     assert_eq!(fx.close(T0 + 260.0).await, ["held"]);
 }
 
+#[tokio::test]
+async fn a_merged_ticket_with_a_main_handoff_waits_for_the_answer_and_then_a_worker_turn() {
+    use crate::lenses::questions::{Question, QuestionKind};
+    use crate::store::asks::{AskState, raise_handoff_question, settle_ask};
+
+    let fx = Fx::new();
+    fx.merged("held", "Les-Sherpas/app", 924);
+    let q = Question {
+        id: "handoff".to_owned(),
+        title: "Did the synthetic check pass?".to_owned(),
+        context: Vec::new(),
+        recommendation: None,
+        kind: QuestionKind::Done {
+            command: "Report the synthetic result".to_owned(),
+        },
+    };
+    let id = raise_handoff_question(&fx.swarm.db(), KEY, "Lead", &q, None, "held", T0).unwrap();
+    assert_eq!(fx.close(T0 + 5.0).await, NONE);
+    assert!(
+        settle_ask(
+            &fx.swarm.db(),
+            id,
+            AskState::Answered,
+            Some("{}"),
+            Some("user"),
+            T0 + 10.0
+        )
+        .unwrap()
+    );
+    assert_eq!(fx.close(T0 + 15.0).await, NONE);
+    fx.sql(
+        "UPDATE sessions SET last_activity_ts=? WHERE workspace=? AND name='Ann'",
+        rusqlite::params![T0 + 20.0, KEY],
+    );
+    assert_eq!(fx.close(T0 + 25.0).await, ["held"]);
+}
+
 /// A task link the main session dropped by hand holds the ticket the same way; one its target's close ended does not.
 #[tokio::test]
 async fn a_task_link_dropped_by_hand_waits_for_the_next_turn_and_one_the_engine_ended_does_not() {

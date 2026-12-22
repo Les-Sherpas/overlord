@@ -12,9 +12,11 @@ use super::http::{ApiError, Caller};
 use super::schema::{
     self, Aborted, Answered, AnsweredState, Delivered, Prompted, Removed, Steered, wire_name,
 };
+use crate::notice::{Notice, OVERLORD, tell};
 use crate::rpc::agent_commands::{AgentCommand, QueuedMessageQueue};
 use crate::store::asks::{
-    AskKind, AskState, ask_of, reopen_ask, settle_ask, tool_answer_text, undelivered_ask,
+    AskKind, AskState, ask_of, handoff_holder, reopen_ask, settle_ask, tool_answer_text,
+    undelivered_ask,
 };
 use crate::store::sessions::find_session;
 use crate::store::sessions::workspace_of_main;
@@ -303,6 +305,12 @@ pub async fn answer_ask(
             reopen_ask(&deps.db(), ask.id)?;
             return Err(e.into());
         }
+        if ask.kind == AskKind::Question
+            && let Err(e) = wake_handoff_holder(deps, ask.id, state).await
+        {
+            // Main already got the answer. Reopening would let the user send it twice.
+            tracing::warn!(ask = ask.id, error = %e.message(), "could not wake question's ticket holder");
+        }
         return Ok((
             Answered {
                 id: ask.id,
@@ -327,4 +335,28 @@ pub async fn answer_ask(
         },
         state.as_str().to_owned(),
     ))
+}
+
+async fn wake_handoff_holder(deps: &ApiDeps, id: i64, state: AskState) -> Result<(), Error> {
+    let handoff = handoff_holder(&deps.db(), id)?;
+    let Some((slug, holder)) = handoff else {
+        return Ok(());
+    };
+    let action = if state == AskState::Answered {
+        "answered"
+    } else {
+        "dismissed"
+    };
+    // Only the main session receives the user's words or authorization.
+    tell(
+        deps.swarm.notify.as_ref(),
+        &holder,
+        &Notice {
+            tag: &slug,
+            subject: &format!("Main session's question Q{id} {action}"),
+            from: OVERLORD,
+            body: "The linked wait ended. The main session received the result and will relay any details you need.",
+        },
+    )
+    .await
 }

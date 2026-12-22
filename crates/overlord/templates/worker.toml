@@ -24,7 +24,9 @@ text = '''
 Note each milestone with `subject_note`. Do all the work you can; then every stop leaves exactly one record and ends
 your turn: `question` (only {{ USER }} can act), `subject_depend` (another {{ t_ticket }} must finish first),
 `subject_block` (anything overlord can watch; never poll, `sleep` or loop) or `subject_close` (every done-criterion met,
-as your last act). A platform or model-provider failure (a refused request, a quota, a dead or hung tool, a grant a node
+as your last act). If the main session takes over a step, give it your ticket slug and confirm a main question linked
+with `for_ticket` or an approved watched condition on your ticket. A message can wake you, but cannot record a stop.
+A platform or model-provider failure (a refused request, a quota, a dead or hung tool, a grant a node
 lost) is overlord's to record, never a wait or a `question`: do not retry or work around it; keep working.
 '''
 

@@ -931,6 +931,68 @@ async fn a_card_the_main_session_clears_is_not_reopened_for_the_same_stop() {
     assert_eq!(fx.card("a", "undeclared-stop").unwrap().rung, 1);
 }
 
+#[tokio::test]
+async fn a_pending_main_handoff_covers_later_stops_after_clear_until_withdrawn() {
+    use crate::lenses::questions::{Question, QuestionKind};
+    use crate::store::asks::{
+        AskState, raise_handoff_question, raise_question, settle_ask, withdraw_question,
+    };
+
+    let (fx, file) = gate_fx(T0 + 100.0);
+    let question = Question {
+        id: "external-result".to_owned(),
+        title: "Did the synthetic check pass?".to_owned(),
+        context: Vec::new(),
+        recommendation: None,
+        kind: QuestionKind::Done {
+            command: "Report the synthetic result".to_owned(),
+        },
+    };
+    let id = raise_question(&fx.db(), KEY, "Lead", &question, None, T0).unwrap();
+    fx.gate(T0 + 130.0).await;
+    let card = fx.card("a", "undeclared-stop").unwrap();
+    blockers::clear(&fx.db(), KEY, card.id, "Lead", "cleared", T0 + 140.0).unwrap();
+
+    assert_eq!(
+        raise_handoff_question(&fx.db(), KEY, "Lead", &question, None, "a", T0 + 145.0).unwrap(),
+        id
+    );
+    stamp(&file, T0 + 200.0);
+    fx.gate(T0 + 230.0).await;
+    none(&fx.cards("a"));
+    assert_eq!(fx.ladder.log().len(), 3);
+
+    assert!(withdraw_question(&fx.db(), "Lead", &question.id, T0 + 240.0).unwrap());
+    fx.gate(T0 + 270.0).await;
+    let abandoned = fx.card("a", "undeclared-stop").unwrap();
+    assert_ne!(abandoned.id, card.id);
+    assert_eq!(abandoned.rung, 1);
+
+    let next =
+        raise_handoff_question(&fx.db(), KEY, "Lead", &question, None, "a", T0 + 275.0).unwrap();
+    fx.gate(T0 + 280.0).await;
+    none(&fx.cards("a"));
+    assert!(
+        settle_ask(
+            &fx.db(),
+            next,
+            AskState::Cancelled,
+            None,
+            Some("user"),
+            T0 + 290.0
+        )
+        .unwrap()
+    );
+    fx.gate(T0 + 291.0).await;
+    none(&fx.cards("a"));
+    fx.gate(T0 + 320.0).await;
+    assert_eq!(
+        fx.cards("a"),
+        ["broken-agent/undeclared-stop"],
+        "a wake that never led to a turn does not hold the ticket"
+    );
+}
+
 /// A head ticket counts from when it started on its session, not from its creation: a queued ticket that only just
 /// became the head, still waiting for its start, is never gated on the turns its session took on the ticket before it.
 #[tokio::test]

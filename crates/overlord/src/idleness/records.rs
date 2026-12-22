@@ -6,7 +6,7 @@
 use overlord_core::Error;
 use overlord_db::Db;
 
-use crate::store::asks::pending_asks;
+use crate::store::asks::{pending_asks, pending_handoff};
 use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker};
 use crate::store::sessions::main_name;
 use crate::store::task_deps;
@@ -28,7 +28,7 @@ pub enum Clearer<'a> {
     reason = "one independent flag per record source"
 )]
 pub struct Covered {
-    /// The session has an open ask.
+    /// The session has an open ask, or main has an open question for this ticket.
     pub ask: bool,
     /// Open task links the ticket holds.
     pub deps: usize,
@@ -56,7 +56,7 @@ impl Covered {
     }
 }
 
-/// What records `slug`'s stop. `session` is the asker whose open ask counts (the ticket's holder). `derived` is true
+/// What records `slug`'s stop. `session` is the holder whose own open ask counts. `derived` is true
 /// when `waiting_on` gives `CiRunning`, `MergePreparing`, `MergeCall`, `MergeCalled` or `BaseBusy`; never on
 /// `MergeNeedsReview`: a green slot with no clean review on its head and none of overlord's in flight waits on its
 /// holder alone.
@@ -68,7 +68,9 @@ pub fn covered(
     now: f64,
 ) -> Result<Covered, Error> {
     let ask = match session {
-        Some(s) => !pending_asks(db, &[s.to_owned()])?.is_empty(),
+        Some(s) => {
+            !pending_asks(db, &[s.to_owned()])?.is_empty() || pending_handoff(db, key, slug)?
+        }
         None => false,
     };
     let cards = blockers::open_of(db, key, slug)?

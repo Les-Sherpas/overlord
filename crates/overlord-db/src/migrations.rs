@@ -1606,6 +1606,14 @@ END;",
     &ticket_assignments,
     // 145: distinguish consecutive pending-start checkpoints even when their brief and timestamp repeat.
     &ticket_start_revision,
+    // 146: distinguish explicit main-session handoffs from a worker's own asks and from other incarnations of a slug.
+    &|c: &Connection| {
+        c.execute_batch(
+            "ALTER TABLE asks ADD COLUMN handoff_incarnation INTEGER;
+             CREATE INDEX asks_handoff ON asks(handoff_incarnation, state, answered_ts)
+               WHERE handoff_incarnation IS NOT NULL;",
+        )
+    },
 ];
 
 /// Count checkpoint writes, not just value changes: a writer with the same brief or clock value still replaces the

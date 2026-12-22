@@ -12,8 +12,8 @@
 //!   exit (or overlordd's own restart, which takes every child with it) leaves it `gone`.
 //!
 //! Every session's ask is kept ([`keep_ask`]); a question is raised by the main session or by a session holding an open
-//! ticket ([`raise_question`]). The row's `slug` is the ticket its asker held (none for the main session), its `urgent`
-//! the reason the asker gave for needing the user now.
+//! ticket ([`raise_question`]). The row's `slug` is the ticket its asker held or explicitly took the question for
+//! ([`raise_handoff_question`]); `urgent` is the reason the asker gave for needing the user now.
 
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
@@ -24,8 +24,8 @@ use regex::Regex;
 use rusqlite::{OptionalExtension as _, Row};
 use serde::Serialize;
 
-use super::sessions::{find_session, recorded_main_name, workspace_of_main};
-use super::tickets::open_of_session;
+use super::sessions::{find_session, name_held_elsewhere, recorded_main_name, workspace_of_main};
+use super::tickets::{open_of_session, record_of};
 use crate::lenses::questions::{Question, render_html};
 use crate::locks::lock;
 use crate::rpc::backend::AskSink;
@@ -117,10 +117,12 @@ pub struct AskRow {
     pub answered_ts: Option<f64>,
     pub answer: Option<String>,
     pub answered_by: Option<String>,
-    /// The ticket the asker held when it asked; none for the main session.
+    /// The ticket the asker held or explicitly asked for on its holder's behalf.
     pub slug: Option<String>,
     /// Why the asker marked it urgent; none when it is not.
     pub urgent: Option<String>,
+    /// Exact ticket identity for an explicitly linked main question. Its history survives ticket deletion.
+    handoff_incarnation: Option<i64>,
 }
 
 impl AskRow {
@@ -163,7 +165,7 @@ pub struct AskJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub question: Option<Question>,
-    /// The ticket the asker held when it asked; null for the main session.
+    /// The ticket the asker held or explicitly asked for on its holder's behalf; null for an unlinked ask.
     #[schema(required = true)]
     pub slug: Option<String>,
     /// Why the asker marked it urgent; null when it is not.
@@ -172,7 +174,7 @@ pub struct AskJson {
 }
 
 const COLUMNS: &str = "id, session, pid, request, html, created_ts, state, kind, answered_ts, answer, answered_by, \
-                       slug, urgent";
+                       slug, urgent, handoff_incarnation";
 
 fn row_of(r: &Row<'_>) -> rusqlite::Result<AskRow> {
     let state: String = r.get(6)?;
@@ -197,6 +199,7 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<AskRow> {
         answered_by: r.get(10)?,
         slug: r.get(11)?,
         urgent: r.get(12)?,
+        handoff_incarnation: r.get(13)?,
     })
 }
 
@@ -445,12 +448,32 @@ pub fn raise_question(
     urgent: Option<&str>,
     now: f64,
 ) -> Result<i64, Error> {
-    let slug = asker_slug(db, Some(key), session)?;
-    if slug.is_none() && !is_main(db, Some(key), session)? {
-        return Err(Error::refused(format!(
-            "only a ticket's session or the main session asks the user ({session} holds no open ticket)"
-        )));
-    }
+    save_question(db, (key, session), q, urgent, None, now)
+}
+
+/// Keep the main session's question as the declared wait of one open, held ticket in its workspace.
+///
+/// Revisions preserve the link. To use the same question id for another ticket, withdraw the open question first.
+pub(crate) fn raise_handoff_question(
+    db: &Db,
+    key: &str,
+    session: &str,
+    q: &Question,
+    urgent: Option<&str>,
+    ticket: &str,
+    now: f64,
+) -> Result<i64, Error> {
+    save_question(db, (key, session), q, urgent, Some(ticket), now)
+}
+
+fn save_question(
+    db: &Db,
+    (key, session): (&str, &str),
+    q: &Question,
+    urgent: Option<&str>,
+    for_ticket: Option<&str>,
+    now: f64,
+) -> Result<i64, Error> {
     if urgent.is_some_and(|reason| reason.trim().is_empty()) {
         return Err(Error::refused(
             "urgent needs a reason: one sentence saying why the user must act now; leave it out otherwise",
@@ -459,15 +482,59 @@ pub fn raise_question(
     let json = serde_json::to_string(q).map_err(Error::internal)?;
     let urgent = urgent.map(str::trim);
     db.atomically(|| {
+        let main = is_main(db, Some(key), session)?;
+        let worker_ticket = if main {
+            None
+        } else {
+            if for_ticket.is_some() {
+                return Err(Error::refused("only the main session sets `for_ticket`"));
+            }
+            Some(asker_slug(db, Some(key), session)?.ok_or_else(|| {
+                Error::refused(format!(
+                    "only a ticket's session or the main session asks the user ({session} holds no open ticket)"
+                ))
+            })?)
+        };
+        let handoff = if let Some(ticket) = for_ticket {
+            if name_held_elsewhere(db.conn(), key, session)?.is_some() {
+                return Err(Error::refused("`for_ticket` requires a unique main session name"));
+            }
+            let record = record_of(db, key, ticket)?;
+            if !record.is_open() || record.session.as_deref().is_none_or(|name| name == session) {
+                return Err(Error::refused("`for_ticket` needs an open ticket held by a worker"));
+            }
+            Some(db.conn().query_row(
+                "SELECT incarnation FROM ticket_assignments WHERE workspace=? AND slug=?",
+                (key, ticket),
+                |r| r.get::<_, i64>(0),
+            )?)
+        } else {
+            None
+        };
+        let slug = for_ticket.or(worker_ticket.as_deref());
         if let Some(open) = open_question(db, session, &q.id)? {
+            if let Some(old) = open.handoff_incarnation
+                && handoff.is_some_and(|new| new != old)
+            {
+                return Err(Error::refused(format!(
+                    "question `{}` already waits for ticket `{}`; withdraw it before asking for another ticket",
+                    q.id,
+                    open.slug.as_deref().unwrap_or_default()
+                )));
+            }
+            let (slug, handoff) = match open.handoff_incarnation {
+                Some(incarnation) => (open.slug.as_deref(), Some(incarnation)),
+                None => (slug, handoff),
+            };
             db.conn().execute(
-                "UPDATE asks SET html=?, urgent=?, slug=? WHERE id=?",
-                rusqlite::params![json, urgent, slug, open.id],
+                "UPDATE asks SET html=?, urgent=?, slug=?, handoff_incarnation=? WHERE id=?",
+                rusqlite::params![json, urgent, slug, handoff, open.id],
             )?;
             return Ok(open.id);
         }
         db.conn().execute(
-            "INSERT INTO asks (session, pid, request, html, created_ts, kind, slug, urgent) VALUES (?,0,?,?,?,?,?,?)",
+            "INSERT INTO asks (session, pid, request, html, created_ts, kind, slug, urgent, handoff_incarnation)
+                VALUES (?,0,?,?,?,?,?,?,?)",
             rusqlite::params![
                 session,
                 q.id,
@@ -475,11 +542,53 @@ pub fn raise_question(
                 now,
                 AskKind::Question.as_str(),
                 slug,
-                urgent
+                urgent,
+                handoff
             ],
         )?;
         Ok(db.conn().last_insert_rowid())
     })
+}
+
+/// Whether the current main session has an open question explicitly linked to this ticket.
+pub(crate) fn pending_handoff(db: &Db, key: &str, slug: &str) -> Result<bool, Error> {
+    Ok(db.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM asks a JOIN ticket_assignments t ON t.incarnation=a.handoff_incarnation
+           JOIN sessions m ON m.workspace=t.workspace AND m.main=1 AND m.name=a.session
+           WHERE t.workspace=?1 AND t.slug=?2 AND a.state='pending')",
+        (key, slug),
+        |r| r.get(0),
+    )?)
+}
+
+/// The most recent user answer (including dismissal) to a main handoff since `since`, never a withdrawal.
+pub(crate) fn handoff_answer_at(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    since: f64,
+) -> Result<Option<f64>, Error> {
+    Ok(db.conn().query_row(
+        "SELECT MAX(a.answered_ts) FROM asks a JOIN ticket_assignments t ON t.incarnation=a.handoff_incarnation
+           WHERE t.workspace=?1 AND t.slug=?2 AND a.state IN ('answered', 'cancelled') AND a.answered_ts>=?3",
+        (key, slug, since),
+        |r| r.get(0),
+    )?)
+}
+
+/// The current holder to wake after a main question settles. An ordinary worker question wakes its own asker.
+pub(crate) fn handoff_holder(db: &Db, id: i64) -> Result<Option<(String, String)>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT t.slug, t.session FROM asks a JOIN ticket_assignments i ON i.incarnation=a.handoff_incarnation
+               JOIN subjects t ON t.workspace=i.workspace AND t.slug=i.slug
+               JOIN sessions m ON m.workspace=i.workspace AND m.main=1
+               WHERE a.id=?1 AND t.closed_ts IS NULL AND t.session<>m.name",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?)
 }
 
 /// `session`'s open question `id`, if it has one.
@@ -650,8 +759,9 @@ fn is_main(db: &Db, key: Option<&str>, session: &str) -> Result<bool, Error> {
 /// the ticket closed: gone, never answered, since an answer would reach nobody working on it.
 pub fn gone_ticket_asks(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE asks SET state=? WHERE slug=? AND kind IN (?,?) AND state=?
-            AND session IN (SELECT name FROM sessions WHERE workspace=?)",
+        "UPDATE asks SET state=?1 WHERE slug=?2 AND kind IN (?3,?4) AND state=?5 AND (
+            handoff_incarnation=(SELECT incarnation FROM ticket_assignments WHERE workspace=?6 AND slug=?2)
+            OR (handoff_incarnation IS NULL AND session IN (SELECT name FROM sessions WHERE workspace=?6)))",
         rusqlite::params![
             AskState::Gone.as_str(),
             slug,

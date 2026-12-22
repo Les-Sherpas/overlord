@@ -389,6 +389,72 @@ async fn a_lens_takes_actions_and_a_question_is_asked_with_question_alone() {
 }
 
 #[tokio::test]
+async fn only_main_can_link_a_question_to_a_worker_ticket_and_revision_keeps_the_link() {
+    use crate::store::asks::{ask_of, pending_handoff};
+    use crate::store::tickets::{self, NewTicket};
+
+    let a = api();
+    let db = a.f.open_db();
+    for (slug, session) in [("first", "Ann"), ("second", "Bob")] {
+        tickets::add(
+            &db,
+            KEY,
+            &NewTicket {
+                slug,
+                title: slug,
+                session: Some(session),
+                ..NewTicket::default()
+            },
+            T0,
+        )
+        .unwrap();
+    }
+    let question = json!({"id": "result", "template": "done", "title": "Pass?",
+                          "command": "Report the synthetic result"});
+    let main = a.session("Lead");
+    let mut linked = question.clone();
+    linked["for_ticket"] = json!("first");
+    let (texts, refused) = a.call(&a.session("Ann"), "question", linked.clone()).await;
+    assert!(
+        refused && texts[0].contains("only the main session sets"),
+        "{texts:?}"
+    );
+    let (texts, refused) = a.call(&main, "question", linked).await;
+    assert!(!refused, "{texts:?}");
+    let id = serde_json::from_str::<Value>(&texts[0]).unwrap()["ask"]
+        .as_i64()
+        .unwrap();
+    let (texts, refused) = a.call(&main, "question", question.clone()).await;
+    assert!(!refused, "{texts:?}");
+    let mut retargeted = question;
+    retargeted["for_ticket"] = json!("second");
+    let (texts, refused) = a.call(&main, "question", retargeted).await;
+    assert!(
+        refused && texts[0].contains("already waits for ticket `first`"),
+        "{texts:?}"
+    );
+    assert_eq!(
+        ask_of(&db, id).unwrap().unwrap().slug.as_deref(),
+        Some("first")
+    );
+    assert!(pending_handoff(&db, KEY, "first").unwrap());
+    assert!(!pending_handoff(&db, KEY, "second").unwrap());
+    tickets::close(
+        &db,
+        KEY,
+        "first",
+        "Lead",
+        "synthetic result recorded",
+        T0 + 1.0,
+    )
+    .unwrap();
+    assert_eq!(
+        ask_of(&db, id).unwrap().unwrap().state,
+        crate::store::asks::AskState::Gone
+    );
+}
+
+#[tokio::test]
 async fn the_protocol_answers_initialize_notifications_and_strangers() {
     let a = api();
     let ann = a.session("Ann");
