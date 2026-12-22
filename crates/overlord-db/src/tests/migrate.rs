@@ -6134,6 +6134,13 @@ fn step_145_tracks_equal_checkpoint_writes_from_a_predecessor_connection() {
              WHERE workspace='/one' AND slug='fix'",
         )
         .unwrap();
+    let mut stamp_head = old
+        .prepare(
+            "UPDATE subjects SET started_ts=?1
+             WHERE workspace=?2 AND slug=(SELECT slug FROM subjects
+                 WHERE workspace=?2 AND session=?3 AND closed_ts IS NULL ORDER BY created_ts, slug LIMIT 1)",
+        )
+        .unwrap();
     let new = file_db(&path);
     new.pragma_update(None, "recursive_triggers", false)
         .unwrap();
@@ -6172,6 +6179,19 @@ fn step_145_tracks_equal_checkpoint_writes_from_a_predecessor_connection() {
         4,
         "same timestamp and NULL"
     );
+    stamp_head
+        .execute(rusqlite::params![4.0, "/one", "Ann"])
+        .unwrap();
+    assert_eq!(checkpoint(&new, "/one", "fix"), 5, "started_ts-only writer");
+    assert_eq!(
+        new.query_row::<(Option<String>, f64), _, _>(
+            "SELECT pending_brief, started_ts FROM subjects WHERE workspace='/one' AND slug='fix'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap(),
+        (None, 4.0)
+    );
     assert_eq!(checkpoint(&new, "/two", "fix"), 0);
     old.execute_batch(
         "UPDATE subjects SET title='new title' WHERE workspace='/one' AND slug='fix';
@@ -6183,7 +6203,7 @@ fn step_145_tracks_equal_checkpoint_writes_from_a_predecessor_connection() {
         ticket_assignment(&new, "/one", "fix"),
         Some((original.0, 1))
     );
-    assert_eq!(checkpoint(&new, "/one", "fix"), 4, "unrelated updates");
+    assert_eq!(checkpoint(&new, "/one", "fix"), 5, "unrelated updates");
     assert_eq!(checkpoint(&new, "/one", "fresh"), 0);
     old.execute(
         "INSERT OR REPLACE INTO subjects (workspace, slug, session, created_ts)

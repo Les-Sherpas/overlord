@@ -454,7 +454,7 @@ async fn settle_one(
 #[cfg(test)]
 #[allow(clippy::unwrap_used, reason = "a test fails by panicking")]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{Arc, Barrier};
 
     use super::*;
     use crate::rpc::fake::FakeHost;
@@ -465,7 +465,10 @@ mod tests {
     const NOW: f64 = 10.0;
 
     fn fixture() -> (Arc<Mutex<Db>>, FakeHost, RpcHost) {
-        let db = overlord_db::testdb();
+        actor(overlord_db::testdb())
+    }
+
+    fn actor(db: Db) -> (Arc<Mutex<Db>>, FakeHost, RpcHost) {
         db.conn()
             .execute_batch(
                 "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/test/start', 0, 0);
@@ -510,17 +513,25 @@ mod tests {
 
     #[tokio::test]
     async fn one_of_two_same_snapshot_attempts_moves_and_prompts_once() {
-        let (db, backend, host) = fixture();
-        let same = snapshot(&db);
+        let world = overlord_testkit::World::new();
+        let path = overlord_db::path_in(&world.state_dir());
+        let open = || Db::open(&path, &world.env).unwrap();
+        let (db, backend, host) = actor(open());
+        let other = Mutex::new(open());
         let worktree = tempfile::tempdir().unwrap();
         let dir = worktree.path().to_str();
-        let first = claim(&same);
-        let second = claim(&same);
-        let (a, b) = tokio::join!(
-            start_selected(&host, &db, "Ann", dir, &first, NOW),
-            start_selected(&host, &db, "Ann", dir, &second, NOW),
-        );
-        let (a, b) = (a.unwrap(), b.unwrap());
+        let (first, second) = (snapshot(&db), snapshot(&other));
+        let ready = Barrier::new(2);
+        let runtime = tokio::runtime::Handle::current();
+        let attempt = |db: &Mutex<Db>, selected: &Head| {
+            ready.wait();
+            runtime.block_on(start_selected(&host, db, "Ann", dir, &claim(selected), NOW))
+        };
+        let (a, b) = std::thread::scope(|scope| {
+            let a = scope.spawn(|| attempt(&db, &first));
+            let b = scope.spawn(|| attempt(&other, &second));
+            (a.join().unwrap().unwrap(), b.join().unwrap().unwrap())
+        });
         assert_ne!(a.is_some(), b.is_some());
         assert_eq!(a.or(b).as_deref(), Some("Ann started fix"));
         assert_eq!(
@@ -543,6 +554,8 @@ mod tests {
             // Assignment returns to the same holder without touching the brief or its revision.
             "UPDATE subjects SET session='Bob' WHERE slug='fix';
              UPDATE subjects SET session='Ann' WHERE slug='fix'",
+            // Closing the ticket does not need to touch any start checkpoint fields.
+            "UPDATE subjects SET closed_ts=7 WHERE slug='fix'",
             // A replacement for the closed ticket gets the same slug, holder, brief and checkpoint revision.
             "UPDATE subjects SET closed_ts=7 WHERE slug='fix';
              INSERT OR REPLACE INTO subjects (workspace, slug, session, created_ts)
@@ -558,7 +571,15 @@ mod tests {
                     .unwrap()
                     .is_none()
             );
-            assert_eq!(snapshot(&db).brief.as_deref(), Some(TEXT), "{write}");
+            let brief = lock(&db)
+                .conn()
+                .query_row::<String, _, _>(
+                    "SELECT pending_brief FROM subjects WHERE workspace=? AND slug='fix'",
+                    [KEY],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(brief, TEXT, "{write}");
             assert_eq!(backend.rpc().calls, Vec::<String>::new(), "{write}");
             assert_eq!(started_count(&db), 0);
         }
@@ -617,11 +638,17 @@ mod tests {
                 "UPDATE subjects SET pending_brief='New' WHERE slug='fix'",
                 Some("New"),
             ),
-            ("UPDATE subjects SET session='Bob' WHERE slug='fix'", None),
+            (
+                "UPDATE subjects SET session='Bob' WHERE slug='fix';
+                 UPDATE subjects SET session='Ann' WHERE slug='fix'",
+                None,
+            ),
             ("UPDATE subjects SET closed_ts=11 WHERE slug='fix'", None),
             (
                 "INSERT OR REPLACE INTO subjects (workspace, slug, session, created_ts, started_ts)
-                VALUES ('/test/start', 'fix', 'Ann', 0, 10)",
+                     VALUES ('/test/start', 'fix', 'Ann', 0, 10);
+                 UPDATE subjects SET pending_brief='Start the ticket' WHERE slug='fix';
+                 UPDATE subjects SET pending_brief=NULL, started_ts=10 WHERE slug='fix'",
                 None,
             ),
         ] {
@@ -646,26 +673,54 @@ mod tests {
         }
     }
 
-    #[test]
-    fn refused_prompt_rearms_but_an_unanswered_prompt_leaves_the_checkpoint_consumed() {
-        for (error, expected) in [
-            (Error::refused("never sent"), Some(TEXT)),
-            (Error::Unanswered("may have started".to_owned()), None),
-        ] {
-            let (db, _, _) = fixture();
-            let head = snapshot(&db);
-            let pending = claim(&head);
-            let consumed = pending.consume(&lock(&db), NOW).unwrap().unwrap();
-            let returned = finish_start(
-                &db,
-                &pending,
-                consumed,
-                Err(StartError::Prompt(error.clone())),
-            )
-            .unwrap_err();
-            assert_eq!(returned.message(), error.message());
-            assert_eq!(snapshot(&db).brief.as_deref(), expected);
+    #[tokio::test]
+    async fn refused_prompt_rearms_but_an_unanswered_prompt_leaves_the_checkpoint_consumed() {
+        for lost in [false, true] {
+            let (db, backend, host) = fixture();
+            let state = tempfile::tempdir().unwrap();
+            {
+                let mut rpc = backend.rpc();
+                rpc.lose_prompt_answer = lost;
+                rpc.prompt_error = (!lost).then(|| "never sent".to_owned());
+            }
+            let done = settle_sessions(&host, &db, KEY, state.path(), NOW)
+                .await
+                .unwrap();
+            assert_eq!(done, Vec::<String>::new());
+            assert_eq!(snapshot(&db).brief.as_deref(), (!lost).then_some(TEXT));
             assert_eq!(started_count(&db), 1);
+
+            {
+                let mut rpc = backend.rpc();
+                rpc.lose_prompt_answer = false;
+                rpc.prompt_error = None;
+            }
+            let done = settle_sessions(&host, &db, KEY, state.path(), NOW)
+                .await
+                .unwrap();
+            if lost {
+                assert_eq!(done, Vec::<String>::new());
+                assert_eq!(started_count(&db), 1);
+            } else {
+                assert_eq!(done, ["Ann started fix"]);
+                assert_eq!(started_count(&db), 2);
+            }
+            let calls = &backend.rpc().calls;
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|call| *call == "freshSession Ann")
+                    .count(),
+                if lost { 1 } else { 2 }
+            );
+            assert_eq!(
+                calls
+                    .iter()
+                    .filter(|call| call.starts_with("prompt "))
+                    .collect::<Vec<_>>(),
+                [&format!("prompt Ann {TEXT}")]
+            );
+            assert!(snapshot(&db).brief.is_none());
         }
     }
 
