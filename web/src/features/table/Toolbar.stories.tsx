@@ -25,8 +25,13 @@ export const Dark: Story = { globals: { theme: "dark" } };
 export const Searched: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement);
-    await userEvent.type(canvas.getByRole("searchbox"), "cache");
-    await expect(await canvas.findByText("Bust the asset cache")).toBeTruthy();
+    await userEvent.type(canvas.getByRole("textbox", { name: "Search" }), "cache");
+    const table = within(canvas.getByRole("table", { name: "Tickets" }));
+    await expect(table.getByText("Bust the asset cache")).toBeVisible();
+    await expect(table.queryByText("Fix the login redirect")).not.toBeInTheDocument();
+    await expect(
+      table.queryByText("Write the release notes for the next version"),
+    ).not.toBeInTheDocument();
   },
 };
 

@@ -4,7 +4,11 @@
 // would memoize what the builder methods (`getRowModel`, `getIsSorted`…) returned and draw a stale table.
 
 import { pageFilters, setColumnFilter } from "@overlord/core/table/filters";
-import { useRowSelection } from "@overlord/core/table/selection";
+import {
+  type RowSelection,
+  type ServerSelection,
+  useRowSelection,
+} from "@overlord/core/table/selection";
 import type { SortKey, View } from "@overlord/core/table/view";
 import { viewTableOptions } from "@overlord/core/table/viewOptions";
 import { functionalUpdate, type RowData, useTable } from "@tanstack/react-table";
