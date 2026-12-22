@@ -51,8 +51,8 @@ export function Stopped({
             <p>
               If the model is unavailable, choose an available one in Settings → Roles →{" "}
               {capitalise(word(vocab, "main-session"))} → Model. To resume this conversation, run{" "}
-              <code className="font-mono">overlord main restart</code> from the workspace directory
-              on the Overlord host.
+              <code className="font-mono">overlord main restart</code> from the{" "}
+              {word(vocab, "workspace")} directory on the Overlord host.
             </p>
           )}
           {askable && <AskMain main={main} remedy={stoppedRemedy([session], how)} />}

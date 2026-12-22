@@ -66,15 +66,29 @@ describe("a stopped session's chat warning", () => {
     );
   });
 
-  it("guides the user to resume the lead's existing conversation", async () => {
-    renderStopped("Lead", BOB_DOWN);
-    expect(await screen.findByText("Lead stopped")).toBeTruthy();
-    expect(screen.getByText(/Settings → Roles → Lead → Model/u)).toBeTruthy();
-    expect(screen.getByText("overlord main restart")).toBeTruthy();
-    expect(screen.getByText(/resume this conversation/u)).toBeTruthy();
-    expect(screen.queryByText("overlord restart --model <model>")).toBeNull();
-    expect(screen.queryByRole("button", { name: /^Ask the lead/u })).toBeNull();
-  });
+  it.each([
+    { directory: "workspace", panel: BOB_DOWN },
+    {
+      directory: "studio",
+      panel: {
+        ...BOB_DOWN,
+        vocab: { ...BOB_DOWN.vocab, workspace: { one: "studio", many: "studios" } },
+      },
+    },
+  ])(
+    "guides the user to resume the lead's conversation from the $directory directory",
+    async ({ directory, panel }) => {
+      renderStopped("Lead", panel);
+      expect(await screen.findByText("Lead stopped")).toBeTruthy();
+      expect(screen.getByText(/Settings → Roles → Lead → Model/u)).toBeTruthy();
+      const restart = screen.getByText("overlord main restart");
+      expect(restart.parentElement?.textContent).toContain(
+        `To resume this conversation, run overlord main restart from the ${directory} directory on the Overlord host.`,
+      );
+      expect(screen.queryByText("overlord restart --model <model>")).toBeNull();
+      expect(screen.queryByRole("button", { name: /^Ask the lead/u })).toBeNull();
+    },
+  );
 
   it("says only that its session is not running before the snapshot is read", async () => {
     renderStopped("Bob", undefined);
