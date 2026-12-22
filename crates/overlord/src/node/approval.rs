@@ -238,7 +238,7 @@ pub enum Decision {
 struct CardFrame {
     node: NodeId,
     request: String,
-    run: bool,
+    run_decided_ts: Option<f64>,
 }
 
 #[derive(Debug, Default)]
@@ -411,18 +411,20 @@ impl Approvals {
         }
     }
 
-    /// The central's frame `frame` serves `request` of `node`; `run`: it is the request's `run`.
-    fn sent(&self, node: &NodeId, request: &str, frame: &FrameId, run: bool) {
+    /// The central's frame serves this request. A run carries the user decision time even if its receipt is lost.
+    fn sent(&self, node: &NodeId, request: &str, frame: &FrameId, run_decided_ts: Option<f64>) {
         let mut state = self.state();
         state.frames.insert(
             frame.clone(),
             CardFrame {
                 node: node.clone(),
                 request: request.to_owned(),
-                run,
+                run_decided_ts,
             },
         );
-        if run && let Some(card) = state.card_mut(node, request) {
+        if run_decided_ts.is_some()
+            && let Some(card) = state.card_mut(node, request)
+        {
             card.run_sent = true;
         }
     }
@@ -444,14 +446,12 @@ impl Approvals {
 
     /// `op_failed` for the exact approval's run means the node could not start that run. Other node operations
     /// can also emit `op_failed`; only an error for this run can supersede its receipt or unanswered send.
-    pub(crate) fn run_refused(&self, node: &NodeId, of: &FrameId, now: f64) {
+    pub(crate) fn run_refused(&self, node: &NodeId, of: &FrameId) {
         let mut state = self.state();
-        let Some(frame) = state
-            .frames
-            .get(of)
-            .filter(|f| f.run && f.node == *node)
-            .cloned()
-        else {
+        let Some(frame) = state.frames.get(of).filter(|f| f.node == *node).cloned() else {
+            return;
+        };
+        let Some(decided_ts) = frame.run_decided_ts else {
             return;
         };
         if let Some(card) = state.card_mut(node, &frame.request)
@@ -461,7 +461,7 @@ impl Approvals {
             )
         {
             card.state = CardState::Refused;
-            card.decided_ts.get_or_insert(now);
+            card.decided_ts.get_or_insert(decided_ts);
         }
     }
 
@@ -594,7 +594,7 @@ pub async fn decide(
             for (body, is_run) in [(approve, false), (run, true)] {
                 let sent = links
                     .call_recorded(&node, body, |frame| {
-                        approvals.sent(&node, &request, frame, is_run);
+                        approvals.sent(&node, &request, frame, is_run.then_some(now));
                     })
                     .await;
                 if let Err(e) = sent {

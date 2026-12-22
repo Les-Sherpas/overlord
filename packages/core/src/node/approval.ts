@@ -52,7 +52,7 @@ const STATUS: Readonly<
 > = {
   approved: { tone: "ok", word: "Approved" },
   approving: { tone: "info", word: "Sending" },
-  cancelled: { tone: "neutral", word: "Password cancelled" },
+  cancelled: { tone: "neutral", word: "Not confirmed on the node" },
   denied: { tone: "neutral", word: "Denied" },
   pending: { tone: "info", word: "Waiting for you" },
   refused: { tone: "warn", word: "Refused by the node" },
@@ -69,7 +69,7 @@ function outcome(state: NodeApprovalState, node: string): string | null {
     case "denied":
       return "Denied. It will not run.";
     case "cancelled":
-      return `It ran on ${node} and its password prompt there was cancelled: what needed the password did not run.`;
+      return `Local confirmation on ${node} did not complete. The command did not run.`;
     case "refused":
       return `${node} refused the run. It did not run on this answer.`;
   }

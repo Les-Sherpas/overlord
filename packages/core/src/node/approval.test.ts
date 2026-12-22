@@ -52,7 +52,7 @@ describe("an approval card", () => {
       ["approved", "Approved", "only if the command's digest still matches"],
       ["denied", "Denied", "It will not run"],
       ["refused", "Refused by the node", "It did not run on this answer"],
-      ["cancelled", "Password cancelled", "what needed the password did not run"],
+      ["cancelled", "Not confirmed on the node", "The command did not run"],
     ] as const) {
       const card = cardView(approval({ state }));
       expect(card.open).toBe(false);
