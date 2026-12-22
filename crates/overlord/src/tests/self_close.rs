@@ -12,18 +12,21 @@
 use crate::tests::notice_support::Told;
 
 use std::collections::BTreeMap;
+use std::fs::FileTimes;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, UNIX_EPOCH};
 use tokio::sync::oneshot;
 
 use crate::config::stored::{AUTO_CLOSE_SETTING, DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING};
 use crate::cron::index::SetEnabled;
 use crate::idleness::records::{Clearer, clear_entry};
 use crate::idleness::wake::{self, Claim};
+use crate::notice::Notify;
 use crate::profile::Profile;
 use crate::rpc::backend::BoxFuture;
 use crate::session_files::session::SessionModel;
-use crate::session_host::{ForegroundProcess, Home, Launch, SessionHost, SessionPane};
+use crate::session_host::{ForegroundProcess, Home, Launch, PROGRAM, SessionHost, SessionPane};
 use crate::store::sessions::{NewSession, add_session, add_worker, read_session};
 use crate::store::stored::{forget_value, store_value};
 use crate::store::task_deps;
@@ -104,6 +107,8 @@ impl SessionHost for NoHost {
             Ok(Some(SessionPane {
                 pane_id: pane.to_owned(),
                 status: Some(if working { "working" } else { "idle" }.to_owned()),
+                home_id: Some(pane.to_owned()),
+                session: Some(PROGRAM.to_owned()),
                 ..SessionPane::default()
             }))
         })
@@ -639,6 +644,129 @@ async fn a_ticket_its_session_closed_after_its_pull_request_merged_in_a_train_re
     let state: serde_json::Value = serde_json::from_str(&state).unwrap();
     assert_eq!(state["progress"], 1.0);
     assert_eq!(state["summary"], "PR #9 merged in #30; closed by Lead.");
+}
+
+#[derive(Debug)]
+struct AckGate(Mutex<Option<StatusGate>>);
+
+impl Notify for AckGate {
+    fn notify<'a>(&'a self, session: &'a str, _: &'a str) -> BoxFuture<'a, ()> {
+        assert_eq!(session, "Ann");
+        let gate = self.0.lock().unwrap().take().unwrap();
+        Box::pin(async move {
+            gate.entered.send(()).unwrap();
+            gate.resume.await.unwrap();
+            Ok(())
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ReassignAt {
+    BeforeReceipt,
+    AfterReceipt,
+    Never,
+}
+
+/// Keep a started ticket's idle pane observable across assignment changes. A session file with a known mtime
+/// records completed activity before the transport acknowledges the notice.
+async fn reconcile_after_manual_wake(activity: bool, reassign_at: ReassignAt) -> Vec<String> {
+    let mut fx = Fx::new();
+    let clock = FakeClock::new(T0);
+    fx.swarm.clock = Arc::new(clock.clone());
+    fx.other_worker();
+    fx.merged("work", "Les-Sherpas/app", 9);
+    fx.ticket("dependency", "Bob", T0);
+    fx.sql(
+        "UPDATE sessions SET pane=name, home=name WHERE workspace=?1 AND name IN ('Ann', 'Bob')",
+        [KEY],
+    );
+    let id = fx.task_link("work", "Ann");
+    fx.clear_link(id);
+    let claim = fx.claim(id);
+    let (entered, waiting) = oneshot::channel();
+    let (release, resume) = oneshot::channel();
+    let gate = AckGate(Mutex::new(Some(StatusGate { entered, resume })));
+    let turn = tempfile::NamedTempFile::new().unwrap();
+    let change_assignment = || {
+        for name in ["Bob", "Ann"] {
+            tickets::assign(&fx.swarm.db(), KEY, "work", name, T0 + 10.0).unwrap();
+        }
+    };
+    let (accepted, ()) = tokio::join!(wake::deliver(&fx.swarm.db, &clock, &gate, claim), async {
+        waiting.await.unwrap();
+        clock.advance(Duration::from_secs(10));
+        if activity {
+            turn.as_file()
+                .set_times(
+                    FileTimes::new().set_modified(UNIX_EPOCH + Duration::from_secs(1_800_000_010)),
+                )
+                .unwrap();
+            fx.sql(
+                "UPDATE sessions SET session_file=?1 WHERE workspace=?2 AND name='Ann'",
+                [turn.path().to_str().unwrap(), KEY],
+            );
+        }
+        if matches!(reassign_at, ReassignAt::BeforeReceipt) {
+            change_assignment();
+        }
+        clock.advance(Duration::from_secs(110));
+        release.send(()).unwrap();
+    },);
+    assert_eq!(accepted.unwrap().as_deref(), Some("Ann"));
+    if matches!(reassign_at, ReassignAt::AfterReceipt) {
+        change_assignment();
+    }
+    clock.advance(Duration::from_secs(181));
+    let out = crate::swarm::reconcile::reconcile(&fx.swarm, KEY)
+        .await
+        .unwrap();
+    assert!(out.live.iter().any(|slug| slug == "work"));
+    out.opened
+}
+
+#[tokio::test]
+async fn manual_link_wake_watchdog_compares_activity_to_dispatch_not_delayed_ack() {
+    assert_eq!(
+        reconcile_after_manual_wake(true, ReassignAt::Never).await,
+        NONE
+    );
+    assert_eq!(
+        reconcile_after_manual_wake(false, ReassignAt::Never).await,
+        ["work:lost-wake"],
+    );
+}
+
+#[tokio::test]
+async fn manual_link_wake_watchdog_ignores_old_assignment_before_and_after_ack() {
+    for at in [ReassignAt::BeforeReceipt, ReassignAt::AfterReceipt] {
+        assert_eq!(reconcile_after_manual_wake(false, at).await, NONE);
+    }
+}
+
+#[tokio::test]
+async fn the_watchdog_still_observes_automatic_task_link_wakes() {
+    let mut fx = Fx::new();
+    let clock = FakeClock::new(T0);
+    fx.swarm.clock = Arc::new(clock.clone());
+    fx.other_worker();
+    fx.merged("work", "Les-Sherpas/app", 9);
+    fx.ticket("dependency", "Bob", T0);
+    fx.sql(
+        "UPDATE sessions SET pane=name, home=name WHERE workspace=?1 AND name='Ann'",
+        [KEY],
+    );
+    fx.task_link("work", "Ann");
+    {
+        let db = fx.swarm.db();
+        assert!(task_deps::resolve(&db, KEY, "work", "dependency", "done:dependency", T0).unwrap());
+        task_deps::mark_woken(&db, KEY, "work", "dependency", T0).unwrap();
+    }
+    clock.advance(Duration::from_secs(181));
+    let out = crate::swarm::reconcile::reconcile(&fx.swarm, KEY)
+        .await
+        .unwrap();
+    assert_eq!(out.opened, ["work:lost-wake"]);
 }
 
 #[tokio::test]

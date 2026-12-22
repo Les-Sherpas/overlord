@@ -1611,8 +1611,11 @@ END;",
 ];
 
 fn task_link_wakes(c: &Connection) -> rusqlite::Result<()> {
+    // NULL generation is the historic/automatic wake timestamp. Manual stamps outlive the compact outbox receipt.
     c.execute_batch(
-        "CREATE TABLE task_link_wakes (
+        "ALTER TABLE task_deps ADD COLUMN woken_incarnation INTEGER;
+         ALTER TABLE task_deps ADD COLUMN woken_epoch INTEGER;
+         CREATE TABLE task_link_wakes (
             card_id INTEGER PRIMARY KEY,
             workspace TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
             slug TEXT NOT NULL,

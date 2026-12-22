@@ -179,7 +179,7 @@ pub(crate) fn claim(db: &Db, card_id: i64, clock: &dyn Clock) -> Result<Option<C
 
 #[derive(Clone, Copy)]
 enum Receipt {
-    Accepted,
+    Accepted { dispatched_at: f64 },
     Ineligible,
     Unconfirmed,
 }
@@ -187,25 +187,33 @@ enum Receipt {
 fn finish(db: &Db, claim: &Claim, clock: &dyn Clock, receipt: Receipt) -> Result<bool, Error> {
     db.tx(|conn| {
         let now = clock.now();
-        let state = match (receipt, now < claim.deadline) {
-            (Receipt::Accepted, true) => "accepted",
-            (Receipt::Ineligible, true) => "ineligible",
-            _ => "unconfirmed",
+        let (state, dispatched_at) = match (receipt, now < claim.deadline) {
+            (Receipt::Accepted { dispatched_at }, true) => ("accepted", Some(dispatched_at)),
+            (Receipt::Ineligible, true) => ("ineligible", None),
+            _ => ("unconfirmed", None),
         };
-        let changed = conn.execute(
-            "UPDATE task_link_wakes SET state=?4, deadline=NULL, text=NULL, terminal_ts=?5
-              WHERE workspace=?1 AND card_id=?2 AND state='claimed' AND deadline=?3",
-            params![claim.key, claim.card_id, claim.deadline, state, now],
+        let generation: Option<(i64, i64)> = conn
+            .query_row(
+                "UPDATE task_link_wakes SET state=?4, deadline=NULL, text=NULL, terminal_ts=?5
+              WHERE workspace=?1 AND card_id=?2 AND state='claimed' AND deadline=?3
+              RETURNING incarnation, epoch",
+                params![claim.key, claim.card_id, claim.deadline, state, now],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (Some((incarnation, epoch)), Some(dispatched_at)) = (generation, dispatched_at) else {
+            return Ok(false);
+        };
+        // Transport accepted even if the exact B number or assignment went away before the receipt. Only the
+        // notified assignment can owe a turn, and its activity is measured from dispatch, not from this receipt.
+        conn.execute(
+            "UPDATE task_deps AS d SET woken_ts=?3, woken_incarnation=?4, woken_epoch=?5
+              WHERE d.workspace=?1 AND d.card_id=?2 AND d.resolved_ts IS NOT NULL AND EXISTS (
+                SELECT 1 FROM ticket_assignments a WHERE a.workspace=d.workspace AND a.slug=d.slug
+                  AND a.incarnation=?4 AND a.epoch=?5)",
+            params![claim.key, claim.card_id, dispatched_at, incarnation, epoch],
         )?;
-        if changed != 0 && state == "accepted" {
-            // Redeclaring the pair reuses its row with a new B id. Never stamp that successor with this receipt.
-            conn.execute(
-                "UPDATE task_deps SET woken_ts=?3 WHERE workspace=?1 AND card_id=?2 AND resolved_ts IS NOT NULL",
-                params![claim.key, claim.card_id, now],
-            )?;
-            return Ok(true);
-        }
-        Ok(false)
+        Ok(true)
     })
 }
 
@@ -251,6 +259,7 @@ async fn dispatch(
             return Ok(None);
         }
     }
+    let dispatched_at = clock.now();
     let send = notify.notify(&claim.session, &claim.text);
     let result = if background {
         tokio::select! {
@@ -265,7 +274,7 @@ async fn dispatch(
             "task-link wake unconfirmed: {}", e.message());
     }
     let receipt = if result.is_ok() {
-        Receipt::Accepted
+        Receipt::Accepted { dispatched_at }
     } else {
         Receipt::Unconfirmed
     };
@@ -473,7 +482,15 @@ mod tests {
         reap(&lock(&db), &clock).unwrap();
         assert_eq!(state(&lock(&db), abandoned).as_deref(), Some("unconfirmed"));
         assert_eq!(state(&lock(&db), expires).as_deref(), Some("expired"));
-        assert!(!finish(&lock(&db), &abandoned_claim, &clock, Receipt::Accepted).unwrap());
+        assert!(
+            !finish(
+                &lock(&db),
+                &abandoned_claim,
+                &clock,
+                Receipt::Accepted { dispatched_at: T0 },
+            )
+            .unwrap()
+        );
         assert_eq!(woken(&lock(&db), abandoned), None);
         assert!(claim(&lock(&db), abandoned, &clock).unwrap().is_none());
         assert!(claim(&lock(&db), expires, &clock).unwrap().is_none());

@@ -210,7 +210,7 @@ pub fn declare(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT (workspace, slug, on_slug) DO UPDATE SET
                reason=?4, declared_by=?5, declared_ts=?6, card_id=?7,
-               resolved_ts=NULL, resolved_by=NULL, outcome=NULL, woken_ts=NULL",
+               resolved_ts=NULL, resolved_by=NULL, outcome=NULL, woken_ts=NULL, woken_incarnation=NULL, woken_epoch=NULL",
             params![key, slug, on_slug, reason, by, now, card_id],
         )?;
         Ok(card_id)

@@ -6253,8 +6253,8 @@ fn step_146_keeps_terminal_task_links_as_history_not_wake_backlog() {
         "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
          INSERT INTO subjects (workspace, slug, created_ts) VALUES ('/w', 'a', 0), ('/w', 'b', 0);
          INSERT INTO task_deps (workspace, slug, on_slug, reason, declared_by, declared_ts, resolved_ts,
-                                resolved_by, outcome, card_id)
-         VALUES ('/w', 'a', 'b', 'link', 'Ann', 1, 2, 'user', 'cleared', 31);",
+                                resolved_by, outcome, woken_ts, card_id)
+         VALUES ('/w', 'a', 'b', 'link', 'Ann', 1, 2, 'user', 'cleared', 3, 31);",
     )
     .unwrap();
     let new = file_db(&path);
@@ -6276,7 +6276,8 @@ fn step_146_keeps_terminal_task_links_as_history_not_wake_backlog() {
     assert_eq!(
         rows_of(
             &new,
-            "SELECT resolved_by || ' ' || outcome FROM task_deps WHERE card_id=31"
+            "SELECT resolved_by || ' ' || outcome FROM task_deps WHERE card_id=31
+              AND woken_ts=3 AND woken_incarnation IS NULL AND woken_epoch IS NULL"
         ),
         ["user cleared"]
     );
