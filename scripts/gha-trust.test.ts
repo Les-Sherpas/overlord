@@ -192,12 +192,15 @@ env -i bun gh-app-token.ts --repo o/r --out .ci-tokens/release-read`),
               steps: [],
             },
             web: { services: { redis: { image: "redis:8" } }, steps: [] },
+            lint: { container: "node:24", steps: [] },
+            smoke: { container: `node:24@sha256:${"a".repeat(64)}`, steps: [] },
           },
         },
       }),
     ).toEqual([
       expect.stringContaining('gate.yaml: job "rust" runs the image rust:1-bookworm'),
       expect.stringContaining('gate.yaml: job "web" runs the image redis:8'),
+      expect.stringContaining('gate.yaml: job "lint" runs the image node:24'),
     ]);
   });
 
