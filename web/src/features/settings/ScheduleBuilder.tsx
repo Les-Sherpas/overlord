@@ -52,12 +52,14 @@ const LABELS: Readonly<Record<FieldName, { readonly name: string; readonly unit:
 
 /** A whole number in `min`..`max`: it keeps what is typed until the field rests, and writes only a valid number. */
 function NumberField({
+  describedBy,
   label,
   value,
   min,
   max,
   onCommit,
 }: {
+  readonly describedBy?: string;
   readonly label: string;
   readonly value: number;
   readonly min: number;
@@ -73,6 +75,7 @@ function NumberField({
   const typed = Number(draft);
   return (
     <Input
+      aria-describedby={describedBy}
       aria-invalid={!(draft !== "" && Number.isInteger(typed) && typed >= min && typed <= max)}
       aria-label={label}
       className="w-20 tabular-nums"
@@ -312,19 +315,23 @@ function PresetControls({
   readonly editor: ScheduleEditorState;
   readonly fields: Fields;
 }) {
+  const minuteDescription = useId();
   switch (preset) {
     case "minutes":
       return (
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-sm">Every</span>
           <NumberField
+            describedBy={minuteDescription}
             label="Minute step"
             max={FIELD_RANGE.minute.max}
             min={1}
             onCommit={(step) => editor.setField("minute", { kind: "step", step })}
             value={fields.minute.kind === "step" ? fields.minute.step : 1}
           />
-          <span className="text-sm">minutes from :00 each hour</span>
+          <span className="text-sm" id={minuteDescription}>
+            minutes from :00 each hour
+          </span>
         </div>
       );
     case "hourly":

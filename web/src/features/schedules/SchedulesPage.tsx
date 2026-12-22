@@ -128,7 +128,7 @@ export function SchedulesPage({
   const dockItems = dock?.state.items;
   const current = useRef<{
     dock: DockApi | null;
-    editors: ReadonlyMap<string, ScheduleEditor>;
+    editors: ReadonlyMap<string, OpenEditor>;
     selected: string | null;
     show: typeof show;
   } | null>(null);
@@ -138,19 +138,19 @@ export function SchedulesPage({
     const active = current.current;
     const key = itemTabOf("schedule", NEW_SCHEDULE_ID);
     if (
-      active?.editors.get(NEW_SCHEDULE_ID) !== editor ||
+      active?.editors.get(NEW_SCHEDULE_ID)?.editor !== editor ||
       (active.dock !== null && !active.dock.state.items.some((item) => item.key === key))
     ) {
       return;
     }
     const id = scheduleId("user", saved.name);
     setEditors((was) => {
-      if (was.get(NEW_SCHEDULE_ID) !== editor) {
+      if (was.get(NEW_SCHEDULE_ID)?.editor !== editor) {
         return was;
       }
       const next = new Map(was);
       next.delete(NEW_SCHEDULE_ID);
-      return next.set(id, editor);
+      return next.set(id, { awaitingList: saved.name, editor });
     });
     active.dock?.items.replace(key, scheduleTab(id, saved.title));
     if (active.selected === NEW_SCHEDULE_ID) {
@@ -158,17 +158,15 @@ export function SchedulesPage({
       active.show(id);
     }
   }, []);
-  const [editors, setEditors] = useState<ReadonlyMap<string, ScheduleEditor>>(() =>
-    shown === NEW_SCHEDULE_ID
-      ? new Map([[NEW_SCHEDULE_ID, createScheduleEditor(null, adopt)]])
-      : new Map(),
+  const [editors, setEditors] = useState<ReadonlyMap<string, OpenEditor>>(() =>
+    shown === NEW_SCHEDULE_ID ? new Map([[NEW_SCHEDULE_ID, openDraft(null, adopt)]]) : new Map(),
   );
   const rows = scheduleRows(snapshot.crons, mine.schedules);
   const none = mine.schedules.length === 0 && mine.error === null && rows.length > 0;
   const id = shown === NEW_SCHEDULE_ID ? (promoted ?? shown) : shown;
-  const editor = id === null ? undefined : editors.get(id);
-  const saved = editor?.read().schedule;
-  const openRow = rows.find((row) => row.id === id) ?? (saved ? userRow(saved) : null);
+  const entry = id === null ? undefined : editors.get(id);
+  const editor = entry?.editor;
+  const openRow = rows.find((row) => row.id === id) ?? awaitingCreatedRow(entry);
   const adding = id === NEW_SCHEDULE_ID;
   const selected = adding ? NEW_SCHEDULE_ID : (openRow?.id ?? null);
   useLayoutEffect(() => {
@@ -184,23 +182,29 @@ export function SchedulesPage({
   }, [shown]);
   useLayoutEffect(() => {
     setEditors((was) => {
-      let next: Map<string, ScheduleEditor> | undefined;
-      for (const id of was.keys()) {
+      let next: Map<string, OpenEditor> | undefined;
+      for (const [id, entry] of was) {
         if (
           id !== selected &&
           !dockItems?.some((item) => item.kind === "schedule" && item.id === id)
         ) {
           next ??= new Map(was);
           next.delete(id);
+          continue;
+        }
+        const awaitingList = entry.awaitingList;
+        if (awaitingList !== null && mine.schedules.some(({ name }) => name === awaitingList)) {
+          next ??= new Map(was);
+          next.set(id, { ...entry, awaitingList: null });
         }
       }
       if (selected === NEW_SCHEDULE_ID && !was.has(NEW_SCHEDULE_ID)) {
         next ??= new Map(was);
-        next.set(NEW_SCHEDULE_ID, createScheduleEditor(null, adopt));
+        next.set(NEW_SCHEDULE_ID, openDraft(null, adopt));
       }
       return next ?? was;
     });
-  }, [adopt, dockItems, selected]);
+  }, [adopt, dockItems, mine.schedules, selected]);
   const heading = useRef<HTMLHeadingElement>(null);
   const peek = usePanelFocus({
     drawn: openRow !== null || adding,
@@ -230,9 +234,9 @@ export function SchedulesPage({
       openEditor(id, row.schedule);
     }
   };
-  const discard = (id: string, expected = editors.get(id)) => {
+  const discard = (id: string, expected = editors.get(id)?.editor) => {
     setEditors((was) => {
-      if (expected === undefined || was.get(id) !== expected) {
+      if (expected === undefined || was.get(id)?.editor !== expected) {
         return was;
       }
       const next = new Map(was);

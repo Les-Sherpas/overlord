@@ -96,11 +96,13 @@ export function useField({
   part,
   readers,
   onSaved,
+  run = (save) => void save(),
 }: {
   readonly project: string;
   readonly part: PartV1["part"];
   readonly readers: Readers;
   readonly onSaved?: (written: PromptWritten, change: PromptChange) => void;
+  readonly run?: (save: () => Promise<void>) => void;
 }) {
   const flow = usePromptSave({ confirmed: readers.shared, onSaved, project });
   const errorId = useId();
@@ -126,7 +128,7 @@ export function useField({
     <ConfirmChange
       busy={flow.busy}
       onCancel={flow.cancel}
-      onConfirm={(note) => void flow.confirm(note)}
+      onConfirm={(note) => run(() => flow.confirm(note))}
       pending={flow.pending}
       titles={readers.titles}
       words={(p) => editWords(part.title, p.blast.roles.length)}

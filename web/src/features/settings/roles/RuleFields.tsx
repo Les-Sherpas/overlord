@@ -1,5 +1,5 @@
-import type { ExampleKindV1, RuleV1 } from "@overlord/api/client/types.gen";
-import { pickedPlace, placeKey, placeOptions, type RuleDraft } from "@overlord/core/prompts/roles";
+import type { ExampleKindV1, RulePlaceV1, RuleV1 } from "@overlord/api/client/types.gen";
+import { placeKey, placeOptions, type RuleDraft } from "@overlord/core/prompts/roles";
 import { cn } from "cn";
 import { useId } from "react";
 import { Button } from "@/components/atoms/Button";
@@ -18,6 +18,7 @@ export function RuleFields({
   rule,
   rules,
   draft,
+  onPlace,
   setDraft,
   describedBy,
 }: {
@@ -27,6 +28,7 @@ export function RuleFields({
   /** Every rule of the part, in reading order: where this one can be read after. */
   readonly rules: readonly RuleV1[];
   readonly draft: RuleDraft;
+  readonly onPlace: (place: RulePlaceV1) => void;
   readonly setDraft: (d: RuleDraft) => void;
   readonly describedBy: string | undefined;
 }) {
@@ -56,7 +58,7 @@ export function RuleFields({
           onChange={(e) => {
             const picked = places.find((p) => p.key === e.target.value);
             if (picked !== undefined) {
-              setDraft({ ...draft, place: pickedPlace(rule, picked.place) });
+              onPlace(picked.place);
             }
           }}
           value={placeKey(draft.place ?? rule?.place ?? { at: "shipped" })}

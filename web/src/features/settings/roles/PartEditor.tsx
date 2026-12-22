@@ -10,15 +10,16 @@
 import type { PartV1, RuleV1 } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { usePart, useRevisions } from "@overlord/api/prompts/roles";
+import { useDraft } from "@overlord/core/prompts/drafts";
 import { rulesWithHistory } from "@overlord/core/prompts/history";
-import { newRule, type RuleDraft, ruleIdProblem } from "@overlord/core/prompts/roles";
+import { newRule, pickedPlace, type RuleDraft, ruleIdProblem } from "@overlord/core/prompts/roles";
 import { isGeneratedPart } from "@overlord/core/prompts/sharedParts";
 import { useId } from "react";
 import { Button } from "@/components/atoms/Button";
 import { Input } from "@/components/atoms/Input";
 import { BlockField } from "./BlockField";
 import { PartHistoryBar } from "./PartHistory";
-import { type Readers, SharedPanel, useDraftField } from "./partFields";
+import { type Readers, SharedPanel, useField } from "./partFields";
 import { RuleFields } from "./RuleFields";
 import { GeneratedRuleRow, RuleRow } from "./RuleRow";
 
@@ -39,16 +40,7 @@ function NewRule({
   readonly rules: readonly RuleV1[];
   readonly readers: Readers;
 }) {
-  const {
-    draft: typed,
-    editor: field,
-    setDraft: setTyped,
-  } = useDraftField<NewRuleDraft>({
-    field: "newRule",
-    part,
-    project,
-    readers,
-  });
+  const { field, form: typed, saving, setForm: setTyped } = useNewRule(part, project, readers);
   const idField = useId();
   if (typed === null) {
     return (
@@ -70,7 +62,8 @@ function NewRule({
   );
   const touched = id !== "";
   return (
-    <li className="flex flex-col gap-2 px-4 py-3">
+    <li className="px-4 py-3">
+      <fieldset className="flex min-w-0 flex-col gap-2" disabled={saving}>
       <div className="flex flex-col gap-1 text-xs">
         <label className="text-muted-foreground" htmlFor={idField}>
           Id: lowercase words joined by dashes, as other rules and notices name it

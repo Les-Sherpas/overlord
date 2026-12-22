@@ -1,10 +1,12 @@
-import type { PartV1, RuleV1 } from "@overlord/api/client/types.gen";
+import type { PartV1, RulePlaceV1, RuleV1 } from "@overlord/api/client/types.gen";
 import type { PartEdit } from "@overlord/api/prompts/roles";
 import {
   draftPlace,
   examplesText,
   firstLine,
   originText,
+  pickedPlace,
+  placeKey,
   type RuleEditDraft,
   ruleBase,
   ruleEdit,
@@ -18,6 +20,11 @@ import { Callout } from "@/components/molecules/Callout";
 import { RuleHistory } from "./PartHistory";
 import { DraftMoved, type Readers, SharedPanel, useDraftField, useField } from "./partFields";
 import { RuleFields } from "./RuleFields";
+
+type RuleRowDraft = RuleEditDraft & {
+  /** An explicit pick of the current position may undo a move that has not settled yet. */
+  readonly returnedTo: RulePlaceV1 | null;
+};
 
 /**
  * A rule Overlord writes (the peers text): its id, where it comes from and its text, never edited. An edit saved over
@@ -92,7 +99,7 @@ export function RuleRow({
     draft,
     editor: field,
     setDraft,
-  } = useDraftField<RuleEditDraft>({
+  } = useDraftField<RuleRowDraft>({
     field: `rule:${rule.id}`,
     part,
     project,
@@ -107,6 +114,16 @@ export function RuleRow({
       ) {
         return current;
       }
+      const writtenPlace = change.change.place;
+      const picked = current.place ?? current.returnedTo;
+      const place =
+        writtenPlace === undefined
+          ? current.place === submitted.place
+            ? null
+            : current.place
+          : picked === null || placeKey(picked) === placeKey(writtenPlace)
+            ? null
+            : picked;
       return {
         ...current,
         base: {
@@ -115,8 +132,8 @@ export function RuleRow({
           revision: written.revision,
           template: change.change.text ?? submitted.base.template,
         },
-        // A place that was saved is no longer a pending move. Keep a different pick made during the save.
-        place: current.place === submitted.place ? null : current.place,
+        place,
+        returnedTo: null,
       };
     },
   });
@@ -173,6 +190,7 @@ export function RuleRow({
                   base: ruleBase(rule, part.revision),
                   examples: rule.examples,
                   place: null,
+                  returnedTo: null,
                   text: rule.template,
                 })
               }
@@ -235,8 +253,8 @@ function RuleEditor({
   rule,
   rules,
 }: {
-  readonly draft: RuleEditDraft;
-  readonly setDraft: (draft: RuleEditDraft | null) => void;
+  readonly draft: RuleRowDraft;
+  readonly setDraft: (draft: RuleRowDraft | null) => void;
   readonly field: RuleField;
   readonly part: PartV1["part"];
   readonly readers: Readers;
@@ -251,9 +269,13 @@ function RuleEditor({
         describedBy={field.errorId}
         draft={{ ...draft, place: draftPlace(draft, rule) }}
         label={`Rule ${rule.id}`}
+        onPlace={(picked) => {
+          const place = pickedPlace(rule, picked);
+          setDraft({ ...draft, place, returnedTo: place === null ? picked : null });
+        }}
         rule={rule}
         rules={rules}
-        setDraft={(d) => setDraft({ ...d, base: draft.base })}
+        setDraft={({ examples, place, text }) => setDraft({ ...draft, examples, place, text })}
       />
       {moved ? (
         <DraftMoved

@@ -10,6 +10,7 @@ import type {
   SettingRow,
   Settings,
 } from "@overlord/api/client/types.gen";
+import { zRulePlaceV1 } from "@overlord/api/client/zod.gen";
 import { type Call, type Handler, serve } from "@overlord/api/testing/fakeOverlordd";
 import { SAMPLE_ASSEMBLY } from "@overlord/api/testing/prompts";
 import {
@@ -699,6 +700,52 @@ describe("Settings → Roles", () => {
       await vi.waitFor(() =>
         expect(writes().at(1)?.body).toMatchObject({
           examples: expect.arrayContaining([expect.objectContaining({ text: newer.trim() })]),
+        }),
+      );
+    });
+
+    it("keeps a move back to the original position picked during a save", async () => {
+      const first = holdResponse();
+      written = async ({ body }) => {
+        await first.promise;
+        const worker = texts.worker as PartV1;
+        if (typeof body !== "object" || body === null || !("place" in body)) {
+          throw new Error("Expected a move");
+        }
+        const place = zRulePlaceV1.parse(body.place);
+        const revision = worker.part.revision + 1;
+        texts = {
+          ...texts,
+          worker: {
+            ...worker,
+            part: { ...worker.part, revision },
+            rules: worker.rules.map((r) => (r.id === "red-ci" ? { ...r, place } : r)),
+          },
+        };
+        return answered("worker", revision);
+      };
+      await pickRole("Worker");
+      await openPart("Worker");
+      await userEvent.click(await screen.findByRole("button", { name: "Edit rule red-ci" }));
+      const place = screen.getByRole("combobox", { name: "Read in the part" });
+      expect(place).toHaveProperty("value", "shipped");
+      await userEvent.selectOptions(place, "first");
+      const save = screen.getByRole("button", { name: "Save" });
+      await userEvent.click(save);
+      await vi.waitFor(() => expect(writes()[0]?.body).toMatchObject({ place: { at: "first" } }));
+
+      await userEvent.selectOptions(place, "shipped");
+      await act(async () => first.release());
+      await vi.waitFor(() => expect(queryClient.isMutating()).toBe(0));
+
+      expect(place).toHaveProperty("value", "shipped");
+      expect(save).toHaveProperty("disabled", false);
+      expect(screen.queryByText("Changed since you opened it")).toBeNull();
+      await userEvent.click(save);
+      await vi.waitFor(() =>
+        expect(writes()[1]).toMatchObject({
+          body: { confirm: { revision: 4 }, place: { at: "shipped" } },
+          path: "/api/parts/worker/rules/red-ci",
         }),
       );
     });
