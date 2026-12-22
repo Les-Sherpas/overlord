@@ -1,6 +1,7 @@
 import type { Snapshot, UserSchedule } from "@overlord/api/client/types.gen";
-import { type Call, serve } from "@overlord/api/testing/fakeOverlordd";
+import { type Call, type Routes, serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { REFERENCE_VIEW } from "@overlord/api/testing/plugins";
 import {
   explained,
   scheduleRun,
@@ -10,14 +11,28 @@ import {
 import { snapshotOf } from "@overlord/api/testing/snapshot";
 import type { View } from "@overlord/core/table/view";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRouter,
+  RouterProvider,
+} from "@tanstack/react-router";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/atoms/Tooltip";
 import { SidebarProvider } from "@/components/organisms/Sidebar";
+import { DockFrame } from "@/features/dock/Dock";
+import { DockProvider, useDock } from "@/features/dock/DockProvider";
+import { closeOfTab } from "@/test/dockTabs";
+import { stubPaneWidth } from "@/test/paneWidth";
 import { SCHEDULES_VIEW, SchedulesPage } from "./SchedulesPage";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
 
 const PROJECT = "/test/workspace";
 /** The clock the route hands the page: 2027-01-15T08:00:30Z, the age step it reads at. */
@@ -114,7 +129,7 @@ function Harness({ crons, schedules, error, shown: open, initial }: Setup) {
   );
 }
 
-function renderSchedules(setup: Setup = {}): Call[] {
+function serveSchedules(routes: Routes = {}): Call[] {
   window.localStorage.clear();
   const calls = serve({
     "GET /api/models": () => ({ models: ["mimic/claude-haiku-5-5"], no_tool_choice: [] }),
@@ -129,7 +144,13 @@ function renderSchedules(setup: Setup = {}): Call[] {
         "at 09:00, Monday to Friday",
         (body as { text: string }).text.includes("*") ? "cron" : "model",
       ),
+    ...routes,
   });
+  return calls;
+}
+
+function renderSchedules(setup: Setup = {}, routes?: Routes): Call[] {
+  const calls = serveSchedules(routes);
   render(
     <QueryClientProvider client={new QueryClient()}>
       <SidebarProvider>
@@ -138,6 +159,43 @@ function renderSchedules(setup: Setup = {}): Call[] {
     </QueryClientProvider>,
   );
   return calls;
+}
+
+function MeasuredPage(props: Setup) {
+  return useDock().frameWidth === null ? null : <Harness {...props} />;
+}
+
+async function renderDockedSchedules(setup: Setup, routes?: Routes) {
+  stubPaneWidth(1440);
+  const calls = serveSchedules({
+    "GET /api/plugins": () => ({ ...REFERENCE_VIEW, plugins: [] }),
+    "GET /api/snapshot": () => fixture,
+    ...routes,
+  });
+  const router = createRouter({
+    history: createMemoryHistory({ initialEntries: ["/"] }),
+    routeTree: createRootRoute({
+      component: () => (
+        <DockProvider main={null} project={PROJECT}>
+          <DockFrame>
+            <MeasuredPage {...setup} />
+          </DockFrame>
+        </DockProvider>
+      ),
+    }),
+  });
+  await router.load();
+  const client = new QueryClient();
+  render(
+    <QueryClientProvider client={client}>
+      <TooltipProvider delay={0}>
+        <SidebarProvider>
+          <RouterProvider router={router} />
+        </SidebarProvider>
+      </TooltipProvider>
+    </QueryClientProvider>,
+  );
+  return { calls, client };
 }
 
 function table(): HTMLElement {
@@ -151,6 +209,17 @@ function row(name: string): HTMLElement {
     throw new Error(`${name} has no row`);
   }
   return found;
+}
+
+function holdSave() {
+  let finish: (saved: UserSchedule) => void = () => {
+    throw new Error("Save response was not deferred");
+  };
+  // The test lib predates Promise.withResolvers.
+  const pending = new Promise<UserSchedule>((resolve) => {
+    finish = resolve;
+  });
+  return { finish, pending };
 }
 
 describe("the Schedules page", () => {
@@ -236,6 +305,104 @@ describe("the Schedules page", () => {
 });
 
 describe("a user schedule's panel", () => {
+  it("opens the existing schedule's values from its row actions menu", async () => {
+    const user = userEvent.setup();
+    renderSchedules({ schedules: [DIGEST, PAUSED] });
+    await user.click(
+      within(row(DIGEST.title)).getByRole("button", { name: `Actions for ${DIGEST.title}` }),
+    );
+    await user.click(await screen.findByRole("menuitem", { name: "Edit…" }));
+    const panel = await screen.findByRole("region", { name: DIGEST.title });
+    expect(within(panel).getByLabelText("Title")).toHaveProperty("value", DIGEST.title);
+    expect(within(panel).getByLabelText("Prompt")).toHaveProperty("value", DIGEST.prompt);
+    expect(within(panel).getByLabelText("When")).toHaveProperty("value", DIGEST.schedule);
+  });
+
+  it("keeps edits on open dock tabs and drops a draft when its tab closes", async () => {
+    const user = userEvent.setup();
+    await renderDockedSchedules({ schedules: [DIGEST, PAUSED], shown: "user:morning-digest" });
+    const first = await screen.findByRole("tabpanel", { name: DIGEST.title });
+    await user.click(within(first).getByRole("button", { name: "Edit" }));
+    await user.type(within(first).getByLabelText("Title"), " draft");
+
+    await user.click(within(row(PAUSED.title)).getByRole("link", { name: PAUSED.title }));
+    const second = await screen.findByRole("tabpanel", { name: PAUSED.title });
+    await user.click(within(second).getByRole("button", { name: "Edit" }));
+    await user.type(within(second).getByLabelText("Title"), " notes");
+
+    await user.click(screen.getByRole("tab", { name: DIGEST.title }));
+    expect(within(first).getByLabelText("Title")).toHaveProperty("value", `${DIGEST.title} draft`);
+    await user.click(screen.getByRole("tab", { name: PAUSED.title }));
+    expect(within(second).getByLabelText("Title")).toHaveProperty("value", `${PAUSED.title} notes`);
+
+    await user.click(await closeOfTab(DIGEST.title, `Close ${DIGEST.title} (Delete)`));
+    await user.click(within(row(DIGEST.title)).getByRole("link", { name: DIGEST.title }));
+    const reopened = await screen.findByRole("tabpanel", { name: DIGEST.title });
+    await user.click(within(reopened).getByRole("button", { name: "Edit" }));
+    expect(within(reopened).getByLabelText("Title")).toHaveProperty("value", DIGEST.title);
+  });
+
+  it("keeps a newer edit when an older save succeeds", async () => {
+    const user = userEvent.setup();
+    const { finish, pending } = holdSave();
+    const calls = renderSchedules(
+      { schedules: [DIGEST], shown: "user:morning-digest" },
+      { "PUT /api/schedules/:name": () => pending },
+    );
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.type(screen.getByLabelText("Title"), " first");
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    await user.click(save);
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "PUT")?.body).toMatchObject({
+        title: `${DIGEST.title} first`,
+      }),
+    );
+
+    await user.type(screen.getByLabelText("Title"), " and second");
+    finish({ ...DIGEST, title: `${DIGEST.title} first` });
+    await screen.findByRole("button", { name: "Save" });
+    expect(screen.getByLabelText("Title")).toHaveProperty(
+      "value",
+      `${DIGEST.title} first and second`,
+    );
+  });
+
+  it("does not interrupt the active editor when another tab finishes saving", async () => {
+    const user = userEvent.setup();
+    const { finish, pending } = holdSave();
+    const { calls, client } = await renderDockedSchedules(
+      { schedules: [DIGEST, PAUSED], shown: "user:morning-digest" },
+      { "PUT /api/schedules/:name": () => pending },
+    );
+    const first = await screen.findByRole("tabpanel", { name: DIGEST.title });
+    await user.click(within(first).getByRole("button", { name: "Edit" }));
+    await user.click(within(first).getByRole("button", { name: "Explain" }));
+    const save = within(first).getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    await user.click(save);
+    await waitFor(() => expect(calls.some((call) => call.method === "PUT")).toBe(true));
+
+    await user.click(within(row(PAUSED.title)).getByRole("link", { name: PAUSED.title }));
+    const second = await screen.findByRole("tabpanel", { name: PAUSED.title });
+    await user.click(within(second).getByRole("button", { name: "Edit" }));
+    await user.type(within(second).getByLabelText("Title"), " notes");
+
+    await act(async () => {
+      finish(DIGEST);
+      await waitFor(() => expect(client.isMutating()).toBe(0));
+    });
+    expect(screen.getByRole("tab", { name: PAUSED.title }).getAttribute("aria-selected")).toBe(
+      "true",
+    );
+    await user.click(screen.getByRole("tab", { name: DIGEST.title }));
+    expect(await within(first).findByRole("button", { name: "Edit" })).toBeTruthy();
+    await user.click(screen.getByRole("tab", { name: PAUSED.title }));
+    expect(within(second).getByLabelText("Title")).toHaveProperty("value", `${PAUSED.title} notes`);
+  });
+
   it("shows when it runs, what it does and its runs with their ticket and session", () => {
     renderSchedules({ schedules: [DIGEST], shown: "user:morning-digest" });
     const panel = screen.getByRole("region", { name: "Morning digest" });
@@ -342,6 +509,35 @@ describe("the new schedule form", () => {
       schedule: "0 9 * * 1-5",
       title: "Digest",
     });
+  });
+
+  it("updates the newly created schedule instead of creating it again after more typing", async () => {
+    const user = userEvent.setup();
+    const { finish, pending } = holdSave();
+    const created = userSchedule({ name: "new-one", title: "Digest" });
+    const calls = renderSchedules(
+      { shown: "new" },
+      {
+        "POST /api/schedules": () => pending,
+        "PUT /api/schedules/:name": () => ({ ...created, title: "Digest revised" }),
+      },
+    );
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save.hasAttribute("disabled")).toBe(false));
+    await user.click(save);
+    await waitFor(() => expect(calls.some((call) => call.path === "/api/schedules")).toBe(true));
+
+    await user.type(screen.getByLabelText("Title"), " revised");
+    finish(created);
+    await user.click(await screen.findByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "PUT")).toMatchObject({
+        body: { title: "Digest revised" },
+        path: "/api/schedules/new-one",
+      }),
+    );
   });
 
   it("reads a crontab expression on its own once typing rests, without Explain", async () => {

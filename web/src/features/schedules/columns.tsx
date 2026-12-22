@@ -107,8 +107,8 @@ export function scheduleColumns({
   readonly now: number;
   /** A ticket's panel on the Tasks page, by slug. */
   readonly ticketLink: (slug: string) => InAppLink;
-  /** Opens a user schedule's panel in its edit form, by name. */
-  readonly onEdit: (name: string) => void;
+  /** Opens a user schedule's panel in its edit form, by row ID. */
+  readonly onEdit: (id: string) => void;
 }): Col<ScheduleTableRow>[] {
   const kindRank = (v: unknown) => KINDS.findIndex((k) => k === v);
   return [
@@ -202,10 +202,7 @@ export function scheduleColumns({
     {
       cell: ({ row }) =>
         row.original.kind === "user" ? (
-          <ScheduleMenu
-            onEdit={() => onEdit(row.original.kind === "user" ? row.original.schedule.name : "")}
-            schedule={row.original.schedule}
-          />
+          <ScheduleMenu onEdit={() => onEdit(row.original.id)} schedule={row.original.schedule} />
         ) : null,
       enableHiding: false,
       enableResizing: false,
