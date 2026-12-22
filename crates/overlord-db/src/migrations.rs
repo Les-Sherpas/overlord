@@ -1602,7 +1602,56 @@ END;",
     &memory_file_identities,
     // 143: keep slot numbers unique over the lifetime of a workspace, not just among its remaining slot rows.
     &merge_slot_numbers,
+    // 144: distinguish a ticket's incarnation and each successive holder assignment.
+    &ticket_assignments,
 ];
+
+/// Keep the token beside the ticket, but maintain it at the subject write boundary so an already-open predecessor
+/// connection also changes it. An epoch is an invalidation token, not a count of reassign commands: one command
+/// can leave the old session before joining the new one. It says nothing about which host process runs that session.
+fn ticket_assignments(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "CREATE TABLE ticket_assignments (
+            incarnation INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace TEXT NOT NULL,
+            slug TEXT NOT NULL,
+            epoch INTEGER NOT NULL DEFAULT 0 CHECK (typeof(epoch) = 'integer' AND epoch >= 0),
+            UNIQUE (workspace, slug),
+            FOREIGN KEY (workspace, slug) REFERENCES subjects(workspace, slug) ON DELETE CASCADE
+         );
+         INSERT INTO ticket_assignments (workspace, slug) SELECT workspace, slug FROM subjects;
+         CREATE TRIGGER ticket_assignment_insert_key BEFORE INSERT ON subjects
+           WHEN NEW.id IS NOT NULL AND EXISTS (
+             SELECT 1 FROM subjects WHERE workspace=NEW.workspace AND id=NEW.id AND slug<>NEW.slug
+           ) BEGIN
+           -- REPLACE via subjects_by_id would delete a different ticket without necessarily running a DELETE trigger.
+           SELECT RAISE(ABORT, 'ticket id already belongs to another slug');
+         END;
+         CREATE TRIGGER ticket_assignment_insert AFTER INSERT ON subjects BEGIN
+           -- A same-slug REPLACE can skip the DELETE trigger when recursive_triggers is off.
+           DELETE FROM ticket_assignments WHERE workspace=NEW.workspace AND slug=NEW.slug;
+           INSERT INTO ticket_assignments (workspace, slug) VALUES (NEW.workspace, NEW.slug);
+         END;
+         CREATE TRIGGER ticket_assignment_delete AFTER DELETE ON subjects BEGIN
+           DELETE FROM ticket_assignments WHERE workspace=OLD.workspace AND slug=OLD.slug;
+         END;
+         CREATE TRIGGER ticket_assignment_update_key BEFORE UPDATE OF workspace, slug, id ON subjects BEGIN
+           SELECT RAISE(ABORT, 'ticket workspace and slug cannot change')
+             WHERE OLD.workspace IS NOT NEW.workspace OR OLD.slug IS NOT NEW.slug;
+           SELECT RAISE(ABORT, 'ticket id already belongs to another slug')
+             WHERE OLD.id IS NOT NEW.id AND NEW.id IS NOT NULL AND EXISTS (
+               SELECT 1 FROM subjects WHERE workspace=NEW.workspace AND id=NEW.id AND slug<>NEW.slug
+             );
+         END;
+         CREATE TRIGGER ticket_assignment_edit AFTER UPDATE OF session ON subjects
+           WHEN OLD.session IS NOT NEW.session BEGIN
+           UPDATE ticket_assignments
+           SET epoch=CASE WHEN epoch=9223372036854775807
+                     THEN RAISE(ABORT, 'ticket assignment epoch exhausted') ELSE epoch+1 END
+           WHERE workspace=NEW.workspace AND slug=NEW.slug;
+         END;",
+    )
+}
 
 /// Reserve known identities even if the slot row is gone. Keep this at the INSERT boundary: the previous
 /// binary can still write after an upgrade, but a MAX+1 that would reuse a number must fail, not rebind it.
