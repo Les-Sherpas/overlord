@@ -729,7 +729,10 @@ fn add_refuses_a_session_retired_before_the_insert_can_take_its_write_lock() {
         retire_ann_in,
     );
     assert_eq!(refusal(result), "session 'Ann' is retired");
-    assert!(matches!(record_of(&a, KEY, "s2"), Err(Error::NotFound(_))));
+    assert_eq!(
+        refusal(record_of(&a, KEY, "s2")),
+        "no subject 's2' in workspace '/test/workspace'"
+    );
 }
 
 #[test]
