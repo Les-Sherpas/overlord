@@ -293,6 +293,47 @@ describe("the Questions tab reader", () => {
     });
   });
 
+  it("posts a held Go to the revision that was shown, never to its replacement", async () => {
+    const release = (id: number, version: string) =>
+      ask(id, "Lead", `<p>Ship ${version}?</p>`, {
+        call: "release",
+        question: {
+          context: [],
+          id: "release",
+          recommendation: null,
+          reversal: "revert the tag",
+          sets_going: `${version} goes out`,
+          template: "go",
+          title: `Ship ${version}?`,
+        },
+      });
+    snapshot = { ...fixture, asks: [release(17, "0.9.2")] };
+    calls = serve({
+      "GET /api/approvals": () => ({ approvals: [] }),
+      "GET /api/node-approvals": () => ({ approvals: [] }),
+      "GET /api/snapshot": () => snapshot,
+      "POST /api/asks/:id/answer": ({ params }) =>
+        params.id === "17"
+          ? Response.json({ error: "ask 17 is superseded" }, { status: 409 })
+          : { id: Number(params.id), state: "answered" },
+    });
+
+    renderTab();
+    await user().click(await screen.findByRole("button", { name: /^Go: .*0\.9\.2/u }));
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(0);
+
+    snapshot = { ...fixture, asks: [release(18, "0.9.3")] };
+    await act(() => client.invalidateQueries());
+    await screen.findByRole("button", { name: /^Go: .*0\.9\.3/u });
+    await passHold();
+    expect(calls.filter((call) => call.method === "POST")).toMatchObject([
+      { path: "/api/asks/17/answer", body: { data: { action: "go" } } },
+    ]);
+    expect(
+      (screen.getByRole("button", { name: /^Go: .*0\.9\.3/u }) as HTMLButtonElement).disabled,
+    ).toBe(false);
+  });
+
   it("copies displayed argument boundaries and never treats egress wording as a command", async () => {
     const keyboard = user();
     approvals = [{ ...APPROVAL, argv: ["config", "set", "two words", "", "[secret]"] }];

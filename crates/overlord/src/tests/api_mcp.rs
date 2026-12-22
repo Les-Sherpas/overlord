@@ -328,7 +328,7 @@ async fn the_main_session_reads_its_asks_by_their_tool_call_id_and_no_one_else_d
 }
 
 /// A lens may carry controls (`lens_set` `actions`), one that breaks the rule is refused with the fix; a question is asked
-/// with `question` alone, kept as an ask for the Questions panel (no chat lens), the same id revises it in place, and a
+/// with `question` alone, kept as an ask for the Questions panel (no chat lens), one open card per logical id, and a
 /// session holding no ticket is refused.
 #[tokio::test]
 async fn a_lens_takes_actions_and_a_question_is_asked_with_question_alone() {
@@ -373,7 +373,7 @@ async fn a_lens_takes_actions_and_a_question_is_asked_with_question_alone() {
     let open: i64 = db
         .conn()
         .query_row(
-            "SELECT count(*) FROM asks WHERE kind='question' AND request='ship'",
+            "SELECT count(*) FROM asks WHERE kind='question' AND request='ship' AND state='pending'",
             [],
             |r| r.get(0),
         )

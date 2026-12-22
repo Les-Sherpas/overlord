@@ -471,10 +471,10 @@ fn an_undelivered_answer_goes_gone_and_a_reopened_question_waits_again() {
     );
 }
 
-/// A session holds one open question per id: the same id again revises it in place (same row, the new question), and
+/// A session holds one open card per logical question id: a revision supersedes its answer id, and
 /// another id is another question beside it, superseding nothing; another session's question of the same id is its own.
 #[test]
-fn the_same_id_revises_the_open_question_in_place_and_other_ids_coexist() {
+fn revising_a_question_retires_its_answer_id_and_other_questions_coexist() {
     let db = world();
     init_workspace(&db, "/test/other", "Other", T0, &WorkspaceFields::default()).unwrap();
     let theirs = raise_question(
@@ -498,9 +498,13 @@ fn the_same_id_revises_the_open_question_in_place_and_other_ids_coexist() {
         T0 + 2.0,
     )
     .unwrap();
-    assert_eq!(revised, first, "a revision keeps its row");
+    assert_ne!(revised, first);
     assert_ne!(other, first);
-    let row = ask_of(&db, first).unwrap().unwrap();
+    assert_eq!(
+        ask_of(&db, first).unwrap().unwrap().state,
+        AskState::Superseded
+    );
+    let row = ask_of(&db, revised).unwrap().unwrap();
     assert_eq!(
         (
             row.state,
@@ -635,13 +639,12 @@ fn a_handoff_records_failed_superseded_delivery_and_preserves_a_confirmed_answer
     gone_asks(&db, T0 + 7.0, None).unwrap();
     assert_eq!(ask_of(&db, id).unwrap().unwrap().state, AskState::Cancelled);
     assert!(!pending_handoff(&db, KEY, "fix-it").unwrap());
-    assert!(
-        handoff_end_since(&db, KEY, "fix-it", T0 + 6.5)
-            .unwrap()
-            .answer_at
-            .is_some(),
-        "activity during an interrupted wake does not count as seeing the answer"
+    let end = handoff_end_since(&db, KEY, "fix-it", T0 + 6.5).unwrap();
+    assert_eq!(
+        end.answer_at, None,
+        "Main's receipt is not a worker wake receipt"
     );
+    assert_eq!(end.unconfirmed_wake_at, Some(T0 + 7.0));
 }
 
 #[test]
@@ -656,28 +659,35 @@ fn a_validated_answer_cannot_claim_a_revised_handoff() {
     crate::lenses::questions::answer_text(&observed.question().unwrap(), None).unwrap();
 
     let revised = go("result", "Publish the replacement?");
-    assert_eq!(
-        raise_handoff_question(&db, KEY, "Lead", &revised, None, "fix-it", T0 + 1.0).unwrap(),
-        id
-    );
+    let replacement =
+        raise_handoff_question(&db, KEY, "Lead", &revised, None, "fix-it", T0 + 1.0).unwrap();
     let stale =
         claim_user_answer(&db, &observed, AskState::Cancelled, None, "user", T0 + 2.0).unwrap();
     assert_eq!(stale, None);
-    assert_eq!(ask_of(&db, id).unwrap().unwrap().state, AskState::Pending);
+    assert_eq!(
+        ask_of(&db, id).unwrap().unwrap().state,
+        AskState::Superseded
+    );
     assert!(pending_handoff(&db, KEY, "fix-it").unwrap());
 
-    let latest = ask_of(&db, id).unwrap().unwrap();
+    let latest = ask_of(&db, replacement).unwrap().unwrap();
     assert_eq!(
         claim_user_answer(&db, &latest, AskState::Cancelled, None, "user", T0 + 3.0).unwrap(),
         Some(true)
+    );
+    reopen_ask(&db, replacement, T0 + 4.0).unwrap();
+    assert_eq!(
+        claim_user_answer(&db, &latest, AskState::Cancelled, None, "user", T0 + 5.0).unwrap(),
+        None,
+        "an answer validated before a different claim cannot win after that claim reopens"
     );
 }
 
 #[test]
 fn a_claimed_handoff_does_not_cover_wake_or_delay_a_successor_assignment() {
     use crate::store::asks::{
-        claim_user_answer, finish_handoff_dispatch, handoff_answer_sent, handoff_end_since,
-        handoff_holder, pending_handoff, raise_handoff_question,
+        HandoffWake, claim_user_answer, finish_handoff_dispatch, handoff_answer_sent,
+        handoff_end_since, handoff_holder, pending_handoff, raise_handoff_question,
     };
 
     let db = world();
@@ -717,7 +727,7 @@ fn a_claimed_handoff_does_not_cover_wake_or_delay_a_successor_assignment() {
     assert!(!pending_handoff(&db, KEY, "fix-it").unwrap());
     assert!(handoff_answer_sent(&db, id, T0 + 3.0).unwrap());
     assert_eq!(handoff_holder(&db, id).unwrap(), None);
-    finish_handoff_dispatch(&db, id, T0 + 4.0).unwrap();
+    finish_handoff_dispatch(&db, id, HandoffWake::Unconfirmed, T0 + 4.0).unwrap();
     assert!(!tickets::needs_handoff_close(&db, KEY, "fix-it").unwrap());
     assert_eq!(
         handoff_end_since(&db, KEY, "fix-it", T0).unwrap().latest_at,

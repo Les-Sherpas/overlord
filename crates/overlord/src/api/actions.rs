@@ -15,8 +15,8 @@ use super::schema::{
 use crate::notice::{Notice, OVERLORD, tell};
 use crate::rpc::agent_commands::{AgentCommand, QueuedMessageQueue};
 use crate::store::asks::{
-    AskKind, AskState, ask_of, claim_user_answer, finish_handoff_dispatch, handoff_answer_sent,
-    handoff_holder, reopen_ask, tool_answer_text, undelivered_ask,
+    AskKind, AskState, HandoffWake, ask_of, claim_user_answer, finish_handoff_dispatch,
+    handoff_answer_sent, handoff_holder, reopen_ask, tool_answer_text, undelivered_ask,
 };
 use crate::store::sessions::find_session;
 use crate::store::sessions::workspace_of_main;
@@ -325,12 +325,18 @@ pub async fn answer_ask(
                     }
                 })?
             };
-            if let Some((slug, holder)) = holder
-                && let Err(e) = wake_handoff_holder(deps, ask.id, state, &slug, &holder).await
-            {
-                tracing::warn!(ask = ask.id, error = %e.message(), "could not wake question's ticket holder");
-            }
-            finish_handoff_dispatch(&deps.db(), ask.id, deps.now())?;
+            let wake = if let Some((slug, holder)) = holder {
+                match wake_handoff_holder(deps, ask.id, state, &slug, &holder).await {
+                    Ok(()) => HandoffWake::Accepted,
+                    Err(e) => {
+                        tracing::warn!(ask = ask.id, error = %e.message(), "could not wake question's ticket holder");
+                        HandoffWake::Unconfirmed
+                    }
+                }
+            } else {
+                HandoffWake::Unconfirmed
+            };
+            finish_handoff_dispatch(&deps.db(), ask.id, wake, deps.now())?;
             dispatch.active = false;
         }
         return Ok((
@@ -369,7 +375,12 @@ struct HandoffDispatch<'a> {
 impl Drop for HandoffDispatch<'_> {
     fn drop(&mut self) {
         if self.active
-            && let Err(e) = finish_handoff_dispatch(&self.deps.db(), self.id, self.deps.now())
+            && let Err(e) = finish_handoff_dispatch(
+                &self.deps.db(),
+                self.id,
+                HandoffWake::Unconfirmed,
+                self.deps.now(),
+            )
         {
             tracing::warn!(ask = self.id, error = %e.message(), "could not abandon interrupted handoff dispatch");
         }

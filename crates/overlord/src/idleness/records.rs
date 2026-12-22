@@ -312,7 +312,7 @@ pub(crate) fn clear_managed_watch(
         return Ok(None);
     }
     may_clear(db, key, row, who)?;
-    let cleared = publish_clear_transaction(db, |conn| {
+    publish_clear_transaction(db, |conn| {
         if blockers::clear_on(
             conn,
             key,
@@ -330,10 +330,7 @@ pub(crate) fn clear_managed_watch(
             prose: row.prose.clone(),
         };
         Ok(Some(prepare_notice(db, key, row.id, entry, clear, true)?))
-    })?;
-    cleared
-        .map(Some)
-        .ok_or_else(|| Error::refused(format!("B{} has already ended", row.id)))
+    })
 }
 
 pub(crate) enum ProbeEnd {

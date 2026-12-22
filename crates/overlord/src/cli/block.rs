@@ -1544,6 +1544,43 @@ mod tests {
     }
 
     #[test]
+    fn a_managed_probe_clear_is_idempotent_only_through_subject_block() {
+        let s = Suite::new();
+        let db = open_db(&s);
+        let id = blockers::raise(
+            &db,
+            KEY,
+            &NewBlocker {
+                slug: "ann-work",
+                kind: BlockerKind::Wait,
+                name: "probe:synthetic-result-reported",
+                target: None,
+                prose: "Wait for the synthetic result",
+                detail: None,
+                owner: None,
+                raised_by: "Q",
+                next_ts: None,
+                every_s: None,
+            },
+            1.0,
+        )
+        .unwrap()
+        .0;
+        let id = format!("B{id}");
+        let clear = || s.verb("Q", "block", &["--slug", "ann-work", "--clear", &id]);
+        assert_eq!(clear().json()["cleared"], true);
+        let duplicate = clear();
+        assert_eq!(duplicate.code, 0, "{}{}", duplicate.out, duplicate.err);
+        assert_eq!(duplicate.json()["cleared"], false);
+        assert!(
+            blocker_clear(&s, "Q", &id, "already ended")
+                .error()
+                .contains("already ended")
+        );
+        assert_eq!(notices_to(&s, "Ann").len(), 1);
+    }
+
+    #[test]
     fn the_main_session_clears_a_card_of_each_kind_and_records_itself_and_the_reason() {
         let s = Suite::new();
         for (kind, raised_by) in [

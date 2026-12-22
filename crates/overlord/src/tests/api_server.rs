@@ -1513,8 +1513,16 @@ async fn answering_a_main_handoff_wakes_only_its_current_holder_once() {
         T0,
     )
     .unwrap();
-    let q = go_question("handoff-decision");
-    let id = raise_handoff_question(&db, KEY, "Lead", &q, None, "handoff", T0).unwrap();
+    let mut q = go_question("handoff-decision");
+    let clicked = raise_handoff_question(&db, KEY, "Lead", &q, None, "handoff", T0).unwrap();
+    let data = json!({ "action": "go", "note": "only main should read this" });
+    let payload = json!({ "data": data });
+    q.title = "Ship the replacement instead?".to_owned();
+    q.kind = QuestionKind::Go {
+        sets_going: "a different release".to_owned(),
+        reversal: "remove the new tag".to_owned(),
+    };
+    let id = raise_handoff_question(&db, KEY, "Lead", &q, None, "handoff", T0 + 1.0).unwrap();
     assert!(pending_handoff(&db, KEY, "handoff").unwrap());
     db.conn()
         .execute(
@@ -1529,16 +1537,29 @@ async fn answering_a_main_handoff_wakes_only_its_current_holder_once() {
     let api = app(deps);
     let browser = As::Session(sign_in(&db, now));
     let path = format!("/api/asks/{id}/answer");
-    let data = json!({ "action": "go", "note": "only main should read this" });
-    let payload = json!({ "data": data });
     assert_eq!(
-        post_as(&api, &browser, &path, &payload).await.status,
-        StatusCode::OK
-    );
-    assert_eq!(
-        post_as(&api, &browser, &path, &payload).await.status,
+        post_as(
+            &api,
+            &browser,
+            &format!("/api/asks/{clicked}/answer"),
+            &payload
+        )
+        .await
+        .status,
         StatusCode::CONFLICT
     );
+    assert!(pending_handoff(&db, KEY, "handoff").unwrap());
+    assert!(
+        f.rpc.calls().is_empty(),
+        "the old click reached neither Main nor the worker"
+    );
+    let (a, b) = tokio::join!(
+        post_as(&api, &browser, &path, &payload),
+        post_as(&api, &browser, &path, &payload)
+    );
+    let mut statuses = [a.status.as_u16(), b.status.as_u16()];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 409]);
     assert!(!pending_handoff(&db, KEY, "handoff").unwrap());
     assert_eq!(
         f.rpc.calls(),
@@ -1560,6 +1581,57 @@ async fn answering_a_main_handoff_wakes_only_its_current_holder_once() {
             ]),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_failed_holder_notification_preserves_the_main_answer_but_not_wake_grace() {
+    use crate::store::asks::{handoff_end_since, pending_handoff, raise_handoff_question};
+
+    let f = Fixture::new();
+    let db = f.open_db();
+    tickets::add(
+        &db,
+        KEY,
+        &NewTicket {
+            slug: "handoff",
+            title: "Synthetic handoff",
+            session: Some("Ann"),
+            ..NewTicket::default()
+        },
+        T0,
+    )
+    .unwrap();
+    let q = go_question("decision");
+    let id = raise_handoff_question(&db, KEY, "Lead", &q, None, "handoff", T0).unwrap();
+    f.rpc.0.lock().unwrap().refuse.insert(
+        "prompt".to_owned(),
+        "holder transport unavailable".to_owned(),
+    );
+    let now = T0 + 1.0;
+    let mut deps = f.deps_at(now);
+    deps.web = Some(Fixture::web());
+    let api = app(deps);
+    let response = post_as(
+        &api,
+        &As::Session(sign_in(&db, now)),
+        &format!("/api/asks/{id}/answer"),
+        &json!({ "data": { "action": "go" } }),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text);
+    assert_eq!(ask_of(&db, id).unwrap().unwrap().state, AskState::Answered);
+    assert!(!pending_handoff(&db, KEY, "handoff").unwrap());
+    assert_eq!(
+        f.rpc
+            .calls()
+            .iter()
+            .map(|call| (call[0].as_str().unwrap(), call[1].as_str().unwrap()))
+            .collect::<Vec<_>>(),
+        [("steer", "Lead"), ("prompt", "Ann")],
+    );
+    let outcome = handoff_end_since(&db, KEY, "handoff", T0).unwrap();
+    assert_eq!(outcome.unconfirmed_wake_at, Some(now));
+    assert_eq!(outcome.answer_at, None);
 }
 
 /// A `choice` question of id `id`: ship or wait, ship recommended.

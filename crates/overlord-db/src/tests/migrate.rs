@@ -128,6 +128,38 @@ fn open_legacy_probes_with_missing_attribution_get_a_tracked_wake() {
 }
 
 #[test]
+fn a_legacy_queued_answer_id_cannot_answer_the_question_reopened_by_migration() {
+    let conn = enforcing();
+    migrate(&conn, &MIGRATIONS[..148]).unwrap();
+    conn.execute(
+        "INSERT INTO asks (id, session, pid, request, html, created_ts, kind, urgent)
+            VALUES (17, 'Lead', 0, 'ship', '{\"title\":\"Ship the replacement?\"}', 1, 'question', 'today')",
+        [],
+    )
+    .unwrap();
+    migrate(&conn, MIGRATIONS).unwrap();
+    assert_eq!(
+        conn.execute(
+            "UPDATE asks SET state='answered' WHERE id=17 AND state='pending'",
+            []
+        )
+        .unwrap(),
+        0,
+        "an answer queued before upgrade still posts id 17"
+    );
+    let (fresh, logical_id, title, urgent) = conn.query_row(
+        "SELECT id, request, json_extract(html, '$.title'), urgent FROM asks WHERE state='pending' AND kind='question'",
+        [],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?)),
+    ).unwrap();
+    assert_ne!(fresh, 17);
+    assert_eq!(
+        (logical_id.as_str(), title.as_str(), urgent.as_str()),
+        ("ship", "Ship the replacement?", "today")
+    );
+}
+
+#[test]
 fn the_schema_version_is_the_step_count_and_step_one_is_schema_sql() {
     assert_eq!(SCHEMA_VERSION, i64::try_from(MIGRATIONS.len()).unwrap());
     let stepped = Connection::open_in_memory().unwrap();

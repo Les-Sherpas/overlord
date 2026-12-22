@@ -935,7 +935,7 @@ async fn a_card_the_main_session_clears_is_not_reopened_for_the_same_stop() {
 async fn a_pending_main_handoff_covers_later_stops_after_clear_until_withdrawn() {
     use crate::lenses::questions::{Question, QuestionKind};
     use crate::store::asks::{
-        AskState, claim_user_answer, finish_handoff_dispatch, handoff_answer_sent,
+        AskState, HandoffWake, claim_user_answer, finish_handoff_dispatch, handoff_answer_sent,
         raise_handoff_question, raise_question, withdraw_question,
     };
 
@@ -954,9 +954,11 @@ async fn a_pending_main_handoff_covers_later_stops_after_clear_until_withdrawn()
     let card = fx.card("a", "undeclared-stop").unwrap();
     blockers::clear(&fx.db(), KEY, card.id, "Lead", "cleared", T0 + 140.0).unwrap();
 
-    assert_eq!(
-        raise_handoff_question(&fx.db(), KEY, "Lead", &question, None, "a", T0 + 145.0).unwrap(),
-        id
+    let linked =
+        raise_handoff_question(&fx.db(), KEY, "Lead", &question, None, "a", T0 + 145.0).unwrap();
+    assert_ne!(
+        linked, id,
+        "linking changes the question's authorization scope"
     );
     fx.gate(T0 + 170.0).await;
     none(&fx.cards("a"));
@@ -995,7 +997,7 @@ async fn a_pending_main_handoff_covers_later_stops_after_clear_until_withdrawn()
     assert!(handoff_answer_sent(&fx.db(), next, T0 + 290.0).unwrap());
     fx.gate(T0 + 340.0).await;
     none(&fx.cards("a")); // A slow worker wake is still in flight.
-    finish_handoff_dispatch(&fx.db(), next, T0 + 350.0).unwrap();
+    finish_handoff_dispatch(&fx.db(), next, HandoffWake::Accepted, T0 + 350.0).unwrap();
     let mut later = question;
     later.id = "second-result".to_owned();
     raise_handoff_question(&fx.db(), KEY, "Lead", &later, None, "a", T0 + 351.0).unwrap();
@@ -1011,6 +1013,50 @@ async fn a_pending_main_handoff_covers_later_stops_after_clear_until_withdrawn()
         ["broken-agent/undeclared-stop"],
         "a wake that never led to a turn does not hold the ticket"
     );
+}
+
+#[tokio::test]
+async fn an_unconfirmed_handoff_wake_is_infrastructure_failure_not_an_undeclared_stop() {
+    use crate::lenses::questions::{Question, QuestionKind};
+    use crate::store::asks::{
+        AskState, HandoffWake, ask_of, claim_user_answer, finish_handoff_dispatch,
+        handoff_answer_sent, pending_handoff, raise_handoff_question,
+    };
+
+    let (fx, file) = gate_fx(T0 + 100.0);
+    let q = Question {
+        id: "result".to_owned(),
+        title: "Did the synthetic check pass?".to_owned(),
+        context: Vec::new(),
+        recommendation: None,
+        kind: QuestionKind::Done {
+            command: "Report the result".to_owned(),
+        },
+    };
+    let id = raise_handoff_question(&fx.db(), KEY, "Lead", &q, None, "a", T0 + 120.0).unwrap();
+    let ask = ask_of(&fx.db(), id).unwrap().unwrap();
+    claim_user_answer(
+        &fx.db(),
+        &ask,
+        AskState::Cancelled,
+        None,
+        "user",
+        T0 + 130.0,
+    )
+    .unwrap();
+    assert!(handoff_answer_sent(&fx.db(), id, T0 + 131.0).unwrap());
+    finish_handoff_dispatch(&fx.db(), id, HandoffWake::Unconfirmed, T0 + 132.0).unwrap();
+    assert!(!pending_handoff(&fx.db(), KEY, "a").unwrap());
+
+    fx.gate(T0 + 133.0).await;
+    assert_eq!(fx.cards("a"), ["broken-infra/handoff-wake-unconfirmed"]);
+    let infra = fx.card("a", "handoff-wake-unconfirmed").unwrap();
+    blockers::clear(&fx.db(), KEY, infra.id, "Lead", "followed up", T0 + 135.0).unwrap();
+    fx.gate(T0 + 180.0).await;
+    none(&fx.cards("a"));
+    stamp(&file, T0 + 200.0);
+    fx.gate(T0 + 230.0).await;
+    assert_eq!(fx.cards("a"), ["broken-agent/undeclared-stop"]);
 }
 
 #[tokio::test]

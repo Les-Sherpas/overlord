@@ -1635,6 +1635,16 @@ END;",
              ALTER TABLE asks ADD COLUMN handoff_sent_ts REAL;
              ALTER TABLE asks ADD COLUMN handoff_epoch INTEGER;
              ALTER TABLE asks ADD COLUMN revision INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE asks ADD COLUMN handoff_wake_accepted_ts REAL;
+             -- Old clients may have queued an answer to a version that used this same numeric id. Retire
+             -- every mutable pending question id before serving the first snapshot with immutable ids.
+             CREATE TEMP TABLE handoff_legacy_question_ids AS
+               SELECT id FROM asks WHERE kind='question' AND state='pending';
+             UPDATE asks SET state='superseded' WHERE id IN (SELECT id FROM handoff_legacy_question_ids);
+             INSERT INTO asks (session, pid, request, html, created_ts, kind, slug, urgent)
+               SELECT session, pid, request, html, created_ts, kind, slug, urgent
+               FROM asks WHERE id IN (SELECT id FROM handoff_legacy_question_ids) ORDER BY id;
+             DROP TABLE handoff_legacy_question_ids;
              ALTER TABLE blockers ADD COLUMN tracked_probe_wake INTEGER NOT NULL DEFAULT 0;
              ALTER TABLE blockers ADD COLUMN managed_clear_epoch INTEGER;
              ALTER TABLE blockers ADD COLUMN woken_incarnation INTEGER;

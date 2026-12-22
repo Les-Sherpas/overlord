@@ -457,7 +457,7 @@ async fn a_merged_ticket_whose_last_hold_was_cleared_by_hand_waits_for_its_sessi
 async fn merged_and_documentalist_tickets_require_explicit_close_after_main_handoff() {
     use crate::lenses::questions::{Question, QuestionKind};
     use crate::store::asks::{
-        AskState, claim_user_answer, finish_handoff_dispatch, handoff_answer_sent,
+        AskState, HandoffWake, claim_user_answer, finish_handoff_dispatch, handoff_answer_sent,
         raise_handoff_question,
     };
 
@@ -503,7 +503,7 @@ async fn merged_and_documentalist_tickets_require_explicit_close_after_main_hand
         rusqlite::params![T0 + 12.0, KEY],
     );
     for id in [held, research] {
-        finish_handoff_dispatch(&fx.swarm.db(), id, T0 + 15.0).unwrap();
+        finish_handoff_dispatch(&fx.swarm.db(), id, HandoffWake::Accepted, T0 + 15.0).unwrap();
     }
     // Ann's already-running turn writes after the receipt; its follow-up is still queued.
     fx.sql(
@@ -529,7 +529,7 @@ async fn merged_and_documentalist_tickets_require_explicit_close_after_main_hand
 async fn activity_in_an_existing_turn_during_a_handoff_wake_cannot_autoclose() {
     use crate::lenses::questions::{Question, QuestionKind};
     use crate::store::asks::{
-        AskState, claim_user_answer, finish_handoff_dispatch, handoff_answer_sent,
+        AskState, HandoffWake, claim_user_answer, finish_handoff_dispatch, handoff_answer_sent,
         raise_handoff_question,
     };
 
@@ -567,7 +567,7 @@ async fn activity_in_an_existing_turn_during_a_handoff_wake_cannot_autoclose() {
         "UPDATE sessions SET last_activity_ts=? WHERE workspace=? AND name='Ann'",
         rusqlite::params![T0 + 12.0, KEY],
     );
-    finish_handoff_dispatch(&fx.swarm.db(), id, T0 + 20.0).unwrap();
+    finish_handoff_dispatch(&fx.swarm.db(), id, HandoffWake::Accepted, T0 + 20.0).unwrap();
     assert_eq!(fx.close(T0 + 21.0).await, NONE);
     fx.sql(
         "UPDATE sessions SET last_activity_ts=? WHERE workspace=? AND name='Ann'",
