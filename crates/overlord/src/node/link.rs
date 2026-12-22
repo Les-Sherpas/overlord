@@ -624,20 +624,15 @@ impl Links {
         self.call_frame(node, body, sent, None).await
     }
 
-    /// Enqueue a retirement stop only while its exact placement still owns the receipt. Delivery itself remains an ACK.
-    pub(crate) async fn call_retirement_stop(
+    /// Enqueue a node stop or spawn only while its exact placement owns the name.
+    pub(crate) async fn call_placed(
         &self,
         node: &NodeId,
         session: &str,
         claim: PlacementId,
-        deadline_secs: u32,
+        body: Body,
     ) -> Result<(), Error> {
-        let stop = StopBody {
-            session: session.to_owned(),
-            mode: StopMode::Quiet,
-            deadline_secs,
-        };
-        self.call_frame(node, Body::Stop(stop), |_| {}, Some((session, claim)))
+        self.call_frame(node, body, |_| {}, Some((session, claim)))
             .await
     }
 
@@ -646,7 +641,7 @@ impl Links {
         node: &NodeId,
         body: Body,
         sent: impl FnOnce(&FrameId),
-        retirement: Option<(&str, PlacementId)>,
+        placement: Option<(&str, PlacementId)>,
     ) -> Result<(), Error> {
         let t = body.frame_type().as_str();
         let unavailable =
@@ -657,13 +652,17 @@ impl Links {
                 .get_mut(node)
                 .filter(|link| link.conn.is_some())
                 .ok_or_else(|| unavailable("not connected"))?;
+            let is_stop = matches!(body, Body::Stop(_));
             let enqueue = || {
                 self.send_on(link, node, body)
                     .ok_or_else(|| unavailable("its connection closed"))
             };
             // Incoming status takes these same locks in the same order. Nothing awaits under either one.
-            let frame = match retirement {
-                Some((session, claim)) => self.placed.with_retirement(session, claim, enqueue)?,
+            let frame = match placement {
+                Some((session, claim)) if is_stop => {
+                    self.placed.with_node_stop(session, claim, enqueue)?
+                }
+                Some((session, claim)) => self.placed.with_spawn(session, claim, enqueue)?,
                 None => enqueue()?,
             };
             sent(&frame.id);

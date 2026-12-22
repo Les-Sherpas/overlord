@@ -17,7 +17,6 @@ use crate::node::link::LiveNode;
 use crate::node::offline::{ParkReason, Parked};
 use crate::rpc::agent_commands::AgentCommand;
 use crate::rpc::backend::{Backend, BoxFuture};
-use crate::rpc::remote::RemoteBackend;
 use crate::session_files::session::SessionModel;
 use crate::store::sessions::is_main_pane;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
@@ -370,26 +369,7 @@ impl SessionHost for RpcHost {
             if is_main_pane(&lock(&self.db), pane)? {
                 return Err(Error::refused("refused: main session home"));
             }
-            if let Some(links) = self.backend.links()
-                && let Some((claim, _)) = links.placed.claimed(pane)
-            {
-                let changed = || Error::refused(format!("{pane}: home changed during retirement"));
-                if self.backend.local_home_known(pane).await? {
-                    return Err(changed());
-                }
-                if is_main_pane(&lock(&self.db), pane)? {
-                    return Err(Error::refused("refused: main session home"));
-                }
-                RemoteBackend::new(Arc::clone(&links))
-                    .retire_placed(pane, claim)
-                    .await?;
-                if self.backend.local_home_known(pane).await? || !links.placed.has_claim(pane, None)
-                {
-                    return Err(changed());
-                }
-                return Ok("ok");
-            }
-            close_synchronous_home(self, pane).await
+            self.backend.close_local_home(pane).await
         })
     }
 

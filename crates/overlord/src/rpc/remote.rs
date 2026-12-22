@@ -156,16 +156,12 @@ impl RemoteBackend {
     ) -> Result<(), Error> {
         let session = &spec.session;
         let body = self.spawn_body(spec, placed)?;
-        let attempt = self.links.placed.reserve_spawn(session, claim)?;
-        let sent = self.links.call(&placed.node, body).await;
-        // A pre-send unavailability or a refusal of this frame means no spawn reached its node host.
-        if let Err(Error::Refused { .. } | Error::Unavailable(_)) = &sent {
-            self.links.placed.spawn_refused(
-                session,
-                claim,
-                attempt,
-                matches!(&sent, Err(Error::Refused { .. })),
-            );
+        let sent = self
+            .links
+            .call_placed(&placed.node, session, claim, body)
+            .await;
+        if matches!(&sent, Err(Error::Refused { .. })) {
+            self.links.placed.spawn_refused(session, claim);
         }
         sent
     }
@@ -328,63 +324,41 @@ impl RemoteBackend {
             .await
     }
 
-    /// A retirement needs the terminal status of this exact placement, not the stop frame's receipt.
-    pub(crate) async fn retire_placed(
+    /// `node stop` addresses only this placement. Admission retires its node membership, not its worker files.
+    pub(crate) async fn stop_node_member(
         &self,
         session: &str,
         claim: PlacementId,
+        workspace: &str,
+        now: f64,
     ) -> Result<(), Error> {
-        let (_, placed) = self
-            .links
-            .placed
-            .claimed(session)
-            .filter(|(id, _)| *id == claim)
-            .ok_or_else(|| Error::refused(format!("{session}: home changed before retirement")))?;
-        let placed = Self::require_awake(session, placed)?;
-        let receipt = self.links.placed.begin_retirement(session, claim)?;
-        let unanswered = match self
-            .links
-            .call_retirement_stop(&placed.node, session, claim, STOP_DEADLINE_SECS)
-            .await
-        {
-            Ok(()) => None,
-            Err(error @ Error::Unanswered(_)) => Some(error),
-            Err(error) => {
-                self.links.placed.cancel_retirement(session, claim);
-                return Err(error);
-            }
-        };
+        let placed = self.awake_claimed(session, claim)?;
+        let pending = self.links.placed.begin_node_stop(session, claim)?;
+        self.links
+            .call_placed(&placed.node, session, claim, Self::quiet_stop(session))
+            .await?;
+        pending.admitted(workspace, now)
+    }
 
-        let within = std::time::Duration::from_secs(u64::from(STOP_DEADLINE_SECS))
-            + super::supervisor::STOP_TIMEOUT
-            + super::supervisor::KILL_TIMEOUT
-            + crate::node::run::POLL_EVERY;
-        match tokio::time::timeout(within, receipt).await {
-            Ok(Ok(outcome)) => outcome,
-            Ok(Err(_)) => Err(Error::refused(format!(
-                "{session}: home changed before its closure was confirmed"
-            ))),
-            Err(_) => Err(unanswered.unwrap_or_else(|| {
-                Error::Unanswered(format!(
-                    "{session}: node {} did not confirm home closure within {} s",
-                    placed.node_name,
-                    within.as_secs()
-                ))
-            })),
+    fn quiet_stop(session: &str) -> Body {
+        Body::Stop(StopBody {
+            session: session.to_owned(),
+            mode: StopMode::Quiet,
+            deadline_secs: STOP_DEADLINE_SECS,
+        })
+    }
+
+    fn require_local_retirement(&self, session: &str) -> Result<(), Error> {
+        if !self.links.placed.has_claim(session, None) {
+            return Err(Error::refused(format!(
+                "{session}: node home closure cannot be confirmed for retirement"
+            )));
         }
+        Ok(())
     }
 
     async fn send_quiet_stop(&self, session: &str, node: &NodeId) -> Result<(), Error> {
-        self.links
-            .call(
-                node,
-                Body::Stop(StopBody {
-                    session: session.to_owned(),
-                    mode: StopMode::Quiet,
-                    deadline_secs: STOP_DEADLINE_SECS,
-                }),
-            )
-            .await
+        self.links.call(node, Self::quiet_stop(session)).await
     }
 
     async fn stop_on(
@@ -397,7 +371,14 @@ impl RemoteBackend {
         if !self.links.placed.stopping_if(session, after, claim) {
             return Err(not_placed(session));
         }
-        let sent = self.send_quiet_stop(session, node).await;
+        let sent = match claim {
+            Some(claim) => {
+                self.links
+                    .call_placed(node, session, claim, Self::quiet_stop(session))
+                    .await
+            }
+            None => self.send_quiet_stop(session, node).await,
+        };
         if sent.is_err() && (claim.is_none() || !matches!(&sent, Err(Error::Unanswered(_)))) {
             if let Some(claim) = claim {
                 self.links.placed.stop_failed_if(session, Some(claim));
@@ -473,6 +454,13 @@ impl Backend for RemoteBackend {
 
     fn local_home_known<'a>(&'a self, _: &'a str) -> BoxFuture<'a, bool> {
         Box::pin(async { Ok(false) })
+    }
+
+    fn close_local_home<'a>(&'a self, session: &'a str) -> BoxFuture<'a, &'static str> {
+        Box::pin(async move {
+            self.require_local_retirement(session)?;
+            Ok("already gone")
+        })
     }
 
     /// A session stopping for good is no longer known here, as a local session once stopped.
@@ -755,6 +743,15 @@ impl Backend for Routed {
 
     fn stop<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
         Box::pin(async move { self.of(session).await?.stop(session).await })
+    }
+
+    fn close_local_home<'a>(&'a self, session: &'a str) -> BoxFuture<'a, &'static str> {
+        Box::pin(async move {
+            self.remote.require_local_retirement(session)?;
+            let detail = self.local.close_local_home(session).await?;
+            self.remote.require_local_retirement(session)?;
+            Ok(detail)
+        })
     }
 
     fn stop_for_relaunch<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {

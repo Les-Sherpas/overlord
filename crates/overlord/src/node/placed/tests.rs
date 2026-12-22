@@ -15,6 +15,8 @@ use serde_json::{Map, Value, json};
 use super::{AfterStop, PlacedSessions};
 use crate::node::offline::{OfflineChoice, ParkReason};
 use crate::rpc::watch::{Queue, WatchFrame};
+use crate::store::sessions::{add_node_session, node_sessions, set_session_node};
+use crate::store::workspaces::{WorkspaceFields, init_workspace};
 
 fn laptop() -> NodeId {
     NodeId("nd_laptop".to_owned())
@@ -385,6 +387,110 @@ fn a_session_stopping_is_neither_placed_again_until_its_node_reports_it_stopped(
     placed.stopping("A", AfterStop::Forget);
     placed.stop_failed("A");
     assert_eq!(placed.get("A").unwrap().stopping, None);
+}
+
+#[test]
+fn an_unanswered_node_stop_can_be_retried_after_a_central_restart() {
+    const WORKSPACE: &str = "/test/workspace";
+    let db = Arc::new(Mutex::new(testdb()));
+    {
+        let conn = db.lock().unwrap();
+        init_workspace(&conn, WORKSPACE, "Lead", 1.0, &WorkspaceFields::default()).unwrap();
+        add_node_session(&conn, WORKSPACE, "A", "laptop", None, 1.0).unwrap();
+    }
+    let node = laptop();
+    let previous_central = reloaded(&db);
+    previous_central
+        .place("A", &node, "laptop", "folders/a")
+        .unwrap();
+    let (claim, _) = previous_central.claimed("A").unwrap();
+    let before_crash = previous_central.begin_node_stop("A", claim).unwrap();
+    previous_central
+        .with_node_stop("A", claim, || Ok(()))
+        .unwrap();
+    previous_central.event(&node, "laptop", not_running(1));
+
+    // Reload before the old caller's guard can clean anything up.
+    let placed = reloaded(&db);
+    drop(before_crash);
+    let (claim, _) = placed.claimed("A").unwrap();
+    assert!(
+        node_sessions(&db.lock().unwrap(), WORKSPACE)
+            .unwrap()
+            .contains_key("A")
+    );
+    let retry = placed.begin_node_stop("A", claim).unwrap();
+    placed.with_node_stop("A", claim, || Ok(())).unwrap();
+    placed.event(&node, "laptop", not_running(2));
+
+    // An ACK from the selected node is not permission to retire membership that now belongs elsewhere.
+    set_session_node(&db.lock().unwrap(), WORKSPACE, "A", Some("box")).unwrap();
+    assert!(retry.admitted(WORKSPACE, 2.0).is_err());
+    assert!(reloaded(&db).get("A").is_some());
+    let members = node_sessions(&db.lock().unwrap(), WORKSPACE).unwrap();
+    assert_eq!(members.get("A").map(String::as_str), Some("box"));
+
+    set_session_node(&db.lock().unwrap(), WORKSPACE, "A", Some("laptop")).unwrap();
+    let retry = placed.begin_node_stop("A", claim).unwrap();
+    placed.with_node_stop("A", claim, || Ok(())).unwrap();
+    placed.event(&node, "laptop", not_running(3));
+    retry.admitted(WORKSPACE, 3.0).unwrap();
+    assert!(reloaded(&db).get("A").is_none());
+    assert_eq!(
+        node_sessions(&db.lock().unwrap(), WORKSPACE)
+            .unwrap()
+            .get("A"),
+        None
+    );
+}
+
+#[test]
+fn a_move_stop_cannot_enqueue_for_a_replacement_on_the_same_node() {
+    let placed = fresh();
+    let node = laptop();
+    placed.place("A", &node, "laptop", "folders/a").unwrap();
+    let (old, _) = placed.claimed("A").unwrap();
+    assert!(placed.stopping_if("A", AfterStop::Keep, Some(old)));
+    placed.forget("A");
+    placed
+        .place("A", &node, "laptop", "folders/replacement")
+        .unwrap();
+    let (replacement, _) = placed.claimed("A").unwrap();
+    assert!(placed.stopping_if("A", AfterStop::Keep, Some(replacement)));
+    let error = placed
+        .with_node_stop::<()>("A", old, || panic!("stop sent to the replacement"))
+        .unwrap_err();
+    assert_eq!(
+        error,
+        Error::refused("A: placement changed before the node stop was sent")
+    );
+}
+
+#[test]
+fn a_restarted_nodes_spawn_failure_replaces_the_old_stopped_status() {
+    let placed = fresh();
+    let node = laptop();
+    placed.place("A", &node, "laptop", "folders/a").unwrap();
+    placed.event(&node, "laptop", not_running(9));
+    let (claim, _) = placed.claimed("A").unwrap();
+    placed.with_spawn("A", claim, || Ok(())).unwrap();
+
+    let mut failed = SessionStatus::not_running(None);
+    failed.failed = Some("model not available".to_owned());
+    placed.event(
+        &node,
+        "laptop",
+        event(
+            1,
+            SessionEvent::Status {
+                status: failed.clone(),
+            },
+        ),
+    );
+    assert_eq!(placed.get("A").unwrap().status, Some(failed));
+    placed
+        .place("A", &NodeId("other".to_owned()), "box", "folders/a")
+        .unwrap();
 }
 
 #[test]

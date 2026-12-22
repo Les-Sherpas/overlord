@@ -31,7 +31,6 @@ use crate::node::identity::join;
 use crate::node::link::LiveNode;
 use crate::node::r#move::{Launches, MoveDeps, Place, Target, move_session};
 use crate::node::offline::{OfflineChoice, drop_waits};
-use crate::node::placed::AfterStop;
 use crate::node::run::{mimic_config, node_home};
 use crate::node::{enroll, registry};
 use crate::profile::Profile;
@@ -412,17 +411,22 @@ async fn send_verb(ctx: Ctx) -> Result<Output, Error> {
 async fn stop_verb(ctx: Ctx) -> Result<Output, Error> {
     let session = ctx.required("session")?;
     let key = ctx.key()?;
-    if !node_sessions(ctx.db()?, key)?.contains_key(session) {
+    let Some(member) = node_sessions(ctx.db()?, key)?.remove(session) else {
         return Err(Error::refused(format!(
             "{session} is no node session of {key}: `overlord node sessions` lists the ones that are"
         )));
-    }
-    let node = stop_remote_session(ctx.rpc()?.as_ref(), session).await?;
-    retire_node_session(ctx.db()?, key, session, ctx.now)?;
+    };
+    let node = stop_remote_session(ctx.rpc()?.as_ref(), session, &member, key, ctx.now).await?;
     Ok(Output::Json(json!({ "stopped": session, "node": node })))
 }
 
-async fn stop_remote_session(rpc: &dyn Backend, session: &str) -> Result<String, Error> {
+async fn stop_remote_session(
+    rpc: &dyn Backend,
+    session: &str,
+    member: &str,
+    key: &str,
+    now: f64,
+) -> Result<String, Error> {
     let links = rpc.links().ok_or_else(|| {
         Error::Unavailable(
             "no node uplinks in this process: the verb runs on overlordd, through POST /api/verb"
@@ -438,8 +442,13 @@ async fn stop_remote_session(rpc: &dyn Backend, session: &str) -> Result<String,
             "{session} has a home on this machine: `overlord node stop` only stops node sessions"
         )));
     }
+    if placed.node_name != member {
+        return Err(Error::refused(format!(
+            "{session}: node membership and placement disagree; no stop was sent"
+        )));
+    }
     RemoteBackend::new(links)
-        .stop_claimed(session, claim, AfterStop::Forget)
+        .stop_node_member(session, claim, key, now)
         .await?;
     Ok(placed.node_name)
 }

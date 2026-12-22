@@ -932,66 +932,6 @@ async fn a_node_is_stopped_before_its_transcript_is_read_and_a_read_that_fails_r
 }
 
 #[tokio::test]
-async fn a_recovering_spawn_blocks_replacement_before_and_after_a_missing_receipt() {
-    let clock = Arc::new(FakeClock::new(1_000.0));
-    let mut rig = Rig::with_link_clock(clock.clone());
-    let laptop = rig.node(LAPTOP).await;
-    let desk = rig.node(DESK).await;
-    let file = rig.node_session(&laptop, LAPTOP).await;
-    std::fs::remove_file(file).unwrap();
-    let starting = Arc::new(tokio::sync::Notify::new());
-    let signal = Arc::clone(&starting);
-    rig.deps.launches = Arc::new(HookedLaunch {
-        script: Arc::clone(&rig.launches),
-        hook: move |on: &Place, _: &mut SpawnSpec| {
-            assert_eq!(on.name(), LAPTOP);
-            signal.notify_one();
-            Ok(())
-        },
-    });
-    let mut moving = std::pin::pin!(move_session(&rig.deps, "S", &Target::Central));
-    tokio::select! {
-        biased;
-        outcome = &mut moving => panic!("recovery did not wait for the spawn: {outcome:?}"),
-        () = starting.notified() => {}
-    }
-    let source = rig.id(LAPTOP);
-    let destination = rig.id(DESK);
-    let placed = &rig.links.placed;
-    let old_report = |seq| EventBody {
-        session: "S".to_owned(),
-        seq,
-        event: SessionEvent::Status {
-            status: SessionStatus::not_running(None),
-        },
-    };
-
-    placed.event(&source, LAPTOP, old_report(1));
-    assert!(placed.place("S", &destination, DESK, REPLICA).is_err());
-    assert!(placed.unplace("S").is_err());
-    clock.advance(CALL_WITHIN);
-
-    let err = moving.await.unwrap_err();
-    assert!(matches!(err, Error::Unanswered(_)), "{err}");
-    assert!(placed.stopping("S", AfterStop::Forget));
-    placed.event(&source, LAPTOP, old_report(99));
-    assert!(placed.place("S", &destination, DESK, REPLICA).is_err());
-    assert_eq!(placed.get("S").unwrap().node, source);
-    assert_eq!(rig.lease_holder(), Some(Holder::Node(source)));
-    assert_eq!(
-        desk.rpc.lock().unwrap().specs,
-        Vec::<serde_json::Value>::new()
-    );
-    until(|| {
-        placed
-            .get("S")
-            .and_then(|view| view.status)
-            .is_some_and(|status| status.running)
-    })
-    .await;
-}
-
-#[tokio::test]
 async fn a_spawn_that_cannot_be_sent_restores_its_claims_stopped_status() {
     let rig = Rig::new();
     let source = NodeId("disconnected".to_owned());
@@ -1454,7 +1394,7 @@ async fn a_replacement_placement_does_not_inherit_the_moved_transcript_policy() 
         outcome = &mut moving => panic!("the move finished before the placement was replaced: {outcome:?}"),
         () = starting.notified() => {}
     }
-    // Simulate an explicit collision-driven removal, not a normal unplace (which the spawn now fences).
+    // Simulate collision-driven removal after enqueue, while the spawn is still in flight.
     let placed = &rig.links.placed;
     placed.forget("S");
     placed.place("S", &rig.id(LAPTOP), LAPTOP, REPLICA).unwrap();
