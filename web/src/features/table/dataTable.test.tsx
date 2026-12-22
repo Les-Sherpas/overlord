@@ -348,10 +348,10 @@ describe("DataTable column widths", () => {
 
   it("follows a drag, a finger's as a mouse's", () => {
     vi.stubGlobal("innerWidth", 1280);
-    // jsdom captures no pointer.
-    Element.prototype.setPointerCapture = () => undefined;
     renderTable({ columns: SIZED });
     const handle = screen.getByRole("separator", { name: "Resize ID" });
+    // jsdom captures no pointer; only this rendered handle needs the shim.
+    handle.setPointerCapture = () => undefined;
     fireEvent.pointerDown(handle, { button: 0, clientX: 100, pointerType: "touch" });
     fireEvent.pointerMove(handle, { clientX: 130, pointerType: "touch" });
     expect(width("id")).toBe("94px");
@@ -366,9 +366,9 @@ describe("DataTable column widths", () => {
 
   it("restores and remembers the starting width when a drag returns to its origin", () => {
     vi.stubGlobal("innerWidth", 1280);
-    Element.prototype.setPointerCapture = () => undefined;
     renderTable({ columns: SIZED });
     const handle = screen.getByRole("separator", { name: "Resize ID" });
+    handle.setPointerCapture = () => undefined;
     fireEvent.pointerDown(handle, { button: 0, clientX: 100 });
     fireEvent.pointerMove(handle, { clientX: 130 });
     expect(width("id")).toBe("94px");

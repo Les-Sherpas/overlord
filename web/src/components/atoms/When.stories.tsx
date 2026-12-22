@@ -1,3 +1,4 @@
+import { FixedNow } from "@overlord/core/now";
 import type { Meta, StoryObj } from "@storybook/react-vite";
 import { expect } from "storybook/test";
 import { When } from "./When";
@@ -8,13 +9,13 @@ const meta = {
   title: "Atoms/When",
   component: When,
   args: { at: new Date(2026, 11, 22).getTime() },
-  beforeEach: () => {
-    const now = Date.now;
-    Date.now = () => NOW;
-    return () => {
-      Date.now = now;
-    };
-  },
+  decorators: [
+    (Story) => (
+      <FixedNow value={NOW}>
+        <Story />
+      </FixedNow>
+    ),
+  ],
 } satisfies Meta<typeof When>;
 
 export default meta;

@@ -100,9 +100,10 @@ echo "Public key: $r"`,
     "age",
     `echo "$1" >>"$HOME/age.log"
 if [ "$1" = -r ]; then
-  data=$(printf 'sealed:%s:' "$2"; base64 -w0)
-  if [ "\${3:-}" = -o ]; then printf '%s' "$data" >"$4"; else printf '%s' "$data"; fi
-  exit 0
+  set -o pipefail
+  data=$(base64 | tr -d '\\n') || exit $?
+  if [ "\${3:-}" = -o ]; then printf 'sealed:%s:%s' "$2" "$data" >"$4"; else printf 'sealed:%s:%s' "$2" "$data"; fi
+  exit $?
 fi
 [ -n "\${FAKE_AGE_SLEEP:-}" ] && { sleep "$FAKE_AGE_SLEEP"; echo "$$" >"$HOME/age.survived"; }
 [ -n "\${FAKE_AGE_ERR:-}" ] && { echo "$FAKE_AGE_ERR" >&2; exit 1; }

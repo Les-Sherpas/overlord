@@ -208,11 +208,9 @@ const BULK_UNDO_API = {
     return Response.json({
       results: ids.map((id) => {
         const todo = FEW.find((item) => item.id === id);
-        return todo === undefined
-          ? { error: "unknown task", id, ok: false, status: 404 }
-          : action === "undo" && id === "F"
-            ? { error: "locked", id, ok: false, status: 409 }
-            : { id, ok: true, todo };
+        if (todo === undefined) return { error: "unknown task", id, ok: false, status: 404 };
+        if (action === "undo" && id === "F") return { error: "locked", id, ok: false, status: 409 };
+        return { id, ok: true, todo };
       }),
     });
   },

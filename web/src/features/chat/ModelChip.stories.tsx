@@ -84,7 +84,7 @@ type Story = StoryObj<typeof meta>;
 /** The session's own model and thinking level. */
 export const Chosen: Story = {};
 
-/** A 320px composer column, including on a touch device with a much wider screen. */
+/** A 320px composer column; chat-room.ts also checks this story with a coarse pointer. */
 export const Narrow: Story = {
   render: function NarrowPicker(args) {
     const [open, setOpen] = useState(false);

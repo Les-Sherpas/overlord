@@ -201,6 +201,8 @@ esac
 `;
 
 function aptFixture(root: string): void {
+  executable(root, "sha256sum", 'exec shasum -a 256 "$@"');
+  executable(root, "sha512sum", 'exec shasum -a 512 "$@"');
   executable(root, "dpkg-deb", FAKE_DPKG);
   executable(root, "apt-ftparchive", FAKE_FTPARCHIVE);
   executable(root, "sesame", FAKE_SESAME);
