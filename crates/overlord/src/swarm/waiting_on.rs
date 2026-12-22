@@ -118,6 +118,7 @@ pub fn waiting_on_one(
     let sessions: Vec<String> = t.session.iter().cloned().collect();
     let (deps, cards) = open_records(db, key)?;
     let facts = Facts {
+        tickets: &tickets,
         queues: SessionQueues::read(
             db,
             key,
@@ -189,6 +190,8 @@ fn ticket_rows(db: &Db, key: &str) -> Result<HashMap<String, Row>, Error> {
 
 /// What the workspace's facts say once per read, shared by every ticket.
 struct Facts<'t> {
+    /// The ticket on another session's active merge call is named from the full snapshot.
+    tickets: &'t [Ticket],
     queues: SessionQueues<'t>,
     asking: HashSet<String>,
     live: Vec<Slot>,
@@ -225,6 +228,7 @@ pub fn waiting_on(
     let queues = SessionQueues::read(db, key, tickets.iter(), now)?;
     let sessions: Vec<String> = queues.sessions.keys().map(|&s| s.to_owned()).collect();
     let facts = Facts {
+        tickets,
         queues,
         asking: pending_asks(db, &sessions)?
             .into_iter()
