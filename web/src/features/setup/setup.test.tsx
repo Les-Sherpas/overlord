@@ -1,5 +1,6 @@
 import type { WorkspaceListing } from "@overlord/api/client/types.gen";
 import { zPostApiWorkspacesBody } from "@overlord/api/client/zod.gen";
+import { workspacesQuery } from "@overlord/api/shell/query";
 import { serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -9,7 +10,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import { SidebarProvider } from "@/components/organisms/Sidebar";
@@ -30,6 +31,8 @@ let created: unknown[] = [];
 let connected: string[] = [];
 /** While set, a create waits for it: the test lets it answer. */
 let holdCreate: Promise<void> | null = null;
+let createStarted: (() => void) | null = null;
+let readWorkspaces: (() => Promise<WorkspaceListing[]>) | null = null;
 /** While set, a create records the workspace, then refuses with these words: it stopped partway. */
 let refuseCreate: string | null = null;
 /** While set, a create refuses with these words before it records anything. */
@@ -89,9 +92,10 @@ function fakeOverlordd(): void {
     "GET /api/workspaces": () =>
       workspacesDown
         ? Response.json({ error: "overlordd is restarting" }, { status: 503 })
-        : workspaces,
+        : (readWorkspaces?.() ?? workspaces),
     "POST /api/workspaces": async ({ body, query }) => {
       const asked = zPostApiWorkspacesBody.parse(body);
+      createStarted?.();
       await holdCreate;
       if (refuseEarly !== null) {
         workspacesDown = downAfterRefusal;
@@ -111,7 +115,7 @@ function fakeOverlordd(): void {
 let at = () => "";
 
 /** The setup in a router of its own, as the route draws it for one project. */
-function renderSetup(project: string): void {
+function renderSetup(project: string): QueryClient {
   const router = createRouter({
     history: createMemoryHistory({ initialEntries: ["/"] }),
     routeTree: createRootRoute({ component: () => <SetupPage search={{ project }} /> }),
@@ -125,6 +129,7 @@ function renderSetup(project: string): void {
       </SidebarProvider>
     </QueryClientProvider>,
   );
+  return queryClient;
 }
 
 beforeEach(() => {
@@ -137,6 +142,8 @@ beforeEach(() => {
   created = [];
   connected = [];
   holdCreate = null;
+  createStarted = null;
+  readWorkspaces = null;
   refuseCreate = null;
   refuseEarly = null;
   downAfterRefusal = false;
@@ -452,7 +459,66 @@ function withSessions(
   };
 }
 
+function defer<T>() {
+  let resolve: (value: T) => void = () => {
+    throw new Error("The request has no response resolver");
+  };
+  const promise = new Promise<T>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
 describe("a create that stopped partway", () => {
+  it("recovers from a refused create without waiting for or trusting an older workspaces read", async () => {
+    const post = defer<void>();
+    const postStarted = defer<void>();
+    const olderGet = defer<WorkspaceListing[]>();
+    const olderGetStarted = defer<void>();
+    const recoveryGet = defer<void>();
+    const previous = workspaces;
+    holdCreate = post.promise;
+    createStarted = postStarted.resolve;
+    refuseCreate = "tmux: session agent-2 died";
+
+    const client = renderSetup(GARDEN);
+    try {
+      await userEvent.click(await screen.findByRole("button", { name: "Create and start" }));
+      await postStarted.promise;
+      readWorkspaces = () => {
+        olderGetStarted.resolve();
+        return olderGet.promise;
+      };
+      const refetch = client.invalidateQueries({
+        exact: true,
+        queryKey: workspacesQuery.queryKey,
+      });
+      await olderGetStarted.promise;
+      readWorkspaces = async () => {
+        await recoveryGet.promise;
+        return workspaces;
+      };
+      post.resolve();
+
+      await waitFor(() => expect(created).toHaveLength(1));
+      expect(screen.queryByRole("alert")).toBeNull();
+      recoveryGet.resolve();
+      const report = await screen.findByRole("alert");
+      expect(report.textContent).toContain(
+        "The workspace exists, but creating it stopped before the end.",
+      );
+      await act(async () => {
+        olderGet.resolve(previous);
+        await refetch;
+      });
+      expect(client.getQueryData(workspacesQuery.queryKey)).toEqual(workspaces);
+    } finally {
+      post.resolve();
+      recoveryGet.resolve();
+      olderGet.resolve(previous);
+    }
+  });
+
   /** Creates against a server that records the workspace, then refuses; resolves to the report. */
   async function createPartway(): Promise<HTMLElement> {
     refuseCreate = "tmux: session agent-2 died";
