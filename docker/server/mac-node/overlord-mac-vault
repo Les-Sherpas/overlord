@@ -64,11 +64,12 @@ usage() { die 64 "overlord-mac-vault: $1"; }
 
 [ -n "$helper" ] && [ -x "$helper" ] || usage "OVERLORD_MAC_HELPER_BIN names no helper: overlord-mac-helper runs this script"
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/overlord-mac-vault.XXXXXX") || die 6 "failed: cannot make a temp directory"
+keygen_cleanup=
 # The EXIT trap is the main process's alone: decrypt's watchdog, TERMed just after it forked, can take the signal before
 # bash has reset the traps it inherited and would run this one, deleting $tmp under the main process. $$ is the main
 # process in every subshell, and bash 3.2 has no $BASHPID, so the trap asks a child for its parent's pid.
 in_main_process() { [ "$(exec sh -c 'echo "$PPID"')" = "$$" ]; }
-trap 'in_main_process && rm -rf "$tmp"' EXIT
+trap 'in_main_process && rm -rf "$tmp" ${keygen_cleanup:+"$keygen_cleanup"}' EXIT
 
 has() { command -v "$1" >/dev/null 2>&1; }
 
@@ -181,26 +182,71 @@ capabilities() {
   printf '}}\n'
 }
 
+key_records=(recipient biometry identity)
+
+# Restore the records installed before the failed operation. If the filesystem won't let us restore one,
+# leave its prior bytes in the private staging directory and name it for manual recovery.
+restore_keygen() {
+  local stage=$1 stop=$2 record previous target failed=0
+  for record in "${key_records[@]}"; do
+    [ "$record" != "$stop" ] || break
+    previous=$stage/previous/$record
+    target=$dir/$p.$record
+    if [ -e "$previous" ] || [ -L "$previous" ]; then
+      mv -f "$previous" "$target" || failed=1
+    else
+      rm -f "$target" || failed=1
+    fi
+  done
+  if [ "$failed" = 0 ]; then
+    keygen_cleanup=$stage
+  else
+    say "failed: could not restore all key records; recovery directory: $stage/previous"
+  fi
+}
+
 keygen() {
-  local state pq=false recipient out
+  local state pq=false recipient out stage record target
   has age-plugin-se || die 4 "unavailable: age-plugin-se is not on PATH ($PATH): brew install age age-plugin-se"
   state=$(biometry_state) || die 4 "$(cat "$tmp/bio.err")"
   pq_supported && pq=true
-  mkdir -p "$dir" && chmod 0700 "$dir" || die 6 "failed: cannot create $dir"
-  rm -f "$dir/.$p.identity.new"
+  mkdir -p "$dir" || die 6 "failed: cannot create $dir"
+  chmod 0700 "$dir" || die 6 "failed: cannot secure $dir"
+  stage=$(mktemp -d "$dir/.$p.keygen.XXXXXX") || die 6 "failed: cannot stage key records for $p"
+  keygen_cleanup=$stage
   if [ $pq = true ]; then
-    out=$(age-plugin-se keygen --access-control=current-biometry --pq -o "$dir/.$p.identity.new" 2>&1)
+    out=$(age-plugin-se keygen --access-control=current-biometry --pq -o "$stage/identity.new" 2>&1)
   else
-    out=$(age-plugin-se keygen --access-control=current-biometry -o "$dir/.$p.identity.new" 2>&1)
+    out=$(age-plugin-se keygen --access-control=current-biometry -o "$stage/identity.new" 2>&1)
   fi || die 6 "failed: age-plugin-se keygen: $out"
   recipient=$(printf '%s\n' "$out" | sed -n 's/^Public key: //p')
-  [ -n "$recipient" ] && [ -s "$dir/.$p.identity.new" ] || die 6 "failed: age-plugin-se keygen gave no key: $out"
-  printf '%s\n' "$recipient" >"$dir/.$p.recipient.new"
-  printf '%s\n' "$state" >"$dir/.$p.biometry.new"
-  rm -f "$dir/$p.age"
-  mv -f "$dir/.$p.recipient.new" "$dir/$p.recipient"
-  mv -f "$dir/.$p.biometry.new" "$dir/$p.biometry"
-  mv -f "$dir/.$p.identity.new" "$dir/$p.identity"
+  [ -n "$recipient" ] && [ -s "$stage/identity.new" ] || die 6 "failed: age-plugin-se keygen gave no key: $out"
+  printf '%s\n' "$recipient" >"$stage/recipient.new" || die 6 "failed: cannot stage recipient for $p"
+  printf '%s\n' "$state" >"$stage/biometry.new" || die 6 "failed: cannot stage biometry for $p"
+
+  mkdir "$stage/previous" || die 6 "failed: cannot stage previous key records for $p"
+  for record in "${key_records[@]}"; do
+    target=$dir/$p.$record
+    [ ! -d "$target" ] || die 6 "failed: $target is a directory"
+    if [ -e "$target" ] || [ -L "$target" ]; then
+      ln -P "$target" "$stage/previous/$record" || die 6 "failed: cannot save previous $record for $p"
+    fi
+  done
+
+  # The flat layout needs separate renames. Keep the saved records through the installation,
+  # even on interruption, and don't remove the old sealed file until all records are installed.
+  keygen_cleanup=
+  for record in "${key_records[@]}"; do
+    if ! mv -f "$stage/$record.new" "$dir/$p.$record"; then
+      restore_keygen "$stage" "$record"
+      die 6 "failed: cannot install $record for $p"
+    fi
+  done
+  if ! rm -f "$dir/$p.age"; then
+    restore_keygen "$stage" age
+    die 6 "failed: cannot remove previous sealed file for $p"
+  fi
+  keygen_cleanup=$stage
   printf '{"provider":"%s","recipient":"%s","pq":%s}\n' "$p" "$recipient" $pq
 }
 

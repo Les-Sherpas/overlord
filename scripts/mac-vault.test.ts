@@ -26,6 +26,7 @@ const TOOLS = [
   "cut",
   "env",
   "grep",
+  "ln",
   "mkdir",
   "mktemp",
   "mv",
@@ -50,7 +51,9 @@ beforeEach(() => {
   mkdirSync(tools);
   for (const tool of TOOLS) {
     const path = Bun.which(tool);
-    if (!path) throw new Error(`the test needs ${tool} on PATH`);
+    if (!path) {
+      throw new Error(`the test needs ${tool} on PATH`);
+    }
     symlinkSync(path, join(tools, tool));
   }
   // The compiled Swift helper: each call logged to $HOME/helper.log.
@@ -83,6 +86,9 @@ while [ $# -gt 0 ]; do
 done
 if [ -n "$pq" ] && [ -n "\${FAKE_NO_PQ:-}" ]; then echo "age-plugin-se: error: This OS does not support post-quantum"; exit 255; fi
 r=age1se1fake; [ -n "$pq" ] && r=age1tag1pqfake
+if [ "$ac" = current-biometry ] && [ -n "\${FAKE_BLOCK_RECIPIENT_RECORD:-}" ]; then
+  mkdir "\${out%identity.new}recipient.new" || exit 1
+fi
 printf '# access control: %s\\nAGE-PLUGIN-SE-1FAKE\\n' "$ac" >"$out"
 echo "Public key: $r"`,
   );
@@ -128,13 +134,22 @@ function vault(args: readonly string[], extra: Record<string, string> = {}, stdi
   return { code: run.status, stderr: run.stderr.toString(), stdout: run.stdout.toString() };
 }
 
-const lines = (name: string): string[] =>
-  existsSync(join(home, name)) ? readFileSync(join(home, name), "utf8").trim().split("\n") : [];
+function lines(name: string): string[] {
+  return existsSync(join(home, name))
+    ? readFileSync(join(home, name), "utf8").trim().split("\n")
+    : [];
+}
 
 /** A provider keygen'd while the fingers were `state` and sealed with `password`. */
 function sealed(p: string, password: string, state = "state-A"): void {
-  expect(vault(["keygen", p], { FAKE_BIO: state }).code).toBe(0);
-  expect(vault(["seal", p, "--from-stdin"], {}, password).code).toBe(0);
+  const keygen = vault(["keygen", p], { FAKE_BIO: state });
+  if (keygen.code !== 0) {
+    throw new Error(`fake keygen exited ${keygen.code}: ${keygen.stderr}`);
+  }
+  const seal = vault(["seal", p, "--from-stdin"], {}, password);
+  if (seal.code !== 0) {
+    throw new Error(`fake seal exited ${seal.code}: ${seal.stderr}`);
+  }
 }
 
 describe("capabilities", () => {
@@ -177,6 +192,79 @@ describe("capabilities", () => {
   });
 });
 
+const PREVIOUS_VAULT = [
+  ["recipient", "previous-recipient\n"],
+  ["biometry", "previous-biometry\n"],
+  ["identity", "previous-identity\n"],
+  ["age", "previous-sealed-bytes\n"],
+] as const;
+
+describe("failed keygen", () => {
+  beforeEach(() => {
+    mkdirSync(dir);
+    for (const [file, bytes] of PREVIOUS_VAULT) {
+      writeFileSync(join(dir, `1password.${file}`), bytes);
+    }
+  });
+
+  it.each(["record write", "identity rename", "sealed-file removal"])(
+    "reports a failed %s without losing the previous vault",
+    (failure) => {
+      fake(
+        "mv",
+        `if [ "$3" = "$OVERLORD_MAC_VAULT_DIR/1password.identity" ] &&
+  [[ "$2" = *identity.new ]] &&
+  [ "$FAILURE" = "identity rename" ]; then
+  echo "mock identity rename failure" >&2
+  exit 1
+fi
+exec "$HOME/tools/mv" "$@"`,
+      );
+      fake(
+        "rm",
+        `if [ "$2" = "$OVERLORD_MAC_VAULT_DIR/1password.age" ] &&
+  [ "$FAILURE" = "sealed-file removal" ]; then
+  echo "mock sealed-file removal failure" >&2
+  exit 1
+fi
+exec "$HOME/tools/rm" "$@"`,
+      );
+      const result = vault(["keygen", "1password"], {
+        FAKE_BLOCK_RECIPIENT_RECORD: failure === "record write" ? "1" : "",
+        FAILURE: failure,
+      });
+      expect(result.code).toBe(6);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("failed:");
+      for (const [file, bytes] of PREVIOUS_VAULT) {
+        expect(readFileSync(join(dir, `1password.${file}`), "utf8")).toBe(bytes);
+      }
+    },
+  );
+
+  it("reports where to recover old records if the filesystem also refuses rollback", () => {
+    fake(
+      "mv",
+      `case "$3" in
+  "$OVERLORD_MAC_VAULT_DIR/1password.identity") exit 1 ;;
+  "$OVERLORD_MAC_VAULT_DIR/1password.recipient")
+    if [[ "$2" = */previous/recipient ]]; then exit 1; fi ;;
+esac
+exec "$HOME/tools/mv" "$@"`,
+    );
+    const result = vault(["keygen", "1password"]);
+    expect(result.code).toBe(6);
+    expect(result.stdout).toBe("");
+    const recovery = result.stderr.split("recovery directory: ")[1]?.split("\n")[0];
+    if (!recovery) {
+      throw new Error(`no recovery directory in: ${result.stderr}`);
+    }
+    expect(readFileSync(join(recovery, "recipient"), "utf8")).toBe("previous-recipient\n");
+    expect(readFileSync(join(dir, "1password.identity"), "utf8")).toBe("previous-identity\n");
+    expect(readFileSync(join(dir, "1password.age"), "utf8")).toBe("previous-sealed-bytes\n");
+  });
+});
+
 describe("keygen", () => {
   it("makes a current-biometry post-quantum identity when supported, and drops the old sealed file", () => {
     sealed("1password", "pw");
@@ -215,14 +303,15 @@ describe("keygen", () => {
   });
 });
 
+const SEAL_SHEET =
+  /^ask --title Seal your 1Password master password --field password:Master password --timeout 180/u;
+
 describe("seal", () => {
   it("seals what the sheet gives, trailing newlines kept", () => {
     vault(["keygen", "1password"]);
     const r = vault(["seal", "1password"], { FAKE_ASK_OUT: "pass word\n\n" });
     expect(r.code).toBe(0);
-    expect(lines("helper.log").at(-1)).toMatch(
-      /^ask --title Seal your 1Password master password --field password:Master password --timeout 180/u,
-    );
+    expect(lines("helper.log").at(-1)).toMatch(SEAL_SHEET);
     expect(vault(["unlock", "1password", "--reason", "r", "--timeout", "5"]).stdout).toBe(
       "pass word\n\n",
     );
@@ -265,21 +354,28 @@ describe("unlock", () => {
       "a cancelled sheet",
       "age: se plugin: The operation couldn’t be completed. (com.apple.LocalAuthentication error -2.) LAError error -2",
       1,
+      "cancelled",
     ],
     [
       "a CryptoKit cancel",
       "age: se plugin: The operation couldn’t be completed. (CryptoTokenKit.TKError error -4.)",
       1,
+      "cancelled",
     ],
-    ["any other failure", "age: error: no identity matched any of the recipients", 6],
-  ])("maps %s to %d, with age's words on stderr", (_, err, code) => {
+    [
+      "any other failure",
+      "age: error: no identity matched any of the recipients",
+      6,
+      "no identity matched",
+    ],
+  ] as const)("maps %s to the expected status and explanation", (_, err, code, message) => {
     sealed("1password", "pw");
     const r = vault(["unlock", "1password", "--reason", "r", "--timeout", "5"], {
-      FAKE_AGE_ERR: err as string,
+      FAKE_AGE_ERR: err,
     });
-    expect(r.code).toBe(code as number);
+    expect(r.code).toBe(code);
     expect(r.stdout).toBe("");
-    if (code === 6) expect(r.stderr).toContain("no identity matched");
+    expect(r.stderr).toContain(message);
   });
 
   it("answers 2 at the deadline and kills age", () => {
