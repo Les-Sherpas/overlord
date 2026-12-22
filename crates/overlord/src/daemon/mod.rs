@@ -33,6 +33,7 @@ use self::boot::{BootLoop, JobsPass, OpenSwarm, PassName, Startup};
 use self::compose::{Parts, Runtime};
 use self::events::DaemonEvents;
 use self::loops::{Consumer, CronListener, CronTick, EventsLoop, consumer_name, hostname};
+use crate::api::{VerbAdmission, VerbIntake};
 use crate::config::daemon::JOB_CONSUMERS_DEFAULT;
 use crate::cron::scheduler::{CronScheduler, FireDeps, reconcile};
 use crate::jobs::queue::ClaimFilter;
@@ -103,6 +104,7 @@ pub trait Loop: Send {
 pub struct Daemon {
     clock: Arc<dyn Clock>,
     loops: Vec<Box<dyn Loop>>,
+    verb_intake: Option<VerbIntake>,
 }
 
 impl std::fmt::Debug for Daemon {
@@ -111,7 +113,7 @@ impl std::fmt::Debug for Daemon {
         f.debug_struct("Daemon")
             .field("clock", &self.clock)
             .field("loops", &names)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -152,6 +154,7 @@ impl Daemon {
         Daemon {
             clock,
             loops: Vec::new(),
+            verb_intake: None,
         }
     }
 
@@ -206,6 +209,10 @@ impl Daemon {
         };
         if server_ended {
             server = None;
+        }
+        // A fault can end the run without executing the normal stop future.
+        if let Some(intake) = &self.verb_intake {
+            intake.close();
         }
         // Every receiver is alive until the tasks above end: the send cannot fail before then.
         let _ = stop.send(true);
@@ -297,6 +304,7 @@ pub(crate) fn api_router(
     footprint_running: Option<crate::api::routes::panel::FootprintRunning>,
     lavish: Arc<crate::lavish::Lavish>,
     mcp_analytics: Option<Arc<posthog::mcp::McpAnalytics>>,
+    admission: Option<VerbAdmission>,
 ) -> Result<crate::api::DaemonApp, Error> {
     (rt.open_swarm)()
         .and_then(|swarm| {
@@ -308,6 +316,7 @@ pub(crate) fn api_router(
                 lavish,
                 mcp_analytics,
                 Arc::clone(&rt.nodes),
+                admission,
             )
         })
         .map_err(|e| {
@@ -585,6 +594,7 @@ async fn serve(
         let tables = JobTables::compose(tables)?;
         let listener = listen(&env).await?;
         let lavish = Arc::new(crate::lavish::Lavish::new(&env, Arc::clone(&clock)));
+        let intake = VerbIntake::new(hosting.store_lock());
         let crate::api::DaemonApp {
             router,
             terminals,
@@ -595,9 +605,12 @@ async fn serve(
             parts.footprint_running.clone(),
             Arc::clone(&lavish),
             mcp_analytics,
+            Some(intake.admission()),
         )?;
         terminals.reap_orphans();
-        let (daemon, consumers) = compose_loops(&rt, parts, tables, &scheduler)?;
+        let (mut daemon, consumers) = compose_loops(&rt, parts, tables, &scheduler)?;
+        let stop_admission = intake.admission();
+        daemon.verb_intake = Some(intake);
         // The API port is bound: no other overlordd runs on this host, so what its consumers held is the dead run's.
         restart::take_back(&db, &hostname());
         retire_legacy_homes(&rt, &hosting).await;
@@ -609,6 +622,7 @@ async fn serve(
         // supervisor starts it again.
         let stop = async {
             stop_asked(signal, &hosting).await;
+            stop_admission.close();
             hosting.close().await;
             // Before the server stops: each terminal's socket is told overlord stopped, and no shell outlives it.
             terminals.close_all().await;
@@ -1019,8 +1033,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_loop_that_panics_ends_the_daemon_with_the_fault_naming_it() {
-        struct Panics;
+    async fn a_loop_fault_closes_verb_intake_before_draining_other_passes() {
+        use crate::api::{ChildVerbs, Ran, VerbIntake, Verbs};
+        use crate::rpc::fake::{FakeHost, FakeRpc};
+        use tokio::sync::{Notify, oneshot};
+
+        struct Panics(Arc<Notify>);
         impl super::Loop for Panics {
             fn name(&self) -> &'static str {
                 "panics"
@@ -1029,12 +1047,57 @@ mod tests {
                 Duration::from_secs(1)
             }
             fn pass(&mut self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
-                Box::pin(async { panic!("a pass broke") })
+                Box::pin(async {
+                    self.0.notified().await;
+                    panic!("a pass broke");
+                })
             }
         }
+
+        struct Steady {
+            running: Arc<Notify>,
+            stop: Option<super::Stop>,
+            verbs: ChildVerbs,
+            witness: Option<oneshot::Sender<Result<Ran, Error>>>,
+        }
+        impl super::Loop for Steady {
+            fn name(&self) -> &'static str {
+                "steady"
+            }
+            fn interval(&self) -> Duration {
+                Duration::from_secs(1)
+            }
+            fn started(&mut self, stop: super::Stop) {
+                self.stop = Some(stop);
+            }
+            fn pass(&mut self) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+                Box::pin(async {
+                    self.running.notify_one();
+                    super::stopped(&mut self.stop.as_mut().unwrap().0).await;
+                    let result = self
+                        .verbs
+                        .run_for(&["version".to_owned()], crate::cli::Invocation::default());
+                    self.witness.take().unwrap().send(result).unwrap();
+                })
+            }
+        }
+
+        let file = Arc::new(tempfile::tempfile().unwrap());
+        file.try_lock().unwrap();
+        let intake = VerbIntake::new(Arc::downgrade(&file));
+        let rpc = Arc::new(FakeHost::of(Arc::new(Mutex::new(FakeRpc::new()))));
+        let verbs = ChildVerbs::of(&Env::default(), rpc).with_admission(Some(intake.admission()));
         let mut daemon = super::Daemon::new(Arc::new(SystemClock));
-        daemon.add_loop(Box::new(Named("steady")));
-        daemon.add_loop(Box::new(Panics));
+        daemon.verb_intake = Some(intake);
+        let running = Arc::new(Notify::new());
+        let (witness, observed) = oneshot::channel();
+        daemon.add_loop(Box::new(Steady {
+            running: Arc::clone(&running),
+            stop: None,
+            verbs,
+            witness: Some(witness),
+        }));
+        daemon.add_loop(Box::new(Panics(running)));
         let ran = daemon
             .run(None, axum::Router::new(), std::future::pending())
             .await;
@@ -1043,6 +1106,10 @@ mod tests {
             message.starts_with("overlordd: a loop failed: "),
             "{message}"
         );
+        assert!(matches!(
+            observed.await.unwrap(),
+            Err(Error::Unavailable(message)) if message == "overlordd is shutting down"
+        ));
     }
 
     #[tokio::test]

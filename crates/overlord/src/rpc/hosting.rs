@@ -7,7 +7,7 @@
 
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
 use overlord_core::state::{StateDir, open_lock_file};
@@ -151,8 +151,8 @@ pub struct Hosting {
     /// The loaded sessions [`Hosting::resume`] relaunches.
     to_resume: Mutex<Vec<String>>,
     tick: Mutex<Option<JoinHandle<()>>>,
-    /// Held while this overlordd runs; the kernel releases it when the process dies.
-    _lock: File,
+    /// Held while this host runs and by any native verb worker that still runs after shutdown.
+    store_lock: Arc<File>,
 }
 
 impl std::fmt::Debug for Hosting {
@@ -235,8 +235,13 @@ impl Hosting {
             log: opts.log,
             to_resume: Mutex::new(to_resume),
             tick: Mutex::new(None),
-            _lock: lock_file,
+            store_lock: Arc::new(lock_file),
         })
+    }
+
+    /// Admit each native verb against this exact lock, without keeping it alive in the idle router.
+    pub(crate) fn store_lock(&self) -> Weak<File> {
+        Arc::downgrade(&self.store_lock)
     }
 
     /// Relaunch the loaded sessions on their session files (`--resume`; an interrupted turn continues) and start the
