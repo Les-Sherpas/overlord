@@ -200,20 +200,26 @@ function carriedCitations(values: readonly unknown[]): PendingCitation[] {
   });
 }
 
-type VisitEntry = { readonly draft: Draft | null; readonly stored: boolean };
+type VisitEntry = {
+  readonly draft: Draft | null;
+  /** Whether the durable base matches this draft, is older, or is not known to exist. */
+  readonly base: "saved" | "stale" | "absent";
+};
 
-function needsCarry({ draft, stored }: VisitEntry): boolean {
-  return !stored || (draft !== null && (draft.images.length > 0 || draft.cited.length > 0));
+function needsCarry({ draft, base }: VisitEntry): boolean {
+  return (
+    base !== "saved" || (draft !== null && (draft.images.length > 0 || draft.cited.length > 0))
+  );
 }
 
-async function carryDraft(key: string, { draft, stored }: VisitEntry): Promise<CarriedDraft> {
+async function carryDraft(key: string, { draft, base }: VisitEntry): Promise<CarriedDraft> {
   const cited = draft?.cited.map(({ id: _id, ...citation }) => citation) ?? [];
   const images = draft === null ? [] : await Promise.all(draft.images.map(encodeImage));
   return {
     cited,
     images,
     key,
-    ...(stored ? {} : { base: draft === null ? null : serializeDraft(draft) }),
+    ...(base === "saved" ? {} : { base: draft === null ? null : serializeDraft(draft) }),
   };
 }
 
@@ -227,13 +233,21 @@ export function createDraftStore(store: StringStore): DraftStore {
     revision += 1;
     visit.clear();
   };
-  const forget = (key: string) => {
-    revision += 1;
-    if (!store.write(KEY_PREFIX + key, null)) {
-      visit.set(key, { draft: null, stored: false });
+  const hasStoredBase = (key: string, entry: VisitEntry | undefined): boolean =>
+    (entry?.base ?? "absent") !== "absent" || parseDraft(store.read(KEY_PREFIX + key)) !== null;
+  const forget = (key: string, carriedDeletion = false) => {
+    const dropped = store.write(KEY_PREFIX + key, null);
+    if (!dropped && (carriedDeletion || hasStoredBase(key, visit.get(key)))) {
+      revision += 1;
+      visit.set(key, { base: "stale", draft: null });
       return;
     }
-    visit.delete(key);
+    if (visit.delete(key)) {
+      revision += 1;
+    }
+    if (!dropped) {
+      return;
+    }
     const keys = indexed();
     if (keys.includes(key)) {
       const rest = keys.filter((k) => k !== key);
@@ -247,7 +261,7 @@ export function createDraftStore(store: StringStore): DraftStore {
     }
     const draft = parseDraft(store.read(KEY_PREFIX + key));
     if (draft !== null) {
-      visit.set(key, { draft, stored: true });
+      visit.set(key, { base: "saved", draft });
     }
     return draft;
   };
@@ -257,13 +271,17 @@ export function createDraftStore(store: StringStore): DraftStore {
       return;
     }
     revision += 1;
-    const keys = visit.get(key)?.stored ? null : indexed();
+    const previous = visit.get(key);
+    const keys = previous?.base === "saved" ? null : indexed();
     const listed =
       keys === null || keys.includes(key) || store.write(INDEX_KEY, JSON.stringify([...keys, key]));
-    visit.set(key, {
-      draft,
-      stored: listed && store.write(KEY_PREFIX + key, serializeDraft(draft)),
-    });
+    let base: VisitEntry["base"] = "absent";
+    if (listed && store.write(KEY_PREFIX + key, serializeDraft(draft))) {
+      base = "saved";
+    } else if (hasStoredBase(key, previous)) {
+      base = "stale";
+    }
+    visit.set(key, { base, draft });
   };
 
   const restoreDraft = (entry: unknown): void => {
@@ -273,7 +291,7 @@ export function createDraftStore(store: StringStore): DraftStore {
     }
     const { base, cited, images, key } = parsed.data;
     if (base === null) {
-      forget(key);
+      forget(key, true);
       return;
     }
     const fallback = base === undefined ? null : readDraft(base);
@@ -286,7 +304,7 @@ export function createDraftStore(store: StringStore): DraftStore {
       save(key, draft);
     } else if (draft.cited.length > 0 || draft.images.length > 0) {
       revision += 1;
-      visit.set(key, { draft, stored: visit.get(key)?.stored ?? false });
+      visit.set(key, { base: visit.get(key)?.base ?? "absent", draft });
     }
   };
   return {

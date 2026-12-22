@@ -96,6 +96,31 @@ describe("a chat's kept draft", () => {
     expect(store.values.size).toBe(0);
   });
 
+  it("has nothing to carry when a blank composer first saves with no local storage", async () => {
+    const local = memoryStore();
+    vi.spyOn(local, "write").mockReturnValue(false);
+    const drafts = createDraftStore(local);
+
+    expect(drafts.load(ALPHA)).toBeNull();
+    drafts.save(ALPHA, EMPTY);
+
+    expect(drafts.unkept()).toBe(false);
+    await expect(drafts.carry()).resolves.toEqual([]);
+  });
+
+  it("has nothing to carry when a draft that only lived in memory is emptied", async () => {
+    const local = memoryStore();
+    vi.spyOn(local, "write").mockReturnValue(false);
+    const drafts = createDraftStore(local);
+    drafts.save(ALPHA, { ...EMPTY, text: "in memory" });
+
+    drafts.save(ALPHA, EMPTY);
+
+    expect(drafts.load(ALPHA)).toBeNull();
+    expect(drafts.unkept()).toBe(false);
+    await expect(drafts.carry()).resolves.toEqual([]);
+  });
+
   it("does not mistake old stored text for the latest draft after a refused write", async () => {
     const local = memoryStore();
     const drafts = createDraftStore(local);
@@ -110,17 +135,27 @@ describe("a chat's kept draft", () => {
     expect(after.unkept()).toBe(true);
   });
 
-  it("does not revive a sent draft when its deletion was refused", async () => {
+  it("does not revive a sent draft after its edit and deletion were refused", async () => {
     const local = memoryStore();
     const drafts = createDraftStore(local);
+    drafts.save(ALPHA, { ...EMPTY, text: "older stored text" });
+    expect(createDraftStore(local).load(ALPHA)?.text).toBe("older stored text");
+    const refusedRead = vi.spyOn(local, "read").mockReturnValue(null);
+    const refusedWrite = vi.spyOn(local, "write").mockReturnValue(false);
     drafts.save(ALPHA, { ...EMPTY, text: "already sent" });
-    vi.spyOn(local, "write").mockReturnValue(false);
     drafts.forget(ALPHA);
 
     expect(drafts.load(ALPHA)).toBeNull();
+    expect(drafts.unkept()).toBe(true);
     const after = createDraftStore(local);
     after.restoreCarried(await drafts.carry());
+
+    refusedRead.mockRestore();
+    refusedWrite.mockRestore();
     expect(after.load(ALPHA)).toBeNull();
+    expect(createDraftStore(local).load(ALPHA)?.text).toBe("older stored text");
+    after.save(ALPHA, EMPTY);
+    expect(createDraftStore(local).load(ALPHA)).toBeNull();
   });
 });
 

@@ -131,6 +131,8 @@ describe("the update reload", () => {
   });
 
   it("stays on this page when the tab refuses a requested update, then carries the draft on retry", async () => {
+    const reload = vi.fn();
+    vi.stubGlobal("location", { reload });
     serve(upgrade(Math.ceil(performance.timeOrigin / 1000)));
     composerDrafts.save(chat, draft);
     const reject = vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
@@ -144,12 +146,14 @@ describe("the update reload", () => {
         body: "Reload paused to protect your drafts. Try Reload again.",
       }),
     );
+    expect(reload).not.toHaveBeenCalled();
     expect(lastReloadTarget()).toBeNull();
     expect(composerDrafts.load(chat)?.cited).toEqual([excerpt]);
 
     reject.mockRestore();
     lastNotice()?.action?.run();
-    await vi.waitFor(() => expect(lastReloadTarget()).toBe("b2"));
+    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+    expect(lastReloadTarget()).toBe("b2");
     composerDrafts.clearVisit();
     restoreAfterReload();
     expect(composerDrafts.load(chat)).toMatchObject({

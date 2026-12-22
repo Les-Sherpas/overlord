@@ -37,13 +37,9 @@ function readReload(): z.infer<typeof zReload> | null {
   return result.success ? result.data : null;
 }
 
-function takeLegacyCarry(): { asks: string | null; composer: string | null } {
-  const asks = tabStore.read(LEGACY_ASK_CARRY);
-  const composer = tabStore.read(LEGACY_COMPOSER_CARRY);
-  return {
-    asks: asks !== null && tabStore.write(LEGACY_ASK_CARRY, null) ? asks : null,
-    composer: composer !== null && tabStore.write(LEGACY_COMPOSER_CARRY, null) ? composer : null,
-  };
+function clearLegacyCarry(): void {
+  tabStore.write(LEGACY_ASK_CARRY, null);
+  tabStore.write(LEGACY_COMPOSER_CARRY, null);
 }
 
 /** Forgets every draft, as signing out does. */
@@ -54,7 +50,7 @@ export function clearOnSignOut(): void {
   if (reload?.carry !== undefined) {
     tabStore.write(RELOAD_KEY, JSON.stringify({ build: reload.build }));
   }
-  takeLegacyCarry();
+  clearLegacyCarry();
 }
 
 /** Whether a regular reload would lose any unsent compose or ask draft changes. */
@@ -81,18 +77,31 @@ export async function carryAcrossReload(build: string): Promise<boolean> {
 /** Takes back the drafts the page before carried, once. */
 export function restoreAfterReload(): void {
   const reload = readReload();
-  const legacy = takeLegacyCarry();
-  if (reload !== null) {
-    if (
-      reload.carry !== undefined &&
-      tabStore.write(RELOAD_KEY, JSON.stringify({ build: reload.build }))
-    ) {
+  if (reload?.carry !== undefined) {
+    clearLegacyCarry();
+    if (tabStore.write(RELOAD_KEY, JSON.stringify({ build: reload.build }))) {
       composerDrafts.restoreCarried(reload.carry.composer);
       restoreAskDrafts(reload.carry.asks);
     }
-  } else if (legacy.asks !== null && tabStore.read(LEGACY_RELOADED_FOR) !== null) {
-    // An old attempt writes the composer first. Do not replay a carry that never reached the reload.
-    composerDrafts.restoreCarried(readJson(legacy.composer));
-    restoreAskDrafts(readJson(legacy.asks));
+    return;
   }
+
+  // A rollback can write fresh legacy carry over an earlier build-only guard. The old page writes
+  // the composer first, then asks (even when empty), then its reload target.
+  const asks = tabStore.read(LEGACY_ASK_CARRY);
+  const build = tabStore.read(LEGACY_RELOADED_FOR);
+  if (asks === null || build === null) {
+    clearLegacyCarry();
+    return;
+  }
+  if (
+    !tabStore.write(RELOAD_KEY, JSON.stringify({ build })) ||
+    !tabStore.write(LEGACY_ASK_CARRY, null)
+  ) {
+    return;
+  }
+  const composer = tabStore.read(LEGACY_COMPOSER_CARRY);
+  tabStore.write(LEGACY_COMPOSER_CARRY, null);
+  composerDrafts.restoreCarried(readJson(composer));
+  restoreAskDrafts(readJson(asks));
 }
