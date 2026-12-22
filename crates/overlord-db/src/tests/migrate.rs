@@ -6144,7 +6144,7 @@ fn step_145_tracks_equal_checkpoint_writes_from_a_predecessor_connection() {
     let new = file_db(&path);
     new.pragma_update(None, "recursive_triggers", false)
         .unwrap();
-    migrate(&new, MIGRATIONS).unwrap();
+    migrate(&new, &MIGRATIONS[..145]).unwrap();
     assert_eq!(version(&new), 145);
     assert_eq!(table_pages(&new), before, "no table rebuild");
     assert_eq!(ticket_assignment(&new, "/one", "fix"), Some(original));

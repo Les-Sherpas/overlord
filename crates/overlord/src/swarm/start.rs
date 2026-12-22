@@ -123,10 +123,8 @@ pub fn is_at(cwd: Option<&str>, dir: &str) -> bool {
     cwd.is_some_and(|c| physical_path(Path::new(c)) == physical_path(Path::new(dir)))
 }
 
-/// Whether a prompt error leaves the prompt undelivered, so the start may be tried again: every error but a lost
-/// answer ([`Error::Unanswered`], from the local session host or a node), after which the session may be running the
-/// ticket already. A child that died with the prompt in flight counts as undelivered: its turn died with it, and the
-/// retry rolls a fresh session.
+/// Whether the host reports that it did not send the prompt, so the start may be tried again. With
+/// [`Error::Unanswered`] the prompt may already have taken effect, even if the child has since exited.
 pub fn undelivered(e: &Error) -> bool {
     !matches!(e, Error::Unanswered(_))
 }
@@ -469,6 +467,14 @@ mod tests {
     }
 
     fn actor(db: Db) -> (Arc<Mutex<Db>>, FakeHost, RpcHost) {
+        let db = seeded(db);
+        let backend = FakeHost::new();
+        backend.rpc().child("Ann");
+        let host = RpcHost::new(Arc::new(backend.clone()), Arc::clone(&db));
+        (db, backend, host)
+    }
+
+    fn seeded(db: Db) -> Arc<Mutex<Db>> {
         db.conn()
             .execute_batch(
                 "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/test/start', 0, 0);
@@ -479,11 +485,7 @@ mod tests {
             )
             .unwrap();
         set_pending(&db, KEY, "fix", TEXT).unwrap();
-        let db = Arc::new(Mutex::new(db));
-        let backend = FakeHost::new();
-        backend.rpc().child("Ann");
-        let host = RpcHost::new(Arc::new(backend.clone()), Arc::clone(&db));
-        (db, backend, host)
+        Arc::new(Mutex::new(db))
     }
 
     fn snapshot(db: &Mutex<Db>) -> Head {
@@ -722,6 +724,87 @@ mod tests {
             );
             assert!(snapshot(&db).brief.is_none());
         }
+    }
+
+    #[tokio::test]
+    async fn periodic_start_does_not_resend_after_a_live_child_reads_the_brief_without_acking() {
+        use std::time::Duration;
+
+        use overlord_core::FakeClock;
+
+        use crate::rpc::on_runtime::OnRuntime;
+        use crate::rpc::supervisor::BRIEF_PROMPT_TIMEOUT;
+        use crate::tests::rpc_support::{Fake, recorded, spec, supervisor, until_logged};
+
+        let db = seeded(overlord_db::testdb());
+        let fake = Fake::new().with("FAKE_AGENT_WITHHOLD_PROMPT", TEXT);
+        let clock = FakeClock::new(NOW);
+        let guard = Duration::from_secs(5);
+        let (supervisor, _, _) = supervisor(&fake, &clock, |_| {});
+        let mut launch = spec(&fake);
+        launch.session = "Ann".to_owned();
+        supervisor.start(&launch).await.unwrap();
+        let pid = supervisor.foreground("Ann").await.unwrap().unwrap().pid;
+        let backend = OnRuntime::new(
+            Arc::new(supervisor.clone()),
+            tokio::runtime::Handle::current(),
+        );
+        let host = RpcHost::new(Arc::new(backend), Arc::clone(&db));
+        let state = fake.root().join("state");
+        let mut first = Box::pin(settle_sessions(&host, &db, KEY, &state, NOW));
+        let receipt = until_logged(&supervisor, "Ann", &fake, |line| {
+            line["type"] == "prompt" && line["message"] == TEXT
+        });
+        tokio::select! {
+            biased;
+            result = &mut first => panic!("settled before the child read the brief: {result:?}"),
+            read = tokio::time::timeout(guard, receipt) => {
+                assert!(read.is_ok(), "the live child never read the ticket brief");
+            }
+        }
+        assert!(clock.deadlines().contains(&BRIEF_PROMPT_TIMEOUT));
+        clock.advance(BRIEF_PROMPT_TIMEOUT);
+        let done = tokio::time::timeout(guard, first).await.unwrap().unwrap();
+        assert_eq!(done, Vec::<String>::new());
+        assert!(snapshot(&db).brief.is_none());
+        assert_eq!(started_count(&db), 1);
+
+        let done = tokio::time::timeout(
+            guard,
+            settle_sessions(
+                &host,
+                &db,
+                KEY,
+                &state,
+                NOW + BRIEF_PROMPT_TIMEOUT.as_secs_f64(),
+            ),
+        )
+        .await;
+        assert!(
+            done.is_ok(),
+            "the next settle must not await another prompt acknowledgment"
+        );
+        assert_eq!(done.unwrap().unwrap(), Vec::<String>::new());
+        // A state round trip fences all earlier reads on the still-live child's stdin.
+        let pane = host.status("Ann").await.unwrap().unwrap();
+        assert_eq!(pane.status.as_deref(), Some("idle"));
+        assert!(fake.processes.alive(pid));
+        assert_eq!(
+            recorded(&fake)
+                .iter()
+                .filter(|line| line["type"] == "prompt" && line["message"] == TEXT)
+                .count(),
+            1
+        );
+        assert_eq!(
+            ticket_session_of(&lock(&db), KEY, "fix")
+                .unwrap()
+                .as_deref(),
+            Some("Ann")
+        );
+        assert!(snapshot(&db).brief.is_none());
+        assert_eq!(started_count(&db), 1);
+        supervisor.stop("Ann").await.unwrap();
     }
 
     #[tokio::test]
