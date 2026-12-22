@@ -1497,6 +1497,153 @@ fn go_question(id: &str) -> Question {
     }
 }
 
+#[tokio::test]
+async fn answering_a_main_handoff_wakes_only_its_current_holder_once() {
+    use crate::store::asks::{pending_handoff, raise_handoff_question};
+
+    let f = Fixture::new();
+    let db = f.open_db();
+    tickets::add(
+        &db,
+        KEY,
+        &NewTicket {
+            slug: "handoff",
+            title: "Synthetic handoff",
+            session: Some("Ann"),
+            ..NewTicket::default()
+        },
+        T0,
+    )
+    .unwrap();
+    let mut q = go_question("handoff-decision");
+    let clicked = raise_handoff_question(&db, KEY, "Lead", &q, None, "handoff", T0).unwrap();
+    let data = json!({ "action": "go", "note": "only main should read this" });
+    let payload = json!({ "data": data });
+    q.title = "Ship the replacement instead?".to_owned();
+    q.kind = QuestionKind::Go {
+        sets_going: "a different release".to_owned(),
+        reversal: "remove the new tag".to_owned(),
+    };
+    let id = raise_handoff_question(&db, KEY, "Lead", &q, None, "handoff", T0 + 1.0).unwrap();
+    assert!(pending_handoff(&db, KEY, "handoff").unwrap());
+    db.conn()
+        .execute(
+            "UPDATE subjects SET session='Bob' WHERE workspace=? AND slug='handoff'",
+            [KEY],
+        )
+        .unwrap();
+
+    let now = T0 + 10.0;
+    let mut deps = f.deps_at(now);
+    deps.web = Some(Fixture::web());
+    let api = app(deps);
+    let browser = As::Session(sign_in(&db, now));
+    let path = format!("/api/asks/{id}/answer");
+    assert_eq!(
+        post_as(
+            &api,
+            &browser,
+            &format!("/api/asks/{clicked}/answer"),
+            &payload
+        )
+        .await
+        .status,
+        StatusCode::CONFLICT
+    );
+    assert!(pending_handoff(&db, KEY, "handoff").unwrap());
+    assert!(
+        f.rpc.calls().is_empty(),
+        "the old click reached neither Main nor the worker"
+    );
+    let (a, b) = tokio::join!(
+        post_as(&api, &browser, &path, &payload),
+        post_as(&api, &browser, &path, &payload)
+    );
+    let mut statuses = [a.status.as_u16(), b.status.as_u16()];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 409]);
+    assert!(!pending_handoff(&db, KEY, "handoff").unwrap());
+    assert_eq!(
+        f.rpc.calls(),
+        vec![
+            json!([
+                "steer",
+                "Lead",
+                answer_text(&q, data.as_object()).unwrap(),
+                []
+            ]),
+            json!([
+                "prompt",
+                "Bob",
+                format!(
+                    "[handoff] Main session's question Q{id} answered\nfrom overlord\n\nThe linked wait ended. The main session received the result and will relay any details you need. When the ticket is done, close it with `subject_close`; it won't close automatically."
+                ),
+                "followUp",
+                []
+            ]),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_holder_notification_preserves_the_main_answer_but_not_wake_grace() {
+    use crate::store::asks::{handoff_end_since, pending_handoff, raise_handoff_question};
+
+    let f = Fixture::new();
+    let db = f.open_db();
+    tickets::add(
+        &db,
+        KEY,
+        &NewTicket {
+            slug: "handoff",
+            title: "Synthetic handoff",
+            session: Some("Ann"),
+            ..NewTicket::default()
+        },
+        T0,
+    )
+    .unwrap();
+    let q = go_question("decision");
+    let id = raise_handoff_question(&db, KEY, "Lead", &q, None, "handoff", T0).unwrap();
+    f.rpc.0.lock().unwrap().refuse.insert(
+        "prompt".to_owned(),
+        "holder transport unavailable".to_owned(),
+    );
+    let now = T0 + 1.0;
+    let mut deps = f.deps_at(now);
+    deps.web = Some(Fixture::web());
+    let api = app(deps);
+    let response = post_as(
+        &api,
+        &As::Session(sign_in(&db, now)),
+        &format!("/api/asks/{id}/answer"),
+        &json!({ "data": { "action": "go" } }),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text);
+    assert_eq!(ask_of(&db, id).unwrap().unwrap().state, AskState::Answered);
+    assert!(!pending_handoff(&db, KEY, "handoff").unwrap());
+    assert_eq!(
+        f.rpc
+            .calls()
+            .iter()
+            .map(|call| (call[0].as_str().unwrap(), call[1].as_str().unwrap()))
+            .collect::<Vec<_>>(),
+        [("steer", "Lead"), ("prompt", "Ann")],
+    );
+    let outcome = handoff_end_since(&db, KEY, "handoff", T0).unwrap();
+    assert_eq!(outcome.answer_at, None);
+    let failure = db
+        .conn()
+        .query_row(
+            "SELECT failed_at FROM unconfirmed_handoff_wakes WHERE ask_id=?",
+            [id],
+            |r| r.get::<_, f64>(0),
+        )
+        .unwrap();
+    assert_eq!(failure, now);
+}
+
 /// A `choice` question of id `id`: ship or wait, ship recommended.
 fn choice_question(id: &str) -> Question {
     let option = |id: &str, label: &str| QuestionOption {
@@ -1797,6 +1944,8 @@ enum AnswerHook {
     Held(Arc<tokio::sync::Semaphore>),
     /// The child withdraws `Cid`'s `ui-1` meanwhile, then the pipe breaks.
     Broken(Arc<Mutex<Db>>),
+    /// Main's session is replaced before the transport acknowledges its steer.
+    MainRotated(Arc<Mutex<Db>>),
 }
 
 /// The fake host with its `answer` replaced.
@@ -1864,7 +2013,25 @@ impl Backend for Hooked {
         text: &'a str,
         images: &'a [ImageContent],
     ) -> BoxFuture<'a, ()> {
-        self.inner.steer(session, text, images)
+        Box::pin(async move {
+            self.inner.steer(session, text, images).await?;
+            if let AnswerHook::MainRotated(db) = &self.hook {
+                let db = db.lock().unwrap();
+                init_workspace(&db, KEY, "Next", T0 + 1.0, &WorkspaceFields::default()).unwrap();
+                tickets::assign(&db, KEY, "handoff", "Bob", T0 + 2.0).unwrap();
+                crate::store::asks::raise_handoff_question(
+                    &db,
+                    KEY,
+                    "Next",
+                    &go_question("new-decision"),
+                    None,
+                    "handoff",
+                    T0 + 3.0,
+                )
+                .unwrap();
+            }
+            Ok(())
+        })
     }
     fn abort<'a>(&'a self, session: &'a str) -> BoxFuture<'a, ()> {
         self.inner.abort(session)
@@ -1891,6 +2058,7 @@ impl Backend for Hooked {
                     withdraw_ask(&db.lock().unwrap(), "Cid", 7, "ui-1", T0 + 1.0)?;
                     Err(Error::internal("EPIPE"))
                 }
+                AnswerHook::MainRotated(_) => self.inner.answer(session, pid, request, reply).await,
             }
         })
     }
@@ -1912,6 +2080,60 @@ fn hooked_app(f: &Fixture, hook: AnswerHook) -> (Router, As) {
     let swarm = f.swarm(T0);
     let nodes = crate::node::link::Links::on_testdb(Arc::clone(&swarm.clock));
     with_panel(f, ApiDeps::new(swarm, rpc, TOKEN, nodes))
+}
+
+#[tokio::test]
+async fn a_late_main_ack_cannot_report_success_or_release_the_successor() {
+    use crate::store::asks::{pending_handoff, raise_handoff_question};
+
+    let f = Fixture::new();
+    let db = f.open_db();
+    tickets::add(
+        &db,
+        KEY,
+        &NewTicket {
+            slug: "handoff",
+            title: "Synthetic handoff",
+            session: Some("Ann"),
+            ..NewTicket::default()
+        },
+        T0,
+    )
+    .unwrap();
+    let id = raise_handoff_question(
+        &db,
+        KEY,
+        "Lead",
+        &go_question("decision"),
+        None,
+        "handoff",
+        T0,
+    )
+    .unwrap();
+    let (api, panel) = hooked_app(
+        &f,
+        AnswerHook::MainRotated(Arc::new(Mutex::new(f.open_db()))),
+    );
+    let response = post_as(
+        &api,
+        &panel,
+        &format!("/api/asks/{id}/answer"),
+        &json!({ "data": { "action": "go" } }),
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.text);
+    assert!(response.text.contains("not recorded"), "{}", response.text);
+    assert_eq!(ask_of(&db, id).unwrap().unwrap().state, AskState::Gone);
+    assert!(
+        pending_handoff(&db, KEY, "handoff").unwrap(),
+        "the successor's question is still pending"
+    );
+    assert!(!tickets::needs_handoff_close(&db, KEY, "handoff").unwrap());
+    assert_eq!(
+        f.rpc.calls().len(),
+        1,
+        "only the original Main steer was attempted"
+    );
 }
 
 #[tokio::test]

@@ -14,7 +14,7 @@ use crate::lenses::questions::{
     Question, QuestionDecision, QuestionInput, QuestionKind, QuestionOption, attachment_of,
 };
 use crate::lenses::store;
-use crate::store::asks::withdraw_question;
+use crate::store::asks::{raise_handoff_question, withdraw_question};
 
 const GATE: Gate = Gate {
     does: "asks the user",
@@ -138,10 +138,24 @@ fn question_of(ctx: &Ctx) -> Result<Question, Error> {
 async fn question_ask(mut ctx: Ctx) -> Result<Output, Error> {
     let question = question_of(&ctx)?;
     let urgent = ctx.args.str("urgent").map(str::to_owned);
+    let for_ticket = ctx.args.str("for_ticket").map(str::to_owned);
     let now = ctx.now;
     let k = Keyed::of(&mut ctx)?;
     let session = require_session(&k.db, &k.key, &GATE, &k.caller)?;
-    let row = store::set_question(&k.db(), &k.key, &session, &question, urgent.as_deref(), now)?;
+    let db = k.db();
+    let row = if let Some(ticket) = for_ticket.as_deref() {
+        raise_handoff_question(
+            &db,
+            &k.key,
+            &session,
+            &question,
+            urgent.as_deref(),
+            ticket,
+            now,
+        )?
+    } else {
+        store::set_question(&db, &k.key, &session, &question, urgent.as_deref(), now)?
+    };
     Ok(Output::Json(json!({
         "id": question.id,
         "ask": row,

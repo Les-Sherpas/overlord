@@ -533,6 +533,24 @@ pub fn open_of_session(db: &Db, key: &str, session: &str) -> Result<Vec<Ticket>,
     )
 }
 
+/// This assignment must close the ticket itself: a Main handoff notice is not proof the holder handled it.
+pub(crate) fn require_handoff_close(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE ticket_assignments SET handoff_close_epoch=epoch WHERE workspace=?1 AND slug=?2
+           AND EXISTS (SELECT 1 FROM subjects WHERE workspace=?1 AND slug=?2 AND closed_ts IS NULL AND session IS NOT NULL)",
+        (key, slug),
+    )?;
+    Ok(())
+}
+
+pub(crate) fn needs_handoff_close(db: &Db, key: &str, slug: &str) -> Result<bool, Error> {
+    Ok(db.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM ticket_assignments WHERE workspace=?1 AND slug=?2 AND handoff_close_epoch=epoch)",
+        (key, slug),
+        |row| row.get(0),
+    )?)
+}
+
 /// Whether the ticket is its holder's head: open, held, and no open ticket of its session sorts before it.
 pub fn is_head(db: &Db, key: &str, slug: &str) -> Result<bool, Error> {
     let record = record_of(db, key, slug)?;
@@ -840,6 +858,7 @@ pub fn remove(db: &Db, key: &str, slug: &str) -> Result<Value, Error> {
 /// "closed" entries would shadow the new ones), and a note, a card or a slot that outlived it would read as the next
 /// ticket's. Every delete of a ticket goes through here.
 fn delete_ticket_rows(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
+    crate::store::asks::gone_ticket_handoffs(db, key, slug)?;
     for table in [
         "subject_notes",
         "subject_alerts",

@@ -21854,7 +21854,7 @@
               "string",
               "null"
             ],
-            "description": "The ticket the asker held when it asked; null for the main session."
+            "description": "The ticket the asker held or explicitly asked for on its holder's behalf; null for an unlinked ask."
           },
           "urgent": {
             "type": [

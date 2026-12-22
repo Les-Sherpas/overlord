@@ -16,7 +16,7 @@ use crate::merge::policy::{AutoMerge, auto_merge};
 use crate::merge::slots::{Slot, SlotState, live_slots, minutes};
 use crate::merge::train::{carrying_slot, landed_member, landed_slot_rows};
 use crate::sha::short;
-use crate::store::asks::pending_asks;
+use crate::store::asks::{HandoffWait, handoff_wait, handoff_waits, pending_asks};
 use crate::store::blockers::{BlockerKind, BlockerRow, open_all as open_cards};
 use crate::store::sessions::{GONE_SECONDS, read_session};
 use crate::store::task_deps::{DepRow, open_all as open_deps};
@@ -127,13 +127,14 @@ pub fn waiting_on_one(
         )?,
         asking: pending_asks(db, &sessions)?
             .into_iter()
+            .filter(|a| !a.is_linked_handoff())
             .map(|a| a.session)
             .collect(),
         live: live_and_carried(db, key)?,
         deps,
         cards,
     };
-    waiting_fact_of_ticket(db, key, t, &row, &facts, now).map(Some)
+    waiting_fact_of_ticket(db, key, t, &row, &facts, handoff_wait(db, key, slug)?, now).map(Some)
 }
 
 /// The row facts a ticket's derivation reads beside its store row.
@@ -232,12 +233,14 @@ pub fn waiting_on(
         queues,
         asking: pending_asks(db, &sessions)?
             .into_iter()
+            .filter(|a| !a.is_linked_handoff())
             .map(|a| a.session)
             .collect(),
         live: live_and_carried(db, key)?,
         deps,
         cards,
     };
+    let main_questions = handoff_waits(db, key)?;
     let rows = ticket_rows(db, key)?;
     let mut out = HashMap::new();
     for t in tickets.iter().filter(|t| t.closed.is_none()) {
@@ -246,7 +249,15 @@ pub fn waiting_on(
         };
         out.insert(
             t.slug.clone(),
-            waiting_fact_of_ticket(db, key, t, row, &facts, now)?,
+            waiting_fact_of_ticket(
+                db,
+                key,
+                t,
+                row,
+                &facts,
+                main_questions.get(&t.slug).copied(),
+                now,
+            )?,
         );
     }
     Ok(out)
@@ -264,6 +275,7 @@ fn waiting_fact_of_ticket(
     t: &Ticket,
     row: &Row,
     facts: &Facts,
+    handoff: Option<HandoffWait>,
     now: f64,
 ) -> Result<WaitingOn, Error> {
     let Some(session) = t.session.as_deref() else {
@@ -291,6 +303,19 @@ fn waiting_fact_of_ticket(
             "Waiting on your answer".to_owned(),
             format!("{session} asked you something: answer its ask."),
         ));
+    }
+    if let Some(wait) = handoff {
+        let (text, detail) = match wait {
+            HandoffWait::Answer => (
+                "Waiting on your answer",
+                "The main session asked a question for this ticket.",
+            ),
+            HandoffWait::Dispatch => (
+                "Delivering your answer",
+                "Overlord is delivering the main session's linked answer and waking this ticket's holder.",
+            ),
+        };
+        return Ok(fact(WaitingKind::Ask, text.to_owned(), detail.to_owned()));
     }
     let newest = facts
         .live
@@ -825,6 +850,50 @@ mod tests {
             },
             T0,
         )
+    }
+
+    #[test]
+    fn both_waiting_readers_show_a_main_question_only_on_its_linked_ticket() {
+        use crate::lenses::questions::{Question, QuestionKind};
+        use crate::store::asks::{
+            AskState, HandoffWake, ask_of, claim_user_answer, finish_handoff_dispatch,
+            handoff_answer_sent, raise_handoff_question, withdraw_question,
+        };
+
+        let db = fresh();
+        ticket(&db, "waiting", "A", Some("Ann"), 1.0);
+        ticket(&db, "unrelated", "B", Some("Bob"), 1.0);
+        ticket(&db, "main-work", "C", Some("Lead"), 1.0);
+        let question = Question {
+            id: "result".to_owned(),
+            title: "Did the synthetic check pass?".to_owned(),
+            context: Vec::new(),
+            recommendation: None,
+            kind: QuestionKind::Done {
+                command: "Report the result".to_owned(),
+            },
+        };
+        raise_handoff_question(&db, KEY, "Lead", &question, None, "waiting", T0 + 1.0).unwrap();
+        let read = || waiting_on_one(&db, KEY, "waiting", NOW).unwrap().unwrap();
+        assert_eq!(of(&db, "waiting"), read());
+        assert_eq!(read().kind, WaitingKind::Ask);
+        assert_eq!(of(&db, "unrelated").kind, WaitingKind::Unknown);
+        assert_eq!(of(&db, "main-work").kind, WaitingKind::Unknown);
+
+        assert!(withdraw_question(&db, "Lead", &question.id, T0 + 2.0).unwrap());
+        assert_eq!(of(&db, "waiting"), read());
+        assert_eq!(read().kind, WaitingKind::Unknown);
+
+        let id =
+            raise_handoff_question(&db, KEY, "Lead", &question, None, "waiting", T0 + 3.0).unwrap();
+        let ask = ask_of(&db, id).unwrap().unwrap();
+        claim_user_answer(&db, &ask, AskState::Cancelled, None, "user", T0 + 4.0).unwrap();
+        assert_eq!(of(&db, "waiting"), read());
+        assert_eq!(read().text, "Delivering your answer");
+        assert!(handoff_answer_sent(&db, id, T0 + 5.0).unwrap());
+        finish_handoff_dispatch(&db, id, HandoffWake::Accepted, T0 + 6.0).unwrap();
+        assert_eq!(of(&db, "waiting"), read());
+        assert_eq!(read().kind, WaitingKind::Unknown);
     }
 
     #[test]

@@ -36,7 +36,7 @@ use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::sha_in_overlord;
 use crate::idleness::records::{
     ClearMessage, Clearer, LinkClear, LinkDelivery, LinkDispatch, clear_blocker, clear_link_by_id,
-    clear_link_by_pair, hand_clear_last_hold, live_other_holder, may_clear,
+    clear_link_by_pair, clear_managed_watch, hand_clear_last_hold, live_other_holder, may_clear,
 };
 use crate::idleness::wake;
 use crate::notice::{RpcNotify, tell};
@@ -283,7 +283,7 @@ fn clear(
     who: &Actor,
     slug: &str,
     id_text: &str,
-) -> Result<(Output, Option<HandClear>), Error> {
+) -> Result<(Output, Option<ClearDelivery>), Error> {
     let (db, key) = (ctx.db()?, ctx.key()?);
     let id = card_id(id_text)?;
     let row = blockers::get(db, key, id)?
@@ -298,6 +298,27 @@ fn clear(
     } else {
         Clearer::Session(&who.name)
     };
+    if who.any_slug
+        && let Some(clear) = clear_managed_watch(
+            db,
+            key,
+            &row,
+            by,
+            LinkClear {
+                by: &who.name,
+                from: &who.name,
+                outcome: Some("cleared"),
+                reason: None,
+                delivery: link_dispatch(ctx),
+                now: ctx.now,
+            },
+        )?
+    {
+        return Ok((
+            Output::Json(json!({ "cleared": true })),
+            Some(ClearDelivery::Link(clear.delivery)),
+        ));
+    }
     may_clear(db, key, &row, by)?;
     let cleared = blockers::clear(db, key, id, &who.name, "cleared", ctx.now)?;
     let hand = if cleared && who.any_slug {
@@ -317,7 +338,10 @@ fn clear(
     } else {
         None
     };
-    Ok((Output::Json(json!({ "cleared": cleared })), hand))
+    Ok((
+        Output::Json(json!({ "cleared": cleared })),
+        hand.map(ClearDelivery::Card),
+    ))
 }
 
 /// The pull request `url` names, as `(owner/repo lowercased, number)`.
@@ -515,9 +539,9 @@ fn resolve_watch(
 ) -> Result<Watch, Error> {
     if name == "session-turn-started" {
         return Err(Error::refused(
-            "the `session-turn-started` wait was removed: a message already wakes a waiting session, so never wait on \
-             another session's turn. Message the session (the main session for a rule only it can act past) what you \
-             need and end your turn; its reply wakes you. When the answer is the user's, raise a `question` card instead",
+            "the `session-turn-started` wait was removed: never watch another session's turn. A message wakes you, \
+             but is not a stop record. Ask the main session to confirm a `question` with `for_ticket` or an approved \
+             watched condition on your ticket before you end your turn. Wait on the result, not the session",
         ));
     }
     let (db, key) = (ctx.db()?, ctx.key()?);
@@ -918,7 +942,7 @@ fn local_jobs_raise(
 }
 
 /// `subject block`.
-async fn block(ctx: Ctx) -> Result<Output, Error> {
+async fn block(mut ctx: Ctx) -> Result<Output, Error> {
     // Before the db is borrowed for the turn: the sha check awaits the app's token.
     let case_name = ctx.args.str("case").map_or("", str::trim);
     let app = if case_name == "overlord-live" {
@@ -932,9 +956,16 @@ async fn block(ctx: Ctx) -> Result<Output, Error> {
     let who = actor(db, key, ctx.args.str("session"), &ctx.caller())?;
     if let Some(id) = ctx.args.str("clear") {
         let (out, cleared) = clear(&ctx, &who, slug, id)?;
-        if let Some(cleared) = cleared.filter(|c| c.holder.is_some()) {
-            let rpc = ctx.rpc()?;
-            cleared.tell(rpc, key).await;
+        match cleared {
+            Some(ClearDelivery::Card(cleared)) if cleared.holder.is_some() => {
+                let key = key.to_owned();
+                cleared.tell(ctx.rpc()?, &key).await;
+            }
+            Some(ClearDelivery::Link(delivery)) => {
+                let k = Keyed::of(&mut ctx)?;
+                deliver_link(&mut ctx, &k, delivery).await?;
+            }
+            _ => {}
         }
         return Ok(out);
     }
@@ -1152,22 +1183,39 @@ async fn blocker_clear(mut ctx: Ctx) -> Result<Output, Error> {
         let db = k.db();
         let outcome = format!("cleared: {reason}");
         if let Some(row) = blockers::get(&db, &k.key, id)? {
-            let hold = matches!(row.kind, BlockerKind::Wait | BlockerKind::Parked);
-            let entry = clear_blocker(&db, &k.key, row, who, by, &outcome, now)?;
-            let cleared = HandClear::read(
+            if let Some(cleared) = clear_managed_watch(
                 &db,
                 &k.key,
-                &HandClearOf {
-                    slug: &entry.slug,
-                    id: &entry.id,
-                    prose: &entry.prose,
-                    hold,
+                &row,
+                who,
+                LinkClear {
+                    by,
+                    from,
+                    outcome: Some(&outcome),
+                    reason: Some(&reason),
+                    delivery: link_dispatch(&ctx),
+                    now,
                 },
-                (by, from),
-                Some(&reason),
-                now,
-            )?;
-            (entry, ClearDelivery::Card(cleared))
+            )? {
+                (cleared.entry, ClearDelivery::Link(cleared.delivery))
+            } else {
+                let hold = matches!(row.kind, BlockerKind::Wait | BlockerKind::Parked);
+                let entry = clear_blocker(&db, &k.key, row, who, by, &outcome, now)?;
+                let cleared = HandClear::read(
+                    &db,
+                    &k.key,
+                    &HandClearOf {
+                        slug: &entry.slug,
+                        id: &entry.id,
+                        prose: &entry.prose,
+                        hold,
+                    },
+                    (by, from),
+                    Some(&reason),
+                    now,
+                )?;
+                (entry, ClearDelivery::Card(cleared))
+            }
         } else {
             let cleared = clear_link_by_id(
                 &db,
@@ -1493,6 +1541,43 @@ mod tests {
             .iter()
             .filter_map(|c| c.strip_prefix(&head).map(str::to_owned))
             .collect()
+    }
+
+    #[test]
+    fn a_managed_probe_clear_is_idempotent_only_through_subject_block() {
+        let s = Suite::new();
+        let db = open_db(&s);
+        let id = blockers::raise(
+            &db,
+            KEY,
+            &NewBlocker {
+                slug: "ann-work",
+                kind: BlockerKind::Wait,
+                name: "probe:synthetic-result-reported",
+                target: None,
+                prose: "Wait for the synthetic result",
+                detail: None,
+                owner: None,
+                raised_by: "Q",
+                next_ts: None,
+                every_s: None,
+            },
+            1.0,
+        )
+        .unwrap()
+        .0;
+        let id = format!("B{id}");
+        let clear = || s.verb("Q", "block", &["--slug", "ann-work", "--clear", &id]);
+        assert_eq!(clear().json()["cleared"], true);
+        let duplicate = clear();
+        assert_eq!(duplicate.code, 0, "{}{}", duplicate.out, duplicate.err);
+        assert_eq!(duplicate.json()["cleared"], false);
+        assert!(
+            blocker_clear(&s, "Q", &id, "already ended")
+                .error()
+                .contains("already ended")
+        );
+        assert_eq!(notices_to(&s, "Ann").len(), 1);
     }
 
     #[test]

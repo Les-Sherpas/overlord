@@ -1,7 +1,7 @@
 //! Asks to the user, kept until answered. Three kinds share the table:
 //! - `question`: a session's `question` ([`crate::lenses::questions`]), the one way it asks the user, which returns at
 //!   once ([`raise_question`]). Its `html` is the question as JSON, its `request` the question's id; a session holds one
-//!   open question per id, which asking the same id again revises in place. Its answer, checked against the question,
+//!   open question per id; a material revision replaces its numeric answer id. Its answer, checked against the question,
 //!   reaches the asking session as a message (`questions::answer_text`). A child's exit leaves it pending: the answer
 //!   goes to whichever child the asker runs then. A main session's move to another session leaves it `gone`
 //!   ([`gone_tool_asks`]), and so does the close of the ticket it was raised for ([`gone_ticket_asks`]); its asker
@@ -12,8 +12,8 @@
 //!   exit (or overlordd's own restart, which takes every child with it) leaves it `gone`.
 //!
 //! Every session's ask is kept ([`keep_ask`]); a question is raised by the main session or by a session holding an open
-//! ticket ([`raise_question`]). The row's `slug` is the ticket its asker held (none for the main session), its `urgent`
-//! the reason the asker gave for needing the user now.
+//! ticket ([`raise_question`]). The row's `slug` is the ticket its asker held or explicitly took the question for
+//! ([`raise_handoff_question`]); `urgent` is the reason the asker gave for needing the user now.
 
 use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
@@ -24,8 +24,8 @@ use regex::Regex;
 use rusqlite::{OptionalExtension as _, Row};
 use serde::Serialize;
 
-use super::sessions::{find_session, recorded_main_name, workspace_of_main};
-use super::tickets::open_of_session;
+use super::sessions::{find_session, name_held_elsewhere, recorded_main_name, workspace_of_main};
+use super::tickets::{open_of_session, record_of};
 use crate::lenses::questions::{Question, render_html};
 use crate::locks::lock;
 use crate::rpc::backend::AskSink;
@@ -117,13 +117,20 @@ pub struct AskRow {
     pub answered_ts: Option<f64>,
     pub answer: Option<String>,
     pub answered_by: Option<String>,
-    /// The ticket the asker held when it asked; none for the main session.
+    /// The ticket the asker held or explicitly asked for on its holder's behalf.
     pub slug: Option<String>,
     /// Why the asker marked it urgent; none when it is not.
     pub urgent: Option<String>,
+    /// Exact ticket identity for an explicitly linked main question. Its history survives ticket deletion.
+    handoff_incarnation: Option<i64>,
+    revision: i64,
 }
 
 impl AskRow {
+    pub(crate) fn is_linked_handoff(&self) -> bool {
+        self.handoff_incarnation.is_some()
+    }
+
     /// How it stands for whoever reads it: `open` while it waits, `answered`, `dismissed` (the user declined it; a `tool`
     /// ask is cancelled no other way), `withdrawn` (its agent took the form back), `gone` (nobody can answer it now),
     /// `superseded` (its session asked a newer one).
@@ -163,7 +170,7 @@ pub struct AskJson {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub question: Option<Question>,
-    /// The ticket the asker held when it asked; null for the main session.
+    /// The ticket the asker held or explicitly asked for on its holder's behalf; null for an unlinked ask.
     #[schema(required = true)]
     pub slug: Option<String>,
     /// Why the asker marked it urgent; null when it is not.
@@ -172,7 +179,7 @@ pub struct AskJson {
 }
 
 const COLUMNS: &str = "id, session, pid, request, html, created_ts, state, kind, answered_ts, answer, answered_by, \
-                       slug, urgent";
+                       slug, urgent, handoff_incarnation, revision";
 
 fn row_of(r: &Row<'_>) -> rusqlite::Result<AskRow> {
     let state: String = r.get(6)?;
@@ -197,6 +204,8 @@ fn row_of(r: &Row<'_>) -> rusqlite::Result<AskRow> {
         answered_by: r.get(10)?,
         slug: r.get(11)?,
         urgent: r.get(12)?,
+        handoff_incarnation: r.get(13)?,
+        revision: r.get(14)?,
     })
 }
 
@@ -406,6 +415,7 @@ pub fn excerpt(html: &str) -> String {
 
 /// A pending form's end: answered or cancelled through the API (`by`, who did), or gone with its child. Only a pending
 /// one moves.
+#[cfg(test)]
 pub fn settle_ask(
     db: &Db,
     id: i64,
@@ -433,10 +443,76 @@ pub fn settle_ask(
     Ok(changed > 0)
 }
 
+/// Claim the exact revision validated by the caller, once. A claimed handoff keeps its hold until delivery
+/// finishes (an answered/cancelled row without `answered_ts`); other asks settle at claim time.
+pub(crate) fn claim_user_answer(
+    db: &Db,
+    observed: &AskRow,
+    state: AskState,
+    answer: Option<&str>,
+    by: &str,
+    now: f64,
+) -> Result<Option<bool>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "UPDATE asks SET state=?2, answer=?3, answered_by=?4,
+             answered_ts=CASE WHEN handoff_incarnation IS NULL THEN ?5 END,
+             handoff_epoch=(SELECT epoch FROM ticket_assignments WHERE incarnation=asks.handoff_incarnation)
+           WHERE id=?1 AND state='pending' AND revision=?6 RETURNING handoff_incarnation IS NOT NULL",
+            (observed.id, state.as_str(), answer, by, now, observed.revision),
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Main received the answer. Record when the worker wake starts without ending the hold while dispatch is in flight.
+pub(crate) fn handoff_answer_sent(db: &Db, id: i64, now: f64) -> Result<bool, Error> {
+    db.atomically(|| {
+        let confirmed = db.conn().execute(
+            "UPDATE asks SET handoff_sent_ts=?2 WHERE id=?1 AND handoff_incarnation IS NOT NULL
+               AND state IN ('answered', 'cancelled') AND answered_ts IS NULL",
+            (id, now),
+        )? == 1;
+        if confirmed {
+            db.conn().execute(
+                "UPDATE ticket_assignments SET handoff_close_epoch=epoch
+                  WHERE (incarnation, epoch)=(SELECT handoff_incarnation, handoff_epoch FROM asks WHERE id=?1)",
+                [id],
+            )?;
+        }
+        Ok(confirmed)
+    })
+}
+
+/// Transport acceptance is not evidence that the worker consumed the notice.
+#[derive(Clone, Copy)]
+pub(crate) enum HandoffWake {
+    Accepted,
+    Unconfirmed,
+}
+
+/// Release the hold, keeping a confirmed answer to Main even if the worker wake was not accepted.
+pub(crate) fn finish_handoff_dispatch(
+    db: &Db,
+    id: i64,
+    wake: HandoffWake,
+    now: f64,
+) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE asks SET state=CASE WHEN handoff_sent_ts IS NULL THEN 'gone' ELSE state END, answered_ts=?2,
+                        handoff_wake_accepted_ts=CASE WHEN handoff_sent_ts IS NOT NULL AND ?3 THEN ?2 END
+           WHERE id=?1 AND handoff_incarnation IS NOT NULL AND state IN ('answered', 'cancelled')
+             AND answered_ts IS NULL",
+        (id, now, matches!(wake, HandoffWake::Accepted)),
+    )?;
+    Ok(())
+}
+
 /// Keep `session`'s question `q` until the user answers it; its row id, under the asker's ticket ([`asker_slug`]) and,
-/// when `urgent` gives a reason, marked urgent. The session's open question of the same id is revised in place (same
-/// row: the card updates, never a second one); one of that id already settled is asked again as a new row. Refused for a
-/// session that is neither a workspace's main session nor the holder of an open ticket, and for a blank `urgent`.
+/// when `urgent` gives a reason, marked urgent. A material revision atomically retires the old answer id so a queued
+/// click cannot answer the replacement. Identical declarations reuse the open card. Only Main and open-ticket holders
+/// may ask; `urgent`, if present, must not be blank.
 pub fn raise_question(
     db: &Db,
     key: &str,
@@ -445,12 +521,32 @@ pub fn raise_question(
     urgent: Option<&str>,
     now: f64,
 ) -> Result<i64, Error> {
-    let slug = asker_slug(db, Some(key), session)?;
-    if slug.is_none() && !is_main(db, Some(key), session)? {
-        return Err(Error::refused(format!(
-            "only a ticket's session or the main session asks the user ({session} holds no open ticket)"
-        )));
-    }
+    save_question(db, (key, session), q, urgent, None, now)
+}
+
+/// Keep the main session's question as the declared wait of one open, held ticket in its workspace.
+///
+/// Revisions preserve the link. To use the same question id for another ticket, withdraw the open question first.
+pub(crate) fn raise_handoff_question(
+    db: &Db,
+    key: &str,
+    session: &str,
+    q: &Question,
+    urgent: Option<&str>,
+    ticket: &str,
+    now: f64,
+) -> Result<i64, Error> {
+    save_question(db, (key, session), q, urgent, Some(ticket), now)
+}
+
+fn save_question(
+    db: &Db,
+    (key, session): (&str, &str),
+    q: &Question,
+    urgent: Option<&str>,
+    for_ticket: Option<&str>,
+    now: f64,
+) -> Result<i64, Error> {
     if urgent.is_some_and(|reason| reason.trim().is_empty()) {
         return Err(Error::refused(
             "urgent needs a reason: one sentence saying why the user must act now; leave it out otherwise",
@@ -459,27 +555,200 @@ pub fn raise_question(
     let json = serde_json::to_string(q).map_err(Error::internal)?;
     let urgent = urgent.map(str::trim);
     db.atomically(|| {
-        if let Some(open) = open_question(db, session, &q.id)? {
+        let main = is_main(db, Some(key), session)?;
+        let worker_ticket = if main {
+            None
+        } else {
+            if for_ticket.is_some() {
+                return Err(Error::refused("only the main session sets `for_ticket`"));
+            }
+            Some(asker_slug(db, Some(key), session)?.ok_or_else(|| {
+                Error::refused(format!(
+                    "only a ticket's session or the main session asks the user ({session} holds no open ticket)"
+                ))
+            })?)
+        };
+        let handoff = if let Some(ticket) = for_ticket {
+            if name_held_elsewhere(db.conn(), key, session)?.is_some() {
+                return Err(Error::refused("`for_ticket` requires a unique main session name"));
+            }
+            let record = record_of(db, key, ticket)?;
+            if !record.is_open() || record.session.as_deref().is_none_or(|name| name == session) {
+                return Err(Error::refused("`for_ticket` needs an open ticket held by a worker"));
+            }
+            Some(db.conn().query_row(
+                "SELECT incarnation FROM ticket_assignments WHERE workspace=? AND slug=?",
+                (key, ticket),
+                |r| r.get::<_, i64>(0),
+            )?)
+        } else {
+            None
+        };
+        let slug = for_ticket.or(worker_ticket.as_deref());
+        let open = open_question(db, session, &q.id)?;
+        let (slug, handoff, created_ts) = if let Some(open) = open.as_ref() {
+            if let Some(old) = open.handoff_incarnation
+                && handoff.is_some_and(|new| new != old)
+            {
+                return Err(Error::refused(format!(
+                    "question `{}` already waits for ticket `{}`; withdraw it before asking for another ticket",
+                    q.id,
+                    open.slug.as_deref().unwrap_or_default()
+                )));
+            }
+            let (slug, handoff) = match open.handoff_incarnation {
+                Some(incarnation) => (open.slug.as_deref(), Some(incarnation)),
+                None => (slug, handoff),
+            };
+            if (open.html.as_str(), open.urgent.as_deref(), open.slug.as_deref(), open.handoff_incarnation)
+                == (json.as_str(), urgent, slug, handoff)
+            {
+                return Ok(open.id);
+            }
             db.conn().execute(
-                "UPDATE asks SET html=?, urgent=?, slug=? WHERE id=?",
-                rusqlite::params![json, urgent, slug, open.id],
+                "UPDATE asks SET state='superseded', answered_ts=?2, handoff_epoch=NULL WHERE id=?1",
+                (open.id, now),
             )?;
-            return Ok(open.id);
-        }
+            (slug, handoff, open.created_ts)
+        } else {
+            (slug, handoff, now)
+        };
         db.conn().execute(
-            "INSERT INTO asks (session, pid, request, html, created_ts, kind, slug, urgent) VALUES (?,0,?,?,?,?,?,?)",
+            "INSERT INTO asks (session, pid, request, html, created_ts, kind, slug, urgent, handoff_incarnation)
+                VALUES (?,0,?,?,?,?,?,?,?)",
             rusqlite::params![
                 session,
                 q.id,
                 json,
-                now,
+                created_ts,
                 AskKind::Question.as_str(),
                 slug,
-                urgent
+                urgent,
+                handoff
             ],
         )?;
         Ok(db.conn().last_insert_rowid())
     })
+}
+
+/// A Main question waits for the user until claimed, then for dispatch instead.
+#[derive(Clone, Copy)]
+pub(crate) enum HandoffWait {
+    Answer,
+    Dispatch,
+}
+
+impl HandoffWait {
+    fn from_pending(pending: bool) -> Self {
+        if pending {
+            Self::Answer
+        } else {
+            Self::Dispatch
+        }
+    }
+}
+
+const HANDOFF_WAITS: &str =
+    "SELECT t.slug, MAX(a.state='pending')
+       FROM asks a JOIN ticket_assignments t ON t.incarnation=a.handoff_incarnation
+      WHERE t.workspace=?1 AND (?2 IS NULL OR t.slug=?2)
+        AND (a.state='pending' OR
+             (a.state IN ('answered', 'cancelled') AND a.answered_ts IS NULL AND a.handoff_epoch=t.epoch))
+        AND (a.handoff_sent_ts IS NOT NULL OR EXISTS (
+            SELECT 1 FROM sessions m WHERE m.workspace=t.workspace AND m.main=1 AND m.name=a.session))
+      GROUP BY t.slug";
+
+pub(crate) fn handoff_wait(db: &Db, key: &str, slug: &str) -> Result<Option<HandoffWait>, Error> {
+    Ok(db
+        .conn()
+        .query_row(HANDOFF_WAITS, (key, slug), |r| r.get(1))
+        .optional()?
+        .map(HandoffWait::from_pending))
+}
+
+/// A linked hold by exact ticket, not by the Main or worker session name.
+pub(crate) fn handoff_waits(
+    db: &Db,
+    key: &str,
+) -> Result<std::collections::HashMap<String, HandoffWait>, Error> {
+    let conn = db.conn();
+    let mut stmt = conn.prepare(HANDOFF_WAITS)?;
+    Ok(stmt
+        .query_map((key, None::<&str>), |r| {
+            Ok((r.get(0)?, HandoffWait::from_pending(r.get(1)?)))
+        })?
+        .collect::<Result<_, _>>()?)
+}
+
+pub(crate) fn pending_handoff(db: &Db, key: &str, slug: &str) -> Result<bool, Error> {
+    Ok(handoff_wait(db, key, slug)?.is_some())
+}
+
+/// Terminal events of the current assignment; a later abandonment cannot erase an earlier wake's grace.
+pub(crate) struct HandoffEnd {
+    pub latest_at: Option<f64>,
+    pub answer_at: Option<f64>,
+    pub abandoned_at: Option<f64>,
+}
+
+pub(crate) fn handoff_end_since(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    since: f64,
+) -> Result<HandoffEnd, Error> {
+    Ok(db.conn().query_row(
+        "SELECT MAX(CASE WHEN a.handoff_sent_ts IS NULL OR a.handoff_wake_accepted_ts IS NOT NULL
+                         THEN a.answered_ts END),
+                MAX(a.handoff_wake_accepted_ts),
+                MAX(CASE WHEN a.state IN ('gone','superseded') THEN a.answered_ts END)
+           FROM asks a JOIN ticket_assignments t ON t.incarnation=a.handoff_incarnation AND t.epoch=a.handoff_epoch
+          WHERE t.workspace=?1 AND t.slug=?2 AND a.state<>'pending' AND a.answered_ts>=?3",
+        (key, slug, since),
+        |r| Ok(HandoffEnd { latest_at: r.get(0)?, answer_at: r.get(1)?, abandoned_at: r.get(2)? }),
+    )?)
+}
+
+/// Whether a handoff without a confirmed answer ended since the holder last took a turn.
+pub(crate) fn handoff_end_unseen(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    session: &str,
+) -> Result<bool, Error> {
+    let last = super::sessions::read_session(db, key, session)?.and_then(|s| s.last_activity_ts);
+    let since = match last {
+        Some(last) => last,
+        None => record_of(db, key, slug)?.started(),
+    };
+    Ok(handoff_end_since(db, key, slug, since)?
+        .abandoned_at
+        .is_some())
+}
+
+/// The current holder to wake after a main question settles. An ordinary worker question wakes its own asker.
+pub(crate) fn handoff_holder(db: &Db, id: i64) -> Result<Option<(String, String)>, Error> {
+    let holder: Option<(String, String, String)> = db
+        .conn()
+        .query_row(
+            "SELECT t.workspace, t.slug, s.name
+               FROM asks a JOIN ticket_assignments i ON i.incarnation=a.handoff_incarnation
+               JOIN subjects t ON t.workspace=i.workspace AND t.slug=i.slug
+               JOIN sessions s ON s.workspace=t.workspace AND s.name=t.session
+               WHERE a.id=?1 AND a.handoff_epoch=i.epoch AND a.state IN ('answered', 'cancelled')
+                 AND t.closed_ts IS NULL AND s.main=0
+                 AND s.retired_ts IS NULL AND s.gone_ts IS NULL",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((key, slug, session)) = holder else {
+        return Ok(None);
+    };
+    // Notification addresses are session names, not workspace-qualified.
+    Ok(name_held_elsewhere(db.conn(), &key, &session)?
+        .is_none()
+        .then_some((slug, session)))
 }
 
 /// `session`'s open question `id`, if it has one.
@@ -505,7 +774,9 @@ fn open_question(db: &Db, session: &str, id: &str) -> Result<Option<AskRow>, Err
 /// Answers whether one was open.
 pub fn withdraw_question(db: &Db, session: &str, id: &str, now: f64) -> Result<bool, Error> {
     let changed = db.conn().execute(
-        "UPDATE asks SET state=?, answered_ts=? WHERE session=? AND kind=? AND state=? AND request=?",
+        "UPDATE asks SET state=?, answered_ts=?,
+             handoff_epoch=(SELECT epoch FROM ticket_assignments WHERE incarnation=asks.handoff_incarnation)
+           WHERE session=? AND kind=? AND state=? AND request=?",
         rusqlite::params![
             AskState::Superseded.as_str(),
             now,
@@ -534,22 +805,31 @@ pub fn latest_question(db: &Db, session: &str, id: &str) -> Result<Option<AskRow
 
 /// A settled `tool` or `question` ask whose answer never reached its session: pending again, so the user can send it
 /// once more; superseded instead when its session asked a newer `tool` ask meanwhile, or a newer ask of the same question.
-pub fn reopen_ask(db: &Db, id: i64) -> Result<(), Error> {
-    db.conn().execute(
-        "UPDATE asks SET answer=NULL, answered_by=NULL, answered_ts=NULL,
-           state = CASE WHEN EXISTS (SELECT 1 FROM asks n WHERE n.session = asks.session AND n.kind = asks.kind
-                                       AND n.id > asks.id
-                                       AND (asks.kind <> ?1 OR n.request = asks.request))
-                        THEN ?2 ELSE ?3 END
-         WHERE id=?4",
-        rusqlite::params![
-            AskKind::Question.as_str(),
-            AskState::Superseded.as_str(),
-            AskState::Pending.as_str(),
-            id
-        ],
-    )?;
-    Ok(())
+pub fn reopen_ask(db: &Db, id: i64, now: f64) -> Result<(), Error> {
+    db.atomically(|| {
+        let changed = db.conn().execute(
+        "UPDATE asks SET answer=NULL, answered_by=NULL, answered_ts=NULL, revision=revision+1,
+           state = CASE WHEN handoff_incarnation IS NOT NULL AND NOT EXISTS (
+                           SELECT 1 FROM ticket_assignments i
+                             JOIN subjects t ON t.workspace=i.workspace AND t.slug=i.slug
+                             JOIN sessions m ON m.workspace=i.workspace AND m.main=1 AND m.name=asks.session
+                            WHERE i.incarnation=asks.handoff_incarnation AND t.closed_ts IS NULL)
+                        THEN 'gone'
+                        WHEN EXISTS (SELECT 1 FROM asks n WHERE n.session=asks.session AND n.kind=asks.kind
+                                      AND n.id>asks.id AND (asks.kind<>'question' OR n.request=asks.request))
+                        THEN 'superseded' ELSE 'pending' END
+         WHERE id=?1 AND state IN ('answered', 'cancelled') AND handoff_sent_ts IS NULL",
+            [id],
+        )?;
+        if changed != 0 {
+            db.conn().execute(
+                "UPDATE asks SET answered_ts=?2 WHERE id=?1 AND handoff_incarnation IS NOT NULL
+                   AND state IN ('gone', 'superseded')",
+                (id, now),
+            )?;
+        }
+        Ok(())
+    })
 }
 
 /// The marker that opens every message answering an ask: `[ask <id>]`, `id` the question's own id (a retired `ask`
@@ -610,12 +890,14 @@ pub fn withdraw_ask(
     Ok(())
 }
 
-/// Every pending form of one `child` (session, pid), or of every child when none (overlordd restarted): they are gone.
-/// A `tool` ask outlives its child: nothing in a child waits on it.
+/// Every pending form of one `child` (session, pid), or of every child when overlordd restarted: they are gone.
+/// A tool ask or unanswered question survives a restart. An interrupted handoff dispatch is not replayed.
 pub fn gone_asks(db: &Db, now: f64, child: Option<(&str, i64)>) -> Result<(), Error> {
     match child {
         None => db.conn().execute(
-            "UPDATE asks SET state=?, answered_ts=? WHERE state=? AND kind=?",
+            "UPDATE asks SET state=CASE WHEN handoff_sent_ts IS NULL THEN ?1 ELSE state END,
+                 answered_ts=?2 WHERE (state=?3 AND kind=?4)
+                OR (handoff_incarnation IS NOT NULL AND state IN ('answered', 'cancelled') AND answered_ts IS NULL)",
             rusqlite::params![
                 AskState::Gone.as_str(),
                 now,
@@ -646,12 +928,24 @@ fn is_main(db: &Db, key: Option<&str>, session: &str) -> Result<bool, Error> {
     })
 }
 
-/// The pending questions (and `tool` asks) raised for ticket `slug` of `key`, by whichever session held it then, once
-/// the ticket closed: gone, never answered, since an answer would reach nobody working on it.
-pub fn gone_ticket_asks(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
+/// Retire the handoffs of this ticket incarnation. Historical worker asks are not safe to match by a deleted slug.
+pub(crate) fn gone_ticket_handoffs(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE asks SET state=? WHERE slug=? AND kind IN (?,?) AND state=?
-            AND session IN (SELECT name FROM sessions WHERE workspace=?)",
+        "UPDATE asks SET state=CASE WHEN handoff_sent_ts IS NULL THEN 'gone' ELSE state END,
+             answered_ts=handoff_sent_ts
+           WHERE handoff_incarnation=(SELECT incarnation FROM ticket_assignments WHERE workspace=?1 AND slug=?2)
+             AND (state='pending' OR (state IN ('answered', 'cancelled') AND answered_ts IS NULL))",
+        (key, slug),
+    )?;
+    Ok(())
+}
+
+/// Retire the ticket's pending asks when it closes.
+pub fn gone_ticket_asks(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
+    gone_ticket_handoffs(db, key, slug)?;
+    db.conn().execute(
+        "UPDATE asks SET state=?1 WHERE slug=?2 AND kind IN (?3,?4) AND state=?5
+           AND handoff_incarnation IS NULL AND session IN (SELECT name FROM sessions WHERE workspace=?6)",
         rusqlite::params![
             AskState::Gone.as_str(),
             slug,
@@ -667,7 +961,12 @@ pub fn gone_ticket_asks(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
 /// The main session's own pending asks and questions, once her conversation moved to another session: gone, never answered.
 pub fn gone_tool_asks(db: &Db, main_session: &str) -> Result<(), Error> {
     db.conn().execute(
-        "UPDATE asks SET state=? WHERE session=? AND kind IN (?,?) AND state=?",
+        "UPDATE asks SET state=?1,
+             answered_ts=CASE WHEN handoff_incarnation IS NOT NULL THEN unixepoch('subsec') ELSE answered_ts END,
+             handoff_epoch=CASE WHEN state='pending' THEN (
+                SELECT epoch FROM ticket_assignments WHERE incarnation=asks.handoff_incarnation) ELSE handoff_epoch END
+           WHERE session=?2 AND kind IN (?3,?4) AND handoff_sent_ts IS NULL AND (state=?5 OR
+             (handoff_incarnation IS NOT NULL AND state IN ('answered', 'cancelled') AND answered_ts IS NULL))",
         rusqlite::params![
             AskState::Gone.as_str(),
             main_session,
