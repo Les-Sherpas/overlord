@@ -45,6 +45,7 @@ use overlord_db::{Db, testdb};
 use overlord_testkit::World;
 use overlord_testkit::fake_vigie::{Answer, FakeVigie};
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
 
 mod auto_ready;
 mod callable;
@@ -65,6 +66,13 @@ struct Host {
     log: Mutex<Vec<String>>,
     /// The session host does not answer `status`.
     down: Mutex<bool>,
+    pause_status: Mutex<Option<StatusPause>>,
+}
+
+#[derive(Debug)]
+struct StatusPause {
+    entered: oneshot::Sender<()>,
+    resume: oneshot::Receiver<()>,
 }
 
 impl Host {
@@ -135,7 +143,12 @@ impl SessionHost for Host {
     fn status<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionPane>> {
         let found = self.panes.lock().unwrap().get(pane).cloned();
         let down = *self.down.lock().unwrap();
+        let pause = self.pause_status.lock().unwrap().take();
         Box::pin(async move {
+            if let Some(StatusPause { entered, resume }) = pause {
+                entered.send(()).unwrap();
+                resume.await.unwrap();
+            }
             if down {
                 return Err(Error::Unavailable("session host unreachable".to_owned()));
             }
@@ -1013,6 +1026,63 @@ async fn a_pending_main_handoff_covers_later_stops_after_clear_until_withdrawn()
         ["broken-agent/undeclared-stop"],
         "a wake that never led to a turn does not hold the ticket"
     );
+}
+
+#[tokio::test]
+async fn wake_failure_during_gate_status_await_is_not_an_undeclared_stop() {
+    use crate::lenses::questions::{Question, QuestionKind};
+    use crate::store::asks::{
+        AskState, HandoffWake, ask_of, claim_user_answer, finish_handoff_dispatch,
+        handoff_answer_sent, raise_handoff_question,
+    };
+
+    let (fx, _) = gate_fx(T0 + 100.0);
+    fx.reconcile(T0 + 150.0).await;
+    let q = Question {
+        id: "result".to_owned(),
+        title: "Did the synthetic check pass?".to_owned(),
+        context: Vec::new(),
+        recommendation: None,
+        kind: QuestionKind::Done {
+            command: "Report the result".to_owned(),
+        },
+    };
+    let id = raise_handoff_question(&fx.db(), KEY, "Lead", &q, None, "a", T0 + 151.0).unwrap();
+    let ask = ask_of(&fx.db(), id).unwrap().unwrap();
+    claim_user_answer(
+        &fx.db(),
+        &ask,
+        AskState::Cancelled,
+        None,
+        "user",
+        T0 + 152.0,
+    )
+    .unwrap();
+    assert!(handoff_answer_sent(&fx.db(), id, T0 + 153.0).unwrap());
+
+    let (entered, waiting) = oneshot::channel();
+    let (release, resume) = oneshot::channel();
+    *fx.host.pause_status.lock().unwrap() = Some(StatusPause { entered, resume });
+    tokio::join!(gate_all(&fx.swarm, &fx.ladder, T0 + 160.0), async {
+        waiting.await.unwrap();
+        assert!(
+            fx.cards("a").is_empty(),
+            "the workspace's failure sync has already run"
+        );
+        finish_handoff_dispatch(&fx.db(), id, HandoffWake::Unconfirmed, T0 + 159.0).unwrap();
+        release.send(()).unwrap();
+    });
+    assert!(
+        !fx.cards("a")
+            .iter()
+            .any(|card| card.ends_with("/undeclared-stop"))
+    );
+    assert!(
+        fx.ladder.log().is_empty(),
+        "the gate did not try to repair an agent that declared its wait"
+    );
+    fx.gate(T0 + 170.0).await;
+    assert_eq!(fx.cards("a"), ["broken-infra/handoff-wake-unconfirmed"]);
 }
 
 #[tokio::test]

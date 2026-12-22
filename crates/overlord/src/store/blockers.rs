@@ -49,9 +49,9 @@ pub(crate) fn handoff_wake_explains_stop(
 ) -> Result<bool, Error> {
     Ok(db.conn().query_row(
         "SELECT EXISTS(SELECT 1 FROM unconfirmed_handoff_wakes f
-           JOIN blockers b ON b.workspace=f.workspace AND b.slug=f.slug AND b.name=?3
-             AND b.target=CAST(f.ask_id AS TEXT)
-          WHERE f.workspace=?1 AND f.slug=?2 AND (b.cleared_ts IS NULL OR b.cleared_ts>=?4)
+          WHERE f.workspace=?1 AND f.slug=?2
+            AND NOT EXISTS (SELECT 1 FROM blockers b WHERE b.workspace=f.workspace
+                  AND b.slug=f.slug AND b.name=?3 AND b.target=CAST(f.ask_id AS TEXT) AND b.cleared_ts<?4)
             AND NOT EXISTS (SELECT 1 FROM asks n WHERE n.handoff_incarnation=f.incarnation
                   AND n.handoff_epoch=f.epoch AND n.answered_ts>f.failed_at
                   AND (n.handoff_sent_ts IS NULL OR n.handoff_wake_accepted_ts IS NOT NULL))
