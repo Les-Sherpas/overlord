@@ -3,18 +3,15 @@
  * finds it as it was. A draft is dropped only when it empties: sending clears the box, the attachments and the cited
  * excerpts, which saves an empty draft, which forgets the entry.
  *
- * Two layers: the memory layer holds the whole draft for this visit (images as their blobs, excerpts as cited); the
- * store layer (`StringStore`, the browser's localStorage) holds what survives a reload: the text, the caret, the chips
- * and the files already uploaded to the host. Images and excerpts are too large or too tied to the page to persist,
- * except across the one reload an upgrade asks for: `carry` writes them to the tab's own store just before it, and
- * `restoreCarried` takes them back on the next page.
+ * Memory holds the whole draft. The local store keeps text, caret, chips and files already on the host. An upgrade
+ * reload also carries the images, excerpts and any changes the local store refused, just for the next page.
  */
 
 import { z } from "zod";
 import { parseStoredList } from "../storedValues";
 import type { StringStore } from "../stringStore";
 import type { RefRange } from "./chips";
-import { type Citation, type CitationSource, type PendingCitation, toPending } from "./cite";
+import { type PendingCitation, toPending } from "./cite";
 import type { AttachedFile } from "./files";
 
 export type Draft = {
@@ -39,36 +36,54 @@ export type DraftStore = {
   readonly clearAll: () => void;
   /** Forgets this visit's drafts, leaving what the string store holds: a test starts from a fresh page. */
   readonly clearVisit: () => void;
-  /** Whether this visit holds a draft with images or excerpts, which the string store does not keep. */
+  /** Whether anything in this visit would be lost if the page were reloaded without carrying it. */
   readonly unkept: () => boolean;
-  /**
-   * Writes the images and excerpts of this visit's drafts into `tab` (a store that lives as long as the tab, the
-   * browser's sessionStorage) for the next page's `restoreCarried`; false when `tab` refused them.
-   */
-  readonly carry: (tab: StringStore) => Promise<boolean>;
-  /** Takes back what the page before carried in `tab`, once: each draft gets its images and excerpts again. */
-  readonly restoreCarried: (tab: StringStore) => void;
+  /** A snapshot for the next page; null if an image could not be read or a draft changed during encoding. */
+  readonly carry: () => Promise<readonly CarriedDraft[] | null>;
+  /** Restores the validated parts of a snapshot resolved by the caller. */
+  readonly restoreCarried: (value: unknown) => void;
 };
-
-/** Where `carry` writes in the tab's store. */
-const CARRY_KEY = "overlord.composer-carry";
 
 const EMPTY_DRAFT: Draft = { caret: 0, cited: [], files: [], images: [], refs: [], text: "" };
 
-const zCarried = z.array(
-  z.object({
-    cited: z.array(
-      z.object({
-        comment: z.string().optional(),
-        excerpt: z.string(),
-        queueKey: z.string().optional(),
-        source: z.record(z.string(), z.unknown()),
-      }),
-    ),
-    images: z.array(z.object({ data: z.string(), type: z.string() })),
-    key: z.string(),
-  }),
-);
+const zCarriedImage = z.object({ data: z.base64(), type: z.string() });
+type CarriedImage = z.infer<typeof zCarriedImage>;
+type CarriedDraft = {
+  /** Absent when the base is durable; null when deletion of that base was refused. */
+  readonly base?: string | null;
+  readonly cited: readonly Omit<PendingCitation, "id">[];
+  readonly images: readonly CarriedImage[];
+  readonly key: string;
+};
+
+const zCarried = z.object({
+  base: z.string().nullable().optional(),
+  cited: z.array(z.unknown()),
+  images: z.array(z.unknown()),
+  key: z.string(),
+});
+
+const zCarriedCitation = z.object({
+  comment: z.string().optional(),
+  excerpt: z.string(),
+  queueKey: z.string().optional(),
+  source: z.union([
+    z.object({
+      file: z.string(),
+      id: z.string(),
+      kind: z.literal("artifact"),
+      selector: z.string(),
+      title: z.string(),
+    }),
+    z.object({ kind: z.literal("item"), ref: z.string(), what: z.string() }),
+    z.object({
+      at: z.number().nullable(),
+      author: z.string(),
+      key: z.string().nullable(),
+      kind: z.never().optional(),
+    }),
+  ]),
+});
 
 const KEY_PREFIX = "overlord.composer-draft:";
 /** The keys of the drafts the string store holds, which a store cannot list itself. */
@@ -114,8 +129,7 @@ const zStoredDraft = z.object({
   text: z.string(),
 });
 
-/** The draft a store holds as `raw`; null when absent, unreadable, or not shaped like one (a stale version's). */
-export function parseDraft(raw: string | null): Draft | null {
+function readDraft(raw: string | null): Draft | null {
   let json: unknown;
   try {
     json = raw === null ? null : JSON.parse(raw);
@@ -127,7 +141,7 @@ export function parseDraft(raw: string | null): Draft | null {
     return null;
   }
   const { caret, files, refs, text } = parsed.data;
-  const draft: Draft = {
+  return {
     caret: Math.max(0, Math.min(caret, text.length)),
     cited: [],
     files,
@@ -135,7 +149,12 @@ export function parseDraft(raw: string | null): Draft | null {
     refs: refs.filter((r) => r.start >= 0 && r.start <= r.end && r.end <= text.length),
     text,
   };
-  return isEmptyDraft(draft) ? null : draft;
+}
+
+/** The draft a store holds as `raw`; null when absent, empty or unreadable. */
+export function parseDraft(raw: string | null): Draft | null {
+  const draft = readDraft(raw);
+  return draft === null || isEmptyDraft(draft) ? null : draft;
 }
 
 /** What survives a reload of `draft`, as stored text. */
@@ -150,14 +169,21 @@ export function serializeDraft(draft: Draft): string {
 
 /** A draft store over `store`; a store that refuses leaves the drafts of this visit only. */
 export function createDraftStore(store: StringStore): DraftStore {
-  const visit = new Map<string, Draft>();
-  const indexed = (): string[] => {
-    const raw = store.read(INDEX_KEY);
-    return parseStoredList(raw) ?? [];
+  const visit = new Map<string, VisitEntry>();
+  let revision = 0;
+
+  const indexed = (): string[] => parseStoredList(store.read(INDEX_KEY)) ?? [];
+  const clearVisit = () => {
+    revision += 1;
+    visit.clear();
   };
   const forget = (key: string) => {
+    revision += 1;
+    if (!store.write(KEY_PREFIX + key, null)) {
+      visit.set(key, { draft: null, stored: false });
+      return;
+    }
     visit.delete(key);
-    store.write(KEY_PREFIX + key, null);
     const keys = indexed();
     if (keys.includes(key)) {
       const rest = keys.filter((k) => k !== key);
@@ -170,91 +196,40 @@ export function createDraftStore(store: StringStore): DraftStore {
         store.write(KEY_PREFIX + key, null);
       }
       store.write(INDEX_KEY, null);
-      visit.clear();
+      clearVisit();
     },
-    unkept: () => [...visit.values()].some((d) => d.images.length > 0 || d.cited.length > 0),
-    carry: async (tab) => {
-      const carried = await Promise.all(
-        [...visit]
-          .filter(([, d]) => d.images.length > 0 || d.cited.length > 0)
-          .map(async ([key, d]) => ({
-            cited: d.cited.map((c) => ({
-              ...(c.comment === undefined ? {} : { comment: c.comment }),
-              excerpt: c.excerpt,
-              ...(c.queueKey === undefined ? {} : { queueKey: c.queueKey }),
-              source: c.source,
-            })),
-            images: await Promise.all(
-              d.images.map(async (blob) => {
-                const bytes = new Uint8Array(await blob.arrayBuffer());
-                let binary = "";
-                for (const byte of bytes) {
-                  binary += String.fromCharCode(byte);
-                }
-                return { data: btoa(binary), type: blob.type };
-              }),
-            ),
-            key,
-          })),
-      );
-      return tab.write(CARRY_KEY, JSON.stringify(carried));
-    },
-    restoreCarried: (tab) => {
-      const raw = tab.read(CARRY_KEY);
-      tab.write(CARRY_KEY, null);
-      const parsed = zCarried.safeParse(raw === null ? null : JSON.parse(raw));
-      if (!parsed.success) {
-        return;
-      }
-      for (const entry of parsed.data) {
-        const base =
-          visit.get(entry.key) ?? parseDraft(store.read(KEY_PREFIX + entry.key)) ?? EMPTY_DRAFT;
-        const images = entry.images.map((image) => {
-          const binary = atob(image.data);
-          const bytes = new Uint8Array(binary.length);
-          for (let at = 0; at < binary.length; at += 1) {
-            bytes[at] = binary.charCodeAt(at);
-          }
-          return new Blob([bytes], { type: image.type });
-        });
-        const cited: PendingCitation[] = entry.cited.map((c) => {
-          const citation: Citation = {
-            excerpt: c.excerpt,
-            source: c.source as CitationSource,
-            ...(c.comment === undefined ? {} : { comment: c.comment }),
-          };
-          const pending = toPending(citation);
-          return c.queueKey === undefined ? pending : { ...pending, queueKey: c.queueKey };
-        });
-        visit.set(entry.key, { ...base, cited, images });
-      }
-    },
-    clearVisit: () => visit.clear(),
+    clearVisit,
     forget,
-    load: (key) => {
-      const kept = visit.get(key);
-      if (kept !== undefined) {
-        return kept;
-      }
-      const stored = parseDraft(store.read(KEY_PREFIX + key));
-      if (stored !== null) {
-        visit.set(key, stored);
-      }
-      return stored;
-    },
-    save: (key, draft) => {
-      if (isEmptyDraft(draft)) {
-        forget(key);
-        return;
-      }
-      if (!visit.has(key)) {
-        const keys = indexed();
-        if (!keys.includes(key)) {
-          store.write(INDEX_KEY, JSON.stringify([...keys, key]));
+    load,
+    save,
+    unkept: () => {
+      for (const entry of visit.values()) {
+        if (needsCarry(entry)) {
+          return true;
         }
       }
-      visit.set(key, draft);
-      store.write(KEY_PREFIX + key, serializeDraft(draft));
+      return false;
+    },
+    carry: async () => {
+      const started = revision;
+      try {
+        const entries: Promise<CarriedDraft>[] = [];
+        for (const [key, entry] of visit) {
+          if (needsCarry(entry)) {
+            entries.push(carryDraft(key, entry));
+          }
+        }
+        const carried = await Promise.all(entries);
+        return started === revision ? carried : null;
+      } catch {
+        // A blob that cannot be read is not safe to reload over.
+        return null;
+      }
+    },
+    restoreCarried: (value) => {
+      if (Array.isArray(value)) {
+        value.forEach(restoreDraft);
+      }
     },
   };
 }
