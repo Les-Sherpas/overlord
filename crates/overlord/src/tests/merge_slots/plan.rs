@@ -594,6 +594,49 @@ fn an_edit_that_closes_a_slot_cycle_names_the_path_and_leaves_existing_edits_unt
     let s = Suite::new();
     let db = s.db();
     let first = ready(&db, Want::default(), 10, 1.0);
+    let second = ordered(
+        &db,
+        Want {
+            depends: &[first],
+            ..Want::default()
+        },
+        2.0,
+    );
+    let third = ordered(
+        &db,
+        Want {
+            depends: &[second],
+            ..Want::default()
+        },
+        3.0,
+    );
+    let before = slot_of_no(&db, KEY, first).unwrap().unwrap();
+    let edit = Update {
+        note: Some("do not leave this note".to_owned()),
+        ..dependency_edit(vec![third])
+    };
+
+    let refusal = refresh(&db, KEY, first, &edit, T0 + 4.0).unwrap_err();
+    assert!(
+        refusal
+            .message()
+            .contains(&format!("#{first} → #{third} → #{second} → #{first}")),
+        "{refusal}"
+    );
+    assert_eq!(slot_of_no(&db, KEY, first).unwrap(), Some(before));
+    let refusal = refresh(&db, KEY, first, &dependency_edit(vec![first]), T0 + 4.0).unwrap_err();
+    assert!(
+        refusal.message().contains(&format!("#{first} → #{first}")),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn dependencies_that_loop_back_name_the_causing_edge_and_waiving_it_frees_the_legacy_cycle() {
+    let s = Suite::new();
+    let db = s.db();
+    let earlier = ordered(&db, Want::default(), 0.0);
+    let first = ready(&db, Want::default(), 10, 1.0);
     let second = ready(
         &db,
         Want {
@@ -614,13 +657,20 @@ fn an_edit_that_closes_a_slot_cycle_names_the_path_and_leaves_existing_edits_unt
     let stuck = plan(&db, KEY, T0).unwrap();
     assert_eq!(stuck.callable, Vec::<i64>::new());
     for (slot, other) in [(first, second), (second, first)] {
-        assert_eq!(
-            waiting(&stuck, slot),
-            format!(
-                "must land after slot #{other} (ready), which has not merged: its dependencies loop back to this \
-                 slot, so none can move until the orchestrator drops one (`merge waive`)"
-            )
+        let line = waiting(&stuck, slot);
+        assert!(
+            line.contains(&format!("#{slot} → #{other} → #{slot}")),
+            "{line}"
         );
+        let after = stuck
+            .places
+            .iter()
+            .find(|p| p.slot_no == slot)
+            .unwrap()
+            .after
+            .as_ref()
+            .unwrap();
+        assert_eq!(after.slot, other);
     }
 
     let edit = Update {
@@ -636,7 +686,148 @@ fn an_edit_that_closes_a_slot_cycle_names_the_path_and_leaves_existing_edits_unt
     assert_eq!(after.callable, [first]);
     assert_eq!(
         waiting(&after, second),
-        "must land after slot #1 (ready), which has not merged: its session named it in depends"
+        format!(
+            "must land after slot #{first} (ready), which has not merged: its session named it in depends"
+        )
+    );
+}
+
+#[test]
+fn opposite_slot_dependency_edits_on_separate_handles_cannot_both_commit() {
+    let s = Suite::new();
+    let db = s.db();
+    let first = ordered(&db, Want::default(), 1.0);
+    let second = ordered(&db, Want::default(), 2.0);
+    let gate = std::sync::Barrier::new(2);
+    let results = std::thread::scope(|scope| {
+        let workers = [(first, second), (second, first)].map(|(slot, target)| {
+            let db = s.db();
+            let gate = &gate;
+            scope.spawn(move || {
+                gate.wait();
+                refresh(&db, KEY, slot, &dependency_edit(vec![target]), T0 + 3.0)
+            })
+        });
+        workers.map(|worker| worker.join().unwrap())
+    });
+    let present = [first, second].map(|slot| slot_of_no(&db, KEY, slot).unwrap().unwrap().depends);
+    match results {
+        [Ok(_), Err(refused)] => {
+            assert_eq!(present, [vec![second], vec![]]);
+            assert!(
+                refused
+                    .message()
+                    .contains(&format!("#{second} → #{first} → #{second}")),
+                "{refused}"
+            );
+        }
+        [Err(refused), Ok(_)] => {
+            assert_eq!(present, [vec![], vec![first]]);
+            assert!(
+                refused
+                    .message()
+                    .contains(&format!("#{first} → #{second} → #{first}")),
+                "{refused}"
+            );
+        }
+        unexpected => panic!("expected exactly one accepted edit: {unexpected:?}"),
+    }
+}
+
+#[test]
+fn deleting_the_highest_slot_does_not_rebind_a_dependency_and_waiving_restores_the_call() {
+    let s = Suite::new();
+    let db = s.db();
+    let first = ready(&db, Want::default(), 10, 1.0);
+    let last = ordered(
+        &db,
+        Want {
+            slug: "fix-two",
+            ..Want::default()
+        },
+        2.0,
+    );
+    refresh(&db, KEY, first, &dependency_edit(vec![last]), T0 + 3.0).unwrap();
+    crate::store::tickets::remove_deallocating(&db, KEY, "fix-two", T0 + 4.0).unwrap();
+
+    let next = ordered(&db, Want::default(), 5.0);
+    assert_eq!(next, last + 1);
+    let blocked = plan(&db, KEY, T0 + 6.0).unwrap();
+    assert_eq!(blocked.callable, Vec::<i64>::new());
+    let line = waiting(&blocked, first);
+    assert!(
+        line.contains(&format!("slot #{last}, which this workspace no longer has"))
+            && line.contains("merge waive"),
+        "{line}"
+    );
+    let call_first = Call {
+        slot_no: first,
+        caller: ORCH,
+        current_head: &head(10),
+        depends: false,
+        ttl_minutes: 30,
+    };
+    let refused = call(&db, KEY, &call_first, T0 + 6.0).unwrap_err();
+    assert!(refused.message().contains("no longer has"), "{refused}");
+    crate::merge::slots::waive(&db, KEY, first, Some(last), "slot removed", T0 + 7.0).unwrap();
+    assert_eq!(plan(&db, KEY, T0 + 8.0).unwrap().callable, [first]);
+    assert_eq!(
+        call(&db, KEY, &call_first, T0 + 8.0).unwrap().state,
+        SlotState::Called
+    );
+}
+
+#[test]
+fn an_in_flight_call_breaks_the_wait_loop_until_a_refresh_would_reactivate_it() {
+    let s = Suite::new();
+    let db = s.db();
+    let first = ready(&db, Want::default(), 10, 1.0);
+    called(&db, first, 10, 2.0);
+    let second = ready(
+        &db,
+        Want {
+            depends: &[first],
+            ..Want::default()
+        },
+        11,
+        3.0,
+    );
+    // Historical slot metadata can still contain a dependency whose condition no longer holds, even
+    // though this call already passed admission.
+    db.conn()
+        .execute(
+            "UPDATE merge_slot SET depends=json_array(?3) WHERE workspace=?1 AND slot_no=?2",
+            rusqlite::params![KEY, first, second],
+        )
+        .unwrap();
+    let inflight = plan(&db, KEY, T0 + 4.0).unwrap();
+    assert_eq!(waiting(&inflight, first), "called");
+    assert_eq!(
+        waiting(&inflight, second),
+        format!(
+            "must land after slot #{first} (called), which has not merged: its session named it in depends"
+        )
+    );
+
+    let mut update = Update {
+        head: Some(head(12)),
+        ..Update::default()
+    };
+    let refused = refresh(&db, KEY, first, &update, T0 + 5.0).unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains(&format!("#{first} → #{second} → #{first}")),
+        "{refused}"
+    );
+    let kept = slot_of_no(&db, KEY, first).unwrap().unwrap();
+    assert_eq!((kept.state, kept.head_sha), (SlotState::Called, head(10)));
+
+    update.depends = Some(vec![]);
+    let released = refresh(&db, KEY, first, &update, T0 + 6.0).unwrap();
+    assert_eq!(
+        (released.state, released.head_sha),
+        (SlotState::Preparing, head(12))
     );
 }
 

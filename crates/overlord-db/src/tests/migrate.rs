@@ -5804,3 +5804,105 @@ fn step_139_adds_lens_actions_and_leaves_questions_as_they_were() {
         ["answered {\"choice\":\"go\"}"]
     );
 }
+
+#[test]
+fn step_143_reserves_only_valid_slot_identities_and_guards_the_previous_writers_insert() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..142]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES
+           ('/row', 0, 0), ('/event', 0, 0), ('/reference', 0, 0), ('/invalid', 0, 0), ('/new', 0, 0),
+           ('/member', 0, 0), ('/train', 0, 0), ('/review', 0, 0), ('/link', 0, 0);
+         INSERT INTO subjects (workspace, slug, title, created_ts) SELECT key, 'fix', 'Fix', 0 FROM workspaces;
+         INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, state, depends, ordered_ts, updated_ts)
+           VALUES ('/row', 4, 'acme/a', 'main', 'fix', 'Ann', 'ordered', '[]', 0, 0),
+                  ('/event', 1, 'acme/a', 'main', 'fix', 'Ann', 'ordered', '[]', 0, 0),
+                  ('/reference', 2, 'acme/a', 'main', 'fix', 'Ann', 'ordered',
+                      '[46,0,-1]', 0, 0),
+                  ('/invalid', 1, 'acme/a', 'main', 'fix', 'Ann', 'ordered', 'not json', 0, 0),
+                  ('/invalid', 2, 'acme/a', 'main', 'fix', 'Ann', 'ordered', '{\"0\":77}', 0, 0),
+                  ('/invalid', 3, 'acme/a', 'main', 'fix', 'Ann', 'ordered', '99', 0, 0),
+                  ('/invalid', 4, 'acme/a', 'main', 'fix', 'Ann', 'ordered',
+                      '[9223372036854775807,\"92\",91.0,9223372036854775808,null,true,{\"other\":99}]', 0, 0);
+         INSERT INTO merge_event (workspace, slot_no, ts, kind) VALUES
+           ('/event', 14, 0, 'ordered'), ('/vanished', 81, 0, 'ordered');
+         INSERT INTO merge_train (id, workspace, repo, base, slot_no, driver, state, created_ts, updated_ts) VALUES
+           (1, '/train', 'acme/a', 'main', 22, 'Ann', 'ended', 0, 0),
+           (2, '/member', 'acme/a', 'main', NULL, 'Ann', 'ended', 0, 0);
+         INSERT INTO merge_train_member (workspace, repo, train_id, slot_no, pos, head_sha, added_ts) VALUES
+           ('/member', 'acme/a', 2, 23, 1, 'abc', 0);
+         INSERT INTO merge_head_reviews (workspace, repo, pr, sha, slot_no, state, due_ts, queued_ts) VALUES
+           ('/review', 'acme/a', 1, 'abc', 24, 'done', 0, 0);
+         INSERT INTO task_links (workspace, slug, repo, pr, slot_no, state, how, seen_ts) VALUES
+           ('/link', 'fix', 'acme/a', 1, 25, 'merged', 'merge-slot', 0);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..143]).unwrap();
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT workspace || ':' || last_no FROM merge_slot_numbers ORDER BY workspace"
+        ),
+        [
+            "/event:14",
+            "/invalid:4",
+            "/link:25",
+            "/member:23",
+            "/reference:46",
+            "/review:24",
+            "/row:4",
+            "/train:22"
+        ]
+    );
+
+    // The installed predecessor authoritatively computes MAX+1 over existing rows only.
+    let predecessor = |workspace: &str| {
+        c.execute(
+            "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, state, ordered_ts, updated_ts)
+             VALUES (?1, (SELECT COALESCE(MAX(slot_no), 0) + 1 FROM merge_slot WHERE workspace=?1),
+                     'acme/a', 'main', 'fix', 'Ann', 'ordered', 1, 1)",
+            [workspace],
+        )
+    };
+    predecessor("/row").unwrap();
+    predecessor("/new").unwrap();
+    c.execute(
+        "DELETE FROM merge_slot WHERE workspace='/row' AND slot_no=5",
+        [],
+    )
+    .unwrap();
+    for workspace in [
+        "/row",
+        "/event",
+        "/reference",
+        "/member",
+        "/train",
+        "/review",
+        "/link",
+    ] {
+        let refused = predecessor(workspace).unwrap_err();
+        assert!(
+            refused
+                .to_string()
+                .contains("merge slot number has already been reserved"),
+            "{refused}"
+        );
+    }
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT workspace || ':' || last_no FROM merge_slot_numbers ORDER BY workspace"
+        ),
+        [
+            "/event:14",
+            "/invalid:4",
+            "/link:25",
+            "/member:23",
+            "/new:1",
+            "/reference:46",
+            "/review:24",
+            "/row:5",
+            "/train:22"
+        ]
+    );
+}

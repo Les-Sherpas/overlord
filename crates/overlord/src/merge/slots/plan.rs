@@ -149,8 +149,33 @@ fn out_of_order_reason(
         if train_lands_together(db, key, slot.slot_no, dep)? {
             continue;
         }
+        let line = match deps.live(dep) {
+            Some(target) if target.state == SlotState::Ordered => {
+                super::stalled::no_pr_wait(dep, target.ordered_ts, now)
+            }
+            Some(target) => format!(
+                "must land after slot #{dep} ({}), which has not merged: its session named it in depends",
+                target.state.as_str()
+            ),
+            None if slot_of_no(db, key, dep)?.is_some() => continue,
+            None => format!(
+                "depends on slot #{dep}, which this workspace no longer has: `merge waive` can drop it"
+            ),
+        };
+        return Ok(Some(after_dependency(dep, line)));
     }
     Ok(None)
+}
+
+fn after_dependency(slot: i64, line: String) -> (String, Option<SlotAfter>) {
+    (
+        line,
+        Some(SlotAfter {
+            slot,
+            file: None,
+            area: None,
+        }),
+    )
 }
 
 /// The order of one queue: by [`order_rank`], called slots in the order they were called, then small before large,

@@ -2,8 +2,8 @@
 
 use super::dependencies::{Dependencies, cycle_label};
 use super::rows::{
-    HOLDER_MOVED, Size, Slot, SlotState, event, event_kind, json_list, slot_of_no, slot_of_pr,
-    slots_where,
+    HOLDER_MOVED, Size, Slot, SlotState, event, event_kind, json_list, live_slots, slot_of_no,
+    slot_of_pr, slots_where,
 };
 use super::settle::{completes_head, outside_settlement};
 use crate::config::stored::{TICKET_TTL_MINUTES, TICKET_TTL_SETTING};
@@ -502,6 +502,50 @@ fn apply_hold(db: &Db, key: &str, s: &Slot, edit: &HoldEdit, now: f64) -> Result
             event(db, key, s.slot_no, now, event_kind::RELEASED, "")
         }
     }
+}
+
+fn validate_dependency_edit(db: &Db, key: &str, s: &Slot, u: &Update) -> Result<(), Error> {
+    let reactivated = s.state == SlotState::Called && u.moves_head(s);
+    let mut added = Vec::new();
+    if let Some(depends) = &u.depends {
+        for &dep in depends.iter().filter(|dep| !s.depends.contains(dep)) {
+            if dep == s.slot_no {
+                return Err(dependency_loop(s, &[dep, dep]));
+            }
+            let target = slot_of_no(db, key, dep)?.ok_or_else(|| {
+                Error::refused(format!(
+                    "--depends names slot #{dep}, which this workspace has no slot for"
+                ))
+            })?;
+            no_carried_depends(db, key, Some(s), &[dep])?;
+            if !reactivated && target.state.is_open() {
+                added.push(dep);
+            }
+        }
+    }
+    let first: &[i64] = if reactivated {
+        u.depends.as_deref().unwrap_or(&s.depends)
+    } else if s.state == SlotState::Called {
+        &[]
+    } else {
+        &added
+    };
+    if first.is_empty() || crate::merge::train::carrying_slot(db, key, s.slot_no)?.is_some() {
+        return Ok(());
+    }
+    let live = live_slots(db, key)?;
+    if let Some(path) = Dependencies::new(db, key, &live).cycle(s.slot_no, first)? {
+        return Err(dependency_loop(s, &path));
+    }
+    Ok(())
+}
+
+fn dependency_loop(s: &Slot, path: &[i64]) -> Error {
+    Error::refused(format!(
+        "slot {}: merge slot dependencies would loop: {}",
+        s.label(),
+        cycle_label(path)
+    ))
 }
 
 fn refresh_in(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<Slot, Error> {
