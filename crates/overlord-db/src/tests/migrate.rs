@@ -6091,3 +6091,154 @@ fn step_144_rejects_a_subject_insert_when_incarnations_are_exhausted() {
     assert_eq!(ticket_assignment(&c, "/w", "old"), Some(old));
     assert_eq!(ticket_assignment(&c, "/w", "new"), None);
 }
+
+fn checkpoint(c: &Connection, workspace: &str, slug: &str) -> i64 {
+    c.query_row(
+        "SELECT start_revision FROM ticket_assignments WHERE workspace=? AND slug=?",
+        [workspace, slug],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+#[test]
+fn step_145_tracks_equal_checkpoint_writes_from_a_predecessor_connection() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let old = file_db(&path);
+    old.pragma_update(None, "recursive_triggers", false)
+        .unwrap();
+    migrate(&old, &MIGRATIONS[..144]).unwrap();
+    old.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/one', 0, 0), ('/two', 0, 0);
+         INSERT INTO sessions (workspace, name, created_ts) VALUES ('/one', 'Ann', 0), ('/one', 'Bob', 0), ('/two', 'Ann', 0);
+         INSERT INTO subjects (workspace, slug, session, created_ts, pending_brief, started_ts)
+           VALUES ('/one', 'fix', 'Ann', 0, 'brief', 4), ('/two', 'fix', 'Ann', 0, 'other', 3);",
+    )
+    .unwrap();
+    let original = ticket_assignment(&old, "/one", "fix").unwrap();
+    let table_pages = |conn: &Connection| {
+        rows_of(
+            conn,
+            "SELECT name || ':' || rootpage FROM sqlite_master
+             WHERE name IN ('subjects', 'ticket_assignments') ORDER BY name",
+        )
+    };
+    let before = table_pages(&old);
+    let mut store = old
+        .prepare("UPDATE subjects SET pending_brief=? WHERE workspace='/one' AND slug='fix'")
+        .unwrap();
+    let mut consume = old
+        .prepare(
+            "UPDATE subjects SET pending_brief=NULL, started_ts=?
+             WHERE workspace='/one' AND slug='fix'",
+        )
+        .unwrap();
+    let mut stamp_head = old
+        .prepare(
+            "UPDATE subjects SET started_ts=?1
+             WHERE workspace=?2 AND slug=(SELECT slug FROM subjects
+                 WHERE workspace=?2 AND session=?3 AND closed_ts IS NULL ORDER BY created_ts, slug LIMIT 1)",
+        )
+        .unwrap();
+    let new = file_db(&path);
+    new.pragma_update(None, "recursive_triggers", false)
+        .unwrap();
+    migrate(&new, &MIGRATIONS[..145]).unwrap();
+    assert_eq!(version(&new), 145);
+    assert_eq!(table_pages(&new), before, "no table rebuild");
+    assert_eq!(ticket_assignment(&new, "/one", "fix"), Some(original));
+    assert_eq!(checkpoint(&new, "/one", "fix"), 0);
+    assert_eq!(
+        new.query_row::<(String, f64), _, _>(
+            "SELECT pending_brief, started_ts FROM subjects WHERE workspace='/one' AND slug='fix'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap(),
+        ("brief".to_owned(), 4.0)
+    );
+
+    store.execute(["brief"]).unwrap();
+    assert_eq!(checkpoint(&new, "/one", "fix"), 1);
+    new.execute(
+        "UPDATE subjects SET pending_brief='brief' WHERE workspace='/one' AND slug='fix'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(checkpoint(&old, "/one", "fix"), 2);
+    consume.execute([4.0]).unwrap();
+    assert_eq!(
+        checkpoint(&new, "/one", "fix"),
+        3,
+        "one bump for two columns"
+    );
+    consume.execute([4.0]).unwrap();
+    assert_eq!(
+        checkpoint(&new, "/one", "fix"),
+        4,
+        "same timestamp and NULL"
+    );
+    stamp_head
+        .execute(rusqlite::params![4.0, "/one", "Ann"])
+        .unwrap();
+    assert_eq!(checkpoint(&new, "/one", "fix"), 5, "started_ts-only writer");
+    assert_eq!(
+        new.query_row::<(Option<String>, f64), _, _>(
+            "SELECT pending_brief, started_ts FROM subjects WHERE workspace='/one' AND slug='fix'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap(),
+        (None, 4.0)
+    );
+    assert_eq!(checkpoint(&new, "/two", "fix"), 0);
+    old.execute_batch(
+        "UPDATE subjects SET title='new title' WHERE workspace='/one' AND slug='fix';
+         UPDATE subjects SET session='Bob' WHERE workspace='/one' AND slug='fix';
+         INSERT INTO subjects (workspace, slug, created_ts) VALUES ('/one', 'fresh', 6);",
+    )
+    .unwrap();
+    assert_eq!(
+        ticket_assignment(&new, "/one", "fix"),
+        Some((original.0, 1))
+    );
+    assert_eq!(checkpoint(&new, "/one", "fix"), 5, "unrelated updates");
+    assert_eq!(checkpoint(&new, "/one", "fresh"), 0);
+    old.execute(
+        "INSERT OR REPLACE INTO subjects (workspace, slug, session, created_ts)
+         VALUES ('/one', 'fix', 'Bob', 5)",
+        [],
+    )
+    .unwrap();
+    assert!(ticket_assignment(&new, "/one", "fix").unwrap().0 > original.0);
+    assert_eq!(checkpoint(&new, "/one", "fix"), 0);
+}
+
+#[test]
+fn step_145_checkpoint_exhaustion_rolls_back_the_brief_write() {
+    let c = enforcing();
+    migrate(&c, MIGRATIONS).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO subjects (workspace, slug, created_ts, pending_brief) VALUES ('/w', 'fix', 0, 'old');
+         UPDATE ticket_assignments SET start_revision=9223372036854775807;",
+    )
+    .unwrap();
+    let error = c
+        .execute(
+            "UPDATE subjects SET pending_brief='new' WHERE slug='fix'",
+            [],
+        )
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("ticket start revision exhausted")
+    );
+    assert_eq!(
+        rows_of(&c, "SELECT pending_brief FROM subjects WHERE slug='fix'"),
+        ["old"]
+    );
+    assert_eq!(checkpoint(&c, "/w", "fix"), i64::MAX);
+}

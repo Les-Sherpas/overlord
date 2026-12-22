@@ -1604,7 +1604,24 @@ END;",
     &merge_slot_numbers,
     // 144: distinguish a ticket's incarnation and each successive holder assignment.
     &ticket_assignments,
+    // 145: distinguish consecutive pending-start checkpoints even when their brief and timestamp repeat.
+    &ticket_start_revision,
 ];
+
+/// Count checkpoint writes, not just value changes: a writer with the same brief or clock value still replaces the
+/// checkpoint. The existing assignment row's incarnation distinguishes new or replaced subjects.
+fn ticket_start_revision(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "ALTER TABLE ticket_assignments ADD COLUMN start_revision INTEGER NOT NULL DEFAULT 0
+            CHECK (typeof(start_revision) = 'integer' AND start_revision >= 0);
+         CREATE TRIGGER ticket_start_revision AFTER UPDATE OF pending_brief, started_ts ON subjects BEGIN
+           UPDATE ticket_assignments
+           SET start_revision=CASE WHEN start_revision=9223372036854775807
+                     THEN RAISE(ABORT, 'ticket start revision exhausted') ELSE start_revision+1 END
+           WHERE workspace=NEW.workspace AND slug=NEW.slug;
+         END;",
+    )
+}
 
 /// Keep the token beside the ticket, but maintain it at the subject write boundary so an already-open predecessor
 /// connection also changes it. An epoch is an invalidation token, not a count of reassign commands: one command
