@@ -26,7 +26,7 @@ import { useListMotion } from "@/components/atoms/AnimatedList";
 import { useDockReaders } from "@/features/dock/DockProvider";
 import { useAnnouncer } from "@/lib/announce";
 import { useReducedMotion } from "@/lib/motion";
-import { cancelHeldAnswers, useHeldIds } from "./heldAnswers";
+import { useHeldIds } from "./heldAnswers";
 import { ReaderHead, ReaderRegion } from "./ReaderBody";
 import { ReaderList, type ReaderListProps } from "./ReaderList";
 import type { ReaderControls, ReaderEntry, ReaderPushProps } from "./readerTypes";
@@ -160,7 +160,6 @@ function PresentList<E extends ReaderEntry>(props: ReaderListProps<E>) {
 
 function Frame<E extends ReaderEntry>(props: ReaderPushProps<E> & { readonly place: ReaderPlace }) {
   const { tab, noun, place } = props;
-  useLayoutEffect(() => () => cancelHeldAnswers(tab), [tab]);
   const readers = useDockReaders();
   const sequence = useReaderSequence(props.entries, useHeldIds(tab), place);
   const { open, shown } = sequence;

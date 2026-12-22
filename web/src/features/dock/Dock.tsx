@@ -45,7 +45,7 @@ import { WorkSlot } from "@/features/notify/WorkSlot";
 import { PluginFrame } from "@/features/plugins/PluginFrame";
 import { SessionPromptTab } from "@/features/prompts/SessionPromptTab";
 import { QuestionsTab } from "@/features/questions/QuestionsTab";
-import { cancelHeldAnswers, useHeldIds } from "@/features/readers/heldAnswers";
+import { useHeldIds } from "@/features/readers/heldAnswers";
 import { TerminalView } from "@/features/terminal/TerminalView";
 import { useReducedMotion } from "@/lib/motion";
 import { useDock } from "./DockProvider";
@@ -340,11 +340,6 @@ function DockSheet() {
   const blockers = useHeldIds("blockers");
   const questions = useHeldIds("questions");
   const open = dock.state.sheetOpen;
-  useLayoutEffect(() => {
-    if (!open) {
-      cancelHeldAnswers();
-    }
-  }, [open]);
   const readerWork =
     dock.active === "blockers" ||
     dock.active === "questions" ||

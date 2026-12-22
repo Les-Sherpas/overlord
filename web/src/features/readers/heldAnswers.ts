@@ -81,15 +81,17 @@ async function deliverAnswer(answer: HeldAnswer): Promise<void> {
   release(answer);
 }
 
-function finish(hold: ActiveHold, deliver: boolean): void {
+function finish(hold: ActiveHold, outcome: "accept" | "cancel" | "expire"): void {
   active = null;
   clearTimeout(hold.timer);
-  if (deliver) {
-    void deliverAnswer(hold.answer);
-    notifications.dismiss(hold.noticeId);
-  } else {
+  if (outcome === "cancel") {
     release(hold.answer);
     notifications.remove(hold.noticeId);
+  } else {
+    void deliverAnswer(hold.answer);
+    if (outcome === "expire") {
+      notifications.dismiss(hold.noticeId);
+    }
   }
   offerUndo();
 }
@@ -98,24 +100,24 @@ function finish(hold: ActiveHold, deliver: boolean): void {
 function offerUndo(): void {
   const { entries } = notifications.snapshot();
   const undo = entries.find((entry) => entry.placement === "undo" && entry.live);
-  if (active !== null) {
-    const current = entries.find((entry) => entry.id === active?.noticeId);
-    // A replacement or removal is not the owner's decision to let an answer stand.
+  const hold = active;
+  if (hold !== null) {
+    const current = entries.find((entry) => entry.id === hold.noticeId);
     if (current === undefined || (undo !== undefined && undo.id !== current.id)) {
-      finish(active, false);
+      finish(hold, "cancel");
+    } else if (!current.live) {
+      // Dismiss (×, swipe or the UI's deadline) keeps the notice in history without replacing it.
+      finish(hold, "accept");
     }
     return;
   }
-  if (queued.length === 0) {
+  const answer = queued[0];
+  if (answer === undefined) {
     stopWatching?.();
     stopWatching = null;
     return;
   }
   if (undo !== undefined) {
-    return;
-  }
-  const answer = queued.shift();
-  if (answer === undefined) {
     return;
   }
   const { tab, label } = answer;
@@ -131,7 +133,7 @@ function offerUndo(): void {
       ms: ANSWER_HOLD_MS,
       run: () => {
         if (active?.answer === answer && Date.now() < expiresAt) {
-          finish(active, false);
+          finish(active, "cancel");
         }
       },
     },
@@ -139,11 +141,13 @@ function offerUndo(): void {
   const timer = window.setTimeout(
     () => {
       if (active?.answer === answer) {
-        finish(active, true);
+        finish(active, "expire");
       }
     },
     Math.max(0, expiresAt - Date.now()),
   );
+  // Posting notifies the watcher synchronously: keep the queue nonempty until the active hold exists.
+  queued.shift();
   active = { answer, noticeId, timer };
 }
 
@@ -168,7 +172,7 @@ export function holdAnswer(answer: HeldAnswer): void {
   offerUndo();
 }
 
-/** Drops undelivered answers for a reader tab, or for both tabs when their shared sheet closes. */
+/** Drops undelivered answers for one reader tab, or both when their dock closes. */
 export function cancelHeldAnswers(tab?: ReaderTab): void {
   for (let at = queued.length - 1; at >= 0; at -= 1) {
     const answer = queued[at];
@@ -178,7 +182,7 @@ export function cancelHeldAnswers(tab?: ReaderTab): void {
     }
   }
   if (active !== null && (tab === undefined || active.answer.tab === tab)) {
-    finish(active, false);
+    finish(active, "cancel");
   } else {
     offerUndo();
   }

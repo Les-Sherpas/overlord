@@ -301,6 +301,24 @@ export const ReaderInDockColumn: Story = {
   render: () => <DockQuestionStory />,
 };
 
+/** A stale full form keeps its explicit Send but shows no keyboard shortcut. */
+export const ReaderInDockStaleForm: Story = {
+  parameters: {
+    api: {
+      ...DOCK_QUESTIONS_API,
+      "GET /api/snapshot": {
+        ...fixture,
+        asks: TAB_ASKS.map((ask) =>
+          ask.id === 21
+            ? { ...ask, created: new Date(Date.now() - 27 * 3_600_000).toISOString() }
+            : ask,
+        ),
+      },
+    },
+  },
+  render: () => <DockQuestionStory />,
+};
+
 /** A separate modal in front of an open reader must keep the reader's send shortcut out. */
 export const ReaderBehindDialog: Story = {
   args: { openAt: "ask:2" },

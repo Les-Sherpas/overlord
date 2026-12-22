@@ -175,14 +175,17 @@ function AskActions({
     <>
       {choices === null ? (
         <Button
-          aria-keyshortcuts={SEND_SHORTCUT.aria}
+          aria-keyshortcuts={stale ? undefined : SEND_SHORTCUT.aria}
           data-reader-primary={stale ? undefined : ""}
           form={formIdOf(ask)}
           size="dense"
           type="submit"
           variant={stale ? "outline" : "default"}
         >
-          Send <span className="text-xs opacity-70 max-sm:hidden">{SEND_SHORTCUT.shown}</span>
+          Send
+          {stale ? null : (
+            <span className="text-xs opacity-70 max-sm:hidden">{SEND_SHORTCUT.shown}</span>
+          )}
         </Button>
       ) : (
         choices.map((choice) => (

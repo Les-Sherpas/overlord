@@ -443,42 +443,51 @@ describe("held answers", () => {
     expect(second).toHaveBeenCalledOnce();
   });
 
-  it("drops both an active and a queued answer when their dock closes", async () => {
-    vi.useFakeTimers();
-    const first = vi.fn().mockResolvedValue(undefined);
-    const second = vi.fn().mockResolvedValue(undefined);
-    const { unmount } = render(<Harness entries={ENTRIES} />);
-    act(() => {
-      holdAnswer({ id: "ask:1", label: "First answer", send: first, tab: "questions" });
-      holdAnswer({ id: "ask:2", label: "Second answer", send: second, tab: "questions" });
-    });
-    unmount();
-    await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS * 2));
-    expect(notifications.snapshot().entries.some((entry) => entry.placement === "undo")).toBe(
-      false,
-    );
-    expect(first).not.toHaveBeenCalled();
-    expect(second).not.toHaveBeenCalled();
-  });
-
-  it("drops an answer waiting behind unrelated work when its dock closes", async () => {
+  it("keeps a dismissed answer when unrelated work then offers Undo", async () => {
     vi.useFakeTimers();
     const send = vi.fn().mockResolvedValue(undefined);
-    const { unmount } = render(<Harness entries={ENTRIES} />);
-    const occupied = postNotice({
-      area: "Tests",
-      kind: "success",
-      title: "Another change",
-      undo: { ms: Infinity, run: vi.fn() },
+    const queued = vi.fn().mockResolvedValue(undefined);
+    render(<FloatingWork />);
+    act(() => {
+      holdAnswer({ id: "ask:1", label: "First answer", send, tab: "questions" });
+      holdAnswer({ id: "ask:2", label: "Second answer", send: queued, tab: "questions" });
     });
-    act(() => holdAnswer({ id: "ask:1", label: "Waiting answer", send, tab: "questions" }));
-    expect(notifications.snapshot().entries.find((entry) => entry.placement === "undo")?.id).toBe(
-      occupied,
-    );
-    unmount();
-    notifications.remove(occupied);
-    await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS * 2));
-    expect(notifications.snapshot().entries).toEqual([]);
+    expect(send).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss Sent" }));
+    expect(screen.queryByText(/First answer/u)).toBeNull();
+    const undoOther = vi.fn();
+    act(() => {
+      postNotice({
+        area: "Tests",
+        kind: "success",
+        title: "Another change",
+        undo: { ms: Infinity, run: undoOther },
+      });
+    });
+    expect(screen.getByRole("toolbar", { name: "Another change" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS));
+    expect(undoOther).toHaveBeenCalledOnce();
+    expect(send).toHaveBeenCalledOnce();
+    expect(queued).not.toHaveBeenCalled();
+  });
+
+  it("does not deliver a lone held answer whose Undo was replaced by other work", async () => {
+    vi.useFakeTimers();
+    const send = vi.fn().mockResolvedValue(undefined);
+    render(<Harness entries={ENTRIES} />);
+    act(() => holdAnswer({ id: "ask:1", label: "First answer", send, tab: "questions" }));
+    expect(screen.queryByText("Which plan?")).toBeNull();
+    act(() => {
+      postNotice({
+        area: "Tests",
+        kind: "success",
+        title: "Another change",
+        undo: { ms: Infinity, run: vi.fn() },
+      });
+    });
+    expect(screen.getByText("Which plan?")).toBeTruthy();
+    await act(() => vi.advanceTimersByTimeAsync(ANSWER_HOLD_MS));
     expect(send).not.toHaveBeenCalled();
   });
 
