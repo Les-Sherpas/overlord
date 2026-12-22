@@ -71,6 +71,83 @@ fn subject(db: &Db, slug: &str, session: Option<&str>, created_ts: f64, closed_t
         .unwrap();
 }
 
+fn ticket_assignment(db: &Db, slug: &str) -> (i64, i64, Option<String>) {
+    db.conn()
+        .query_row(
+            "SELECT a.incarnation, a.epoch, s.session
+             FROM ticket_assignments a JOIN subjects s USING (workspace, slug)
+             WHERE a.workspace=? AND a.slug=?",
+            rusqlite::params![KEY, slug],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap()
+}
+
+#[test]
+fn ticket_assignment_fences_a_return_to_the_same_holder_but_not_slot_repair() {
+    use crate::store::tickets::{assign, unassign};
+
+    let db = base_db();
+    subject(&db, "t1", Some("Ann"), T0, None);
+    db.conn()
+        .execute(
+            "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, state, ordered_ts, updated_ts)
+             VALUES (?1, 1, 'acme/app', 'main', 't1', 'Bob', 'ready', ?2, ?2)",
+            rusqlite::params![KEY, T0],
+        )
+        .unwrap();
+    let original = ticket_assignment(&db, "t1");
+    assert_eq!(original.2.as_deref(), Some("Ann"));
+
+    let repair = assign(&db, KEY, "t1", "Ann", T0 + 1.0).unwrap();
+    assert_eq!(repair.moved_slots.len(), 1);
+    assert_eq!(ticket_assignment(&db, "t1"), original);
+
+    assign(&db, KEY, "t1", "Bob", T0 + 2.0).unwrap();
+    let bob = ticket_assignment(&db, "t1");
+    assert_eq!((bob.0, bob.2.as_deref()), (original.0, Some("Bob")));
+    assert!(bob.1 > original.1);
+    assign(&db, KEY, "t1", "Ann", T0 + 3.0).unwrap();
+    let returned = ticket_assignment(&db, "t1");
+    assert_eq!(
+        (returned.0, returned.2.as_deref()),
+        (original.0, Some("Ann"))
+    );
+    assert!(returned.1 > bob.1);
+
+    unassign(&db, KEY, "t1", T0 + 4.0).unwrap();
+    let none = ticket_assignment(&db, "t1");
+    assert_eq!((none.0, none.2), (original.0, None));
+    assert!(none.1 > returned.1);
+    assign(&db, KEY, "t1", "Ann", T0 + 5.0).unwrap();
+    let reassigned = ticket_assignment(&db, "t1");
+    assert_eq!(
+        (reassigned.0, reassigned.2.as_deref()),
+        (original.0, Some("Ann"))
+    );
+    assert!(reassigned.1 > none.1);
+}
+
+#[test]
+fn ticket_assignment_exhaustion_rolls_back_leaving_the_previous_holder() {
+    let db = base_db();
+    subject(&db, "t1", Some("Ann"), T0, None);
+    // `assign` leaves Ann first, then joins Bob. Only the second write exhausts the epoch.
+    db.conn()
+        .execute(
+            "UPDATE ticket_assignments SET epoch=?1 WHERE workspace=?2 AND slug='t1'",
+            rusqlite::params![i64::MAX - 1, KEY],
+        )
+        .unwrap();
+    let original = ticket_assignment(&db, "t1");
+    let err = crate::store::tickets::assign(&db, KEY, "t1", "Bob", T0 + 1.0).unwrap_err();
+    assert!(
+        err.to_string()
+            .contains("ticket assignment epoch exhausted")
+    );
+    assert_eq!(ticket_assignment(&db, "t1"), original);
+}
+
 fn refusal(result: Result<impl std::fmt::Debug, Error>) -> String {
     let e = result.unwrap_err();
     assert!(e.is_refusal(), "{e:?}");
@@ -114,6 +191,8 @@ fn renaming_the_main_session_moves_tickets_and_live_slots_and_frees_a_worker_hol
     let db = base_db();
     subject(&db, "t1", Some("Lead"), T0, None);
     subject(&db, "t2", Some("Bob"), T0, None);
+    let old_main_ticket = ticket_assignment(&db, "t1");
+    let destination_ticket = ticket_assignment(&db, "t2");
     for (slot_no, state) in [(1, "ready"), (2, "merged")] {
         db.conn()
             .execute(
@@ -132,6 +211,13 @@ fn renaming_the_main_session_moves_tickets_and_live_slots_and_frees_a_worker_hol
         .unwrap();
     let held_by_lead = mint_session_token(&db, KEY, "Lead", T0).unwrap();
     init_workspace(&db, KEY, "Bob", T0 + 10.0, &WorkspaceFields::default()).unwrap();
+    let moved = ticket_assignment(&db, "t1");
+    assert_eq!(
+        (moved.0, moved.2.as_deref()),
+        (old_main_ticket.0, Some("Bob"))
+    );
+    assert!(moved.1 > old_main_ticket.1);
+    assert_eq!(ticket_assignment(&db, "t2"), destination_ticket);
     let held: Vec<(String, Option<String>)> = db
         .conn()
         .prepare("SELECT slug, session FROM subjects ORDER BY slug")
@@ -185,6 +271,7 @@ fn a_standing_rename_moves_the_tickets_the_live_slots_and_the_tokens_of_the_name
     let db = base_db();
     standing(&db, "Rex", T0);
     subject(&db, "t1", Some("Rex"), T0, None);
+    let original = ticket_assignment(&db, "t1");
     db.conn()
         .execute(
             "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, state, ordered_ts, updated_ts)
@@ -196,6 +283,9 @@ fn a_standing_rename_moves_the_tickets_the_live_slots_and_the_tokens_of_the_name
 
     standing(&db, "Rae", T0 + 10.0);
 
+    let renamed = ticket_assignment(&db, "t1");
+    assert_eq!((renamed.0, renamed.2.as_deref()), (original.0, Some("Rae")));
+    assert!(renamed.1 > original.1);
     assert_eq!(read_session(&db, KEY, "Rex").unwrap(), None);
     assert_eq!(
         read_session(&db, KEY, "Rae").unwrap().unwrap().profile,

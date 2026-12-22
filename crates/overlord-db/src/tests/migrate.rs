@@ -5906,3 +5906,146 @@ fn step_143_reserves_only_valid_slot_identities_and_guards_the_previous_writers_
         ]
     );
 }
+
+fn ticket_assignment(c: &Connection, workspace: &str, slug: &str) -> Option<(i64, i64)> {
+    c.query_row(
+        "SELECT incarnation, epoch FROM ticket_assignments WHERE workspace=? AND slug=?",
+        [workspace, slug],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .unwrap()
+}
+
+#[test]
+fn step_144_tracks_subject_writes_from_a_connection_open_before_migration() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("state.db");
+    let old = file_db(&path);
+    old.pragma_update(None, "foreign_keys", false).unwrap();
+    old.pragma_update(None, "recursive_triggers", false)
+        .unwrap();
+    migrate(&old, &MIGRATIONS[..143]).unwrap();
+    old.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/one', 0, 0), ('/two', 0, 0);
+         INSERT INTO subjects (workspace, slug, session, created_ts, pending_brief, started_ts)
+           VALUES ('/one', 'fix', 'Ann', 0, 'old queued text', NULL);
+         INSERT INTO subjects (workspace, slug, created_ts, closed_ts) VALUES ('/two', 'fix', 0, 1);",
+    )
+    .unwrap();
+    // Prepare the old SQL before the migration so this also exercises statement recompilation.
+    let mut transfer = old
+        .prepare("UPDATE subjects SET session=? WHERE workspace='/one' AND slug='fix'")
+        .unwrap();
+    let new = file_db(&path);
+    new.pragma_update(None, "foreign_keys", false).unwrap();
+    migrate(&new, &MIGRATIONS[..144]).unwrap();
+    let first = ticket_assignment(&new, "/one", "fix").unwrap();
+    let other = ticket_assignment(&new, "/two", "fix").unwrap();
+    assert_ne!(first.0, other.0);
+    assert_eq!((first.1, other.1), (0, 0));
+    assert_eq!(
+        new.query_row::<(String, Option<f64>), _, _>(
+            "SELECT pending_brief, started_ts FROM subjects WHERE workspace='/one' AND slug='fix'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap(),
+        ("old queued text".to_owned(), None)
+    );
+
+    transfer.execute(["Ann"]).unwrap();
+    assert_eq!(ticket_assignment(&new, "/one", "fix"), Some(first));
+    transfer.execute(["Bob"]).unwrap();
+    assert_eq!(ticket_assignment(&new, "/one", "fix"), Some((first.0, 1)));
+    transfer.execute(["Ann"]).unwrap();
+    assert_eq!(ticket_assignment(&new, "/one", "fix"), Some((first.0, 2)));
+    let change_key = old
+        .execute(
+            "UPDATE subjects SET slug='renamed' WHERE workspace='/one'",
+            [],
+        )
+        .unwrap_err();
+    assert!(
+        change_key
+            .to_string()
+            .contains("ticket workspace and slug cannot change")
+    );
+
+    old.execute(
+        "DELETE FROM subjects WHERE workspace='/one' AND slug='fix'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(ticket_assignment(&new, "/one", "fix"), None);
+    old.execute(
+        "INSERT INTO subjects (workspace, slug, session, created_ts) VALUES ('/one', 'fix', 'Ann', 0)",
+        [],
+    )
+    .unwrap();
+    let recreated = ticket_assignment(&new, "/one", "fix").unwrap();
+    assert!(recreated.0 > first.0);
+    assert_eq!(recreated.1, 0);
+    old.execute(
+        "INSERT OR REPLACE INTO subjects (workspace, slug, session, created_ts)
+         VALUES ('/one', 'fix', 'Ann', 0)",
+        [],
+    )
+    .unwrap();
+    let replaced = ticket_assignment(&new, "/one", "fix").unwrap();
+    assert!(replaced.0 > recreated.0);
+    assert_eq!(replaced.1, 0);
+    assert_eq!(ticket_assignment(&new, "/two", "fix"), Some(other));
+}
+
+#[test]
+fn step_144_rolls_back_backfill_and_triggers_if_the_foreign_key_check_fails() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..143]).unwrap();
+    c.pragma_update(None, "foreign_keys", false).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/ok', 0, 0);
+         INSERT INTO subjects (workspace, slug, created_ts) VALUES ('/ok', 'fix', 0), ('/orphan', 'fix', 0);",
+    )
+    .unwrap();
+    c.pragma_update(None, "foreign_keys", true).unwrap();
+    let before = master(&c);
+
+    migrate(&c, &MIGRATIONS[..144]).unwrap_err();
+
+    assert_eq!(version(&c), 143);
+    assert_eq!(master(&c), before);
+    assert!(foreign_keys(&c));
+    c.execute("DELETE FROM subjects WHERE workspace='/orphan'", [])
+        .unwrap();
+    migrate(&c, &MIGRATIONS[..144]).unwrap();
+    assert_eq!(version(&c), 144);
+    assert_eq!(count(&c, "SELECT count(*) FROM ticket_assignments"), 1);
+    assert!(ticket_assignment(&c, "/ok", "fix").is_some());
+}
+
+#[test]
+fn step_144_rejects_a_subject_insert_when_incarnations_are_exhausted() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..144]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO subjects (workspace, slug, created_ts) VALUES ('/w', 'old', 0);
+         UPDATE sqlite_sequence SET seq=9223372036854775807 WHERE name='ticket_assignments';",
+    )
+    .unwrap();
+    let old = ticket_assignment(&c, "/w", "old").unwrap();
+    let failure = c
+        .execute(
+            "INSERT INTO subjects (workspace, slug, created_ts) VALUES ('/w', 'new', 0)",
+            [],
+        )
+        .unwrap_err();
+    assert_eq!(
+        failure.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DiskFull)
+    );
+    assert_eq!(count(&c, "SELECT count(*) FROM subjects"), 1);
+    assert_eq!(ticket_assignment(&c, "/w", "old"), Some(old));
+    assert_eq!(ticket_assignment(&c, "/w", "new"), None);
+}
