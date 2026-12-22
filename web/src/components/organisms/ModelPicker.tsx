@@ -1,5 +1,6 @@
 import {
   groupModels,
+  levelOf,
   type ModelEfforts,
   type ModelGroup,
   modelName,
@@ -146,10 +147,10 @@ type InputAttrs = {
 
 type Choice =
   | {
-      readonly fallback: string;
+      readonly fallback?: string;
       readonly explicitEffort: string | null;
       /** A role can override effort without overriding its inherited model. */
-      readonly inherited: { readonly model: string | null };
+      readonly inherited?: { readonly model: string | null };
       readonly onPickPair: (model: string | null, effort: string | null) => void;
     }
   | {
@@ -180,6 +181,7 @@ export function ModelPicker({
   off,
   unforced,
   onDraftChange,
+  storesSelector = false,
   ...choice
 }: {
   readonly attrs: InputAttrs;
@@ -193,9 +195,12 @@ export function ModelPicker({
   readonly off?: string | undefined;
   readonly unforced?: readonly string[] | undefined;
   readonly onDraftChange?: (pending: boolean) => void;
+  /** Settings that persist an encoded selector must refuse any pair ambiguous in that encoding. */
+  readonly storesSelector?: boolean;
 } & Choice) {
   const { fallback, inherited, explicitEffort } = choice;
   const separate = choice.onPickPair !== undefined;
+  const encoded = !separate || storesSelector;
   const offLabel = "Off: never fall back";
   const id = useId();
   const fieldId = attrs.id ?? id;
@@ -205,11 +210,8 @@ export function ModelPicker({
       : value === null
         ? { model: null, effort: null }
         : splitModelSelection(value, listed);
-  const [draft, setDraft] = useState<{ from: string | null; model: string | null }>();
-  const changing =
-    draft !== undefined &&
-    draft.from === value &&
-    (draft.model === null || listed?.includes(draft.model) === true);
+  const [draft, setDraft] = useState<{ model: string | null }>();
+  const changing = draft !== undefined;
   useEffect(() => onDraftChange?.(changing), [changing, onDraftChange]);
   const model = changing ? draft.model : saved.model;
   const effort = saved.effort;
@@ -219,7 +221,7 @@ export function ModelPicker({
       ? (efforts[effective] ?? NO_LEVELS)
       : undefined;
   const conflicting =
-    separate || effective === undefined || effective === null
+    !encoded || effective === undefined || effective === null
       ? undefined
       : levels?.filter((level) => listed?.includes(modelSelection(effective, level)) === true);
   const known = model !== null && (model === off || listed?.includes(model) === true);
@@ -233,7 +235,7 @@ export function ModelPicker({
     return special.length === 0 ? grouped : [{ items: special, label: "" }, ...grouped];
   }, [listed, fallback, off]);
   const label = (m: string) =>
-    m === FALLBACK ? (fallback ?? "") : m === off ? offLabel : modelName(m);
+    m === FALLBACK ? (fallback ?? "") : m === off ? offLabel : modelName(m) + levelOf(m);
   // Base UI empties the field on a second Escape. Keep the saved choice, not search text.
   const [cleared, setCleared] = useState(0);
   useEffect(() => {
@@ -250,7 +252,7 @@ export function ModelPicker({
       key !== off &&
       listed?.includes(key) === true &&
       efforts?.[key]?.includes(level) === true &&
-      (separate || !listed.includes(modelSelection(key, level)))
+      (!encoded || !listed.includes(modelSelection(key, level)))
     );
   };
   const pick = (next: string | null, level: string | null) => {
@@ -259,7 +261,7 @@ export function ModelPicker({
     }
     if (choice.onPickPair !== undefined) {
       if (
-        (next === null || listed?.includes(next) === true) &&
+        (next === null || next === off || listed?.includes(next) === true) &&
         (next !== value || level !== effort)
       ) {
         choice.onPickPair(next, level);
@@ -285,7 +287,7 @@ export function ModelPicker({
       (next !== null || inherited !== undefined) &&
       !available(next, effort)
     ) {
-      setDraft({ from: value, model: next });
+      setDraft({ model: next });
     } else {
       pick(next, next === off || (next === null && inherited === undefined) ? null : effort);
     }
@@ -369,7 +371,7 @@ export function ModelPicker({
       </Combobox>
       {model === null || known || listed === undefined ? null : (
         <p className="text-sm text-muted-foreground" role="status">
-          Saved model “{model}” is no longer listed. Search to replace it.
+          {changing ? "Draft" : "Saved"} model “{model}” is no longer listed. Search to replace it.
         </p>
       )}
       <EffortPicker
@@ -398,7 +400,7 @@ export function ModelPicker({
       {changing ? (
         <div className="flex flex-wrap gap-1">
           <Button
-            disabled={disabled}
+            disabled={disabled || (model !== null && !known)}
             onClick={() => pick(model, null)}
             size="dense"
             type="button"

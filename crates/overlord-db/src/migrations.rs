@@ -1628,6 +1628,12 @@ END;",
              ALTER TABLE model_overrides ADD COLUMN back_effort TEXT;",
         )
     },
+    // 149: a temporary override can return to an exact ID with a literal effort-looking suffix.
+    &|c: &Connection| {
+        c.execute_batch(
+            "ALTER TABLE model_overrides ADD COLUMN back_exact INTEGER NOT NULL DEFAULT 0;",
+        )
+    },
 ];
 
 fn task_link_wakes(c: &Connection) -> rusqlite::Result<()> {

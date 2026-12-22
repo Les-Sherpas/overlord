@@ -189,6 +189,62 @@ async fn saving_a_schedule_checks_a_changed_model_but_does_not_require_its_old_p
 }
 
 #[tokio::test]
+async fn a_schedule_can_change_to_a_literal_model_with_the_same_legacy_label() {
+    let t = T::new();
+    std::fs::write(
+        t.f.world.root().join("models.json"),
+        r#"{"models":[
+            {"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent"]},
+            {"provider":"openai-codex","id":"gpt-6.2-sol:persistent"}
+        ],"efforts":{
+            "openai-codex/gpt-6.2-sol":["persistent"],
+            "openai-codex/gpt-6.2-sol:persistent":[]
+        }}"#,
+    )
+    .unwrap();
+
+    let model = "openai-codex/gpt-6.2-sol";
+    let literal = "openai-codex/gpt-6.2-sol:persistent";
+    let mut body = input();
+    body["name"] = json!("digest");
+    body["model"] = json!(model);
+    let pair = json!({ "model": model, "thinking": "persistent" });
+    body["modelChoice"] = pair.clone();
+    let add = format!("/schedules?{P}");
+    let refused = t.as_user(Method::POST, &add, Some(&body)).await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    assert!(find_row(&t.f.open_db(), KEY, "digest").unwrap().is_none());
+
+    body["model"] = json!(literal);
+    let added = t.as_user(Method::POST, &add, Some(&body)).await;
+    assert_eq!(added.status, StatusCode::OK, "{}", added.text);
+    let added = added.json();
+    assert_eq!(added["model"], literal);
+    assert_eq!(added["modelChoice"], pair);
+
+    let literal_choice = json!({ "model": literal, "thinking": null });
+    body["modelChoice"] = literal_choice.clone();
+    let edit = format!("/schedules/digest?{P}");
+    let edited = t.as_user(Method::PUT, &edit, Some(&body)).await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.text);
+    let edited = edited.json();
+    assert_eq!(edited["model"], literal);
+    assert_eq!(edited["modelChoice"], literal_choice);
+
+    std::fs::write(
+        t.f.world.root().join("models.json"),
+        r#"{"models":[{"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent"]}],
+            "efforts":{"openai-codex/gpt-6.2-sol":["persistent"]}}"#,
+    )
+    .unwrap();
+    body["title"] = json!("A changed title");
+    let edited = t.as_user(Method::PUT, &edit, Some(&body)).await;
+    assert_eq!(edited.status, StatusCode::OK, "{}", edited.text);
+    assert_eq!(edited.json()["title"], "A changed title");
+    assert_eq!(edited.json()["modelChoice"], literal_choice);
+}
+
+#[tokio::test]
 async fn a_bearer_is_refused_a_change_and_a_system_row_is_refused_to_the_user() {
     let t = T::new();
     let refused = post(&t.app, &format!("/api/schedules?{P}"), &input()).await;

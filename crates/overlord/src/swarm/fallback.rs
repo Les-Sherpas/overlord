@@ -32,7 +32,8 @@ use serde_json::{Map, Value};
 
 use super::Swarm;
 use super::hung::{PaneReader, agent_pane, session_file_now};
-use super::set_model::{LiveCatalog, SetModelOptions, set_model};
+use super::models::{check_launch_selector, inherited_override_back};
+use super::set_model::{CatalogSource, LiveCatalog, SetModelOptions, set_model};
 use crate::config::stored::{FALLBACK_DEFAULT, FALLBACK_OFF, FALLBACK_SETTING};
 use crate::daemon::boot::Pass;
 use crate::future::BoxFuture;
@@ -46,7 +47,9 @@ use crate::session_host::{SessionPane, pane_session};
 use crate::store::overrides::{ModelOverride, drop_override, override_of, put_override};
 use crate::store::sessions;
 use crate::store::sessions::main_name;
-use crate::store::sessions::{ListOptions, list_sessions, recorded_model, standing_sessions};
+use crate::store::sessions::{
+    ListOptions, RecordedModel, list_sessions, recorded_model, standing_sessions,
+};
 use crate::store::stored::stored_text;
 use crate::store::tickets::open_of_session;
 use crate::store::workspaces::workspace_keys;
@@ -280,6 +283,7 @@ struct Session {
     /// The model recorded on its row, none when it runs its role's.
     model: Option<String>,
     thinking: Option<String>,
+    model_exact: bool,
 }
 
 /// Every session overlord relaunches, never the main session: the sessions, then the special sessions.
@@ -289,25 +293,44 @@ fn sessions_of(db: &Db, key: &str, now: f64, main_session: &str) -> Result<Vec<S
         .map(|w| w.session)
         .map(|w| {
             let profile = w.profile.unwrap_or(Profile::Worker);
-            (w.name, profile, w.pane, w.home, w.model, w.model_effort)
+            (
+                w.name,
+                profile,
+                w.pane,
+                w.home,
+                w.model,
+                w.model_effort,
+                w.model_exact,
+            )
         });
     let special = standing_sessions(db, key)?.into_iter().map(|a| {
         let profile = a.profile.unwrap_or(Profile::Worker);
-        (a.name, profile, a.pane, a.home, a.model, a.model_effort)
+        (
+            a.name,
+            profile,
+            a.pane,
+            a.home,
+            a.model,
+            a.model_effort,
+            a.model_exact,
+        )
     });
     Ok(plain
         .chain(special)
-        .filter_map(|(name, profile, pane, home, model, thinking)| {
-            let pane = pane?;
-            (name != main_session).then_some(Session {
-                name,
-                profile,
-                pane,
-                home,
-                model,
-                thinking,
-            })
-        })
+        .filter_map(
+            |(name, profile, pane, home, model, thinking, model_exact)| {
+                let pane = pane?;
+                (name != main_session).then_some(Session {
+                    name,
+                    profile,
+                    pane,
+                    home,
+                    model,
+                    thinking,
+                    model_exact,
+                })
+            },
+        )
         .collect())
 }
 
@@ -338,17 +361,18 @@ pub struct FallbackEpisode {
 pub type FallbackEpisodes = HashMap<String, FallbackEpisode>;
 
 /// What the pass reads and does beyond the db and the notices: production's is [`SwarmFallback`].
-pub trait FallbackOps: PaneReader {
-    /// What the agent runs for a selector, as `provider/id`; refuses when it cannot resolve it.
-    fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, String>;
+pub(crate) trait FallbackOps: PaneReader {
+    /// The exact model and effort a fallback selector can run on the current catalog.
+    fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, SessionModel>;
+    /// The live model and effort before changing it, when the configured role is no longer launchable.
+    fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionModel>>;
     /// set-model to `model`, recording nothing on the session's row (`store::overrides` holds the move); an error is
     /// logged for the main session, and nothing moves that refusal again.
     fn move_to<'a>(
         &'a self,
         key: &'a str,
         name: &'a str,
-        model: &'a str,
-        effort: Option<&'a str>,
+        model: RecordedModel<'a>,
     ) -> BoxFuture<'a, ()>;
 }
 
@@ -560,7 +584,7 @@ impl Run<'_> {
                 ));
             }
         };
-        if target == r.model {
+        if target.model == r.model {
             return Ok(FallbackEpisode::not_moved(
                 agent,
                 r,
@@ -574,20 +598,41 @@ impl Run<'_> {
         }
         // The model it would run without the fallback: its own row's, else the one it inherits. What it goes back to,
         // and what the main session's command names.
-        let back = if let Some(model) = &agent.model {
-            SessionModel {
-                model: model.clone(),
-                thinking: agent.thinking.clone(),
+        let inherited;
+        let back = match agent.model.as_deref() {
+            Some(model) if agent.model_exact || agent.thinking.is_some() => RecordedModel::Exact {
+                model,
+                effort: agent.thinking.as_deref(),
+            },
+            Some(model) => RecordedModel::Legacy(model),
+            None => {
+                let launch = RoleLaunch::read(&lock(self.db), key, agent.profile)?;
+                inherited = match inherited_override_back(
+                    &launch,
+                    self.env,
+                    self.ops.live_model(&agent.pane),
+                )
+                .await
+                {
+                    Ok(choice) => choice,
+                    Err(e @ Error::Refused { .. }) => {
+                        return Ok(FallbackEpisode::not_moved(
+                            agent,
+                            r,
+                            "not moved",
+                            format!("No model to return to: {}. Not retried.", e.message()),
+                        ));
+                    }
+                    Err(e) => return Err(e),
+                };
+                inherited.as_ref().map_or(
+                    RecordedModel::Exact {
+                        model: &r.model,
+                        effort: None,
+                    },
+                    RecordedModel::from,
+                )
             }
-        } else {
-            let launch = RoleLaunch::read(&lock(self.db), key, agent.profile)?;
-            launch
-                .launch(self.env)
-                .await?
-                .unwrap_or_else(|| SessionModel {
-                    model: r.model.clone(),
-                    thinking: None,
-                })
         };
         let thread = if agent.profile.is_ticket_session() {
             thread_of(&lock(self.db), key, &agent.name)?
@@ -595,7 +640,7 @@ impl Run<'_> {
             None
         };
         if let Err(why) = self
-            .try_move(agent, r, fallback, &back, thread.as_ref())
+            .try_move(agent, r, (fallback, &target), back, thread.as_ref())
             .await?
         {
             return Ok(FallbackEpisode::not_moved(
@@ -612,15 +657,19 @@ impl Run<'_> {
             r.kind.name(),
             r.model
         );
+        let back = match back {
+            RecordedModel::Exact {
+                model,
+                effort: Some(effort),
+            } => format!("{model}:{effort}"),
+            RecordedModel::Exact {
+                model,
+                effort: None,
+            }
+            | RecordedModel::Legacy(model) => model.to_owned(),
+        };
         let words = Wording::of(thread.as_ref(), fallback);
-        Ok(moved_episode(
-            key,
-            agent,
-            r,
-            fallback,
-            &back.label(),
-            &words,
-        ))
+        Ok(moved_episode(key, agent, r, fallback, &back, &words))
     }
 
     /// Moves `agent` to `fallback` under an override that takes it `back` at its ticket's (`thread`) boundary. The
@@ -630,11 +679,15 @@ impl Run<'_> {
         &self,
         agent: &Session,
         r: &Refusal,
-        fallback: &str,
-        back: &SessionModel,
+        (fallback, target): (&str, &SessionModel),
+        back: RecordedModel<'_>,
         thread: Option<&SubjectThread>,
     ) -> Result<Result<(), String>, Error> {
         let key = self.key;
+        let (back, back_effort, back_exact) = match back {
+            RecordedModel::Exact { model, effort } => (model, effort, true),
+            RecordedModel::Legacy(model) => (model, None, false),
+        };
         put_override(
             &lock(self.db),
             key,
@@ -642,14 +695,15 @@ impl Run<'_> {
                 session: agent.name.clone(),
                 slug: thread.map(|t| t.slug.clone()),
                 configured: agent.model.clone(),
-                back: back.model.clone(),
-                back_effort: back.thinking.clone(),
+                back: back.to_owned(),
+                back_effort: back_effort.map(str::to_owned),
+                back_exact,
                 model: fallback.to_owned(),
                 reason: format!("{}: {}", r.kind.words(), r.message),
                 since: self.now,
             },
         )?;
-        if let Err(e) = self.ops.move_to(key, &agent.name, fallback, None).await {
+        if let Err(e) = self.ops.move_to(key, &agent.name, target.into()).await {
             let why = e.message().to_owned();
             tracing::info!(
                 "provider-fallback: {key} {}: move to {fallback} failed: {why}",
@@ -726,16 +780,19 @@ impl Run<'_> {
         if !over_now {
             return Ok(());
         }
+        let back = if over.back_exact
+            || over.back_effort.is_some()
+            || (agent.model_exact && agent.model.as_deref() == Some(over.back.as_str()))
+        {
+            RecordedModel::Exact {
+                model: &over.back,
+                effort: over.back_effort.as_deref(),
+            }
+        } else {
+            RecordedModel::Legacy(&over.back)
+        };
         if live.is_some()
-            && let Err(e) = self
-                .ops
-                .move_to(
-                    self.key,
-                    &agent.name,
-                    &over.back,
-                    over.back_effort.as_deref(),
-                )
-                .await
+            && let Err(e) = self.ops.move_to(self.key, &agent.name, back).await
         {
             // It still runs the fallback: keep the override, and try again on the next tick.
             tracing::info!(
@@ -838,7 +895,7 @@ impl Run<'_> {
 }
 
 /// One pass over one workspace. A session whose handling fails is logged and skipped: the pass never fails on one.
-pub async fn fallback_idle(
+pub(crate) async fn fallback_idle(
     db: &Mutex<Db>,
     env: &Env,
     key: &str,
@@ -870,7 +927,7 @@ pub async fn fallback_idle(
 }
 
 /// Every workspace's turn, in `hung_all`'s order: overlordd runs it right after the hung-session pass.
-pub async fn fallback_all(
+async fn fallback_all(
     db: &Mutex<Db>,
     env: &Env,
     now: &(dyn Fn() -> f64 + Send + Sync),
@@ -908,25 +965,39 @@ impl PaneReader for SwarmFallback<'_> {
 }
 
 impl FallbackOps for SwarmFallback<'_> {
-    fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, String> {
-        Box::pin(async move { Ok(self.swarm.models.resolve(selector).await?.model) })
+    fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, SessionModel> {
+        Box::pin(check_launch_selector(&self.swarm.env, selector))
+    }
+
+    fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionModel>> {
+        self.swarm.host.live_model(pane)
     }
 
     fn move_to<'a>(
         &'a self,
         key: &'a str,
         name: &'a str,
-        model: &'a str,
-        effort: Option<&'a str>,
+        model: RecordedModel<'a>,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            let (model, exact_effort, catalog): (_, _, Option<Arc<dyn CatalogSource>>) = match model
+            {
+                // Omitting thinkingLevel in OMP is not a request to clear the temporary effort.
+                RecordedModel::Exact { model, effort } => {
+                    (model, Some(effort.unwrap_or("inherit").to_owned()), None)
+                }
+                RecordedModel::Legacy(selector) => (
+                    selector,
+                    None,
+                    Some(Arc::new(LiveCatalog {
+                        env: self.swarm.env.clone(),
+                    })),
+                ),
+            };
             let options = SetModelOptions {
-                // Temporary: the session's row keeps its own model, and `model_overrides` says why it runs this one.
                 temporary: true,
-                exact_effort: effort.map(str::to_owned),
-                catalog: Some(Arc::new(LiveCatalog {
-                    env: self.swarm.env.clone(),
-                })),
+                exact_effort,
+                catalog,
                 ..SetModelOptions::default()
             };
             set_model(self.swarm, key, name, model, &options).await?;
@@ -975,6 +1046,7 @@ mod tests {
             home: None,
             model: None,
             thinking: None,
+            model_exact: false,
         }
     }
 

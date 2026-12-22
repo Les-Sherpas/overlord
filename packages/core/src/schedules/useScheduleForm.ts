@@ -4,7 +4,7 @@ import { modelsQuery } from "@overlord/api/models";
 import { useCronExplain, useScheduleSave } from "@overlord/api/schedules";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { isModelSelectionAvailable } from "../models";
+import { isModelPairAvailable } from "../models";
 import { checkSchedule } from "./cron";
 import {
   draftOf,
@@ -152,10 +152,15 @@ function useScheduleReading(project: string, editor: ScheduleEditor, key: string
 /** Keep an unchanged stored override when editing another field, even if it is no longer listed. */
 function modelProblem({ draft, schedule }: EditorState, models: Models | undefined): string | null {
   const { model } = draft;
-  if (model === null || model === schedule?.model) {
+  const saved = schedule?.modelChoice;
+  if (
+    model === null ||
+    typeof model === "string" ||
+    (saved?.model === model.model && saved.thinking === model.thinking)
+  ) {
     return null;
   }
-  return isModelSelectionAvailable(model, models?.models, models?.efforts)
+  return isModelPairAvailable(model.model, model.thinking, models?.models, models?.efforts)
     ? null
     : "Choose an available model and effort, or use the role's default.";
 }

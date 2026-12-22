@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::catalog::{self, CatalogEntry, CatalogError, resolve_key};
 use crate::future::BoxFuture;
+use crate::role_models::RoleLaunch;
 use crate::session_files::session::{SessionModel, record_model};
 
 /// The catalog keyed `provider/id`, each with the names of the thinking levels it serves.
@@ -30,34 +31,54 @@ pub(crate) async fn check_launch_selector(
     env: &Env,
     selector: &str,
 ) -> Result<SessionModel, Error> {
-    let picker = fetch_picker(env).await?;
-    if picker.contains_key(selector) {
-        return Ok(SessionModel {
-            model: selector.to_owned(),
-            thinking: None,
-        });
+    launch_selector(&fetch_picker(env).await?, selector)?
+        .ok_or_else(|| unknown_launch_model(split_launch_selector(selector).0))
+}
+
+/// Dispatch accepts legacy selectors OMP itself can resolve, including bare IDs and models absent from the picker.
+/// Only persist an exact pair when the picker confirms it. An unsupported effort on a known model is a refusal.
+pub(super) async fn dispatch_launch_choice(
+    env: &Env,
+    selector: &str,
+) -> Result<Option<SessionModel>, Error> {
+    if !selector.contains('/') {
+        return Ok(None);
     }
-    let (model, effort) = selector
+    match fetch_picker(env).await {
+        Ok(picker) => launch_selector(&picker, selector),
+        Err(Error::Refused { .. }) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+fn split_launch_selector(selector: &str) -> (&str, Option<&str>) {
+    selector
         .rsplit_once(':')
         .filter(|(_, suffix)| !suffix.is_empty() && !suffix.contains('/'))
-        .map_or((selector, None), |(model, suffix)| (model, Some(suffix)));
-    let levels = picker.get(model).map(Vec::as_slice);
+        .map_or((selector, None), |(model, suffix)| (model, Some(suffix)))
+}
+
+fn launch_selector(picker: &Catalog, selector: &str) -> Result<Option<SessionModel>, Error> {
+    if picker.contains_key(selector) {
+        return Ok(Some(resolved_choice(selector, None)));
+    }
+    let (model, effort) = split_launch_selector(selector);
+    let Some(levels) = picker.get(model).map(Vec::as_slice) else {
+        return Ok(None);
+    };
     let effort = effort.and_then(|suffix| {
         if suffix == "inherit" {
             return None;
         }
-        if levels.is_some_and(|levels| levels.iter().any(|level| level == suffix)) {
+        if levels.iter().any(|level| level == suffix) {
             return Some(suffix);
         }
         let canonical = crate::model::thinking::ThinkingLevel::parse(suffix)
             .map_or(suffix, |legacy| legacy.name());
         (canonical != "inherit").then_some(canonical)
     });
-    require_launch_model(model, effort, levels)?;
-    Ok(SessionModel {
-        model: model.to_owned(),
-        thinking: effort.map(str::to_owned),
-    })
+    require_launch_model(model, effort, Some(levels))?;
+    Ok(Some(resolved_choice(model, effort)))
 }
 
 /// Verify a stored model and effort independently. A literal `id:effort` must never stand in for `id`.
@@ -81,12 +102,7 @@ fn require_launch_model(
     effort: Option<&str>,
     levels: Option<&[String]>,
 ) -> Result<(), Error> {
-    let Some(levels) = levels else {
-        return Err(Error::refused(format!(
-            "unknown model {}: no exact provider/id in OMP's catalog",
-            repr(model)
-        )));
-    };
+    let levels = levels.ok_or_else(|| unknown_launch_model(model))?;
     if let Some(effort) = effort
         && !levels.iter().any(|level| level == effort)
     {
@@ -97,6 +113,13 @@ fn require_launch_model(
         )));
     }
     Ok(())
+}
+
+fn unknown_launch_model(model: &str) -> Error {
+    Error::refused(format!(
+        "unknown model {}: no exact provider/id in OMP's catalog",
+        repr(model)
+    ))
 }
 
 /// The catalog as `provider/id` keys, each with the thinking levels it serves. A leading `~` is part of the id,
@@ -146,6 +169,27 @@ pub fn validate_model(model: &str, enabled: &Catalog) -> Result<(), Error> {
 pub(super) fn resolve_enabled(model: &str, enabled: &Catalog) -> Result<SessionModel, Error> {
     let (key, level) = catalog_key(model, enabled)?;
     Ok(resolved_choice(key, level))
+}
+
+/// An explicit role effort can become invalid when the Lead changes models. A temporary move can still return
+/// to the live session's actual choice; without that evidence it must not guess a rollback model or effort.
+pub(crate) async fn inherited_override_back(
+    launch: &RoleLaunch,
+    env: &Env,
+    live: impl Future<Output = Result<Option<SessionModel>, Error>>,
+) -> Result<Option<SessionModel>, Error> {
+    match launch.launch(env).await {
+        Err(e @ Error::Refused { .. }) => match live.await {
+            Ok(Some(choice)) => Ok(Some(choice)),
+            Ok(None) => Err(e),
+            Err(live_error) => Err(Error::refused(format!(
+                "{}; cannot read the running model: {}",
+                e.message(),
+                live_error.message()
+            ))),
+        },
+        outcome => outcome,
+    }
 }
 
 fn resolved_choice(key: &str, level: Option<&str>) -> SessionModel {

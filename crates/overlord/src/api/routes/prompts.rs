@@ -636,7 +636,10 @@ fn role_model_v1(launch: &RoleLaunch, catalog: &RoleCatalog) -> schema::RoleMode
         .effort
         .as_deref()
         .and_then(schema::EffortV1::from_name);
-    let choice = launch.choice(catalog);
+    let (choice, launch_error) = match launch.choice(catalog) {
+        Ok(choice) => (choice, None),
+        Err(error) => (None, Some(error.message().to_owned())),
+    };
     let starts_on = choice.as_ref().map(SessionModel::label);
     let (starts_on_model, starts_on_effort) =
         choice.map_or((None, None), |choice| (Some(choice.model), choice.thinking));
@@ -651,6 +654,7 @@ fn role_model_v1(launch: &RoleLaunch, catalog: &RoleCatalog) -> schema::RoleMode
         starts_on,
         starts_on_model,
         starts_on_effort,
+        launch_error,
     }
 }
 
@@ -827,7 +831,7 @@ async fn roles_read(
             .map(|role| RoleLaunch::read(&db, &project, role))
             .collect::<Result<Vec<_>, _>>()?
     };
-    let models = RoleCatalog::for_launches(&call.deps.env, launches.iter()).await;
+    let models = RoleCatalog::for_previews(&call.deps.env, launches.iter()).await;
     let catalogue = tools(&call.deps.env)?;
     let vigie = crate::vigie::config::enabled(&call.deps.env)?;
     let db = call.deps.db();

@@ -198,6 +198,10 @@ impl SessionHost for Sessions {
         self.inner.switch_model(pane, want)
     }
 
+    fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionModel>> {
+        self.inner.live_model(pane)
+    }
+
     fn fresh_session<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, String> {
         self.inner.fresh_session(pane)
     }

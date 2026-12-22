@@ -161,6 +161,7 @@ function Row({ index, row }: { readonly index: number; readonly row: ModelRow })
 function PickerFooter({
   chooseLevel,
   clearEffort,
+  explicitEffort,
   levels,
   pending,
   pickHighlighted,
@@ -170,6 +171,7 @@ function PickerFooter({
 }: {
   readonly chooseLevel: (level: string | null) => void;
   readonly clearEffort: () => void;
+  readonly explicitEffort: boolean;
   readonly levels: readonly string[] | undefined;
   readonly pending: boolean;
   readonly pickHighlighted: () => void;
@@ -186,7 +188,7 @@ function PickerFooter({
       ) : (
         <EffortPicker disabled={pending} levels={levels} onPick={chooseLevel} value={pickedLevel} />
       )}
-      {removedEffort ? (
+      {explicitEffort && !removedChoice ? (
         <Button
           className="self-start"
           disabled={pending}

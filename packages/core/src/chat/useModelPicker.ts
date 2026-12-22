@@ -41,10 +41,12 @@ function sameChoice(a: ModelRow, b: ModelRow): boolean {
   );
 }
 
-function bodyOf(row: ModelRow, chosenLevel: string | undefined): ModelBody {
-  // A regular row's level is a preview, not an instruction. Only a quick role's explicit effort or the user's
-  // own choice goes back to OMP; otherwise its set_model decides the level.
-  const level = chosenLevel ?? (row.role === undefined ? undefined : row.thinkingLevel);
+function bodyOf(row: ModelRow, chosenLevel: string | null | undefined): ModelBody {
+  // A level on a regular row is a preview. Null is an explicit reset via OMP's wire value, not a catalog option.
+  const level =
+    chosenLevel === null
+      ? "inherit"
+      : (chosenLevel ?? (row.role === undefined ? undefined : row.thinkingLevel));
   return {
     modelId: row.id,
     provider: row.provider,
@@ -66,7 +68,7 @@ export function useModelPicker(
   project: string,
   { disabled, open, onOpenChange, onQueryChange, query }: ModelPickerSettings,
 ) {
-  const [draft, setDraft] = useState<{ row: ModelRow; level?: string }>();
+  const [draft, setDraft] = useState<{ row: ModelRow; level?: string | null }>();
   const picker = useQuery({
     enabled: open && !disabled,
     ...sessionModelsQuery({ path: { id: session }, query: { project, query } }),
@@ -86,7 +88,7 @@ export function useModelPicker(
   const chosenLevel = draft?.level;
   const removedChoice = data !== undefined && at === -1;
   const removedEffort =
-    row !== undefined && chosenLevel !== undefined && !levels?.includes(chosenLevel);
+    row !== undefined && typeof chosenLevel === "string" && !levels?.includes(chosenLevel);
   const preview = row?.thinkingLevel;
   const switchModel = useSwitchModel(session, project, () => {
     setDraft(undefined);
@@ -96,9 +98,9 @@ export function useModelPicker(
   });
   const pending = switchModel.isPending;
 
-  const stageAt = (index: number) => {
+  const stageAt = (index: number, picked = false) => {
     const next = rows[index];
-    if (!pending && index !== at && next !== undefined) {
+    if (!pending && next !== undefined && (index !== at || (picked && draft === undefined))) {
       setDraft({ row: next });
     }
   };
@@ -107,7 +109,11 @@ export function useModelPicker(
     at,
     row,
     pickedLevel:
-      chosenLevel ?? (preview !== undefined && levels?.includes(preview) ? preview : null),
+      chosenLevel === undefined
+        ? preview !== undefined && levels?.includes(preview)
+          ? preview
+          : null
+        : chosenLevel,
     levels,
     listError: picker.error,
     loaded: data !== undefined,
@@ -115,9 +121,10 @@ export function useModelPicker(
     pending,
     removedChoice,
     removedEffort,
+    explicitEffort: typeof chosenLevel === "string",
     clearEffort: () => {
-      if (row !== undefined && !pending && removedEffort) {
-        setDraft({ row });
+      if (row !== undefined && !pending && typeof chosenLevel === "string") {
+        setDraft({ row, level: null });
       }
     },
     chooseLevel: (level: string | null) => {
@@ -138,7 +145,7 @@ export function useModelPicker(
     recent: data?.recent ?? 0,
     rows,
     total: data?.total ?? 0,
-    stage: (next: ModelRow) => stageAt(rows.indexOf(next)),
+    stage: (next: ModelRow) => stageAt(rows.indexOf(next), true),
     moveHighlight: (step: 1 | -1) =>
       stageAt(
         at === -1 ? (step === 1 ? 0 : rows.length - 1) : nextHighlight(at, step, rows.length),

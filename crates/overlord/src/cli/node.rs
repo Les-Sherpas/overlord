@@ -24,12 +24,13 @@ use serde_json::{Value, json};
 use super::{Ctx, Handler, Keyed, Output, Registry};
 use crate::audit::{AuditEntry, audit};
 use crate::caller::{Gate, Principal, require_session};
+use crate::future::BoxFuture;
 use crate::locks::lock;
 use crate::mimic::{node_keys, sync};
 use crate::node::approval::command_sha256;
 use crate::node::identity::join;
 use crate::node::link::LiveNode;
-use crate::node::r#move::{Launches, MoveDeps, Place, Target, move_session};
+use crate::node::r#move::{Launches, MoveDeps, Place, PreparedLaunch, Target, move_session};
 use crate::node::offline::{OfflineChoice, drop_waits};
 use crate::node::run::{mimic_config, node_home};
 use crate::node::{enroll, registry};
@@ -38,7 +39,6 @@ use crate::role_models::RoleLaunch;
 use crate::rpc::backend::Backend;
 use crate::rpc::remote::RemoteBackend;
 use crate::rpc::remote::reply::{Delivery, reply_target, send};
-use crate::session_files::session::SessionModel;
 use crate::session_host::{PaneStatus, status_word};
 use crate::store::sessions::{
     RecordedModel, Session, add_node_session, node_sessions, read_session, retire_node_session,
@@ -493,19 +493,12 @@ async fn move_verb(mut ctx: Ctx) -> Result<Output, Error> {
         )
     })?;
     let db = ctx.take_db()?;
-    let row = movable(&db, &key, &session)?;
-    let inherited_model = if row.model.is_none() {
-        let launch = RoleLaunch::read(&db, &key, row.profile.unwrap_or(Profile::Worker))?;
-        launch.launch(&ctx.env).await?
-    } else {
-        None
-    };
+    movable(&db, &key, &session)?;
     let launches = Arc::new(RowLaunches {
         db: Mutex::new(db),
         key: key.clone(),
         env: ctx.env.clone(),
         now: ctx.now,
-        inherited_model,
         tokens: Mutex::new(Vec::new()),
     });
     let launching: Arc<dyn Launches> = launches.clone();
@@ -578,32 +571,49 @@ struct RowLaunches {
     /// overlordd's environment, which names the URL a session on this machine reaches it at.
     env: Env,
     now: f64,
-    inherited_model: Option<SessionModel>,
     /// Every token issued, the last the one the session runs on.
     tokens: Mutex<Vec<String>>,
 }
 
 impl Launches for RowLaunches {
-    fn launch(&self, session: &str, on: &Place) -> Result<SpawnSpec, Error> {
+    fn prepare<'a>(&'a self, session: &'a str) -> BoxFuture<'a, PreparedLaunch> {
+        Box::pin(async move {
+            let (row, inherited) = {
+                let db = lock(&self.db);
+                // The session and its role defaults are one snapshot, even across DB connections.
+                let snapshot = db.conn().unchecked_transaction()?;
+                let row = movable(&db, &self.key, session)?;
+                let inherited = match (row.model.as_ref(), row.profile) {
+                    (None, Some(profile)) => Some(RoleLaunch::read(&db, &self.key, profile)?),
+                    _ => None,
+                };
+                snapshot.commit()?;
+                (row, inherited)
+            };
+            let mut spec = SpawnSpec::blank(session);
+            spec.label = Some(session.to_owned());
+            spec.model = row.model;
+            spec.thinking = row.model_effort;
+            if let Some(inherited) = inherited
+                && let Some(choice) = inherited.launch(&self.env).await?
+            {
+                spec.model = Some(choice.model);
+                spec.thinking = choice.thinking;
+            }
+            Ok(PreparedLaunch {
+                profile: row.profile.unwrap_or(Profile::Worker),
+                spec,
+            })
+        })
+    }
+
+    fn launch(&self, prepared: &PreparedLaunch, on: &Place) -> Result<SpawnSpec, Error> {
+        let session = prepared.spec.session.as_str();
         let db = lock(&self.db);
-        let row = read_session(&db, &self.key, session)?
-            .filter(|row| row.retired_ts.is_none() && !row.main)
-            .ok_or_else(|| Error::refused(format!("{session} is no session of {}", self.key)))?;
-        let profile = row.profile.unwrap_or(Profile::Worker);
-        let (model, thinking) = match row.model {
-            Some(model) => (Some(model), row.model_effort),
-            None => self
-                .inherited_model
-                .as_ref()
-                .map_or((None, None), |choice| {
-                    (Some(choice.model.clone()), choice.thinking.clone())
-                }),
-        };
+        movable(&db, &self.key, session)?;
         let token = issue_session_token(&db, &self.key, session, self.now)?;
-        let mut spec = SpawnSpec::blank(session);
-        spec.label = Some(session.to_owned());
-        spec.model = model;
-        spec.thinking = thinking;
+        let mut spec = prepared.spec.clone();
+        let profile = prepared.profile;
         spec.env = match on {
             Place::Central => crate::bind::session_env(
                 session,
@@ -763,15 +773,19 @@ mod tests {
     use overlord_core::cli::argv::{ArgValue, ParsedArgs};
     use overlord_core::clock::FakeClock;
     use overlord_core::exec::FakeExec;
-    use overlord_db::testdb;
+    use overlord_db::{Db, testdb};
 
-    use super::{RecordedModel, RoleLaunch, RowLaunches, movable, node_session_spec, stop_verb};
+    use super::{
+        RecordedModel, RoleLaunch, RowLaunches, movable, move_verb, node_session_spec, stop_verb,
+    };
     use crate::cli::{Ctx, Inputs, LeafKind};
     use crate::node::link::Links;
-    use crate::node::r#move::{Launches, Place};
+    use crate::node::r#move::{Launches, POLL, Place};
     use crate::profile::Profile;
+    use crate::role_models::{RoleModel, write_role_model};
     use crate::rpc::fake::{FakeHost, FakeRpc};
     use crate::rpc::remote::Routed;
+    use crate::rpc::remote::fake_node::{FakeCaps, link_fake_node_to, until};
     use crate::store::sessions::{
         NewSession, add_session, node_sessions, read_session, retire_node_session, write_model,
     };
@@ -978,6 +992,131 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_role_change_while_waiting_to_move_reaches_the_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let db_path = root.path().join("state.db");
+        let fixture = root.path().join("catalog.json");
+        std::fs::write(
+            &fixture,
+            r#"{"efforts":{"p/old":["high"],"p/new:high":["low"]}}"#,
+        )
+        .unwrap();
+        let agent = root.path().join("agent");
+        let home = root.path().join("home");
+        let env = Env::empty()
+            .with("HOME", root.path().to_str().unwrap())
+            .with("OVERLORD_UNDER_TEST", "1")
+            .with("OVERLORD_STATE_DIR", root.path().to_str().unwrap())
+            .with("OVERLORD_AGENT_DIR", agent.to_str().unwrap())
+            .with("OVERLORD_NODE_HOME", home.to_str().unwrap())
+            .with(crate::catalog::CATALOG_ENV, fixture.to_str().unwrap());
+        let db = Db::open(&db_path, &env).unwrap();
+        let writer = Db::open(&db_path, &env).unwrap();
+        init_workspace(&writer, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
+        add_session(
+            &writer,
+            KEY,
+            NewSession {
+                name: "Remote",
+                profile: Some(Profile::Worker),
+                ..NewSession::default()
+            },
+            1.0,
+        )
+        .unwrap();
+        let set_role = |model: &str, effort: &str, now: f64| {
+            write_role_model(
+                &writer,
+                KEY,
+                Profile::Worker,
+                &RoleModel {
+                    model: Some(model.to_owned()),
+                    effort: Some(effort.to_owned()),
+                },
+                now,
+            )
+            .unwrap();
+        };
+        set_role("p/old", "high", 1.0);
+
+        let file = agent.join("sessions/--home-folders-Remote--/remote.jsonl");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, "{\"type\":\"session\"}\n").unwrap();
+        let local = Arc::new(Mutex::new(FakeRpc::new()));
+        {
+            let mut local = local.lock().unwrap();
+            let child = local.child("Remote");
+            child.cwd = Some(home.join("folders/Remote").to_str().unwrap().to_owned());
+            child.session = Some(file.to_str().unwrap().to_owned());
+            child.settled = Some(false);
+        }
+        let clock = Arc::new(FakeClock::new(1_000.0));
+        let links = Links::on_testdb(clock.clone());
+        let laptop =
+            link_fake_node_to(links.clone(), links.db(), LAPTOP, &[], FakeCaps::FULL).await;
+        let rpc = Arc::new(Routed::new(
+            Arc::new(FakeHost::of(Arc::clone(&local))),
+            links,
+        ));
+        let ctx = Ctx {
+            args: ParsedArgs(vec![
+                ("session".to_owned(), ArgValue::Str("Remote".to_owned())),
+                ("to".to_owned(), ArgValue::Str(LAPTOP.to_owned())),
+            ]),
+            argv: Vec::new(),
+            env,
+            kind: LeafKind::Keyed,
+            db: Some(db),
+            key: Some(KEY.to_owned()),
+            clock: clock.clone(),
+            now: 1_000.0,
+            exec: Arc::new(FakeExec::new()),
+            principal: None,
+            inputs: Inputs::default(),
+            rpc: Some(rpc),
+            daemon_runtime: None,
+        };
+
+        let mut moving = std::pin::pin!(move_verb(ctx));
+        assert!(futures_util::poll!(&mut moving).is_pending());
+        assert!(
+            clock.deadlines().contains(&POLL),
+            "the source is in its turn"
+        );
+        set_role("p/new:high", "low", 1_001.0);
+        local
+            .lock()
+            .unwrap()
+            .sessions
+            .get_mut("Remote")
+            .unwrap()
+            .settled = Some(true);
+        clock.advance(POLL);
+
+        moving.await.unwrap();
+        until(|| {
+            laptop
+                .rpc
+                .lock()
+                .unwrap()
+                .sessions
+                .get("Remote")
+                .is_some_and(|child| child.running)
+        })
+        .await;
+        let laptop = laptop.rpc.lock().unwrap();
+        let spec = laptop.specs.first().unwrap();
+        assert_eq!(
+            spec.get("model").and_then(serde_json::Value::as_str),
+            Some("p/new:high")
+        );
+        assert_eq!(
+            spec.get("thinking").and_then(serde_json::Value::as_str),
+            Some("low")
+        );
+    }
+
+    #[tokio::test]
     async fn a_move_that_fails_retires_every_token_it_minted_but_the_last() {
         let db = testdb();
         init_workspace(&db, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
@@ -1009,24 +1148,30 @@ mod tests {
             crate::catalog::CATALOG_ENV,
             fixture.path().to_str().unwrap(),
         );
-        let launch = RoleLaunch::read(&db, KEY, Profile::Worker).unwrap();
-        let inherited_model = launch.launch(&env).await.unwrap();
         let launches = RowLaunches {
             db: Mutex::new(db),
             key: KEY.to_owned(),
             env,
             now: 5.0,
-            inherited_model,
             tokens: Mutex::new(Vec::new()),
         };
+        let prepared = launches.prepare("Remote").await.unwrap();
 
         // What a failed move leaves: a token for the destination's start, then one for `back`'s restart here.
         let on_node = Place::Node {
             id: NodeId("nd_7kq2m4x9w3r8t5v1c6b0n2h4jd".to_owned()),
             name: LAPTOP.to_owned(),
         };
-        let destination = launches.launch("Remote", &on_node).unwrap();
-        let restart = launches.launch("Remote", &Place::Central).unwrap();
+        let destination = launches.launch(&prepared, &on_node).unwrap();
+        write_model(
+            &launches.db.lock().unwrap(),
+            KEY,
+            "Remote",
+            Some("p/changed"),
+            Some("high"),
+        )
+        .unwrap();
+        let restart = launches.launch(&prepared, &Place::Central).unwrap();
         let tokens = launches.tokens.lock().unwrap().clone();
         assert_eq!(tokens.len(), 2, "one per start the move tried");
         for spec in [destination, restart] {
@@ -1052,16 +1197,26 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_moved_session_s_row_names_the_transcript_its_holder_has() {
+    #[tokio::test]
+    async fn a_moved_session_s_row_names_the_transcript_its_holder_has() {
         let db = testdb();
         init_workspace(&db, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
+        write_role_model(
+            &db,
+            KEY,
+            Profile::Worker,
+            &RoleModel {
+                model: Some("p/for-workers".to_owned()),
+                effort: None,
+            },
+            0.0,
+        )
+        .unwrap();
         add_session(
             &db,
             KEY,
             NewSession {
                 name: "Remote",
-                profile: Some(Profile::Worker),
                 ..NewSession::default()
             },
             1.0,
@@ -1072,7 +1227,6 @@ mod tests {
             key: KEY.to_owned(),
             env: Env::empty(),
             now: 2.0,
-            inherited_model: None,
             tokens: Mutex::new(Vec::new()),
         };
         let here = "/agent/sessions/--w--/a.jsonl";
@@ -1087,7 +1241,10 @@ mod tests {
             id: NodeId("n-laptop".to_owned()),
             name: LAPTOP.to_owned(),
         };
-        launches.launch("Remote", &on_node).unwrap();
+        let prepared = launches.prepare("Remote").await.unwrap();
+        let spec = launches.launch(&prepared, &on_node).unwrap();
+        assert_eq!(spec.model, None, "a bare row has no role model");
+        assert_eq!(spec.thinking, None, "let the transcript keep its effort");
         {
             let db = launches.db.lock().unwrap();
             assert!(node_sessions(&db, KEY).unwrap().is_empty());
@@ -1142,8 +1299,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn a_moved_session_starts_on_its_live_model_and_effort_with_a_fresh_token_and_records_its_holder()
+    #[tokio::test]
+    async fn a_moved_session_starts_on_its_live_model_and_effort_with_a_fresh_token_and_records_its_holder()
      {
         let db = testdb();
         init_workspace(&db, KEY, "Lead", 0.0, &WorkspaceFields::default()).unwrap();
@@ -1162,11 +1319,11 @@ mod tests {
             key: KEY.to_owned(),
             env: Env::empty().with("OVERLORD_URL", "http://127.0.0.1:7380"),
             now: 2.0,
-            inherited_model: None,
             tokens: Mutex::new(Vec::new()),
         };
 
-        let spec = launches.launch("Remote", &Place::Central).unwrap();
+        let prepared = launches.prepare("Remote").await.unwrap();
+        let spec = launches.launch(&prepared, &Place::Central).unwrap();
         launches
             .retain("Remote", &Place::Central, "/agent/sessions/--w--/a.jsonl")
             .unwrap();
@@ -1183,19 +1340,20 @@ mod tests {
             spec.env, want,
             "a session moved back here reaches overlordd's `/api/mcp` at this machine's URL"
         );
-        let db = launches.db.lock().unwrap();
-        assert!(
-            node_sessions(&db, KEY).unwrap().is_empty(),
-            "it runs here now"
-        );
-        assert!(token_owner(&db, &token).unwrap().is_some());
-        drop(db);
+        {
+            let db = launches.db.lock().unwrap();
+            assert!(
+                node_sessions(&db, KEY).unwrap().is_empty(),
+                "it runs here now"
+            );
+            assert!(token_owner(&db, &token).unwrap().is_some());
+        }
 
         let node = Place::Node {
             id: overlord_node_proto::NodeId("n-desk".to_owned()),
             name: "desk".to_owned(),
         };
-        let on_node = launches.launch("Remote", &node).unwrap();
+        let on_node = launches.launch(&prepared, &node).unwrap();
         assert_eq!(on_node.model.as_deref(), Some("p/live:high"));
         assert_eq!(on_node.thinking.as_deref(), Some("medium"));
         launches
@@ -1211,8 +1369,11 @@ mod tests {
             [("Remote".to_owned(), "desk".to_owned())].into()
         );
         assert_eq!(launches.tokens.lock().unwrap().len(), 2);
-        let refused = launches.launch("Nobody", &node).unwrap_err();
-        assert!(refused.message().contains("is no session of"), "{refused}");
+        let refused = launches.prepare("Nobody").await.unwrap_err();
+        assert!(
+            refused.message().contains("is no live session of"),
+            "{refused}"
+        );
     }
 
     #[test]

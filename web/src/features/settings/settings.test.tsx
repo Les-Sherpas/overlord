@@ -763,7 +763,10 @@ describe("the settings page", () => {
     await waitFor(() =>
       expect(writes()).toEqual([
         {
-          body: { value: "openrouter/three" },
+          body: {
+            value: "openrouter/three",
+            modelChoice: { model: "openrouter/three", thinking: null },
+          },
           method: "PUT",
           path: "/api/settings/model.agent.Ann",
         },
@@ -852,7 +855,12 @@ describe("the settings page", () => {
     expect(within(menu).queryByRole("option", { name: "auto" })).toBeNull();
     expect(within(menu).queryByRole("option", { name: "off" })).toBeNull();
     await userEvent.click(within(menu).getByRole("option", { name: "high" }));
-    await waitFor(() => expect(writes().at(-1)?.body).toEqual({ value: "mimic/two:high" }));
+    await waitFor(() =>
+      expect(writes().at(-1)?.body).toEqual({
+        value: "mimic/two:high",
+        modelChoice: { model: "mimic/two", thinking: "high" },
+      }),
+    );
   });
 
   const terra = "openai-codex/gpt-6.1-terra";
@@ -934,7 +942,17 @@ describe("the settings page", () => {
     }
     await waitFor(() =>
       expect(writes()).toEqual([
-        { body: { value: scenario.expected }, method: "PUT", path: "/api/settings/watchers.model" },
+        {
+          body: {
+            value: scenario.expected,
+            modelChoice: {
+              model: scenario.next,
+              thinking: scenario.expected === scenario.next ? null : "high",
+            },
+          },
+          method: "PUT",
+          path: "/api/settings/watchers.model",
+        },
       ]),
     );
   });

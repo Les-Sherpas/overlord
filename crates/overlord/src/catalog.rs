@@ -17,8 +17,8 @@ use crate::omp::{Contained, OVERLAY, contained, omp_program};
 
 pub use resolve::{resolve_key, split};
 
-/// `$OVERLORD_MODEL_CATALOG` names a file holding `omp models --json`'s output: the catalog [`load`] reads instead of
-/// omp's. Tests and the web e2e stack set it.
+/// `$OVERLORD_MODEL_CATALOG` replaces `omp models --json`. A synthetic catalog may also supply an `efforts` map;
+/// without it the old listing still supplies IDs and OMP supplies their actual picker capabilities.
 pub const CATALOG_ENV: &str = "OVERLORD_MODEL_CATALOG";
 
 /// How long a contained OMP catalog subprocess may take.
@@ -217,7 +217,7 @@ async fn load_picker_catalog_with(
     exec: &dyn Exec,
 ) -> Result<BTreeMap<String, Vec<String>>, CatalogError> {
     let efforts = if let Some(path) = env.get(CATALOG_ENV) {
-        override_efforts(path)
+        override_efforts(env, path, exec).await
     } else {
         picker_efforts(env, exec).await
     };
@@ -435,15 +435,26 @@ fn select_model_keys(models: &[Value], select: impl Fn(&Value) -> bool) -> BTree
         .collect()
 }
 
-fn override_efforts(path: &str) -> Result<BTreeMap<String, Vec<String>>, String> {
+async fn override_efforts(
+    env: &Env,
+    path: &str,
+    exec: &dyn Exec,
+) -> Result<BTreeMap<String, Vec<String>>, String> {
     #[derive(Deserialize)]
     struct Override {
-        efforts: BTreeMap<String, Vec<String>>,
+        efforts: Option<BTreeMap<String, Vec<String>>>,
     }
 
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
     let Override { efforts } = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    Ok(efforts)
+    if let Some(efforts) = efforts {
+        return Ok(efforts);
+    }
+    let keys: Vec<_> = parse(&text)?.iter().map(CatalogEntry::key).collect();
+    if keys.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    select_efforts(picker_efforts(env, exec).await?, &keys)
 }
 
 fn select_efforts(

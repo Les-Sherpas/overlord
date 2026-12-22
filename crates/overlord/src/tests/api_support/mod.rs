@@ -18,6 +18,7 @@ use crate::rpc::backend::{Backend, BoxFuture, WatchStream};
 use crate::rpc::protocol::{Foreground, StatusReply};
 use crate::rpc::supervisor::Quiet;
 use crate::rpc::watch::{WatchCursor, WatchFrame};
+use crate::session_files::session::SessionModel;
 use crate::session_host::RpcHost;
 use crate::store::sessions::{NewSession, add_worker};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
@@ -59,6 +60,8 @@ pub struct FakeState {
     pub gone_child: bool,
     /// What the agent answers per command type (`get_available_commands`, …); absent: refused.
     pub commands: BTreeMap<String, Value>,
+    /// An applied selection different from the one requested by `set_model`.
+    pub applied_model: Option<SessionModel>,
     /// What `fresh_session` answers.
     pub fresh: Option<String>,
     /// The frames a `watch` replays (then the stream stays open until dropped).
@@ -212,8 +215,23 @@ impl Backend for FakeBackend {
         model: &'a str,
         thinking: Option<&'a str>,
         role: Option<&'a str>,
-    ) -> BoxFuture<'a, ()> {
-        ready(self.record(json!(["set_model", session, model, thinking, role])))
+    ) -> BoxFuture<'a, SessionModel> {
+        ready(
+            self.record(json!(["set_model", session, model, thinking, role]))
+                .map(|()| {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .applied_model
+                        .clone()
+                        .unwrap_or_else(|| SessionModel {
+                            model: model.to_owned(),
+                            thinking: thinking
+                                .filter(|level| *level != "inherit")
+                                .map(str::to_owned),
+                        })
+                }),
+        )
     }
     fn fresh_session<'a>(&'a self, session: &'a str) -> BoxFuture<'a, String> {
         let fresh = self.0.lock().unwrap().fresh.clone();

@@ -1485,16 +1485,19 @@ async fn a_crash_restart_keeps_the_exact_active_model_and_effort_of_a_live_switc
     // When the base model takes high effort, joining it to the model would wrongly select its literal sibling.
     for (model, model_id, effort, role) in [
         ("prov/m2", "m2", "high", "default"),
-        ("prov/m2:high", "m2:high", "low", "smol"),
+        ("prov/m2:high", "m2:high", "auto", "smol"),
     ] {
         let fake = Fake::new();
         let clock = clock();
         let (sup, _, mut exits) = supervisor(&fake, &clock, |_| {});
         sup.start(&spec(&fake)).await.unwrap();
         let pid = pid_of(&sup).await;
-        sup.set_model(SESSION, model, Some(effort), Some(role))
+        let applied = sup
+            .set_model(SESSION, model, Some(effort), Some(role))
             .await
             .unwrap();
+        assert_eq!(applied.model, model);
+        assert_eq!(applied.thinking.as_deref(), Some(effort));
         assert_eq!(pid_of(&sup).await, pid);
         let commands = recorded(&fake);
         let sent: Vec<_> = commands

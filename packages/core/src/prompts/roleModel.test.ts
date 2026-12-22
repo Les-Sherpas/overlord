@@ -34,6 +34,21 @@ describe("roleModelSummary", () => {
     );
   });
 
+  it("reports an unavailable launch instead of treating it as the agent default", () => {
+    const role = {
+      ...worker,
+      model: {
+        effort: "high",
+        launchError: 'model "p/none" does not support effort "high"',
+        model: null,
+        startsOn: null,
+      },
+    } as const;
+    expect(roleModelSummary(role, ["p/none"])).toBe(
+      'Launch unavailable for a new worker: model "p/none" does not support effort "high". A live one keeps the model it runs.',
+    );
+  });
+
   it("keeps a removed literal model's suffix from turning into an effort", () => {
     const startsOn = "openrouter/gpt-four:high";
     const role = { ...worker, model: { ...worker.model, startsOn, startsOnModel: startsOn } };

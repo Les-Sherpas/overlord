@@ -26,7 +26,7 @@ use crate::memory::embed::embedder_for;
 use crate::model::{Omp, OneShot};
 use crate::rpc::fake::FakeHost;
 use crate::session_host::RpcHost;
-use crate::store::sessions::{read_session, write_model};
+use crate::store::sessions::{RecordedModel, read_session, write_model};
 use crate::swarm::fallback::{FallbackOps, SwarmFallback, fallback_model};
 use crate::vigie::inference;
 
@@ -209,15 +209,26 @@ async fn the_native_fallback_pass_keeps_effort_without_replacing_the_sessions_ow
     swarm.host = Arc::new(RpcHost::new(Arc::new(host.clone()), Arc::clone(&swarm.db)));
     let fallback = SwarmFallback { swarm: &swarm };
     let stored = fallback_model(&db, KEY).unwrap().unwrap();
-    assert_eq!(fallback.resolve(&stored).await.unwrap(), MODEL);
-    fallback.move_to(KEY, "Ann", &stored, None).await.unwrap();
+    let choice = fallback.resolve(&stored).await.unwrap();
+    assert_eq!(choice.model, MODEL);
+    fallback
+        .move_to(KEY, "Ann", (&choice).into())
+        .await
+        .unwrap();
     assert!(
         host.rpc()
             .calls
             .contains(&format!("setModel p1 {MODEL} high"))
     );
     fallback
-        .move_to(KEY, "Ann", "openrouter/other/base", Some("high"))
+        .move_to(
+            KEY,
+            "Ann",
+            RecordedModel::Exact {
+                model: "openrouter/other/base",
+                effort: Some("high"),
+            },
+        )
         .await
         .unwrap();
     assert!(

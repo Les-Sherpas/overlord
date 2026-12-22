@@ -21,6 +21,7 @@ use super::brief_notice::{Notice, brief_notice, notice_delivered};
 use super::follow_overlap::{Continuation, continuation, tell_predecessor, warning};
 use super::fresh::{between_tickets, fresh_for_ticket};
 use super::handoff::handoff;
+use super::models::dispatch_launch_choice;
 use super::panes::session_dir;
 use super::repo::{clone_of, workspace_repo};
 use super::sessions_life::{TicketPlacing, retire, spawn_ticket_session};
@@ -32,7 +33,7 @@ use crate::merge::policy::gh_account;
 use crate::profile::Profile;
 use crate::session_files::session::SessionModel;
 use crate::store::projects::{ProjectPick, check_pick, project_of_ticket};
-use crate::store::sessions::{require_live, session_load};
+use crate::store::sessions::{RecordedModel, require_live, session_load};
 use crate::store::tickets::{NewTicket, Ticket, add_with, record_placement};
 use crate::store::workspaces::read_workspace;
 
@@ -347,6 +348,17 @@ pub(crate) async fn dispatch_with_model(
         Some(follows) => Some(continuation(&s.db(), key, follows, d.body)?),
         None => None,
     };
+    let selector = d
+        .model
+        .or_else(|| d.custom.and_then(|c| c.model.as_deref()));
+    let resolved = match (d.to, model, selector) {
+        (None, None, Some(selector)) => dispatch_launch_choice(&s.env, selector).await?,
+        _ => None,
+    };
+    let model = model
+        .or(resolved.as_ref())
+        .map(RecordedModel::from)
+        .or_else(|| selector.map(RecordedModel::Legacy));
     let job = Job {
         s,
         exec,
@@ -398,7 +410,7 @@ struct Job<'j> {
     exec: &'j dyn Exec,
     key: &'j str,
     d: &'j Dispatch<'j>,
-    model: Option<&'j SessionModel>,
+    model: Option<RecordedModel<'j>>,
     /// The Vigie todos the ticket links ([`resolved_todos`]).
     todos: &'j [String],
     /// The handoff of the ticket it follows, at the end of the start prompt.
@@ -467,15 +479,7 @@ async fn session_for(
         inputs: d.placement,
         replica,
     };
-    let model = job.model.cloned().or_else(|| {
-        d.model
-            .or_else(|| d.custom.and_then(|c| c.model.as_deref()))
-            .map(|model| SessionModel {
-                model: model.to_owned(),
-                thinking: None,
-            })
-    });
-    match spawn_ticket_session(s, key, model, d.profile, d.custom, Some(placing)).await {
+    match spawn_ticket_session(s, key, job.model, d.profile, d.custom, Some(placing)).await {
         Ok(spawned) => {
             let on_node = spawned.node.map(|node| NodePlace {
                 node,

@@ -244,6 +244,29 @@ async fn the_unfiltered_picker_keeps_both_providers_with_the_same_model_id() {
 }
 
 #[tokio::test]
+async fn a_legacy_catalog_override_limits_ids_but_gets_efforts_from_omp() {
+    let (dir, env) = omp_world();
+    let path = dir.path().join("model-catalog.json");
+    std::fs::write(
+        &path,
+        r#"{"models":[{"provider":"synthetic","id":"lab/model:batch","thinking":["high"]}]}"#,
+    )
+    .unwrap();
+    let env = env.with(CATALOG_ENV, path.to_str().unwrap());
+    let exec = FakeExec::new().on("--mode rpc", Ran::ok(picker_listing(3)));
+    let efforts = load_picker_catalog_with(&env, &exec).await.unwrap();
+    assert_eq!(
+        efforts,
+        BTreeMap::from([(
+            "synthetic/lab/model:batch".to_owned(),
+            ["off", "hi", "auto", "future-effort"]
+                .map(str::to_owned)
+                .into()
+        )])
+    );
+}
+
+#[tokio::test]
 async fn gateway_tool_support_is_distinct_from_tool_choice() {
     let (_dir, env) = omp_world();
     let reply = concat!(

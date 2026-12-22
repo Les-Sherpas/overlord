@@ -1719,14 +1719,39 @@ async fn a_role_s_model_and_effort_are_read_and_set_through_the_roles_api() {
     )
     .await;
     let roles = a.get("/roles").await;
-    assert_eq!(
-        role_of(&roles, "worker")["model"],
-        json!({
-            "model": null, "effort": "high", "startsOn": "p/none:high",
-            "startsOnModel": "p/none", "startsOnEffort": "high"
-        }),
-        "changing the inherited model must not silently rewrite an existing explicit effort"
+    let worker = &role_of(&roles, "worker")["model"];
+    assert_eq!(worker["effort"], "high");
+    assert_eq!(worker["startsOn"], Value::Null);
+    assert!(worker.get("startsOnModel").is_none());
+    assert!(worker.get("startsOnEffort").is_none());
+    assert!(
+        worker["launchError"]
+            .as_str()
+            .unwrap()
+            .contains("does not support")
     );
+}
+
+#[tokio::test]
+async fn a_removed_model_stays_configured_but_is_not_previewed_as_a_launch_choice() {
+    let a = api_with_role_efforts(&json!({ "p/old": [] }));
+    a.ok(
+        Method::PUT,
+        "/roles/worker/model",
+        Some(json!({ "model": "p/old", "effort": null })),
+    )
+    .await;
+    std::fs::write(
+        a.f.world.state_dir().join("role-catalog.json"),
+        json!({ "efforts": {} }).to_string(),
+    )
+    .unwrap();
+    let roles = a.get("/roles").await;
+    let saved = &role_of(&roles, "worker")["model"];
+    assert_eq!(saved["model"], "p/old");
+    assert_eq!(saved["startsOn"], Value::Null);
+    assert!(saved.get("startsOnModel").is_none());
+    assert!(saved["launchError"].as_str().unwrap().contains("p/old"));
 }
 
 #[tokio::test]

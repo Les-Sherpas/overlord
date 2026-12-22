@@ -456,11 +456,21 @@ async fn provider_fallback_temporarily_switches_provider_and_effort_then_restore
     fx.swarm.models = Arc::new(CatalogModels {
         env: fx.swarm.env.clone(),
     });
+    let original_model = "anthropic/claude-opus-5.5";
     let original = "anthropic/claude-opus-5.5:high";
+    let fallback_model = "openai-codex/gpt-6.2-sol";
     let fallback = "openai-codex/gpt-6.2-sol:persistent";
     store_value(&fx.db(), KEY, FALLBACK_SETTING, fallback, T).unwrap();
 
     let spawned = spawn_session(&fx.swarm, KEY, Some(original)).await.unwrap();
+    crate::store::sessions::write_model(
+        &fx.db(),
+        KEY,
+        &spawned.name,
+        Some(original_model),
+        Some("high"),
+    )
+    .unwrap();
     let file = fx.world.root().join("fallback-session.jsonl");
     let own = |stop_reason, at| {
         json!({
@@ -495,17 +505,17 @@ async fn provider_fallback_temporarily_switches_provider_and_effort_then_restore
     .await
     .unwrap();
     assert_eq!(moved.moved, std::slice::from_ref(&spawned.name));
-    assert_eq!(
-        fx.rpc.lock().unwrap().sessions[&spawned.pane]
-            .model
-            .as_deref(),
-        Some(fallback),
-    );
+    {
+        let rpc = fx.rpc.lock().unwrap();
+        let live = &rpc.sessions[&spawned.pane];
+        assert_eq!(live.model.as_deref(), Some(fallback_model));
+        assert_eq!(live.thinking.as_deref(), Some("persistent"));
+    }
     let over = override_of(&fx.db(), KEY, &spawned.name).unwrap().unwrap();
-    assert_eq!(
-        (over.model.as_str(), over.back.as_str()),
-        (fallback, original)
-    );
+    assert_eq!(over.model, fallback);
+    assert_eq!(over.back, original_model);
+    assert_eq!(over.back_effort.as_deref(), Some("high"));
+    assert!(over.back_exact);
     assert_eq!(
         crate::store::sessions::recorded_model(&fx.db(), KEY, &spawned.name)
             .unwrap()
@@ -526,12 +536,10 @@ async fn provider_fallback_temporarily_switches_provider_and_effort_then_restore
     .await
     .unwrap();
     assert!(override_of(&fx.db(), KEY, &spawned.name).unwrap().is_none());
-    assert_eq!(
-        fx.rpc.lock().unwrap().sessions[&spawned.pane]
-            .model
-            .as_deref(),
-        Some(original),
-    );
+    let rpc = fx.rpc.lock().unwrap();
+    let live = &rpc.sessions[&spawned.pane];
+    assert_eq!(live.model.as_deref(), Some(original_model));
+    assert_eq!(live.thinking.as_deref(), Some("high"));
 }
 
 #[tokio::test]

@@ -68,9 +68,18 @@ fn words_in_workspace(words: &mut Vec<String>, key: &str) {
     words.splice(at..at, ["--project".to_owned(), key.to_owned()]);
 }
 
-/// A row of Vigie's with the argv of its editors naming the workspace, as the page's rows do.
+/// Draw a Vigie row the same way after a write/reset and in the Settings page.
 pub fn in_workspace_row(row: &mut SettingRow, key: &str) {
     let row = &mut row.row;
+    let (section, part) = place(&row.id);
+    row.section = section;
+    row.part = part.map(str::to_owned);
+    if MODEL_ROWS.contains(&row.id.as_str()) && matches!(row.control, Control::Text { .. }) {
+        row.control = Control::Model {
+            off: None,
+            enforce: None,
+        };
+    }
     for words in [
         &mut row.set,
         &mut row.unset,
@@ -101,17 +110,6 @@ pub fn merge(
             continue;
         }
         in_workspace_row(&mut row, key);
-        let (section, part) = place(&row.row.id);
-        row.row.section = section;
-        row.row.part = part.map(str::to_owned);
-        if MODEL_ROWS.contains(&row.row.id.as_str())
-            && matches!(row.row.control, Control::Text { .. })
-        {
-            row.row.control = Control::Model {
-                off: None,
-                enforce: None,
-            };
-        }
         out.push(row);
     }
     out

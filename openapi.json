@@ -10014,7 +10014,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ValueBody"
+                "$ref": "#/components/schemas/SettingBody"
               }
             }
           },
@@ -23379,6 +23379,13 @@
             "type": "string",
             "minLength": 1
           },
+          "modelEffort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When supplied, `model` is a literal model ID and this is its exact effort (null: use OMP's default).\nWhen omitted, `model` is a legacy selector."
+          },
           "name": {
             "type": "string",
             "minLength": 1
@@ -32901,6 +32908,13 @@
               "null"
             ],
             "description": "Effective configured effort, if any."
+          },
+          "launchError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a new session cannot start on the saved choice, if its model or effort is unavailable."
           }
         }
       },
@@ -34214,6 +34228,28 @@
           }
         }
       },
+      "SessionModel": {
+        "type": "object",
+        "description": "What the agent runs for a selector: a `model_change`'s `provider/id`, and a `thinking_level_change`'s level.",
+        "required": [
+          "model",
+          "thinking"
+        ],
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "The exact provider-qualified model ID, including any literal colon."
+          },
+          "thinking": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The exact effort, or `null` to leave it to the agent."
+          }
+        },
+        "additionalProperties": false
+      },
       "SessionNode": {
         "type": "object",
         "description": "The node a session runs on, as the central last heard from it: its badge, whether it answers, why its session is\nparked, and its last `load`. A session this machine runs has none.",
@@ -35193,6 +35229,21 @@
             "enum": [
               true
             ]
+          }
+        }
+      },
+      "SettingBody": {
+        "type": "object",
+        "description": "A setting still stores its existing text. Model pickers also attest the exact choice that text means.",
+        "required": [
+          "value"
+        ],
+        "properties": {
+          "value": {
+            "type": "string"
+          },
+          "modelChoice": {
+            "$ref": "#/components/schemas/SessionModel"
           }
         }
       },
@@ -39384,7 +39435,11 @@
               "string",
               "null"
             ],
-            "description": "`null`: the role's model at run time."
+            "description": "The legacy selector/label; `null`: the role's model at run time."
+          },
+          "modelChoice": {
+            "$ref": "#/components/schemas/SessionModel",
+            "description": "The exact model and effort when already resolved at save time."
           },
           "prompt": {
             "type": "string"
@@ -39473,7 +39528,11 @@
               "string",
               "null"
             ],
-            "description": "`provider/id`; absent or null: the role's model at run time."
+            "description": "A legacy `provider/id[:effort]`; omitted or null with no `modelChoice`: the role's model at run time."
+          },
+          "modelChoice": {
+            "$ref": "#/components/schemas/SessionModel",
+            "description": "The exact model and effort; an accompanying legacy `model` must label the same choice."
           },
           "prompt": {
             "type": "string",

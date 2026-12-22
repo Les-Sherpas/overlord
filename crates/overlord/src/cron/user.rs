@@ -27,9 +27,10 @@ use super::trigger::trigger;
 use crate::locks::lock;
 use crate::profile::Profile;
 use crate::role_models::{RoleCatalog, RoleLaunch};
+use crate::session_files::session::SessionModel;
 use crate::store::workspaces::{assert_workspace, read_workspace};
 use crate::swarm::dispatch::ticket_repo;
-use crate::swarm::models::check_launch_selector;
+use crate::swarm::models::{check_launch_choice, check_launch_selector};
 
 /// The job a user schedule's firing queues.
 pub const SCHEDULE_ACTION: &str = "schedule.dispatch";
@@ -65,8 +66,11 @@ pub struct ScheduleArgs {
     pub title: String,
     /// The ticket role (`crate::roles::ticket_role`): `worker`, `documentalist` or a custom role of the workspace.
     pub profile: String,
-    /// `None`: the role's model at run time (the workspace's default).
+    /// The legacy selector/label; `None`: the role's model at run time (the workspace's default).
     pub model: Option<String>,
+    /// What a successful save resolved; missing from older rows and jobs with only a legacy selector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_choice: Option<SessionModel>,
     pub prompt: String,
     /// The clone each run's ticket works in, resolved when the schedule was written (`check_repo`); `None`: the
     /// workspace's repository. Absent from the rows written before schedules named one.
@@ -115,9 +119,13 @@ pub struct UserSchedule {
     pub schedule: String,
     /// The ticket role it dispatches to: `worker`, `documentalist` or a custom role (`role_list`).
     pub profile: String,
-    /// `null`: the role's model at run time.
+    /// The legacy selector/label; `null`: the role's model at run time.
     #[schema(required = true)]
     pub model: Option<String>,
+    /// The exact model and effort when already resolved at save time.
+    #[serde(rename = "modelChoice", skip_serializing_if = "Option::is_none")]
+    #[schema(nullable = false)]
+    pub model_choice: Option<SessionModel>,
     pub prompt: String,
     /// The clone each run's ticket works in (its path); `null`: the workspace's repository.
     #[schema(required = true)]
@@ -264,7 +272,7 @@ fn check_prompt(prompt: &str) -> Result<(), Error> {
 }
 
 /// A model is a spaceless `provider/id`, an effort suffix allowed (`mimic/claude-opus-5-5:high`); empty is none.
-fn check_model(model: Option<&str>) -> Result<Option<String>, Error> {
+fn check_model(model: Option<&str>) -> Result<Option<&str>, Error> {
     let Some(model) = model.map(str::trim).filter(|m| !m.is_empty()) else {
         return Ok(None);
     };
@@ -274,7 +282,24 @@ fn check_model(model: Option<&str>) -> Result<Option<String>, Error> {
             repr(model)
         )));
     }
-    Ok(Some(model.to_owned()))
+    Ok(Some(model))
+}
+
+/// Resolve legacy input once; preserve its spelling for old clients but never reparse it at dispatch.
+async fn resolve_model(
+    env: &Env,
+    model: Option<&str>,
+    exact: Option<&SessionModel>,
+) -> Result<(Option<String>, Option<SessionModel>), Error> {
+    if let Some(choice) = exact {
+        check_launch_choice(env, choice).await?;
+        return Ok((Some(choice.label()), Some(choice.clone())));
+    }
+    let Some(selector) = check_model(model)? else {
+        return Ok((None, None));
+    };
+    let choice = check_launch_selector(env, selector).await?;
+    Ok((Some(selector.to_owned()), Some(choice)))
 }
 
 /// What a schedule's repository is resolved from, read under the db lock; [`RepoAsk::resolve`] runs `git` without it.
@@ -499,6 +524,7 @@ fn view(
         schedule: row.schedule.clone(),
         profile: args.profile,
         model: args.model,
+        model_choice: args.model_choice,
         prompt: args.prompt,
         repo: args.repo,
         enabled: row.enabled,
@@ -573,16 +599,20 @@ pub(crate) async fn roles(
             .collect::<Result<Vec<_>, _>>()?
     };
     let catalog =
-        RoleCatalog::for_launches(env, drafts.iter().filter_map(|draft| draft.4.as_ref())).await;
+        RoleCatalog::for_previews(env, drafts.iter().filter_map(|draft| draft.4.as_ref())).await;
     Ok(drafts
         .into_iter()
         .map(|(id, label, about, model, launch)| ScheduleRole {
             id,
             label,
             about,
-            default_model: model
-                .or_else(|| launch.and_then(|launch| launch.selector(&catalog)))
-                .unwrap_or_else(|| "the agent's default".to_owned()),
+            default_model: model.unwrap_or_else(|| {
+                match launch.map(|launch| launch.choice(&catalog)) {
+                    Some(Ok(Some(choice))) => choice.label(),
+                    Some(Err(_)) => "unavailable".to_owned(),
+                    Some(Ok(None)) | None => "the agent's default".to_owned(),
+                }
+            }),
         })
         .collect())
 }
@@ -603,6 +633,19 @@ pub async fn add(
     repos: RepoLookup<'_>,
     key: &str,
     draft: &ScheduleDraft,
+    who: &Author,
+    now: f64,
+) -> Result<UserSchedule, Error> {
+    add_with_model_choice(db, repos, key, draft, None, who, now).await
+}
+
+/// As [`add`], but when given an exact pair, take it instead of the legacy selector.
+pub(crate) async fn add_with_model_choice(
+    db: &Mutex<Db>,
+    repos: RepoLookup<'_>,
+    key: &str,
+    draft: &ScheduleDraft,
+    model_choice: Option<&SessionModel>,
     who: &Author,
     now: f64,
 ) -> Result<UserSchedule, Error> {
@@ -634,14 +677,13 @@ pub async fn add(
         (title, name, ask)
     };
     let repo = ask.resolve(repos, key)?;
-    let model = check_model(draft.model.as_deref())?;
-    if let Some(selector) = model.as_deref() {
-        check_launch_selector(repos.env, selector).await?;
-    }
+    let (model, model_choice) =
+        resolve_model(repos.env, draft.model.as_deref(), model_choice).await?;
     let args = ScheduleArgs {
         title: title.to_owned(),
         profile: draft.profile.clone(),
         model,
+        model_choice,
         prompt: draft.prompt.clone(),
         repo,
     };
@@ -696,6 +738,19 @@ pub async fn edit(
     who: &Author,
     now: f64,
 ) -> Result<UserSchedule, Error> {
+    edit_with_model_choice(db, repos, key, name, (change, None), who, now).await
+}
+
+/// As [`edit`], but an exact pair takes precedence over the legacy selector, including on an equal label.
+pub(crate) async fn edit_with_model_choice(
+    db: &Mutex<Db>,
+    repos: RepoLookup<'_>,
+    key: &str,
+    name: &str,
+    (change, exact): (&ScheduleChange, Option<&SessionModel>),
+    who: &Author,
+    now: f64,
+) -> Result<UserSchedule, Error> {
     let (incarnation, validated, ask) = {
         let db = lock(db);
         db.tx(|_| -> Result<_, Error> {
@@ -713,15 +768,16 @@ pub async fn edit(
         trigger(schedule)?;
     }
     let resolved = ask.resolve(repos, key)?;
-    let model = change
-        .model
-        .as_ref()
-        .filter(|model| model.as_deref().map(str::trim) != validated.model.as_deref())
-        .map(|model| check_model(model.as_deref()))
-        .transpose()?;
-    if let Some(Some(selector)) = model.as_ref() {
-        check_launch_selector(repos.env, selector).await?;
-    }
+    let model = change.model.as_ref().map(|model| model.as_deref());
+    let changing_model = match exact {
+        Some(choice) => validated.model_choice.as_ref() != Some(choice),
+        None => model.is_some_and(|model| model.map(str::trim) != validated.model.as_deref()),
+    };
+    let model = if changing_model {
+        Some(resolve_model(repos.env, model.flatten(), exact).await?)
+    } else {
+        None
+    };
     if let Some(prompt) = &change.prompt {
         check_prompt(prompt)?;
     }
@@ -745,8 +801,9 @@ pub async fn edit(
         if let Some(title) = &change.title {
             check_title(title)?.clone_into(&mut args.title);
         }
-        if let Some(model) = model {
+        if let Some((model, choice)) = model {
             args.model = model;
+            args.model_choice = choice;
         }
         if let Some(prompt) = &change.prompt {
             args.prompt.clone_from(prompt);

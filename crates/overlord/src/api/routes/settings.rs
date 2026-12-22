@@ -37,6 +37,7 @@ use crate::config::{
 use crate::mimic::Gateway;
 use crate::secrets::store::valid_name;
 use crate::secrets::{PutKind, Scope, SecretStore};
+use crate::session_files::session::SessionModel;
 use crate::store::sessions::main_name;
 use crate::store::workspaces::assert_workspace;
 use crate::vigie::client::{Request, Timeout};
@@ -262,10 +263,16 @@ struct Models(Memo<schema::Models>);
 struct EmbeddingModels(Memo<Vec<String>>);
 
 impl EmbeddingModels {
-    async fn read<T>(&self, call: &Call, select: impl FnOnce(&[String]) -> T) -> Result<T, Error> {
+    async fn read<T>(
+        &self,
+        call: &Call,
+        fresh: bool,
+        select: impl FnOnce(&[String]) -> T,
+    ) -> Result<T, Error> {
         let at = call.now();
         let mut memo = self.0.lock().await;
-        if let Some((read_at, ids)) = memo.as_ref()
+        if !fresh
+            && let Some((read_at, ids)) = memo.as_ref()
             && at - read_at < MODELS_TTL
         {
             return Ok(select(ids));
@@ -326,16 +333,14 @@ pub fn router() -> OpenApiRouter<Shared> {
         .routes(read().on(routes!(settings_read)))
         .routes(
             read().on(routes!(models)
-                .layer::<_, std::convert::Infallible>(Extension(models_cache.clone()))
+                .layer::<_, std::convert::Infallible>(Extension(models_cache))
                 .layer(Extension(embeddings.clone()))),
         )
         .routes(read().on(routes!(allowlist_read)))
         .routes(
             audited("setting.set", Target::Params(setting_target))
                 .cap(BodyCap::setting())
-                .on(routes!(setting_set)
-                    .layer::<_, std::convert::Infallible>(Extension(models_cache))
-                    .layer(Extension(embeddings))),
+                .on(routes!(setting_set).layer(Extension(embeddings))),
         )
         .routes(
             audited("setting.remove", Target::Params(setting_target)).on(routes!(setting_remove)),
@@ -430,7 +435,7 @@ async fn models(
 ) -> Result<Reply, ApiError> {
     if kind.as_deref() == Some("embedding") {
         let answer = embeddings
-            .read(&call, |ids| schema::Models {
+            .read(&call, false, |ids| schema::Models {
                 models: ids.to_vec(),
                 efforts: ids.iter().map(|id| (id.clone(), Vec::new())).collect(),
                 no_tool_choice: Vec::new(),
@@ -478,6 +483,12 @@ async fn chat_models(call: &Call, models: &Models) -> Result<schema::Models, Err
         return Ok(answer.clone());
     }
     // A failed read is not remembered: the next request reads the catalog again.
+    let answer = read_chat_models(call).await?;
+    *memo = Some((at, answer.clone()));
+    Ok(answer)
+}
+
+async fn read_chat_models(call: &Call) -> Result<schema::Models, Error> {
     let seam = call.deps.seams.settings.fetch_catalog.as_ref();
     let catalog = read_catalog(&call.deps.env, seam).await?;
     let models = model_keys(&catalog);
@@ -505,7 +516,7 @@ async fn chat_models(call: &Call, models: &Models) -> Result<schema::Models, Err
             })
             .collect()
     };
-    let answer = schema::Models {
+    Ok(schema::Models {
         models,
         no_tool_choice: no_tool_choice(&catalog),
         no_tools,
@@ -513,9 +524,7 @@ async fn chat_models(call: &Call, models: &Models) -> Result<schema::Models, Err
         command_efforts: transport_efforts(false),
         efforts,
         notice: None,
-    };
-    *memo = Some((at, answer.clone()));
-    Ok(answer)
+    })
 }
 
 #[utoipa::path(
@@ -545,9 +554,9 @@ async fn allowlist_read(call: Call, Path(name): Path<String>) -> Result<Reply, A
 /// Config files, CLI and bearer clients retain their original textual setting contract.
 async fn check_panel_model(
     call: &Call,
-    models: &Models,
     id: &str,
     value: &str,
+    picked: Option<&SessionModel>,
     vigie: bool,
 ) -> Result<(), Error> {
     let is_model = if vigie {
@@ -562,31 +571,36 @@ async fn check_panel_model(
         return Ok(());
     }
 
-    let catalog = chat_models(call, models).await?;
+    let catalog = read_chat_models(call).await?;
     let levels = match id {
         FALLBACK_SETTING => &catalog.efforts,
         WATCHERS_MODEL => &catalog.thinking,
         _ if vigie => &catalog.thinking,
         _ => &catalog.command_efforts,
     };
-    let (model, valid_effort) = if catalog.efforts.contains_key(value) {
-        (value, true)
-    } else if let Some((model, effort)) = value.rsplit_once(':') {
-        (
-            model,
-            levels
-                .get(model)
-                .is_some_and(|levels| levels.iter().any(|level| level == effort)),
-        )
+    let (model, effort) = if catalog.efforts.contains_key(value) {
+        (value, None)
     } else {
-        (value, false)
+        value
+            .rsplit_once(':')
+            .map_or((value, None), |(model, effort)| (model, Some(effort)))
     };
+    let valid_effort = effort.is_none_or(|effort| {
+        levels
+            .get(model)
+            .is_some_and(|levels| levels.iter().any(|level| level == effort))
+    });
+    let same_choice =
+        picked.is_none_or(|picked| picked.model == model && picked.thinking.as_deref() == effort);
 
     let mimic = model.starts_with(watcher_call::PREFIX);
+    // Scout's calendar-order route calls tools, including when it follows the default model.
+    let needs_tools =
+        id == WATCHERS_MODEL || (vigie && matches!(id, "scout.model" | "models.default"));
     let usable = catalog.efforts.contains_key(model)
-        && (id != WATCHERS_MODEL || !catalog.no_tools.iter().any(|key| key == model))
+        && (!needs_tools || !catalog.no_tools.iter().any(|key| key == model))
         && (!vigie || mimic || omp_model_selectors(&call.deps.env).await);
-    if usable && valid_effort {
+    if usable && valid_effort && same_choice {
         return Ok(());
     }
     Err(Error::refused(format!(
@@ -596,14 +610,14 @@ async fn check_panel_model(
 
 /// A setting's body: a default prompt's override (`prompt.<id>`) may be as long as its text, any other setting's is
 /// held to the standard cap.
-fn value_of(id: &str, body: &[u8]) -> Result<String, ApiError> {
+fn setting_body(id: &str, body: &[u8]) -> Result<schema::SettingBody, ApiError> {
     if !id.starts_with("prompt.") && body.len() > BODY_MAX {
         return Err(ApiError::http(
             StatusCode::PAYLOAD_TOO_LARGE,
             format!("the body is larger than {BODY_MAX} bytes"),
         ));
     }
-    decode::<schema::ValueBody>(body).map(|body| body.value)
+    decode(body)
 }
 
 #[utoipa::path(
@@ -611,7 +625,7 @@ fn value_of(id: &str, body: &[u8]) -> Result<String, ApiError> {
     path = "/settings/{id}",
     tag = "settings",
     params(("id" = String, Path, min_length = 1), Project),
-    request_body(content = schema::ValueBody),
+    request_body(content = schema::SettingBody),
     responses(
         (status = 200, description = "The row after `overlord config set`, or its own verb's write", body = SettingRow),
         (status = 400, description = "The body, the path or the query does not fit", body = schema::Error),
@@ -628,12 +642,14 @@ async fn setting_set(
     call: Call,
     Query(Project { project }): Query<Project>,
     Path(SettingId { id }): Path<SettingId>,
-    Extension(models): Extension<Models>,
     Extension(embeddings): Extension<EmbeddingModels>,
     RawBody(body): RawBody,
 ) -> Result<Reply, ApiError> {
     user_decides_gate(&call, &id)?;
-    let value = value_of(&id, &body)?;
+    let schema::SettingBody {
+        value,
+        model_choice,
+    } = setting_body(&id, &body)?;
     main_gate(&call, &project, &id)?;
     if let Some(answer) = write_node_exec(&call, &project, &id, Some(&value)).await? {
         let detail = written_detail(false, control_kind(&answer.row.control), &value);
@@ -641,7 +657,7 @@ async fn setting_set(
     }
     let vigie = vigie_owns(&call, &project, &id).await?;
     if call.from_web_session() {
-        check_panel_model(&call, &models, &id, &value, vigie).await?;
+        check_panel_model(&call, &id, &value, model_choice.as_ref(), vigie).await?;
     }
     if vigie {
         let path = format!("/settings/{}", encode_uri_component(&id));
@@ -658,7 +674,13 @@ async fn setting_set(
         let detail = written_detail(row.row.secret, control_kind(&row.row.control), &value);
         return Ok(ok(row)?.detail(detail));
     }
-    if id == MEMORY_API_MODEL && !embeddings.read(&call, |ids| ids.contains(&value)).await? {
+    if id == MEMORY_API_MODEL
+        && call.from_web_session()
+        && (model_choice.is_some_and(|picked| picked.model != value || picked.thinking.is_some())
+            || !embeddings
+                .read(&call, true, |ids| ids.contains(&value))
+                .await?)
+    {
         return Err(Error::refused(
             "memory.api-model must be an exact advertised embedding model ID, without an effort suffix",
         )

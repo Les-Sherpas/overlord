@@ -1229,6 +1229,30 @@ async fn panel_model_rows_refuse_unusable_routes_without_overwriting_saved_effor
         );
         assert_eq!(row_of(&a.list().await, id)["value"], valid, "{id}");
     }
+
+    let cached = a.call(Method::GET, "/models", None, false).await;
+    assert_eq!(cached.json()["efforts"]["p/a:batch"], json!(["off", "low"]));
+    std::fs::write(
+        fixture.path(),
+        r#"{"efforts":{"p/a:batch":["off","low"],"p/a:batch:low":[]}}"#,
+    )
+    .unwrap();
+    let refused = a
+        .call(
+            Method::PUT,
+            &format!("/settings/navigator.model?{}", p()),
+            Some(json!({
+                "value": "p/a:batch:low",
+                "modelChoice": {"model": "p/a:batch", "thinking": "low"}
+            })),
+            true,
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    assert_eq!(
+        row_of(&a.list().await, "navigator.model")["value"],
+        "p/a:batch:low"
+    );
 }
 
 #[tokio::test]
@@ -1365,7 +1389,8 @@ async fn embedding_picker_and_setting_accept_only_exact_advertised_embedding_ids
         row_of(&a.list().await, MEMORY_API_MODEL)["value"],
         "raw-embedding-v1"
     );
-    assert_eq!(reads.load(Ordering::Relaxed), 2);
+    // The first write warms the listing cache; each subsequent write still reads both live pages.
+    assert_eq!(reads.load(Ordering::Relaxed), 12);
 
     a.clock.advance(Duration::from_secs(61));
     a.env.http_routes().serve(MIMIC, HttpRoute::Refused);

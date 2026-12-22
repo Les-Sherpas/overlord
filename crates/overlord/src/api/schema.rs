@@ -1628,6 +1628,16 @@ pub struct ValueBody {
     pub value: String,
 }
 
+/// A setting still stores its existing text. Model pickers also attest the exact choice that text means.
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct SettingBody {
+    pub value: String,
+    #[serde(default)]
+    #[schema(nullable = false)]
+    pub model_choice: Option<crate::session_files::session::SessionModel>,
+}
+
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct SettingRemoved {
     pub removed: String,
@@ -1657,6 +1667,16 @@ pub struct CreateWorkspaceBody {
     #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
     #[schema(min_length = 1)]
     pub model: String,
+    /// When supplied, `model` is a literal model ID and this is its exact effort (null: use OMP's default).
+    /// When omitted, `model` is a legacy selector.
+    #[serde(
+        rename = "modelEffort",
+        default,
+        deserialize_with = "extract::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<String>, nullable = true)]
+    pub model_effort: Option<Option<String>>,
     #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
     #[schema(min_length = 1)]
     pub name: String,
@@ -2997,6 +3017,9 @@ pub struct RoleModelV1 {
     /// Effective configured effort, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub starts_on_effort: Option<String>,
+    /// Why a new session cannot start on the saved choice, if its model or effort is unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_error: Option<String>,
 }
 
 /// A role's model and effort as a write sets them; null follows the main session's compatible setting.

@@ -207,6 +207,32 @@ describe("the model picker", () => {
     expect(switches()).toHaveLength(1);
   });
 
+  it("keeps an explicitly chosen first row across a reorder and can clear its override", async () => {
+    const client = draw();
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("option", { name: /^M1/u }));
+    await user.click(effort());
+    await user.click(await screen.findByRole("option", { name: /^off$/u }));
+    listModels = () => ({ recent: 0, rows: [ROWS[2], ROWS[0]], total: 2 });
+    await act(async () => {
+      await client.invalidateQueries({
+        queryKey: sessionModelsQuery({
+          path: { id: "q" },
+          query: { project: "/test/workspace", query: "" },
+        }).queryKey,
+      });
+    });
+    expect(within(effort()).getByText("off")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Use model default" }));
+    await user.click(screen.getByRole("button", { name: "Switch model" }));
+    await waitFor(() =>
+      expect(switches().map(({ body }) => body)).toEqual([
+        { modelId: "m1", provider: "a", thinkingLevel: "inherit" },
+      ]),
+    );
+    await act(async () => land());
+  });
+
   it("blocks a removed draft effort after refetch until the user picks a replacement", async () => {
     const client = draw();
     const user = userEvent.setup();

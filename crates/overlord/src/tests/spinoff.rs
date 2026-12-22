@@ -298,7 +298,12 @@ async fn a_start_the_host_refuses_leaves_no_directory_behind() {
 #[tokio::test]
 async fn the_fork_runs_on_the_parents_current_model_and_thinking_level() {
     let rig = Rig::new();
-    rig.host.rpc().sessions.get_mut(PARENT).unwrap().model = Some("p/m2:high".to_owned());
+    {
+        let mut rpc = rig.host.rpc();
+        let child = rpc.sessions.get_mut(PARENT).unwrap();
+        child.model = Some("p/m2".to_owned());
+        child.thinking = Some("high".to_owned());
+    }
     let id = rig.spinoffs.open(OWNER, PARENT).await.unwrap();
     assert_eq!(rig.host.rpc().specs[0]["model"], "p/m2:high");
     rig.spinoffs.close(OWNER, &id).await.unwrap();

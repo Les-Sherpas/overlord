@@ -20,6 +20,7 @@ use crate::cron::user::{
     self, Author, RepoLookup, ScheduleChange, ScheduleDraft, ScheduleRole, UserSchedule,
 };
 use crate::model::{Omp, OneShot};
+use crate::session_files::session::SessionModel;
 use crate::store::workspaces::assert_workspace;
 
 /// What this group may be handed instead of its production default: the model `explain` asks.
@@ -63,9 +64,13 @@ pub struct UserScheduleInput {
     pub schedule: String,
     /// The ticket role: `worker`, `documentalist` or a custom role of the workspace (`roles` of `GET /schedules`).
     pub profile: String,
-    /// `provider/id`; absent or null: the role's model at run time.
+    /// A legacy `provider/id[:effort]`; omitted or null with no `modelChoice`: the role's model at run time.
     #[serde(default)]
     pub model: Option<String>,
+    /// The exact model and effort; an accompanying legacy `model` must label the same choice.
+    #[serde(rename = "modelChoice", default, deserialize_with = "extract::present")]
+    #[schema(nullable = false)]
+    pub model_choice: Option<SessionModel>,
     /// What each run's ticket asks.
     #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
     #[schema(min_length = 1)]
@@ -75,6 +80,17 @@ pub struct UserScheduleInput {
     #[serde(default)]
     pub repo: Option<String>,
     pub enabled: bool,
+}
+
+impl UserScheduleInput {
+    fn check_model_choice(&self) -> Result<(), Error> {
+        if let (Some(selector), Some(choice)) = (&self.model, &self.model_choice)
+            && *selector != choice.label()
+        {
+            return Err(Error::refused("model does not match modelChoice"));
+        }
+        Ok(())
+    }
 }
 
 /// Text to read as a schedule.
@@ -159,6 +175,7 @@ async fn schedule_add(
 ) -> Result<Reply, ApiError> {
     call.user_only(USER_ONLY)?;
     workspace(&call, &key)?;
+    body.check_model_choice()?;
     let draft = ScheduleDraft {
         title: body.title,
         name: body.name,
@@ -174,11 +191,12 @@ async fn schedule_add(
         exec: &exec,
         env: &call.deps.env,
     };
-    let added = user::add(
+    let added = user::add_with_model_choice(
         &call.deps.db,
         repos,
         &key,
         &draft,
+        body.model_choice.as_ref(),
         &Author::User,
         call.now(),
     )
@@ -211,6 +229,7 @@ async fn schedule_edit(
 ) -> Result<Reply, ApiError> {
     call.user_only(USER_ONLY)?;
     workspace(&call, &key)?;
+    body.check_model_choice()?;
     let change = ScheduleChange {
         title: Some(body.title),
         schedule: Some(body.schedule),
@@ -225,12 +244,12 @@ async fn schedule_edit(
         exec: &exec,
         env: &call.deps.env,
     };
-    let edited = user::edit(
+    let edited = user::edit_with_model_choice(
         &call.deps.db,
         repos,
         &key,
         &name,
-        &change,
+        (&change, body.model_choice.as_ref()),
         &Author::User,
         call.now(),
     )

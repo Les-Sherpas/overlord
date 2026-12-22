@@ -5,7 +5,7 @@ import { useConnectMimic, useCreateWorkspace } from "@overlord/api/setup/writes"
 import { NO_VOCAB } from "@overlord/api/vocab";
 import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
-import { isModelSelectionAvailable } from "../models";
+import { isModelPairAvailable } from "../models";
 import { word } from "../vocab";
 import { MIMIC_DEFAULT_URL, modelFor, passes } from "./model";
 import { nameProblem, type Outcome, randomName } from "./steps";
@@ -73,7 +73,7 @@ export function useSetupForm({
   readonly onCreated: () => Promise<void>;
 }) {
   const queryClient = useQueryClient();
-  const [picked, setPicked] = useState<string | null>(null);
+  const [picked, setPicked] = useState<{ model: string; effort: string | null } | null>(null);
   const [modelPending, setModelPending] = useState(false);
   const [name, setName] = useState(() => randomName(workspaces));
   // The workspaces read after a refusal failed too: whether anything was created is not known.
@@ -86,9 +86,11 @@ export function useSetupForm({
     retry: false,
     ...(data?.mimic === "connected" ? {} : { select: withoutMimic }),
   });
-  const model = modelFor(data, models.data?.models, picked);
+  const model = modelFor(data, models.data?.models, picked?.model ?? null);
+  const effort = picked?.effort ?? null;
   const modelError =
-    model !== null && !isModelSelectionAvailable(model, models.data?.models, models.data?.efforts)
+    model !== null &&
+    !isModelPairAvailable(model, effort, models.data?.models, models.data?.efforts)
       ? "This model or effort is no longer available."
       : null;
   const nameError = nameProblem(name, project, workspaces);
@@ -119,6 +121,7 @@ export function useSetupForm({
     blocker,
     createError: create.isError ? messageOf(create.error) : null,
     creating: create.isPending,
+    effort,
     elapsed,
     model,
     modelError,
@@ -127,15 +130,19 @@ export function useSetupForm({
     nameError,
     setModelPending,
     setName,
-    setPicked,
+    setPicked: (model: string | null, effort: string | null) => {
+      if (model !== null) {
+        setPicked({ effort, model });
+      }
+    },
     shuffle: () => setName((n) => randomName(workspaces, Math.random, n)),
     submit: () => {
       if (blocked || create.isPending) {
         return;
       }
       const latest = queryClient.getQueryData(modelsQuery.queryKey);
-      if (isModelSelectionAvailable(model, latest?.models, latest?.efforts)) {
-        create.mutate({ model, name: name.trim() });
+      if (isModelPairAvailable(model, effort, latest?.models, latest?.efforts)) {
+        create.mutate({ model, modelEffort: effort, name: name.trim() });
       }
     },
     unsure,

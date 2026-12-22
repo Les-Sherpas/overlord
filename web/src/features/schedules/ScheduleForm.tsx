@@ -1,5 +1,6 @@
 import type { ScheduleRole, UserSchedule } from "@overlord/api/client/types.gen";
 import { modelsQuery } from "@overlord/api/models";
+import { splitModelSelection } from "@overlord/core/models";
 import { AGE_STEP_MS, useNowEvery } from "@overlord/core/now";
 import { formatRun, SCHEDULE_ZONE } from "@overlord/core/schedules/cron";
 import { TITLE_MAX } from "@overlord/core/schedules/form";
@@ -130,6 +131,10 @@ export function ScheduleForm({
   const enabledId = useId();
   const hint = useId();
   const { draft } = form;
+  const selection =
+    typeof draft.model === "string"
+      ? splitModelSelection(draft.model, models.data?.models)
+      : { effort: draft.model?.thinking ?? null, model: draft.model?.model ?? null };
   const role = roles.find((r) => r.id === draft.profile);
   return (
     <form
@@ -187,12 +192,15 @@ export function ScheduleForm({
             <ModelPicker
               attrs={attrs}
               efforts={models.data?.efforts}
+              explicitEffort={selection.effort}
               fallback={`Default model (${role?.default_model ?? "role default"})`}
               listed={models.data?.models}
               onDraftChange={form.setModelPending}
-              onPick={(model) => form.set({ model })}
+              onPickPair={(model, thinking) =>
+                form.set({ model: model === null ? null : { model, thinking } })
+              }
               pending={models.isPending}
-              value={draft.model}
+              value={selection.model}
             />
           )}
         </Field>

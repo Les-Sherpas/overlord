@@ -602,16 +602,15 @@ async fn restart_model(
             })
         },
     );
-    let legacy = match recorded {
-        Some((choice, true)) => return Ok(Some(choice)),
-        Some((choice, false)) => Some(choice),
-        None => None,
-    };
-    if let Some(choice) = running.and_then(|r| argv_selection(&r.argv)) {
-        return resolve_argv_model(s, choice).await.map(Some);
-    }
-    match legacy {
-        Some(choice) => s.models.resolve(&choice.model).await.map(Some),
+    match recorded {
+        Some((choice, true)) => Ok(Some(choice)),
+        Some((choice, false)) => {
+            if let Some(choice) = running.and_then(|r| argv_selection(&r.argv)) {
+                return resolve_argv_model(s, choice).await.map(Some);
+            }
+            s.models.resolve(&choice.model).await.map(Some)
+        }
+        // Clearing the override switches the running model without touching the old process's argv.
         None => inherited_model(s, key, name, target).await,
     }
 }

@@ -43,7 +43,11 @@ export function RoleModel({
           />
         </div>
       </div>
-      <p className="max-w-measure text-pretty text-muted-foreground text-sm">{form.startsOn}</p>
+      {form.launchUnavailable ? (
+        <ErrorLine className="max-w-measure wrap-anywhere">{form.startsOn}</ErrorLine>
+      ) : (
+        <p className="max-w-measure text-pretty text-muted-foreground text-sm">{form.startsOn}</p>
+      )}
       {form.modelsError === null ? null : (
         <p className="text-muted-foreground text-sm">Models not read: {form.modelsError}</p>
       )}

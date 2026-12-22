@@ -201,16 +201,23 @@ async fn run(
                 .as_ref()
                 .and_then(|custom| custom.model.as_deref())
         });
-        let choice = if let Some(selector) = model {
-            Some(check_launch_selector(&s.env, selector).await?)
-        } else if let Some(launch) = default {
-            let choice = launch.launch(&s.env).await?;
-            if let Some(choice) = &choice {
-                check_launch_choice(&s.env, choice).await?;
-            }
-            choice
+        let resolved;
+        let choice = if let Some(choice) = &args.model_choice {
+            check_launch_choice(&s.env, choice).await?;
+            Some(choice)
         } else {
-            None
+            resolved = if let Some(selector) = model {
+                Some(check_launch_selector(&s.env, selector).await?)
+            } else if let Some(launch) = default {
+                let choice = launch.launch(&s.env).await?;
+                if let Some(choice) = &choice {
+                    check_launch_choice(&s.env, choice).await?;
+                }
+                choice
+            } else {
+                None
+            };
+            resolved.as_ref()
         };
         let body = format!(
             "{}\n\n---\nScheduled run of `{name}` (`{schedule}`), fired {}.",
@@ -236,7 +243,7 @@ async fn run(
                 model,
                 placement: &NO_PLACEMENT_INPUTS,
             },
-            choice.as_ref(),
+            choice,
         )
         .await?;
         let session = out

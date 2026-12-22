@@ -18,7 +18,8 @@ use crate::api::extract::{self, Json, Query};
 use crate::api::gate::{audited, read};
 use crate::api::{ApiError, Call, Reply, Shared, Target, ok, schema};
 use crate::locks::lock;
-use crate::swarm::sessions_life::{CreateSpec, CreatedWorkspace, create};
+use crate::session_files::session::SessionModel;
+use crate::swarm::sessions_life::{CreateSpec, CreatedWorkspace, create_with_model_choice};
 
 /// What this group may be handed instead of its production default: the model catalog's reader.
 #[derive(Default, Clone)]
@@ -156,7 +157,11 @@ async fn create_workspace(
         name: Some(&name),
         repo: body.repo.as_deref(),
     };
-    let created = create(&call.deps.swarm, &exec, &project, &spec).await;
+    let choice = body.model_effort.map(|thinking| SessionModel {
+        model: body.model.clone(),
+        thinking,
+    });
+    let created = create_with_model_choice(&call.deps.swarm, &exec, &project, &spec, choice).await;
     drop(claims);
     ok(created?)
 }

@@ -182,6 +182,86 @@ async fn a_run_dispatches_its_ticket_on_the_schedule_s_role_and_model_and_record
 }
 
 #[tokio::test]
+async fn a_saved_schedule_run_keeps_its_pair_when_literal_catalog_ids_change() {
+    let fx = schedule_fx();
+    add(&fx, "digest", "documentalist");
+    add(&fx, "legacy", "documentalist");
+    {
+        let db = fx.db();
+        db.conn()
+            .execute(
+                "UPDATE crons SET args=json_remove(args, '$.model_choice') WHERE workspace=? AND name='legacy'",
+                [KEY],
+            )
+            .unwrap();
+    }
+    let exec = FakeExec::new();
+    let literal = "openai-codex/gpt-6.2-sol:auto";
+    user::add(
+        &fx.swarm.db,
+        RepoLookup {
+            exec: &exec,
+            env: &fx.swarm.env,
+        },
+        KEY,
+        &ScheduleDraft {
+            title: "Literal model".to_owned(),
+            name: Some("literal".to_owned()),
+            schedule: "0 9 * * 1-5".to_owned(),
+            profile: "documentalist".to_owned(),
+            model: Some(literal.to_owned()),
+            prompt: "Read yesterday's merged pull requests.".to_owned(),
+            repo: None,
+            enabled: true,
+        },
+        &Author::User,
+        T,
+    )
+    .await
+    .unwrap();
+
+    let digest = run_now(&fx, "digest").await;
+    let legacy = run_now(&fx, "legacy").await;
+    let removed = run_now(&fx, "literal").await;
+    std::fs::write(
+        fx.world.root().join("schedule-models.json"),
+        r#"{"models":[
+            {"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent","auto"]},
+            {"provider":"openai-codex","id":"gpt-6.2-sol:persistent"}
+        ],"efforts":{
+            "openai-codex/gpt-6.2-sol":["persistent","auto"],
+            "openai-codex/gpt-6.2-sol:persistent":[]
+        }}"#,
+    )
+    .unwrap();
+
+    let refused = dispatch_schedule(&fx.swarm, &exec, &removed).await.unwrap();
+    let error = refused["error"].as_str().unwrap();
+    assert!(
+        error.contains("unknown model") && error.contains(literal),
+        "{refused}"
+    );
+    assert!(fx.specs().is_empty());
+    assert_eq!(
+        user::runs(&fx.db(), KEY, "literal", 1).unwrap()[0].status,
+        ScheduleRunStatus::Failed,
+    );
+
+    for (payload, model, thinking) in [
+        (&digest, "openai-codex/gpt-6.2-sol", Some("persistent")),
+        (&legacy, SCHEDULE_MODEL, None),
+    ] {
+        let out = dispatch_schedule(&fx.swarm, &exec, payload).await.unwrap();
+        let session = out["session"].as_str().unwrap();
+        let row = crate::store::sessions::read_session(&fx.db(), KEY, session)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.model.as_deref(), Some(model));
+        assert_eq!(row.model_effort.as_deref(), thinking);
+    }
+}
+
+#[tokio::test]
 async fn a_schedule_without_a_model_uses_the_roles_provider_and_effort_at_run_time() {
     let fx = schedule_fx();
     add(&fx, "digest", "documentalist");

@@ -612,7 +612,7 @@ describe("the new schedule form", () => {
     });
   });
 
-  it("blocks a removed draft effort, then saves the replacement in the schedule's model override", async () => {
+  it("blocks a removed draft effort even when its label becomes a literal model ID", async () => {
     const user = userEvent.setup();
     const client = new QueryClient();
     let catalog = MODELS;
@@ -634,6 +634,7 @@ describe("the new schedule form", () => {
     catalog = {
       ...MODELS,
       efforts: { ...MODELS.efforts, "mimic/claude-haiku-5-5": ["deliberate"] },
+      models: [...MODELS.models, "mimic/claude-haiku-5-5:steady"],
     };
     await act(async () => {
       await client.invalidateQueries({ queryKey: modelsQuery.queryKey });
@@ -657,7 +658,49 @@ describe("the new schedule form", () => {
     await waitFor(() =>
       expect(
         calls.find((call) => call.path === "/api/schedules" && call.method === "POST")?.body,
-      ).toMatchObject({ model: "mimic/claude-haiku-5-5:deliberate" }),
+      ).toMatchObject({
+        model: "mimic/claude-haiku-5-5:deliberate",
+        modelChoice: { model: "mimic/claude-haiku-5-5", thinking: "deliberate" },
+      }),
+    );
+  });
+
+  it("keeps a saved literal model distinct from the effort revealed when it disappears", async () => {
+    const user = userEvent.setup();
+    const client = new QueryClient();
+    const literal = "mimic/claude-haiku-5-5:steady";
+    const schedule = { ...DIGEST, model: literal, modelChoice: { model: literal, thinking: null } };
+    let catalog = { ...MODELS, models: [...MODELS.models, literal] };
+    const calls = renderSchedules(
+      { schedules: [schedule], shown: "user:morning-digest" },
+      {
+        "GET /api/models": () => catalog,
+        "PUT /api/schedules/:name": () => ({ ...schedule, title: `${DIGEST.title} revised` }),
+      },
+      client,
+    );
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await waitFor(() => expect(client.getQueryData(modelsQuery.queryKey)).toEqual(catalog));
+    catalog = MODELS;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: modelsQuery.queryKey });
+    });
+    expect(
+      await screen.findByText(
+        `Saved model “${literal}” is no longer listed. Search to replace it.`,
+      ),
+    ).toBeTruthy();
+    await user.type(screen.getByLabelText("Title"), " revised");
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveProperty("disabled", false));
+    await user.click(save);
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "PUT")?.body).toMatchObject({
+        model: literal,
+        modelChoice: { model: literal, thinking: null },
+        title: `${DIGEST.title} revised`,
+      }),
     );
   });
 

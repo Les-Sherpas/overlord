@@ -1,11 +1,13 @@
+import type { SessionModel } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { embeddingModelsQuery, modelsQuery, vigieModelsQuery } from "@overlord/api/models";
 import { useQuery } from "@tanstack/react-query";
 import { useContext, useMemo } from "react";
 import {
-  isModelSelectionAvailable,
+  isModelPairAvailable,
   type ModelEfforts,
   modelName,
+  modelSelection,
   splitModelSelection,
 } from "../models";
 import { type ControlProps, MainModel, useField } from "./control";
@@ -42,7 +44,8 @@ export function useModelField({
 }: Pick<ControlProps, "row" | "write" | "reset" | "landed" | "disabled" | "error">) {
   const models = useQuery(CATALOG_BY_ROW[row.id] ?? modelsQuery);
   const catalog = models.data;
-  const noTools = row.id === "watchers.model" ? catalog?.no_tools : undefined;
+  const needsTools = ["watchers.model", "scout.model", "models.default"].includes(row.id);
+  const noTools = needsTools ? catalog?.no_tools : undefined;
   const listed = useMemo(
     () =>
       noTools?.length
@@ -58,20 +61,32 @@ export function useModelField({
   const inherited = inheritance(row, main, vocab);
   const serverValue = row.value ?? "";
   const stored = inherited !== null && inherits(row) ? "" : serverValue;
-  const [attempted, setAttempted] = useField<string | undefined>(serverValue, landed, undefined);
+  const [attempted, setAttempted] = useField<SessionModel | undefined>(
+    serverValue,
+    landed,
+    undefined,
+  );
   const off = row.control.k === "model" ? row.control.off : undefined;
   const defaultModel = splitModelSelection(row.default ?? "", listed).model;
-  const canWrite = (next: string) =>
-    next === off || isModelSelectionAvailable(next, listed, efforts);
-  const pick = (next: string | null) => {
-    if (next === null) {
+  const canWrite = (model: string, effort: string | null) =>
+    (model === off && effort === null) ||
+    (isModelPairAvailable(model, effort, listed, efforts) &&
+      (effort === null || listed?.includes(modelSelection(model, effort)) !== true));
+  const pick = (model: string | null, thinking: string | null) => {
+    if (model === null) {
       setAttempted(undefined);
       reset?.();
-    } else if (canWrite(next)) {
-      setAttempted(next);
-      write(next);
+    } else if (canWrite(model, thinking)) {
+      const pair = { model, thinking };
+      setAttempted(pair);
+      write(modelSelection(model, thinking), pair);
     }
   };
+  const draft = disabled || error !== undefined ? attempted : undefined;
+  const value =
+    draft === undefined
+      ? splitModelSelection(stored, listed)
+      : { model: draft.model, effort: draft.thinking };
   return {
     efforts,
     fallback:
@@ -83,10 +98,14 @@ export function useModelField({
     loading: models.isPending,
     off,
     pick,
-    rejected: error !== undefined && attempted !== undefined && attempted !== stored,
-    retry: attempted !== undefined && canWrite(attempted) ? () => pick(attempted) : undefined,
+    rejected: error !== undefined && attempted !== undefined,
+    retry:
+      attempted !== undefined && canWrite(attempted.model, attempted.thinking)
+        ? () => pick(attempted.model, attempted.thinking)
+        : undefined,
     revert: () => setAttempted(undefined),
-    value: (disabled || error !== undefined ? (attempted ?? stored) : stored) || null,
+    model: value.model || null,
+    effort: value.effort,
     unforced:
       row.control.k === "model" && row.control.enforce === "tool"
         ? models.data?.no_tool_choice

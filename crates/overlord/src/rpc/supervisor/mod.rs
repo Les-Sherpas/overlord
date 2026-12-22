@@ -45,6 +45,7 @@ use super::watch::{EventTail, Queue, WatchCursor, WatchFrame};
 use crate::daemon::events::{DaemonEvent, DaemonEvents};
 use crate::locks::lock;
 use crate::mesh::Irc;
+use crate::session_files::session::SessionModel;
 use crate::store::sessions::NoRecord;
 use crate::trim::Descend;
 use overlord_node_proto::session::{
@@ -329,13 +330,96 @@ struct Reply {
     tx: oneshot::Sender<Result<Value, Error>>,
 }
 
-/// The child's configured selector, or its effective level on older OMP releases.
-pub(crate) fn configured_thinking(state: &Value) -> Option<&str> {
+fn thinking_field(state: &Value) -> Option<&Value> {
     state
         .get("configuredThinkingLevel")
+        .or_else(|| state.get("thinkingLevel"))
+}
+
+/// The child's configured selector, or its effective level when an older OMP omits the configured field.
+pub(crate) fn configured_thinking(state: &Value) -> Option<&str> {
+    thinking_field(state)
         .and_then(Value::as_str)
-        .or_else(|| state.get("thinkingLevel").and_then(Value::as_str))
         .filter(|level| *level != "inherit")
+}
+
+fn switched_selection(session: &str, state: &Value) -> Result<SessionModel, Error> {
+    let invalid = |field| {
+        Error::internal(format!(
+            "rpc {session}: invalid {field} in get_state after the model switch"
+        ))
+    };
+    let provider = state
+        .pointer("/model/provider")
+        .and_then(Value::as_str)
+        .filter(|part| !part.trim().is_empty() && !part.contains('/'))
+        .ok_or_else(|| invalid("model provider"))?;
+    let id = state
+        .pointer("/model/id")
+        .and_then(Value::as_str)
+        .filter(|part| !part.trim().is_empty())
+        .ok_or_else(|| invalid("model id"))?;
+    let thinking = match thinking_field(state) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(level)) if !level.trim().is_empty() => {
+            (level != "inherit").then(|| level.to_owned())
+        }
+        Some(_) => return Err(invalid("thinking level")),
+    };
+    Ok(SessionModel {
+        model: format!("{provider}/{id}"),
+        thinking,
+    })
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::{Error, json, switched_selection};
+
+    #[test]
+    fn current_null_does_not_inherit_the_legacy_effective_level() -> Result<(), Error> {
+        let model = json!({ "provider": "p", "id": "routing/model:high" });
+        let state = |effort| {
+            json!({
+                "model": model,
+                "configuredThinkingLevel": effort,
+                "thinkingLevel": "medium",
+            })
+        };
+        let legacy = json!({ "model": model, "thinkingLevel": "medium" });
+        let selection = switched_selection("A", &state(json!(null)))?;
+        assert_eq!(selection.model, "p/routing/model:high");
+        assert_eq!(selection.thinking, None);
+        assert_eq!(
+            switched_selection("A", &state(json!("opaque-effort")))?
+                .thinking
+                .as_deref(),
+            Some("opaque-effort"),
+        );
+        assert_eq!(
+            switched_selection("A", &legacy)?.thinking.as_deref(),
+            Some("medium"),
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_post_switch_state_does_not_confirm_a_selection() {
+        for state in [
+            json!({ "thinkingLevel": "high" }),
+            json!({ "model": { "provider": "p", "id": "" } }),
+            json!({
+                "model": { "provider": "p", "id": "model" },
+                "configuredThinkingLevel": false,
+                "thinkingLevel": "high",
+            }),
+        ] {
+            assert!(matches!(
+                switched_selection("A", &state),
+                Err(Error::Internal(_))
+            ));
+        }
+    }
 }
 
 /// One agent: what to start it on, and the child that runs it.
@@ -1781,14 +1865,14 @@ impl Supervisor {
         }))
     }
 
-    /// OMP records the live switch and its role in the session. The start spec retains the active model for restarts.
+    /// OMP records the live switch and its role in the session. Returns the selection retained for restarts.
     pub async fn set_model(
         &self,
         session: &str,
         model: &str,
         thinking: Option<&str>,
         role: Option<&str>,
-    ) -> Result<(), Error> {
+    ) -> Result<SessionModel, Error> {
         let split = model
             .split_once('/')
             .filter(|(provider, id)| !provider.is_empty() && !id.is_empty());
@@ -1813,8 +1897,14 @@ impl Supervisor {
         self.request(session, Some(id), Value::Object(command), COMMAND_TIMEOUT)
             .await?;
         let state = self.get_state(session, id).await?;
-        self.persist_selection(session, id, model.to_owned(), configured_thinking(&state));
-        Ok(())
+        let selection = switched_selection(session, &state)?;
+        self.persist_selection(
+            session,
+            id,
+            selection.model.clone(),
+            selection.thinking.as_deref(),
+        );
+        Ok(selection)
     }
 
     fn persist_selection(&self, session: &str, id: u64, model: String, thinking: Option<&str>) {
@@ -2379,7 +2469,7 @@ impl Backend for Supervisor {
         model: &'a str,
         thinking: Option<&'a str>,
         role: Option<&'a str>,
-    ) -> BoxFuture<'a, ()> {
+    ) -> BoxFuture<'a, SessionModel> {
         Box::pin(Supervisor::set_model(self, session, model, thinking, role))
     }
 

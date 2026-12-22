@@ -1,4 +1,10 @@
-import type { CronExplain, UserSchedule, UserScheduleInput } from "@overlord/api/client/types.gen";
+import type {
+  CronExplain,
+  SessionModel,
+  UserSchedule,
+  UserScheduleInput,
+} from "@overlord/api/client/types.gen";
+import { modelSelection } from "../models";
 
 /** Most characters a schedule's title takes. */
 export const TITLE_MAX = 80;
@@ -8,8 +14,8 @@ export type ScheduleDraft = {
   readonly title: string;
   /** The ticket role: `worker`, `documentalist` or a custom role, as `GET /api/schedules` lists them. */
   readonly profile: string;
-  /** The model a run starts on; null for the role's default at run time. */
-  readonly model: string | null;
+  /** The exact model and effort, an untouched legacy selector, or null for the role's runtime default. */
+  readonly model: SessionModel | string | null;
   /** The clone each run works in, as typed (a path, `owner/name` or a clone's name); empty for the workspace's. */
   readonly repo: string;
   /** The When field: plain words (English or French) or a crontab expression. */
@@ -36,7 +42,7 @@ export function draftOf(schedule: UserSchedule | null): ScheduleDraft {
   }
   return {
     enabled: schedule.enabled,
-    model: schedule.model,
+    model: schedule.modelChoice ?? schedule.model,
     profile: schedule.profile,
     prompt: schedule.prompt,
     repo: schedule.repo ?? "",
@@ -77,9 +83,12 @@ export function saveBlocker(draft: ScheduleDraft, preview: Preview | null): stri
 
 /** The body a save sends: the cron overlordd read from the When text, never the words themselves. */
 export function inputOf(draft: ScheduleDraft, preview: Preview): UserScheduleInput {
+  const { model } = draft;
   return {
     enabled: draft.enabled,
-    model: draft.model,
+    ...(model !== null && typeof model !== "string"
+      ? { model: modelSelection(model.model, model.thinking), modelChoice: model }
+      : { model }),
     profile: draft.profile,
     prompt: draft.prompt,
     repo: draft.repo.trim() === "" ? null : draft.repo.trim(),

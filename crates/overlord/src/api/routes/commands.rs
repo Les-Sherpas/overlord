@@ -304,10 +304,7 @@ async fn picker_row(
     }))
 }
 
-fn picker_offers(row: &Value, effort: &str, role: Option<&str>) -> bool {
-    if role.is_some() {
-        return row.get("thinkingLevel").and_then(Value::as_str) == Some(effort);
-    }
+fn picker_offers(row: &Value, effort: &str) -> bool {
     row.get("thinking")
         .and_then(Value::as_array)
         .is_some_and(|levels| levels.iter().any(|level| level.as_str() == Some(effort)))
@@ -328,12 +325,12 @@ async fn selector_from_text<'s>(
         && id.split_once('/').is_some_and(|(_, id)| !id.is_empty())
         && let Some(row) = picker_row(rpc, session, id, None).await?
     {
-        let effort = if picker_offers(&row, suffix, None) {
+        let effort = if picker_offers(&row, suffix) {
             suffix
         } else {
             ThinkingLevel::parse(suffix).map_or(suffix, |level| level.name())
         };
-        if effort == "inherit" || picker_offers(&row, effort, None) {
+        if effort == "inherit" || picker_offers(&row, effort) {
             return Ok((id, Some(effort)));
         }
         return Err(Error::refused(format!(
@@ -422,54 +419,56 @@ async fn session_model(
         return Err(Error::NotFound(format!("no session {}", repr(&name))).into());
     };
     refuse_bearer_to_main(&call.deps, &rec.name, &call.caller())?;
-    let (picked, thinking) = if let Some(text) = body
+    let selector = body
         .model
         .as_deref()
         .map(str::trim)
-        .filter(|m| !m.is_empty())
-    {
+        .filter(|m| !m.is_empty());
+    let (picked, thinking) = if let Some(text) = selector {
         let (model, effort) = selector_from_text(call.deps.rpc.as_ref(), &rec.name, text).await?;
         (Cow::Borrowed(model), effort)
     } else {
         let (model, effort) = selector_from_row(&body)?;
-        // A picker can outlive a provider sign-out or a reconfigured quick role. OMP's
-        // live picker is the authority for the target session before storing an effort.
-        if let Some(level) = effort
-            && !picker_row(
-                call.deps.rpc.as_ref(),
-                &rec.name,
-                &model,
-                body.role.as_deref(),
-            )
-            .await?
-            .is_some_and(|row| picker_offers(&row, level, body.role.as_deref()))
-        {
+        (Cow::Owned(model), effort)
+    };
+    let role = body.role.as_deref();
+    if role.is_some() || (selector.is_none() && thinking.is_some()) {
+        // A picker can outlive a provider sign-out or a reconfigured quick role,
+        // including a role with no explicit effort. Check its exact live association.
+        let row = picker_row(call.deps.rpc.as_ref(), &rec.name, &picked, role).await?;
+        let valid = row.as_ref().is_some_and(|row| {
+            if role.is_some() {
+                row.get("thinkingLevel").and_then(Value::as_str) == thinking
+            } else {
+                thinking.is_some_and(|level| level == "inherit" || picker_offers(row, level))
+            }
+        });
+        if !valid {
             return Err(Error::refused(format!(
-                "model {} does not offer effort {}",
-                repr(&model),
-                repr(level)
+                "model {} no longer offers the selected effort or quick role",
+                repr(&picked)
             ))
             .into());
         }
-        (Cow::Owned(model), effort)
-    };
-    call.deps
+    }
+    let applied = call
+        .deps
         .rpc
-        .set_model(&rec.name, &picked, thinking, body.role.as_deref())
+        .set_model(&rec.name, &picked, thinking, role)
         .await?;
     let db = call.deps.db();
     write_model(
         &db,
         &rec.workspace,
         &rec.name,
-        Some(&picked),
-        thinking.filter(|level| *level != "inherit"),
+        Some(&applied.model),
+        applied.thinking.as_deref(),
     )?;
     // A model picked by hand ends any temporary provider fallback.
     drop_override(&db, &rec.workspace, &rec.name)?;
-    let stored = match thinking {
-        Some(level) => format!("{picked}:{level}"),
-        None => picked.into_owned(),
+    let stored = match applied.thinking {
+        Some(level) => format!("{}:{level}", applied.model),
+        None => applied.model,
     };
     Ok(ok(schema::ModelSet {
         session: rec.name,

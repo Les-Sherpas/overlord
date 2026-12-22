@@ -41,7 +41,9 @@ use super::lease::{self, Holder};
 use super::link::{LOAD_STALE, Links};
 use super::placed::{AfterStop, PlacedView, PlacementId};
 use super::transcript::{self, Receiver, Tree};
+use crate::future::BoxFuture;
 use crate::processes::files::{self, Request};
+use crate::profile::Profile;
 use crate::rpc::backend::Backend;
 use crate::rpc::remote::{
     RemoteBackend, STOP_DEADLINE_SECS, check_replica, refuse_unless_node_startable,
@@ -126,9 +128,17 @@ impl Place {
     }
 }
 
-/// Prepare a start and record its transcript policy only once its holder is retained.
+/// The same launch on either holder, before its per-start token, environment and transcript path.
+#[derive(Debug)]
+pub struct PreparedLaunch {
+    pub profile: Profile,
+    pub spec: SpawnSpec,
+}
+
+/// Prepare the launch at the quiet point and record its transcript policy only once its holder is retained.
 pub trait Launches: Send + Sync {
-    fn launch(&self, session: &str, on: &Place) -> Result<SpawnSpec, Error>;
+    fn prepare<'a>(&'a self, session: &'a str) -> BoxFuture<'a, PreparedLaunch>;
+    fn launch(&self, prepared: &PreparedLaunch, on: &Place) -> Result<SpawnSpec, Error>;
     fn retain(&self, session: &str, on: &Place, file: &str) -> Result<(), Error>;
 }
 
@@ -216,14 +226,13 @@ pub async fn move_session(deps: &MoveDeps, session: &str, target: &Target) -> Re
     check_lease(deps, &replica, &from)?;
     let services = services_of(deps, session, &from)?;
 
-    let waited_s = wait_quiet(deps, session, source).await?;
-    let source_file = session_file(deps, session, source).await?;
+    let (waited_s, source_file, prepared) = prepare_at_quiet(deps, session, source).await?;
     // The quiet point may take minutes; reject a node that changed release or disconnected while we waited.
     check_endpoints(deps, session, &from, &to)?;
     let copy =
-        stop_and_copy_transcript(deps, session, &from, &replica, &source_file, source).await?;
+        stop_and_copy_transcript(deps, &prepared, &from, &replica, &source_file, source).await?;
     let sent = copy.tree.digest();
-    let recover = |e| back(deps, session, &from, &replica, &source_file, source, e);
+    let recover = |e| back(deps, &prepared, &from, &replica, &source_file, source, e);
 
     let file = match land(deps, session, &to, &copy).await {
         Ok((file, digest)) if digest == sent => file,
@@ -252,7 +261,7 @@ pub async fn move_session(deps: &MoveDeps, session: &str, target: &Target) -> Re
     };
     let (started, lease) = match hand_over(deps, &replica, &from, &to) {
         Ok(lease) => (
-            start(deps, session, &to, &replica, &file, placement.destination).await,
+            start(deps, &prepared, &to, &replica, &file, placement.destination).await,
             Some(lease),
         ),
         Err(e) => (Err(e), None),
@@ -559,19 +568,36 @@ fn services_of(
         .collect()
 }
 
-/// Wait until `session` runs no turn and asks nothing: the seconds waited. A move never cuts a turn.
-async fn wait_quiet(
+/// Take the launch and the holder's own transcript path while the source runs no turn and asks nothing.
+async fn prepare_at_quiet(
     deps: &MoveDeps,
     session: &str,
     source: Option<PlacementId>,
-) -> Result<f64, Error> {
+) -> Result<(f64, String, PreparedLaunch), Error> {
     let started = deps.clock.monotonic();
+    let waited = || deps.clock.monotonic().saturating_sub(started);
+    let quiet = |status: Option<&SessionStatus>| {
+        status.is_none_or(|s| !s.running || (s.settled == Some(true) && !s.asking))
+    };
     loop {
-        let status = source_status(deps, session, source).await?;
-        if status.is_none_or(|s| !s.running || (s.settled == Some(true) && !s.asking)) {
-            return Ok(deps.clock.monotonic().saturating_sub(started).as_secs_f64());
+        if quiet(source_status(deps, session, source).await?.as_ref()) {
+            let waited_s = waited().as_secs_f64();
+            let prepared = deps.launches.prepare(session).await;
+            // Catalog discovery can yield. If another turn began, wait again and take a fresh launch.
+            let status = source_status(deps, session, source).await?;
+            if quiet(status.as_ref()) {
+                let file = status
+                    .and_then(|s| s.session)
+                    .filter(|f| !f.is_empty())
+                    .ok_or_else(|| {
+                        Error::refused(format!(
+                            "{session} reports no session file: a session that never started has no transcript to move"
+                        ))
+                    })?;
+                return Ok((waited_s, file, prepared?));
+            }
         }
-        if deps.clock.monotonic().saturating_sub(started) >= QUIET_WITHIN {
+        if waited() >= QUIET_WITHIN {
             return Err(Error::refused(format!(
                 "{session} is still in a turn after {} s: a session moves between turns only; `overlord session abort {session}` ends the turn",
                 QUIET_WITHIN.as_secs()
@@ -579,24 +605,6 @@ async fn wait_quiet(
         }
         deps.clock.sleep(POLL).await;
     }
-}
-
-/// The session file `session` runs on, as its holder reports it: a node's own path, never the central's copy of it
-/// (`node::mirror`), as the node reads and resumes it.
-async fn session_file(
-    deps: &MoveDeps,
-    session: &str,
-    source: Option<PlacementId>,
-) -> Result<String, Error> {
-    source_status(deps, session, source)
-        .await?
-        .and_then(|s| s.session)
-        .filter(|f| !f.is_empty())
-        .ok_or_else(|| {
-            Error::refused(format!(
-                "{session} reports no session file: a session that never started has no transcript to move"
-            ))
-        })
 }
 
 async fn source_status(
@@ -637,12 +645,13 @@ struct Copy {
 /// Stop the source, then read the transcript. A failed read can be rolled back only after a confirmed stop.
 async fn stop_and_copy_transcript(
     deps: &MoveDeps,
-    session: &str,
+    prepared: &PreparedLaunch,
     from: &Place,
     replica: &str,
     file: &str,
     claim: Option<PlacementId>,
 ) -> Result<Copy, Error> {
+    let session = prepared.spec.session.as_str();
     match from {
         Place::Central => {
             require_claim(deps, session, claim)?;
@@ -664,7 +673,7 @@ async fn stop_and_copy_transcript(
                 });
             match read {
                 Ok(copy) => Ok(copy),
-                Err(e) => Err(back(deps, session, from, replica, file, claim, e).await),
+                Err(e) => Err(back(deps, prepared, from, replica, file, claim, e).await),
             }
         }
         Place::Node { id, name } => {
@@ -688,7 +697,7 @@ async fn stop_and_copy_transcript(
             deps.links.transfer_done(session);
             match read {
                 Ok(copy) => Ok(copy),
-                Err(e) => Err(back(deps, session, from, replica, file, Some(claim), e).await),
+                Err(e) => Err(back(deps, prepared, from, replica, file, Some(claim), e).await),
             }
         }
     }
@@ -1073,19 +1082,20 @@ fn local_home_collision(session: &str) -> Error {
 /// Start using only the move's current placement. An unanswered spawn must not be undone or retried.
 async fn start(
     deps: &MoveDeps,
-    session: &str,
+    prepared: &PreparedLaunch,
     on: &Place,
     replica: &str,
     file: &str,
     claim: Option<PlacementId>,
 ) -> Result<(), Error> {
+    let session = prepared.spec.session.as_str();
     require_claim(deps, session, claim)?;
     // A home can appear after copying, even when recovering after a failed transfer or start.
     if deps.rpc.local_home_known(session).await? {
         return Err(local_home_collision(session));
     }
     require_claim(deps, session, claim)?;
-    let mut spec = deps.launches.launch(session, on)?;
+    let mut spec = deps.launches.launch(prepared, on)?;
     spec.restore = Some(file.to_owned());
     let label = spec.label.as_deref().unwrap_or(session);
     match claim {
@@ -1144,13 +1154,14 @@ fn claim_changed(session: &str, from: &Place, e: &Error) -> Error {
 /// Recover a confirmed-stopped source on the transcript it never gave up.
 async fn back(
     deps: &MoveDeps,
-    session: &str,
+    prepared: &PreparedLaunch,
     from: &Place,
     replica: &str,
     file: &str,
     claim: Option<PlacementId>,
     e: Error,
 ) -> Error {
+    let session = prepared.spec.session.as_str();
     if !deps.links.placed.has_claim(session, claim) {
         return claim_changed(session, from, &e);
     }
@@ -1162,7 +1173,7 @@ async fn back(
             lease.message()
         ));
     }
-    match start(deps, session, from, replica, file, claim).await {
+    match start(deps, prepared, from, replica, file, claim).await {
         Ok(()) => Error::refused(format!(
             "{session} did not move: {}. It runs on {} again, on its own transcript",
             e.message(),

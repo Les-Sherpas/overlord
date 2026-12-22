@@ -146,7 +146,9 @@ impl Selection<'_> {
                 Some(efforts) => efforts.iter().any(|e| e == level).then_some(level),
                 // A legacy selector still runs on its original model without catalog discovery. Never transfer its
                 // effort to a different model without affirmative support.
-                None if catalog.0.is_empty() => (Some(model) == source.model).then_some(level),
+                None if catalog.efforts.is_empty() => {
+                    (Some(model) == source.model).then_some(level)
+                }
                 None => None,
             }
         });
@@ -242,7 +244,7 @@ impl RoleLaunch {
     fn check(&self, catalog: &RoleCatalog) -> Result<(), Error> {
         let explicit = self.setting.model.as_deref();
         if let Some(model) = explicit
-            && !catalog.0.contains_key(model)
+            && !catalog.efforts.contains_key(model)
         {
             if suffix(model).is_some()
                 && let Some((_, Some(effort))) = catalog.resolve(model)
@@ -285,28 +287,43 @@ impl RoleLaunch {
         }
     }
 
-    /// The display selector for a fresh session. Explicit settings are never rewritten to a different effort.
-    pub(crate) fn selector(&self, catalog: &RoleCatalog) -> Option<String> {
-        let current = self.effective(catalog);
-        current.model.map(|m| selector(m, current.effort))
+    fn configured_model(&self) -> Option<&str> {
+        self.setting.model.as_deref().or(self.lead().model)
     }
 
-    /// The exact model and effort shown in settings, before runtime validation of any saved explicit effort.
-    pub(crate) fn choice(&self, catalog: &RoleCatalog) -> Option<SessionModel> {
-        self.effective(catalog).into_choice()
+    /// Resolve a preview without claiming a stale configured pair will launch.
+    pub(crate) fn choice(&self, catalog: &RoleCatalog) -> Result<Option<SessionModel>, Error> {
+        let current = self.checked_launch(catalog)?;
+        if let Some(model) = self.configured_model()
+            && model.contains('/')
+            && catalog.loaded
+            && catalog.efforts_for(model).is_none()
+        {
+            return Err(Error::refused(format!(
+                "saved model {} is no longer in OMP's picker",
+                repr(model)
+            )));
+        }
+        Ok(current.into_choice())
     }
 
     /// Resolve a fresh launch's model and effort separately. None leaves the model to OMP.
     pub(crate) async fn launch(&self, env: &Env) -> Result<Option<SessionModel>, Error> {
         let catalog = if self.setting.effort.is_some() {
             RoleCatalog::load(env).await?
+        } else if self.needs_catalog() {
+            RoleCatalog::for_legacy_launch(env).await
         } else {
-            RoleCatalog::for_launches(env, std::iter::once(self)).await
+            RoleCatalog::default()
         };
-        let current = self.effective(&catalog);
+        Ok(self.checked_launch(&catalog)?.into_choice())
+    }
+
+    fn checked_launch<'a>(&'a self, catalog: &'a RoleCatalog) -> Result<Selection<'a>, Error> {
+        let current = self.effective(catalog);
         if let Some(model) = current.model
             && suffix(model).is_some()
-            && !catalog.0.contains_key(model)
+            && !catalog.efforts.contains_key(model)
             && let Some((_, Some(_))) = catalog.resolve(model)
         {
             return Err(Error::refused(format!(
@@ -324,29 +341,33 @@ impl RoleLaunch {
             })?;
             catalog.check_effort(model, effort)?;
         }
-        Ok(current.into_choice())
+        Ok(current)
     }
 }
 
 /// Every model in OMP's picker and its exact, ordered effort choices.
 #[derive(Debug, Default)]
-pub(crate) struct RoleCatalog(BTreeMap<String, Vec<String>>);
+pub(crate) struct RoleCatalog {
+    efforts: BTreeMap<String, Vec<String>>,
+    // Even an empty picker can confirm that a saved model is no longer listed.
+    loaded: bool,
+}
 
 impl RoleCatalog {
     fn resolve<'a, 's>(&'a self, model: &'s str) -> Option<(&'a str, Option<&'s str>)> {
-        if self.0.is_empty() {
+        if self.efforts.is_empty() {
             return None;
         }
         if !model.contains('/') {
             let mut keys = self
-                .0
+                .efforts
                 .keys()
                 .filter(|key| key.split_once('/').is_some_and(|(_, id)| id == model));
             let key = keys.next()?;
             return keys.next().is_none().then_some((key.as_str(), None));
         }
         resolve_key(
-            self.0
+            self.efforts
                 .iter()
                 .map(|(key, levels)| (key.as_str(), levels.as_slice())),
             model,
@@ -369,7 +390,7 @@ impl RoleCatalog {
     }
 
     fn efforts_for(&self, model: &str) -> Option<&[String]> {
-        self.0.get(model).map(Vec::as_slice)
+        self.efforts.get(model).map(Vec::as_slice)
     }
 
     fn decode<'a>(&'a self, model: &'a str) -> Selection<'a> {
@@ -408,15 +429,23 @@ impl RoleCatalog {
     async fn load(env: &Env) -> Result<Self, Error> {
         catalog::load_picker_catalog(env)
             .await
-            .map(Self)
+            .map(|efforts| Self {
+                efforts,
+                loaded: true,
+            })
             .map_err(|e| Error::refused(e.to_string()))
     }
 
-    pub(crate) async fn for_launches<'a>(
+    pub(crate) async fn for_previews<'a>(
         env: &Env,
         mut launches: impl Iterator<Item = &'a RoleLaunch>,
     ) -> Self {
-        if !launches.any(RoleLaunch::needs_catalog) {
+        if !launches.any(|launch| {
+            launch.needs_catalog()
+                || launch
+                    .configured_model()
+                    .is_some_and(|model| model.contains('/'))
+        }) {
             return Self::default();
         }
         Self::for_legacy_launch(env).await
@@ -434,7 +463,7 @@ impl RoleCatalog {
 
     pub(crate) async fn for_write(env: &Env, launch: &RoleLaunch) -> Result<Self, Error> {
         if launch.setting.model.is_none() && launch.setting.effort.is_none() {
-            return Ok(Self::for_launches(env, std::iter::once(launch)).await);
+            return Ok(Self::for_previews(env, std::iter::once(launch)).await);
         }
         Self::load(env).await
     }
@@ -466,8 +495,8 @@ mod tests {
     }
 
     fn catalog() -> RoleCatalog {
-        RoleCatalog(
-            [
+        RoleCatalog {
+            efforts: [
                 ("p/main", &["medium", "super-fast", "high"][..]),
                 ("p/light", &["medium"][..]),
                 ("p/none", &[][..]),
@@ -481,7 +510,8 @@ mod tests {
                 )
             })
             .collect(),
-        )
+            loaded: true,
+        }
     }
 
     fn set(db: &Db, role: Profile, model: Option<&str>, effort: Option<&str>) {
@@ -491,7 +521,11 @@ mod tests {
     }
 
     fn starts_on(db: &Db, role: Profile, catalog: &RoleCatalog) -> Option<String> {
-        RoleLaunch::read(db, KEY, role).unwrap().selector(catalog)
+        RoleLaunch::read(db, KEY, role)
+            .unwrap()
+            .choice(catalog)
+            .unwrap()
+            .map(|choice| choice.label())
     }
 
     #[test]
@@ -512,6 +546,7 @@ mod tests {
         let choice = RoleLaunch::read(&db, KEY, Profile::Worker)
             .unwrap()
             .choice(&catalog)
+            .unwrap()
             .unwrap();
         assert_eq!(choice.model, "p/main:high");
         assert_eq!(choice.thinking.as_deref(), Some("super-fast"));
@@ -538,11 +573,9 @@ mod tests {
 
         set(&db, Profile::Worker, None, Some("super-fast"));
         set(&db, Profile::Lead, Some("p/light"), Some("medium"));
-        assert_eq!(
-            starts_on(&db, Profile::Worker, &catalog).as_deref(),
-            Some("p/light:super-fast"),
-            "an explicit older choice is not rewritten when its inherited model changes"
-        );
+        let launch = RoleLaunch::read(&db, KEY, Profile::Worker).unwrap();
+        assert!(launch.choice(&catalog).unwrap_err().is_refusal());
+        assert_eq!(launch.setting().effort.as_deref(), Some("super-fast"));
     }
 
     #[test]
@@ -588,11 +621,15 @@ mod tests {
             starts_on(&db, Profile::Worker, &catalog).as_deref(),
             Some("p/main:high:super-fast")
         );
-        catalog.0.remove("p/main:high");
+        catalog.efforts.remove("p/main:high");
+        let launch = RoleLaunch::read(&db, KEY, Profile::Worker).unwrap();
+        assert!(launch.choice(&catalog).unwrap_err().is_refusal());
         assert_eq!(
-            starts_on(&db, Profile::Worker, &catalog).as_deref(),
-            Some("p/main:high:super-fast"),
-            "catalog removal must not turn a saved literal id into another model and effort"
+            read_role_model(&db, KEY, Profile::Lead)
+                .unwrap()
+                .model
+                .as_deref(),
+            Some("p/main:high")
         );
 
         let db = workspace(None);
@@ -654,6 +691,7 @@ mod tests {
             RoleLaunch::read(&db, KEY, Profile::Worker)
                 .unwrap()
                 .choice(catalog)
+                .unwrap()
                 .unwrap()
         };
         let inherited = choice(&no_catalog);

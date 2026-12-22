@@ -1,4 +1,4 @@
-import type { SettingRow } from "@overlord/api/client/types.gen";
+import type { SessionModel, SettingRow } from "@overlord/api/client/types.gen";
 import { NO_VOCAB, type Vocab } from "@overlord/api/vocab";
 import { createContext, useState } from "react";
 
@@ -14,7 +14,7 @@ export const MainModel = createContext<{ readonly main: string; readonly vocab: 
 /** What every control gets: its row, and the writes it sends through the row (and the row's dialog). */
 export type ControlProps = {
   readonly row: SettingRow;
-  readonly write: (value: string) => void;
+  readonly write: (value: string, modelChoice?: SessionModel) => void;
   /** Give the row its default back; null for a row with no default. */
   readonly reset: (() => void) | null;
   readonly disabled: boolean;

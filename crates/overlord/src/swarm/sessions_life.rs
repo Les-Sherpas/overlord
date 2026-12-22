@@ -15,7 +15,7 @@ use utoipa::ToSchema;
 
 use super::Swarm;
 use super::launch::{Starting, launch_for, start_session};
-use super::models::check_launch_selector;
+use super::models::{check_launch_choice, check_launch_selector};
 use super::names::pick_name;
 use super::panes::{close_home, kebab};
 use super::placement::{node_states, place_ticket_session};
@@ -26,8 +26,8 @@ use crate::role_models::RoleModel;
 use crate::session_files::session::SessionModel;
 use crate::session_host::Home;
 use crate::store::sessions::{
-    ListOptions, NewSession, Session, add_session, is_main_pane, list_sessions, main_session,
-    refuse_retiring_main, retire_worker, session_load, set_session_node,
+    ListOptions, NewSession, RecordedModel, Session, add_session, is_main_pane, list_sessions,
+    main_session, refuse_retiring_main, retire_worker, session_load, set_session_node,
 };
 use crate::store::workspaces::{
     Workspace, WorkspaceFields, check_name, init_workspace_with_model, list_workspaces,
@@ -81,11 +81,15 @@ pub struct TicketPlacing<'a> {
 /// Name one worker session, open its home, write its brief, record it, start the agent on it. The model is
 /// `model` when given, else the role's. When neither names a model, OMP uses its own default.
 pub async fn spawn_session(s: &Swarm, key: &str, model: Option<&str>) -> Result<Spawned, Error> {
-    let model = model.map(|model| SessionModel {
-        model: model.to_owned(),
-        thinking: None,
-    });
-    spawn_ticket(s, key, model, Profile::Worker, None, None, false).await
+    spawn_ticket_session(
+        s,
+        key,
+        model.map(RecordedModel::Legacy),
+        Profile::Worker,
+        None,
+        None,
+    )
+    .await
 }
 
 /// [`spawn_session`] for a ticket session of `profile` (the worker or the documentalist), placed first: on the central,
@@ -93,28 +97,26 @@ pub async fn spawn_session(s: &Swarm, key: &str, model: Option<&str>) -> Result<
 /// nothing, so it runs on the central.
 /// `custom` is the custom role it runs (`crate::roles`), on `profile`, its placement's built-in: recorded before its
 /// brief is written, which then is the role's prompt.
-pub async fn spawn_ticket_session(
+pub(crate) async fn spawn_ticket_session(
     s: &Swarm,
     key: &str,
-    model: Option<SessionModel>,
+    model: Option<RecordedModel<'_>>,
     profile: Profile,
     custom: Option<&crate::roles::CustomRole>,
     ticket: Option<TicketPlacing<'_>>,
 ) -> Result<Spawned, Error> {
-    spawn_ticket(s, key, model, profile, custom, ticket, true).await
-}
-
-async fn spawn_ticket(
-    s: &Swarm,
-    key: &str,
-    model: Option<SessionModel>,
-    profile: Profile,
-    custom: Option<&crate::roles::CustomRole>,
-    ticket: Option<TicketPlacing<'_>>,
-    explicit_exact: bool,
-) -> Result<Spawned, Error> {
-    let exact = model.is_none() || explicit_exact;
-    let workspace = spawnable(s, key, profile, model).await?;
+    let exact = !matches!(model, Some(RecordedModel::Legacy(_)));
+    let explicit = model.map(|model| {
+        let (model, effort) = match model {
+            RecordedModel::Exact { model, effort } => (model, effort),
+            RecordedModel::Legacy(model) => (model, None),
+        };
+        SessionModel {
+            model: model.to_owned(),
+            thinking: effort.map(str::to_owned),
+        }
+    });
+    let workspace = spawnable(s, key, profile, explicit).await?;
     // No node holds a replica yet (plan T8): replica locality has nothing to match.
     let on_node = match ticket {
         None => None,
@@ -347,6 +349,17 @@ pub async fn create(
     key: &str,
     spec: &CreateSpec<'_>,
 ) -> Result<CreatedWorkspace, Error> {
+    create_with_model_choice(s, exec, key, spec, None).await
+}
+
+/// As [`create`], but a supplied exact choice replaces the legacy selector in `spec.model`.
+pub(crate) async fn create_with_model_choice(
+    s: &Swarm,
+    exec: &dyn Exec,
+    key: &str,
+    spec: &CreateSpec<'_>,
+    choice: Option<SessionModel>,
+) -> Result<CreatedWorkspace, Error> {
     if spec.size < 0 {
         return Err(Error::refused("size must be an integer ≥ 0"));
     }
@@ -364,10 +377,13 @@ pub async fn create(
         }
         check_name(&db, key, spec.name)?;
     }
-    let model = if spec.model.is_empty() {
-        None
-    } else {
-        Some(check_launch_selector(&s.env, spec.model).await?)
+    let model = match choice {
+        Some(choice) => {
+            check_launch_choice(&s.env, &choice).await?;
+            Some(choice)
+        }
+        None if spec.model.is_empty() => None,
+        None => Some(check_launch_selector(&s.env, spec.model).await?),
     };
     let cwd = match spec.repo {
         None => workspace_cwd(key, None, state.path())?,

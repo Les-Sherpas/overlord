@@ -18,13 +18,15 @@ export function ModelControl(props: ControlProps) {
         }}
         disabled={props.disabled}
         efforts={field.efforts}
+        explicitEffort={field.effort}
         {...(field.fallback === undefined ? {} : { fallback: field.fallback })}
         listed={field.listed}
         off={field.off}
-        onPick={field.pick}
+        onPickPair={field.pick}
         pending={field.loading}
         unforced={field.unforced}
-        value={field.value}
+        storesSelector
+        value={field.model}
       />
       {field.hint === null ? null : (
         <p className="text-sm text-muted-foreground" id={hintId}>

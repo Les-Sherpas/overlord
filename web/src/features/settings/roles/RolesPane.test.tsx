@@ -1338,7 +1338,24 @@ describe("Settings → Roles", () => {
 
     it("keeps a removed model visible so the user knows what a replacement will change", async () => {
       delete modelEfforts["mimic/claude-sonnet-5-5"];
+      roles = ROLES.roles.map((r) =>
+        r.role === "orchestrator"
+          ? {
+              ...r,
+              model: {
+                effort: "high",
+                launchError: "the saved model is no longer in OMP's picker",
+                model: "mimic/claude-sonnet-5-5",
+                startsOn: null,
+              },
+            }
+          : r,
+      );
       const orchestrator = await modelTab("Orchestrator");
+      expect(
+        within(orchestrator).getByText(/Launch unavailable.*the saved model is no longer/u),
+      ).toBeTruthy();
+      expect(within(orchestrator).queryByText(/a new .*agent's default model/iu)).toBeNull();
       expect(shown(orchestrator, "Model")).toBe("Claude Sonnet 5.5");
       expect(
         within(orchestrator).getByText(

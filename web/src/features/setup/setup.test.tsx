@@ -231,7 +231,7 @@ describe("the setup form", () => {
     const name = await nameValue();
     await user.click(screen.getByRole("button", { name: "Create and start" }));
     await chatOpened(GARDEN);
-    expect(created).toEqual([{ model: "mimic/auto", name, project: GARDEN }]);
+    expect(created).toEqual([{ model: "mimic/auto", modelEffort: null, name, project: GARDEN }]);
   });
 
   it("holds Mimic's fields in a group inside the one page form, where Enter connects and Connect is no submit", async () => {
@@ -298,7 +298,9 @@ describe("the setup form", () => {
     const name = await nameValue();
     await userEvent.setup().click(screen.getByRole("button", { name: "Create and start" }));
     await chatOpened(GARDEN);
-    expect(created).toEqual([{ model: "openai-codex/gpt-6.2-sol", name, project: GARDEN }]);
+    expect(created).toEqual([
+      { model: "openai-codex/gpt-6.2-sol", modelEffort: null, name, project: GARDEN },
+    ]);
   });
 
   it("excludes stale Mimic options and creates on native OMP when Mimic refuses its key", async () => {
@@ -341,7 +343,7 @@ describe("the setup form", () => {
     expect(created).toMatchObject([{ model: "mimic/claude-opus-5-5", project: GARDEN }]);
   });
 
-  it("keeps a removed effort visible, then creates on the replacement effort", async () => {
+  it("blocks a removed effort even when its label becomes a literal model ID", async () => {
     const user = userEvent.setup();
     const client = renderSetup(GARDEN);
     await user.click(await screen.findByRole("combobox", { name: "Model" }));
@@ -361,7 +363,7 @@ describe("the setup form", () => {
     act(() => {
       client.setQueryData(modelsQuery.queryKey, {
         efforts: { "mimic/claude-opus-5-5": ["deliberate"] },
-        models,
+        models: [...models, "mimic/claude-opus-5-5:steady"],
         no_tool_choice: [],
       });
     });
@@ -374,7 +376,32 @@ describe("the setup form", () => {
     await user.click(await screen.findByRole("option", { name: "deliberate" }));
     await user.click(create);
     await chatOpened(GARDEN);
-    expect(created).toMatchObject([{ model: "mimic/claude-opus-5-5:deliberate", project: GARDEN }]);
+    expect(created).toMatchObject([
+      { model: "mimic/claude-opus-5-5", modelEffort: "deliberate", project: GARDEN },
+    ]);
+  });
+
+  it("does not turn a removed literal model into an effort on its base model", async () => {
+    const user = userEvent.setup();
+    const literal = "mimic/claude-opus-5-5:steady";
+    models = [...models, literal];
+    const client = renderSetup(GARDEN);
+    await user.click(await screen.findByRole("combobox", { name: "Model" }));
+    await user.click(await screen.findByRole("option", { name: /mimic\/claude-opus-5-5:steady/u }));
+    await waitFor(() => expect(summaryText()).toContain(` on ${literal}.`));
+
+    act(() => {
+      client.setQueryData(modelsQuery.queryKey, {
+        efforts: EFFORTS,
+        models: models.filter((model) => model !== literal),
+        no_tool_choice: [],
+      });
+    });
+    expect(await screen.findByText("This model or effort is no longer available.")).toBeTruthy();
+    const create = screen.getByRole("button", { name: "Create and start" });
+    expect(create.getAttribute("aria-disabled")).toBe("true");
+    await user.type(screen.getByLabelText("Name"), "{Enter}");
+    expect(created).toEqual([]);
   });
 
   it("names the workspace for the owner, who can pick another or type one", async () => {

@@ -28,17 +28,26 @@ export function modelSelection(model: string, effort: string | null): string {
   return effort === null ? model : `${model}:${effort}`;
 }
 
-/** A new choice must still resolve to the listed model and, if explicit, an effort OMP accepts for it. */
+/** Validate the chosen identity without parsing it against a possibly different catalog. */
+export function isModelPairAvailable(
+  model: string,
+  effort: string | null,
+  listed: readonly string[] | undefined,
+  efforts: ModelEfforts | undefined,
+): boolean {
+  return (
+    listed?.includes(model) === true &&
+    (effort === null || efforts?.[model]?.includes(effort) === true)
+  );
+}
+
 export function isModelSelectionAvailable(
   selector: string,
   listed: readonly string[] | undefined,
   efforts: ModelEfforts | undefined,
 ): boolean {
   const { model, effort } = splitModelSelection(selector, listed);
-  return (
-    listed?.includes(model) === true &&
-    (effort === null || efforts?.[model]?.includes(effort) === true)
-  );
+  return isModelPairAvailable(model, effort, listed, efforts);
 }
 
 /** A short version number's part (`4`, `4.5`): the next short number joins it with a dot. */

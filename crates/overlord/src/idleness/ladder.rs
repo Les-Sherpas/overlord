@@ -15,6 +15,7 @@ use crate::store::sessions::ListOptions;
 use crate::store::sessions::{Session, sessions};
 use crate::store::stored::stored_text;
 use crate::swarm::Swarm;
+use crate::swarm::models::inherited_override_back;
 use crate::swarm::set_model::{CatalogSource, LiveCatalog, SetModelOptions, set_model};
 
 /// The last rung: the user is told.
@@ -355,18 +356,28 @@ async fn rescue(
     let Some(row) = row_of(s, key, session)? else {
         return Ok(Err("its session is gone".to_owned()));
     };
-    let (back, back_effort) = if let Some(m) = &row.model {
-        (m.clone(), row.model_effort)
+    let (back, back_effort, back_exact) = if let Some(m) = &row.model {
+        (m.clone(), row.model_effort, row.model_exact)
     } else {
         let launch = crate::role_models::RoleLaunch::read(
             &s.db(),
             key,
             row.profile.unwrap_or(crate::profile::Profile::Worker),
         )?;
-        launch
-            .launch(&s.env)
-            .await?
-            .map_or_else(|| (model.clone(), None), |m| (m.model, m.thinking))
+        let live = async {
+            match row.pane.as_deref() {
+                Some(pane) => s.host.live_model(pane).await,
+                None => Ok(None),
+            }
+        };
+        match inherited_override_back(&launch, &s.env, live).await {
+            Ok(Some(choice)) => (choice.model, choice.thinking, true),
+            Ok(None) => (model.clone(), None, false),
+            Err(e @ Error::Refused { .. }) => {
+                return Ok(Err(format!("no model to return to: {}", e.message())));
+            }
+            Err(e) => return Err(e),
+        }
     };
     put_override(
         &s.db(),
@@ -377,6 +388,7 @@ async fn rescue(
             configured: row.model,
             back,
             back_effort,
+            back_exact,
             model: model.clone(),
             reason: "idleness rescue".to_owned(),
             since: now,

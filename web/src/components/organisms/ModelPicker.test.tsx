@@ -89,6 +89,36 @@ describe("ModelPicker", () => {
     expect(onPick).toHaveBeenCalledWith(`${LISTED[1]}:persistent`);
   });
 
+  it("keeps a removed draft blocked until the user deliberately cancels it", async () => {
+    const onPick = vi.fn();
+    const onDraftChange = vi.fn();
+    const user = userEvent.setup();
+    const field = (listed: readonly string[]) => (
+      <ModelPicker
+        attrs={{ "aria-label": "Model" }}
+        efforts={{ [LISTED[0]]: ["high"], [LISTED[1]]: [] }}
+        listed={listed}
+        onDraftChange={onDraftChange}
+        onPick={onPick}
+        value={`${LISTED[0]}:high`}
+      />
+    );
+    const { rerender } = render(field(LISTED));
+    await user.click(screen.getByRole("combobox", { name: "Model" }));
+    await user.click(await screen.findByRole("option", { name: /^Claude Sonnet/u }));
+    expect(onDraftChange).toHaveBeenLastCalledWith(true);
+    rerender(field([LISTED[0]]));
+    expect(screen.getByText(/^Draft model .* is no longer listed/u)).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Switch without effort override" })).toHaveProperty(
+      "disabled",
+      true,
+    );
+    expect(onDraftChange).toHaveBeenLastCalledWith(true);
+    expect(onPick).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Cancel model change" }));
+    expect(onDraftChange).toHaveBeenLastCalledWith(false);
+  });
+
   it("requires explicit removal of an override when changing to a model without effort", async () => {
     const onPick = vi.fn();
     const user = userEvent.setup();
