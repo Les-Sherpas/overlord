@@ -978,7 +978,10 @@ async fn a_recovering_spawn_blocks_replacement_before_and_after_a_missing_receip
     assert!(placed.place("S", &destination, DESK, REPLICA).is_err());
     assert_eq!(placed.get("S").unwrap().node, source);
     assert_eq!(rig.lease_holder(), Some(Holder::Node(source)));
-    assert!(desk.rpc.lock().unwrap().specs.is_empty());
+    assert_eq!(
+        desk.rpc.lock().unwrap().specs,
+        Vec::<serde_json::Value>::new()
+    );
     until(|| {
         placed
             .get("S")

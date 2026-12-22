@@ -811,7 +811,7 @@ fn remote_upload_without_hardlinks_publishes_only_to_a_free_archive_path() {
     write_stub(&bin, "link", "#!/bin/sh\nexit 1\n");
     fs::create_dir(&archived).unwrap();
     transport::upload(&exec, &local, target).unwrap_err();
-    assert!(sorted_names(&archived).is_empty());
+    assert_eq!(sorted_names(&archived), Vec::<String>::new());
     assert_eq!(sorted_names(&dir), [ARCHIVE_NAME]);
 }
 

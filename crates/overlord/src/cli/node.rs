@@ -804,7 +804,15 @@ mod tests {
                 "is not placed on a node"
             };
             assert!(err.message().contains(expected), "{err}");
-            assert!(local.lock().unwrap().sessions["Remote"].running);
+            assert!(
+                local
+                    .lock()
+                    .unwrap()
+                    .sessions
+                    .get("Remote")
+                    .unwrap()
+                    .running
+            );
         }
     }
 
