@@ -317,6 +317,7 @@ describe("the live view of a server-browser tab", () => {
 
     say(socket, { tab: tab({ held: true }), type: "state" });
     expect(screen.queryByRole("alert")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("application"));
   });
 
   it.each([" café ", ""])("accepts the exact edited prompt response %j", async (response) => {

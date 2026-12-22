@@ -67,6 +67,12 @@ export function BrowserLiveView({ id }: { readonly id: string }) {
   return <BrowserScreen id={id} key={attempt} onReconnect={() => setAttempt((n) => n + 1)} />;
 }
 
+const PAGE_KEYS = [
+  { key: "Tab", keyCode: 9, label: "Tab", shiftKey: false },
+  { key: "Tab", keyCode: 9, label: "Shift+Tab", shiftKey: true },
+  { key: "Escape", keyCode: 27, label: "Escape", shiftKey: false },
+] as const;
+
 function keyInputOf(event: KeyboardEvent<HTMLElement>): KeyInput {
   return {
     altKey: event.altKey,
@@ -77,6 +83,53 @@ function keyInputOf(event: KeyboardEvent<HTMLElement>): KeyInput {
     metaKey: event.metaKey,
     shiftKey: event.shiftKey,
   };
+}
+
+/** A local control can focus the page before the key that activated it is released. */
+function ownsKeyEvent(pressed: { current: Set<string> | null }, code: string, down: boolean) {
+  if (!down) {
+    return pressed.current?.delete(code) ?? false;
+  }
+  pressed.current ??= new Set();
+  pressed.current.add(code);
+  return true;
+}
+
+function PageKeyControls({ send }: { readonly send: (frame: string) => void }) {
+  return (
+    <fieldset className="min-w-0 shrink-0 border-t border-border">
+      <legend className="sr-only">Send keys to the page</legend>
+      <div className="flex flex-wrap items-center gap-2 px-4 py-2">
+        <span aria-hidden="true" className="text-xs text-muted-foreground">
+          Send to page:
+        </span>
+        {PAGE_KEYS.map(({ key, keyCode, label, shiftKey }) => (
+          <Button
+            aria-label={`Send ${label} to the page`}
+            key={label}
+            onClick={() => {
+              const input = {
+                altKey: false,
+                code: key,
+                ctrlKey: false,
+                key,
+                keyCode,
+                metaKey: false,
+                shiftKey,
+              };
+              send(keyFrame("down", input));
+              send(keyFrame("up", input));
+            }}
+            size="dense"
+            type="button"
+            variant="outline"
+          >
+            {label}
+          </Button>
+        ))}
+      </div>
+    </fieldset>
+  );
 }
 
 /** Where `event` is on the page the picture shows, in the page's CSS pixels; null before the first frame. */
@@ -120,8 +173,8 @@ function LiveHeader({
 }) {
   const owner = tab?.owner ?? null;
   return (
-    <div className="flex shrink-0 items-center gap-3 border-b border-border px-4 py-2">
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+    <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border px-4 py-2">
+      <div className="flex min-w-0 flex-1 basis-32 flex-col gap-0.5">
         <span className="truncate text-sm font-medium">
           {tab === null || tab.title === "" ? "Browser tab" : tab.title}
         </span>
@@ -277,6 +330,7 @@ function BrowserScreen({
   const toggle = useRef<HTMLButtonElement>(null);
   const reconnect = useRef<HTMLButtonElement>(null);
   const keyboardHelp = useId();
+  const forwardedKeys = useRef<Set<string> | null>(null);
   const pressed = useRef<{ button: "left" | "middle" | "right"; x: number; y: number } | null>(
     null,
   );
@@ -333,6 +387,7 @@ function BrowserScreen({
     }
     if (!held) {
       pressed.current = null;
+      forwardedKeys.current?.clear();
     } else if (focusOnHold.current) {
       focusOnHold.current = false;
       surface.current?.focus();
@@ -396,11 +451,8 @@ function BrowserScreen({
     }
   };
   const onKey = (down: boolean, event: KeyboardEvent<HTMLElement>) => {
-    if (!held || event.nativeEvent.isComposing) {
-      return;
-    }
     // Keep normal focus navigation local and let Escape return directly to Hand back.
-    if (event.key === "Tab") {
+    if (!held || event.nativeEvent.isComposing || event.key === "Tab") {
       return;
     }
     if (event.key === "Escape") {
@@ -412,7 +464,7 @@ function BrowserScreen({
     }
     const input = keyInputOf(event);
     // The paste shortcut is left to the browser: it answers with a paste event carrying the text.
-    if (isPasteShortcut(input)) {
+    if (isPasteShortcut(input) || !ownsKeyEvent(forwardedKeys, input.code || input.key, down)) {
       return;
     }
     event.preventDefault();
@@ -447,11 +499,20 @@ function BrowserScreen({
           className="shrink-0 border-b border-border px-4 py-1 text-xs text-muted-foreground"
           id={keyboardHelp}
         >
-          Tab moves focus out of the page. Escape focuses Hand back.
+          Tab and Shift+Tab move focus locally. Escape focuses Hand back.
         </p>
       ) : null}
       {tab?.dialog != null && !ended ? (
-        <LiveDialog dialog={tab.dialog} onAnswer={actOnPage} />
+        <LiveDialog
+          dialog={tab.dialog}
+          onAnswer={(frame) => {
+            actOnPage(frame);
+            if (held) {
+              // Restore focus now: a later socket update must not pull the user back from another control.
+              surface.current?.focus({ preventScroll: true });
+            }
+          }}
+        />
       ) : null}
       <div className="flex min-h-0 flex-1 flex-col overflow-auto bg-muted">
         <div
@@ -487,6 +548,7 @@ function BrowserScreen({
           )}
         </div>
       </div>
+      {held ? <PageKeyControls send={send} /> : null}
       {link.kind === "live" || link.kind === "connecting" ? null : (
         <div
           className="flex shrink-0 items-center gap-3 border-t border-border px-4 py-2 text-sm text-muted-foreground"
