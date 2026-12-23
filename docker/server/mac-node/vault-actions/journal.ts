@@ -223,6 +223,14 @@ export class VaultJournal {
             enrollment TEXT NOT NULL, staged_snapshot TEXT NOT NULL,
             PRIMARY KEY (enrollment, staged_snapshot)
           ) STRICT, WITHOUT ROWID;
+          CREATE TABLE IF NOT EXISTS latest_rotations (
+            enrollment TEXT NOT NULL, mutation_key TEXT NOT NULL, operation TEXT NOT NULL,
+            PRIMARY KEY (enrollment, mutation_key), UNIQUE (enrollment, operation)
+          ) STRICT, WITHOUT ROWID;
+          CREATE TABLE IF NOT EXISTS private_recovery_vaults (
+            enrollment TEXT NOT NULL, account_id TEXT NOT NULL, vault_id TEXT NOT NULL,
+            PRIMARY KEY (enrollment, account_id, vault_id)
+          ) STRICT, WITHOUT ROWID;
         `);
         if (
           !db
@@ -241,6 +249,22 @@ export class VaultJournal {
 
   get enrollmentId(): string {
     return this.#enrollmentId;
+  }
+
+  pinPrivateRecoveryVault(vault: OnePasswordVault): void {
+    this.#db
+      .query("INSERT INTO private_recovery_vaults VALUES (?, ?, ?) ON CONFLICT DO NOTHING")
+      .run(this.#enrollment, vault.accountId, vault.vaultId);
+  }
+
+  isPrivateRecoveryVault(vault: OnePasswordVault): boolean {
+    return (
+      this.#db
+        .query(
+          "SELECT 1 FROM private_recovery_vaults WHERE enrollment = ? AND account_id = ? AND vault_id = ?",
+        )
+        .get(this.#enrollment, vault.accountId, vault.vaultId) !== null
+    );
   }
 
   close(): void {
@@ -399,12 +423,17 @@ export class VaultJournal {
     handoffPlanDigest: string,
     caller: NativeCaller,
   ): boolean {
-    return this.#confirmedBoundSnapshot(
-      id,
-      "rotated_and_verified",
-      snapshot,
-      handoffPlanDigest,
-      caller,
+    return (
+      this.#confirmedBoundSnapshot(
+        id,
+        "rotated_and_verified",
+        snapshot,
+        handoffPlanDigest,
+        caller,
+      ) &&
+      this.#db
+        .query("SELECT 1 FROM latest_rotations WHERE enrollment = ? AND operation = ?")
+        .get(this.#enrollment, id) !== null
     );
   }
 
@@ -627,6 +656,11 @@ export class VaultJournal {
                 release();
                 return "reconciliation_required" as const;
               }
+              this.#db
+                .query(`INSERT INTO latest_rotations (enrollment, mutation_key, operation)
+                  VALUES (?, ?, ?) ON CONFLICT (enrollment, mutation_key)
+                  DO UPDATE SET operation = excluded.operation`)
+                .run(this.#enrollment, mutationKey, id);
             }
             assertChanged(
               this.#db

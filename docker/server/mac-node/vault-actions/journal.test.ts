@@ -263,7 +263,23 @@ it("share creation survives an interruption and transport uncertainty keeps a se
   });
 });
 
-it("confirmed rotation spends a staged snapshot, not an entire account forever", async () => {
+it("keeps a private recovery vault pinned across restart for its exact account and enrollment", async () => {
+  await temporaryJournal((_path, open, close) => {
+    const journal = open();
+    expect(journal.isPrivateRecoveryVault(vault)).toBe(false);
+    journal.pinPrivateRecoveryVault(vault);
+    journal.pinPrivateRecoveryVault(vault);
+    close(journal);
+
+    const reopened = open();
+    expect(reopened.isPrivateRecoveryVault(vault)).toBe(true);
+    expect(reopened.isPrivateRecoveryVault({ ...vault, accountId: "d".repeat(26) })).toBe(false);
+    expect(reopened.isPrivateRecoveryVault({ ...vault, vaultId: "d".repeat(26) })).toBe(false);
+    expect(open("other-enrollment").isPrivateRecoveryVault(vault)).toBe(false);
+  });
+});
+
+it("only the latest dispatched rotation can prove handoff, even when its outcome is unknown", async () => {
   await temporaryJournal((_path, open) => {
     const journal = open();
     const chosen = {
@@ -286,9 +302,25 @@ it("confirmed rotation spends a staged snapshot, not an entire account forever",
     );
     const repeat = operation(restarted.reserve(request(7, "rotate_database"), caller, chosen));
     expect(repeat.dispatch(snapshot)).toBe("reconciliation_required");
-    const next = operation(restarted.reserve(request(8, "rotate_database"), caller, chosen));
-    expect(
-      next.dispatch({ ref: ItemRef.onePassword(vault, "d".repeat(26))!, revision: 1 }),
-    ).toBeUndefined();
+    expect(restarted.confirmedRotation(id, snapshot, handoff, caller)).toBe(true);
+    const next = operation(
+      restarted.reserve(request(8, "rotate_database"), caller, {
+        ...chosen,
+        targetDigest: "b".repeat(64),
+      }),
+    );
+    expect(restarted.confirmedRotation(id, snapshot, handoff, caller)).toBe(true);
+    const replacement = { ref: ItemRef.onePassword(vault, "d".repeat(26))!, revision: 1 };
+    expect(next.dispatch(replacement)).toBeUndefined();
+    expect(journal.confirmedRotation(id, snapshot, handoff, caller)).toBe(false);
+    expect(journal.confirmedRotation(next.request.operationId, replacement, handoff, caller)).toBe(
+      false,
+    );
+    next.finish({ state: "unknown" });
+    const reopened = open();
+    expect(reopened.confirmedRotation(id, snapshot, handoff, caller)).toBe(false);
+    expect(reopened.status(original.request, caller)?.outcome).toEqual({
+      state: "rotated_and_verified",
+    });
   });
 });

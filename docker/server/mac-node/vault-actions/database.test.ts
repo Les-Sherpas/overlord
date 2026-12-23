@@ -12,6 +12,7 @@ import type {
   DatabasePrincipal,
   DatabaseProfile,
   DatabaseRecovery,
+  DatabaseRouteEvidence,
   DatabaseSecretSource,
 } from "./database.ts";
 import {
@@ -133,20 +134,28 @@ function newFixture() {
     handoffReady: true,
     revokeDuringChange: false,
     driftDuringSelect: false,
+    routeDriftAt: undefined as "staged" | "handoff" | undefined,
     handleFieldId: recovery.fieldId,
   };
   let policyRevision = "current-policy";
   let revisionWatch: (() => void) | undefined;
+  let dbaRouteDrifted = false;
   const client: DatabaseClientPort = {
     async connectWithoutCredentials(endpoint): Promise<CredentialFreeDatabaseConnection> {
       checkpoints.push("credential-free route");
+      let authenticatedDba = false;
       return {
-        evidence: {
-          endpoint,
-          deviceId: scenario.unsafeRoute ? "other-tailnet-device" : enrollment.headscaleDeviceId,
-          route: "direct_native_headscale",
-          tls: "verified_before_authentication",
-          credentials: "protected_from_query_audit_replication_and_diagnostics",
+        get evidence(): DatabaseRouteEvidence {
+          return {
+            endpoint:
+              authenticatedDba && dbaRouteDrifted
+                ? { ...endpoint, headscaleRoute: "drifted-route" }
+                : endpoint,
+            deviceId: scenario.unsafeRoute ? "other-tailnet-device" : enrollment.headscaleDeviceId,
+            route: "direct_native_headscale",
+            tls: "verified_before_authentication",
+            credentials: "protected_from_query_audit_replication_and_diagnostics",
+          };
         },
         async authenticateDba(account, secret) {
           bytesSeen.push(secret);
@@ -156,6 +165,7 @@ function newFixture() {
           ) {
             return;
           }
+          authenticatedDba = true;
           return {
             currentUser: async () => scenario.actor,
             inspectAccount: async (account) => rows.get(accountKey(account))?.inspection,
@@ -219,6 +229,9 @@ function newFixture() {
       );
     },
     resolveStaged: async (credential, lease) => {
+      if (scenario.routeDriftAt === "staged") {
+        dbaRouteDrifted = true;
+      }
       const handle = SecretHandle.createRecovery(
         new TextEncoder().encode("rotator-test-canary"),
         lease,
@@ -241,7 +254,12 @@ function newFixture() {
         handle,
       };
     },
-    handoffReady: async () => (scenario.handoffReady ? "confirmed_ready" : undefined),
+    handoffReady: async () => {
+      if (scenario.routeDriftAt === "handoff") {
+        dbaRouteDrifted = true;
+      }
+      return scenario.handoffReady ? "confirmed_ready" : undefined;
+    },
   };
   const workflow = new DatabaseWorkflow(client, secrets);
 
@@ -450,6 +468,22 @@ it("role/policy drift, unavailable handoff and changed prior restrictions each s
     expect(f.changed).toEqual([]);
   } finally {
     f.close();
+  }
+});
+
+it("refuses authenticated DBA route drift during staged-secret or handoff preflight", async () => {
+  for (const phase of ["staged", "handoff"] as const) {
+    const f = await prepared();
+    try {
+      f.scenario.routeDriftAt = phase;
+      expect((await f.run(3, "rotate_database")).outcome).toEqual({
+        state: "refused",
+        code: "unsafe_database_route",
+      });
+      expect(f.changed).toEqual([]);
+    } finally {
+      f.close();
+    }
   }
 });
 

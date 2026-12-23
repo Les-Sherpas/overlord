@@ -752,6 +752,12 @@ export class DatabaseWorkflow {
         return refuse("database_preflight_failed");
       }
 
+      const mutationRoutesMatch = () =>
+        route === approvedRoute &&
+        dba === session &&
+        verifyRoute === approvedVerifyRoute &&
+        routeMatches(approvedRoute, profile.endpoint, lease) &&
+        routeMatches(approvedVerifyRoute, profile.endpoint, lease);
       const result = await staged.handle.consumeRecovery(
         lease,
         action.recovery.snapshot,
@@ -761,7 +767,7 @@ export class DatabaseWorkflow {
           if (revoked) {
             return refuse(revoked);
           }
-          if (!routeMatches(approvedVerifyRoute, profile.endpoint, lease)) {
+          if (!mutationRoutesMatch()) {
             return refuse("unsafe_database_route");
           }
           const blocked = persist(() => operation.dispatch(action.recovery.snapshot));
@@ -769,7 +775,7 @@ export class DatabaseWorkflow {
             return refuse(blocked);
           }
           dispatched = true;
-          if (failure()) {
+          if (failure() || !mutationRoutesMatch()) {
             return unknown();
           }
           const changed = await untilAborted(signal, () =>
@@ -806,12 +812,7 @@ export class DatabaseWorkflow {
           ) {
             return validationFailed();
           }
-          if (
-            (await inspectFingerprint()) !== baseline ||
-            failure() ||
-            !routeMatches(approvedRoute, profile.endpoint, lease) ||
-            !routeMatches(approvedVerifyRoute, profile.endpoint, lease)
-          ) {
+          if ((await inspectFingerprint()) !== baseline || failure() || !mutationRoutesMatch()) {
             return validationFailed();
           }
           return persist(() =>

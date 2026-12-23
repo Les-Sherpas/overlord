@@ -275,7 +275,7 @@ it("inspect → private save → one verified host-row rotation → separately a
     };
     const adapter = new OnePasswordAdapter(
       app,
-      { vault, checkBlacklist: () => Promise.resolve("clear") },
+      { vault, purpose: "private_recovery", checkBlacklist: () => Promise.resolve("clear") },
       {
         checkEligibility: () => Promise.resolve({ revision: "fixture-effective-policy" }),
         privateRoute(mailbox) {
@@ -476,7 +476,6 @@ it("inspect → private save → one verified host-row rotation → separately a
       "save_new:execute",
       "save_new:reconcile_save",
       "rotate_database:execute",
-      "share_recipient:execute", // The existing-item attempt is refused by the provider snapshot guard.
       "share_recipient:execute",
     ]);
     expect(events).toEqual([

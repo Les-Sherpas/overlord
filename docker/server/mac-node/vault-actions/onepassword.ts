@@ -1,4 +1,5 @@
 import process from "node:process";
+import { isDeepStrictEqual } from "node:util";
 import {
   AllowedRecipientType,
   AllowedType,
@@ -41,6 +42,8 @@ export type OnePasswordSdk = {
 
 export interface OnePasswordProfile {
   readonly vault: OnePasswordVault;
+  // Trusted local provisioning, never inferred from provider tags or a request.
+  readonly purpose: "ordinary" | "private_recovery";
   // Read authoritative current local policy. Missing/unreadable policy is not permission.
   readonly checkBlacklist: (
     vault: OnePasswordVault,
@@ -362,6 +365,7 @@ function shareCreated(
 
 export class OnePasswordAdapter {
   readonly #vault: OnePasswordVault;
+  readonly #purpose: OnePasswordProfile["purpose"];
   readonly #approvals = new WeakMap<ShareApproval, ApprovalBinding>();
   readonly #sdk: OnePasswordSdk;
   readonly #checkBlacklist: OnePasswordProfile["checkBlacklist"];
@@ -377,12 +381,17 @@ export class OnePasswordAdapter {
       accountId: profile.vault.accountId,
       vaultId: profile.vault.vaultId,
     });
+    this.#purpose = profile.purpose;
     this.#checkBlacklist = profile.checkBlacklist;
     this.#shareCapability = shareCapability;
   }
 
   get vault(): OnePasswordVault {
     return this.#vault;
+  }
+
+  #matchesPurpose(privateRecovery?: true): boolean {
+    return this.#purpose === (privateRecovery === true ? "private_recovery" : "ordinary");
   }
 
   async #blacklist(itemId?: string): Promise<Refusal | undefined> {
@@ -452,6 +461,9 @@ export class OnePasswordAdapter {
       if (!authorized(authorization, "share_recipient")) {
         return failure("scope_revoked");
       }
+      if (!this.#matchesPurpose()) {
+        return failure("recovery_not_confirmed");
+      }
       const result = await this.#read(ref, authorization);
       if (!live(authorization)) {
         return failure("scope_revoked");
@@ -476,6 +488,9 @@ export class OnePasswordAdapter {
     try {
       if (!authorized(authorization, "rotate_database")) {
         return failure("scope_revoked");
+      }
+      if (!this.#matchesPurpose(true)) {
+        return failure("recovery_not_confirmed");
       }
       if (!Number.isSafeInteger(snapshot.revision) || snapshot.revision < 1) {
         return failure("invalid_selection");
@@ -535,6 +550,9 @@ export class OnePasswordAdapter {
     try {
       if (!authorized(authorization, "save_new")) {
         return { outcome: refused("scope_revoked") };
+      }
+      if (!this.#matchesPurpose(privateRecovery)) {
+        return { outcome: refused("recovery_not_confirmed") };
       }
       const { title, username } = draft;
       if (!validDraft({ title, username })) {
@@ -640,6 +658,9 @@ export class OnePasswordAdapter {
       if (!authorized(authorization, "save_new")) {
         return { outcome: refused("scope_revoked") };
       }
+      if (!this.#matchesPurpose(privateRecovery)) {
+        return { outcome: refused("recovery_not_confirmed") };
+      }
       const { title, username } = draft;
       if (!validDraft({ title, username })) {
         return { outcome: refused("invalid_selection") };
@@ -722,7 +743,16 @@ export class OnePasswordAdapter {
     return undefined;
   }
 
-  async #prepare(selection: OnePasswordShareSelection): Promise<LocalResult<PreparedShare>> {
+  async #prepare(
+    selection: OnePasswordShareSelection,
+    signal?: AbortSignal,
+  ): Promise<LocalResult<PreparedShare>> {
+    if (signal?.aborted) {
+      return failure("scope_revoked");
+    }
+    if (!this.#matchesPurpose(selection.privateRecovery)) {
+      return failure("recovery_not_confirmed");
+    }
     const { snapshot, mailbox, ttlSeconds, viewLimit } = selection;
     if (
       !Number.isSafeInteger(snapshot.revision) ||
@@ -743,14 +773,23 @@ export class OnePasswordAdapter {
       return failure("invalid_selection");
     }
     const denied = await this.#blacklist(itemId);
+    if (signal?.aborted) {
+      return failure("scope_revoked");
+    }
     if (denied) {
       return failure(denied);
     }
     const route = await this.#privateRoute(mailbox);
+    if (signal?.aborted) {
+      return failure("scope_revoked");
+    }
     if (!route.ok) {
       return route;
     }
     const eligibilityRevision = await this.#eligibility(snapshot);
+    if (signal?.aborted) {
+      return failure("scope_revoked");
+    }
     if (!eligibilityRevision) {
       return failure("provider_policy");
     }
@@ -760,6 +799,9 @@ export class OnePasswordAdapter {
     let recipients: ValidRecipient[];
     try {
       policy = await shares.getAccountPolicy(this.#vault.vaultId, itemId);
+      if (signal?.aborted) {
+        return failure("scope_revoked");
+      }
       stamp = policyStamp(policy);
       if (!stamp) {
         return failure("provider_policy");
@@ -771,6 +813,9 @@ export class OnePasswordAdapter {
       recipients = await shares.validateRecipients(policy, [mailbox]);
     } catch {
       return failure("provider_policy");
+    }
+    if (signal?.aborted) {
+      return failure("scope_revoked");
     }
     const recipient =
       Array.isArray(recipients) && recipients.length === 1 ? recipients[0] : undefined;
@@ -789,6 +834,7 @@ export class OnePasswordAdapter {
   async prepareShare(
     request: ActionRequest,
     selection: OnePasswordShareSelection,
+    signal?: AbortSignal,
   ): Promise<LocalResult<OnePasswordShareApproval>> {
     try {
       if (request.action !== "share_recipient" || request.provider !== "1password") {
@@ -800,7 +846,16 @@ export class OnePasswordAdapter {
         revision: selection.snapshot.revision,
       });
       const { mailbox, ttlSeconds, viewLimit, privateRecovery } = selection;
-      const prepared = await this.#prepare({ snapshot, mailbox, ttlSeconds, viewLimit });
+      const prepared = await this.#prepare(
+        {
+          snapshot,
+          mailbox,
+          ttlSeconds,
+          viewLimit,
+          ...(privateRecovery ? { privateRecovery } : {}),
+        },
+        signal,
+      );
       if (!prepared.ok) {
         return prepared;
       }
@@ -808,6 +863,9 @@ export class OnePasswordAdapter {
       const denied = routeRefusal(route, mailbox);
       if (denied) {
         return failure(denied);
+      }
+      if (signal?.aborted) {
+        return failure("scope_revoked");
       }
       const approval = new ShareApproval(snapshot, mailbox, route.id, privateRecovery);
       this.#approvals.set(approval, { request: boundRequest, policyStamp, eligibilityRevision });
@@ -842,6 +900,9 @@ export class OnePasswordAdapter {
       ) {
         return refused("approval_denied");
       }
+      if (!this.#matchesPurpose(approval.privateRecovery)) {
+        return refused("recovery_not_confirmed");
+      }
       const read = await this.#read(
         approval.snapshot.ref,
         authorization,
@@ -854,7 +915,9 @@ export class OnePasswordAdapter {
       if (item.tags.includes(privateRecoveryTag) !== (approval.privateRecovery === true)) {
         return refused("recovery_not_confirmed");
       }
-      const prepared = await this.#prepare(approval);
+      // Retain the checked content independently of the SDK's returned object.
+      const checkedItem = structuredClone(item);
+      const prepared = await this.#prepare(approval, authorization.signal);
       if (!prepared.ok) {
         return refused(prepared.code);
       }
@@ -881,8 +944,28 @@ export class OnePasswordAdapter {
       if (routeAfterDispatch || !dispatchRecorded) {
         return refused(routeAfterDispatch ?? "storage_unavailable");
       }
+      const fresh = await this.#read(
+        approval.snapshot.ref,
+        authorization,
+        approval.snapshot.revision,
+      );
+      if (!fresh.ok) {
+        return refused(fresh.code);
+      }
+      if (!isDeepStrictEqual(checkedItem, fresh.value.item)) {
+        return refused("stale_snapshot");
+      }
+      const routeBeforeMint = routeRefusal(route, approval.mailbox, approval.routeId);
+      if (!live(authorization)) {
+        return refused("scope_revoked");
+      }
+      if (routeBeforeMint) {
+        return refused(routeBeforeMint);
+      }
+      // This last local read is not atomic with the provider's create. The
+      // independent eligibility proof must still establish enforcement at create.
       dispatched = true;
-      const link = await this.#sdk.items.shares.create(item, policy, {
+      const link = await this.#sdk.items.shares.create(fresh.value.item, policy, {
         recipients: [{ type: "Email", parameters: { email: recipient.parameters.email } }],
         expireAfter: ItemShareDuration.OneHour,
         oneTimeOnly: true,
@@ -956,9 +1039,11 @@ export async function connectDesktopOnePassword(
   }
   try {
     const { accountId, vaultId } = profile.vault;
+    const { purpose, checkBlacklist } = profile;
     const vault = Object.freeze({ accountId, vaultId });
     if (
       !(itemIdPattern.test(accountId) && itemIdPattern.test(vaultId)) ||
+      (purpose !== "ordinary" && purpose !== "private_recovery") ||
       (await verifyWorker(vault)) !== true
     ) {
       return failure("not_configured");
@@ -968,9 +1053,7 @@ export async function connectDesktopOnePassword(
       integrationName: "Overlord Mac Vault Actions",
       integrationVersion: "1.0.0",
     });
-    return success(
-      new OnePasswordAdapter(client, { vault, checkBlacklist: profile.checkBlacklist }),
-    );
+    return success(new OnePasswordAdapter(client, { vault, purpose, checkBlacklist }));
   } catch {
     return failure("provider_unavailable");
   }

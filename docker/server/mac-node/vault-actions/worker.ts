@@ -22,7 +22,11 @@ export type ActionReply = Receipt | { readonly state: "invalid_envelope" };
 export interface NativeActionPlan {
   readonly target: NativeTarget;
   readonly mutationKey?: MutationKey;
-  prepare?(caller: NativeCaller, journal: VaultJournal): Promise<Refusal | undefined>;
+  prepare?(
+    caller: NativeCaller,
+    journal: VaultJournal,
+    signal: AbortSignal,
+  ): Promise<Refusal | undefined>;
   execute(lease: NativeLease, operation: JournalOperation, journal: VaultJournal): Promise<void>;
   reconcileSave?(lease: NativeLease, journal: VaultJournal): Promise<Refusal | undefined>;
 }
@@ -84,8 +88,9 @@ export class NativeActionWorker {
       }
       reserved = true;
       const prepare = plan.prepare?.bind(plan);
+      const signal = pending.signal;
       const unready =
-        prepare && (await untilAborted(pending.signal, () => prepare(caller, this.#journal)));
+        prepare && (await untilAborted(signal, () => prepare(caller, this.#journal, signal)));
       const preflightDenied = pending.failure() ?? unready;
       if (preflightDenied) {
         return operation.finish({ state: "refused", code: preflightDenied });

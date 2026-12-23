@@ -106,6 +106,9 @@ export function saveNewPlan(
     target,
     mutationKey,
     prepare(caller, journal): Promise<Refusal | undefined> {
+      if (!recovery && journal.isPrivateRecoveryVault(vault)) {
+        return Promise.resolve("recovery_not_confirmed");
+      }
       return Promise.resolve(inspected(caller, journal) ? undefined : "database_preflight_failed");
     },
     async execute(lease, operation, journal): Promise<void> {
@@ -128,6 +131,12 @@ export function saveNewPlan(
       }
       if (!lease.valid()) {
         operation.finish({ state: "refused", code: lease.failure() ?? "scope_revoked" });
+        return;
+      }
+      if (source.kind === "private_recovery") {
+        journal.pinPrivateRecoveryVault(vault);
+      } else if (journal.isPrivateRecoveryVault(vault)) {
+        operation.finish({ state: "refused", code: "recovery_not_confirmed" });
         return;
       }
       const bytes =
@@ -263,7 +272,11 @@ export async function checkRecoveryHandoff(
   }
   // This is a metadata-only provider/recipient/transport check, not an
   // authorization to execute the future share or a replacement for Touch ID.
-  const allowed = await adapter.prepareShare(request, { ...selection, privateRecovery: true });
+  const allowed = await adapter.prepareShare(
+    request,
+    { ...selection, privateRecovery: true },
+    lease.signal,
+  );
   return allowed.ok && allowed.value.routeId === selection.routeId && lease.valid()
     ? "confirmed_ready"
     : undefined;
@@ -303,22 +316,28 @@ export function shareRecipientPlan(
   const mutationKey = shareMutationKey(snapshot, mailbox);
   let approval: OnePasswordShareApproval | undefined;
   const verifiedRotation = (caller: NativeCaller, journal: VaultJournal): boolean =>
-    origin.kind === "existing" ||
-    journal.confirmedRotation(origin.rotationOperation, snapshot, target.digest, caller);
+    origin.kind === "existing"
+      ? !journal.isPrivateRecoveryVault(item.vault)
+      : journal.isPrivateRecoveryVault(item.vault) &&
+        journal.confirmedRotation(origin.rotationOperation, snapshot, target.digest, caller);
   return {
     target,
     mutationKey,
-    async prepare(caller, journal): Promise<Refusal | undefined> {
+    async prepare(caller, journal, signal): Promise<Refusal | undefined> {
       if (!verifiedRotation(caller, journal)) {
         return "recovery_not_confirmed";
       }
-      const ready = await adapter.prepareShare(request, {
-        snapshot,
-        mailbox,
-        ttlSeconds,
-        viewLimit,
-        ...(origin.kind === "private_recovery" ? { privateRecovery: true } : {}),
-      });
+      const ready = await adapter.prepareShare(
+        request,
+        {
+          snapshot,
+          mailbox,
+          ttlSeconds,
+          viewLimit,
+          ...(origin.kind === "private_recovery" ? { privateRecovery: true } : {}),
+        },
+        signal,
+      );
       if (!ready.ok) {
         return ready.code;
       }

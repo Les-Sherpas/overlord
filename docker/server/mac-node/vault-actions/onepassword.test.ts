@@ -120,7 +120,7 @@ function overview({
   };
 }
 
-function synthetic() {
+function synthetic(purpose: OnePasswordProfile["purpose"] = "ordinary") {
   const events: string[] = [];
   const shareInputs: Parameters<OnePasswordSdk["items"]["shares"]["create"]>[] = [];
   const saves: ItemCreateParams[] = [];
@@ -146,6 +146,7 @@ function synthetic() {
     saveReplyLost: false,
     shareReplyLost: false,
     onShare: undefined as (() => void) | undefined,
+    onPolicy: undefined as (() => void) | undefined,
     link,
     send: async (): Promise<OnePasswordDeliveryEvidence | undefined> => ({
       kind: "accepted",
@@ -186,6 +187,7 @@ function synthetic() {
           assert.equal(vaultId, scope.vaultId);
           assert.equal(itemId, id);
           events.push("policy");
+          state.onPolicy?.();
           return state.policy;
         },
         async validateRecipients(policy, recipients) {
@@ -206,7 +208,7 @@ function synthetic() {
       },
     },
   };
-  const profile: OnePasswordProfile = { vault: scope, checkBlacklist: async () => state.blacklist };
+  const profile = { vault: scope, purpose, checkBlacklist: async () => state.blacklist };
   const sharing: OnePasswordShareCapability = {
     async checkEligibility() {
       return state.eligible ? { revision: "synthetic-test-proof" } : undefined;
@@ -350,7 +352,9 @@ it("lost save acknowledgment reconciles only unique exact-scope original tagged 
 });
 
 it("a lost private recovery save cannot be reconciled or shared as an ordinary item", async () => {
-  const { adapter, checkpoint, events, sends, shareInputs, saves, state } = synthetic();
+  const { adapter, checkpoint, events, profile, sends, shareInputs, saves, state } =
+    synthetic("private_recovery");
+  profile.purpose = "ordinary";
   const requestSave = request("save_new");
   const authorization = auth(requestSave);
   const secret = SecretHandle.create(new TextEncoder().encode(secretText), authorization, "save")!;
@@ -367,7 +371,10 @@ it("a lost private recovery save cannot be reconciled or shared as an ordinary i
   ]);
 
   const scan = { authorization: auth(requestSave), operationId: requestSave.operationId, draft };
-  assert.deepEqual((await adapter.reconcileSave(scan)).outcome, unknown);
+  assert.deepEqual((await adapter.reconcileSave(scan)).outcome, {
+    state: "refused",
+    code: "recovery_not_confirmed",
+  });
   const privateScan = { ...scan, privateRecovery: true } as const;
   const saved = state.current;
   state.current = { ...saved, tags: [...saved.tags, "unexpected-tag"] };
@@ -380,21 +387,23 @@ it("a lost private recovery save cannot be reconciled or shared as an ordinary i
   const req = request("share_recipient");
   const shareAuth = auth(req);
   const selected = { ...selection, snapshot: recovered.snapshot };
-  const refused = { state: "refused", code: "recovery_not_confirmed" };
-  assert.deepEqual(await adapter.select(recovered.snapshot.ref, shareAuth), {
-    ok: false,
-    code: "recovery_not_confirmed",
-  });
-  const approval = await approvalFor(adapter, req, selected);
+  const denial = { ok: false, code: "recovery_not_confirmed" };
+  state.current = {
+    ...saved,
+    version: 2,
+    tags: saved.tags.filter((tag) => tag !== "overlord-private-recovery"),
+  };
+  assert.deepEqual(await adapter.select(recovered.snapshot.ref, shareAuth), denial);
   assert.deepEqual(
-    await adapter.shareRecipient({ authorization: shareAuth, approval, checkpoint }),
-    refused,
+    await adapter.prepareShare(req, { ...selected, snapshot: { ref, revision: 2 } }),
+    denial,
   );
   assert.ok(!events.includes("journal:create_share"));
   assert.deepEqual(shareInputs, []);
   assert.deepEqual(sends, []);
 
   const privateSelection = { ...selected, privateRecovery: true } as const;
+  state.current = saved;
   const mismatched = await approvalFor(adapter, req, privateSelection);
   state.current = {
     ...saved,
@@ -402,7 +411,7 @@ it("a lost private recovery save cannot be reconciled or shared as an ordinary i
   };
   assert.deepEqual(
     await adapter.shareRecipient({ authorization: shareAuth, approval: mismatched, checkpoint }),
-    refused,
+    { state: "refused", code: "recovery_not_confirmed" },
   );
   state.current = saved;
   const handoff = await approvalFor(adapter, req, privateSelection);
@@ -413,7 +422,7 @@ it("a lost private recovery save cannot be reconciled or shared as an ordinary i
 });
 
 it("rotation may resolve only the fixed password from a live exact staged snapshot", async () => {
-  const { adapter, state } = synthetic();
+  const { adapter, state } = synthetic("private_recovery");
   const authorization = auth(request("rotate_database"));
   assert.deepEqual(await adapter.recoverySecret(selection.snapshot, authorization), {
     ok: false,
@@ -474,6 +483,7 @@ it("approval is metadata-only, then the exact item and literal email get one hou
     "policy",
     "recipients",
     "journal:create_share",
+    "get",
     "create_share",
     "journal:share_created",
     "journal:deliver",
@@ -489,6 +499,60 @@ it("approval is metadata-only, then the exact item and literal email get one hou
   });
   assert.deepEqual(sends, [link]);
   assertRedacted(JSON.stringify(receipt(req, result)));
+});
+
+it("revocation during the account-policy lookup prevents recipient validation", async () => {
+  for (const phase of ["prepare", "dispatch"] as const) {
+    const { state, adapter, checkpoint, events } = synthetic();
+    const req = request("share_recipient");
+    const controller = new AbortController();
+    const revokeOnPolicy = () => controller.abort();
+    if (phase === "prepare") {
+      state.onPolicy = revokeOnPolicy;
+      assert.deepEqual(await adapter.prepareShare(req, selection, controller.signal), {
+        ok: false,
+        code: "scope_revoked",
+      });
+      assert.deepEqual(events, ["policy"]);
+    } else {
+      const approval = await approvalFor(adapter, req);
+      state.onPolicy = revokeOnPolicy;
+      const outcome = await adapter.shareRecipient({
+        authorization: auth(req, () => true, controller.signal),
+        approval,
+        checkpoint,
+      });
+      assert.deepEqual(outcome, { state: "refused", code: "scope_revoked" });
+      assert.deepEqual(events.slice(2), ["get", "policy"]);
+    }
+  }
+});
+
+it("an item edited during the durable dispatch checkpoint never mints", async () => {
+  for (const drift of ["revision", "content"] as const) {
+    const { state, adapter, checkpoint, events, sends, shareInputs } = synthetic();
+    const req = request("share_recipient");
+    const approval = await approvalFor(adapter, req);
+    const outcome = await adapter.shareRecipient({
+      authorization: auth(req),
+      approval,
+      checkpoint: async (stage) => {
+        const persisted = await checkpoint(stage);
+        if (stage === "create_share") {
+          if (drift === "revision") {
+            state.current = item({ version: 2 });
+          } else {
+            state.current.title = "Edited while recording dispatch";
+          }
+        }
+        return persisted;
+      },
+    });
+    assert.deepEqual(outcome, { state: "refused", code: "stale_snapshot" });
+    assert.deepEqual(events.slice(-2), ["journal:create_share", "get"]);
+    assert.deepEqual(shareInputs, []);
+    assert.deepEqual(sends, []);
+  }
 });
 
 it("requires present permission and the same provider policy approved before touching the dispatcher", async () => {
