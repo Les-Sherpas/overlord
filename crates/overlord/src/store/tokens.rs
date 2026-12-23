@@ -18,6 +18,13 @@ const SESSION_PREFIX: &str = "ovl_a_";
 const USER_PREFIX: &str = "ovl_u_";
 const CONDITION_PREFIX: &str = "ovl_c_";
 
+/// Reserve all client-token namespaces even when a token has expired or never existed.
+pub(crate) fn has_client_token_prefix(token: &str) -> bool {
+    [SESSION_PREFIX, USER_PREFIX, CONDITION_PREFIX]
+        .into_iter()
+        .any(|prefix| token.starts_with(prefix))
+}
+
 /// The kind a user's token is minted with: the previous release's name for the user, which is all it reads, so a
 /// rollback keeps every client signed in. Schema step 86 admits [`USER_PRINCIPAL`] beside it; the next release mints
 /// that, renames the rows and drops this.

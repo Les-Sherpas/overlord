@@ -359,6 +359,74 @@ async fn under_ask_the_question_is_withdrawn_once_the_slot_no_longer_waits_for_i
 }
 
 #[tokio::test]
+async fn under_ask_reassignment_reopens_only_the_withdrawn_approval_prompt_on_the_same_head() {
+    use crate::store::asks::{AskState, latest_question, settle_ask};
+
+    for answer in [None, Some("hold"), Some("go")] {
+        let fx = Fx::new();
+        set_auto_merge(&fx, "ask");
+        merge_slot(&fx, "ready");
+        orchestrator(&fx);
+        fx.session("Bob");
+        super::auto_ready::open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
+        round(&fx, T0 + 1.0).await;
+        let original = latest_question(&fx.db(), "Lead", "merge-call-1")
+            .unwrap()
+            .unwrap();
+        if let Some(action) = answer {
+            let data = json!({ "action": action }).to_string();
+            assert!(
+                settle_ask(
+                    &fx.db(),
+                    original.id,
+                    AskState::Answered,
+                    Some(&data),
+                    Some("user"),
+                    T0 + 2.0,
+                )
+                .unwrap()
+            );
+            if action == "go" {
+                crate::merge::slots::approve(&fx.db(), KEY, 1, T0 + 2.0).unwrap();
+            }
+        }
+
+        crate::store::tickets::assign(&fx.db(), KEY, "fix", "Bob", T0 + 3.0).unwrap();
+        round(&fx, T0 + 4.0).await;
+        assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+        assert!(approval_questions(&fx).is_empty());
+
+        record_passing_review(&fx, HEAD_A, T0 + 5.0);
+        round(&fx, T0 + 6.0).await;
+        assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+        let current = latest_question(&fx.db(), "Lead", "merge-call-1")
+            .unwrap()
+            .unwrap();
+        if answer.is_none() {
+            assert_ne!(current.id, original.id, "the withdrawn card stays retired");
+            assert_eq!(approval_questions(&fx).len(), 1);
+            round(&fx, T0 + 7.0).await;
+            assert_eq!(
+                latest_question(&fx.db(), "Lead", "merge-call-1")
+                    .unwrap()
+                    .unwrap()
+                    .id,
+                current.id,
+                "the reopened prompt stays open rather than being replaced every round"
+            );
+        } else {
+            assert_eq!(current.id, original.id, "the user's answer stands");
+            assert!(approval_questions(&fx).is_empty());
+        }
+        assert_eq!(
+            told_orch(&fx).contains(&ready_to_call(HEAD_A)),
+            answer == Some("go"),
+            "only approval permits a call"
+        );
+    }
+}
+
+#[tokio::test]
 async fn under_deploys_ask_a_slot_of_a_repo_that_deploys_raises_the_question_like_under_ask() {
     let fx = Fx::new();
     set_auto_merge(&fx, "deploys-ask");

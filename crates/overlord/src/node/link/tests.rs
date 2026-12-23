@@ -13,17 +13,21 @@ use std::time::Duration;
 use overlord_core::Error;
 use overlord_core::clock::FakeClock;
 use overlord_db::{Db, testdb};
-use overlord_node_proto::enroll::{ChallengeAnswer, ChallengeOffer};
-use overlord_node_proto::session::{OwnerReviewMethod, OwnerReviewRequest};
+use overlord_node_proto::enroll::{ChallengeAccept, ChallengeAnswer, ChallengeOffer, Handshake};
+use overlord_node_proto::session::{
+    OwnerReviewMethod, OwnerReviewReceipt, OwnerReviewRequest, OwnerReviewVerdict,
+};
 use overlord_node_proto::{
     AckBody, Body, CAPABILITY_OWNER_REVIEW, ErrorCode, Frame, FrameId, HelloBody, HostFacts,
-    LoadBody, MAJOR, NodeCaps, NodeId, NodeUpgrade, NodeUpgradeState, SendBody, SendMessage,
-    decode,
+    LoadBody, MAJOR, NodeCaps, NodeId, NodeUpgrade, NodeUpgradeState, OwnerReviewBody, SendBody,
+    SendMessage, decode,
 };
 
 use super::{
-    ANSWER_MAX_BYTES, CALL_WITHIN, HANDSHAKES_MAX, LIVE_CHECK, LOAD_STALE, Links, TAKEN_AHEAD_MAX,
+    ANSWER_MAX_BYTES, CALL_WITHIN, HANDSHAKES_MAX, LIVE_CHECK, LOAD_STALE, Links,
+    REVIEW_START_WITHIN, TAKEN_AHEAD_MAX,
 };
+use crate::node::channel::{Ephemeral, Side, sealed};
 use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
 use crate::node::registry::{forget_mimic_instance, revoke};
@@ -110,6 +114,126 @@ async fn a_legacy_unsealed_node_cannot_admit_an_owner_review_even_if_it_claims_s
     ));
 }
 
+#[tokio::test]
+async fn owner_review_replays_its_original_completion_when_the_ack_wait_and_first_save_fail() {
+    let (central, identity) = central();
+    let mut node = NodeEnd::answer_sealed(central.connect(), &identity).await;
+    assert_eq!(node.ack().await, 0);
+    let mut caps = load();
+    caps.capabilities.push(CAPABILITY_OWNER_REVIEW.to_owned());
+    node.send("load", 1, Body::Load(caps));
+    assert_eq!(node.ack().await, 1);
+    central
+        .links
+        .placed
+        .place("A", identity.node(), LAPTOP, "folders/A")
+        .unwrap();
+    let (claim, _) = central.links.placed.claimed("A").unwrap();
+
+    let request = {
+        let db = central.links.db.lock().unwrap();
+        db.conn().execute_batch(
+            "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+             INSERT INTO sessions (workspace, name, created_ts) VALUES ('/w', 'A', 0);
+             INSERT INTO subjects (workspace, slug, session, created_ts) VALUES ('/w', 'fix', 'A', 0);
+             INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha,
+                                     state, ordered_ts, updated_ts)
+             VALUES ('/w', 1, 'o/r', 'main', 'fix', 'A', 2, lower(hex(zeroblob(20))), 'preparing', 0, 0);
+             UPDATE merge_slot SET head_sha = replace(head_sha, '0', 'a');
+             INSERT INTO merge_review_targets (workspace,slot_no,repo,pr,head,base,base_tip,merge_base)
+             SELECT workspace,slot_no,repo,pr,head_sha,base,head_sha,replace(head_sha,'a','b')
+               FROM merge_slot;
+             CREATE TEMP TRIGGER fail_review_save BEFORE INSERT ON merge_owner_review_receipts
+             BEGIN SELECT RAISE(ABORT, 'temporarily unavailable'); END;",
+        ).unwrap();
+        let target = crate::merge::slots::owner_review_target(&db, "/w", "A", "o/r", 2).unwrap();
+        OwnerReviewRequest {
+            workspace: "/w".to_owned(),
+            repository: "o/r".to_owned(),
+            pull_request: 2,
+            method: OwnerReviewMethod::OmpReview,
+            slot_no: target.slot_no,
+            head: target.head,
+            merge_base: target.merge_base,
+            incarnation: target.incarnation,
+            epoch: target.epoch,
+        }
+    };
+    let waiting = {
+        let (links, id, request) = (central.links.clone(), identity.node().clone(), request.clone());
+        tokio::spawn(async move { links.owner_review(&id, "A", claim, &request).await })
+    };
+    let Body::OwnerReview(OwnerReviewBody::Start { run_id, expires_at_ms, .. }) =
+        node.frame().await.body
+    else {
+        panic!("no review start");
+    };
+    assert!(expires_at_ms > 1_090_000, "a waking child gets longer than the old 90s");
+    let overlap = tokio::time::timeout(
+        Duration::from_secs(2),
+        central.links.owner_review(identity.node(), "A", claim, &request),
+    )
+    .await
+    .unwrap()
+    .unwrap_err();
+    assert!(matches!(overlap, Error::Refused { .. }));
+
+    central.clock.advance(REVIEW_START_WITHIN);
+    assert!(matches!(waiting.await.unwrap(), Err(Error::Unanswered(_))));
+
+    let completion = Body::OwnerReview(OwnerReviewBody::Completed {
+        owner: "A".to_owned(),
+        receipt: OwnerReviewReceipt {
+            version: 1,
+            run_id: run_id.clone(),
+            session_id: "abcd0000-0000-4000-8000-000000000001".to_owned(),
+            method: OwnerReviewMethod::OmpReview,
+            repository: request.repository.clone(),
+            pull_request: request.pull_request,
+            head: request.head.clone(),
+            merge_base: request.merge_base.clone(),
+            started_at: "1970-01-01T00:16:41Z".to_owned(),
+            completed_at: "1970-01-01T00:16:42Z".to_owned(),
+            verdict: OwnerReviewVerdict::Findings,
+            open_findings: 1,
+            summary: "Native review found a regression".to_owned(),
+        },
+    });
+    node.send("review", 2, completion.clone());
+    assert_eq!(node.wire.rx.recv().await, None, "a failed save closes without ack");
+    central.links.db.lock().unwrap().conn()
+        .execute_batch("DROP TRIGGER fail_review_save;")
+        .unwrap();
+
+    let mut node = NodeEnd::answer_sealed(central.connect(), &identity).await;
+    assert_eq!(node.ack().await, 1, "the native completion was not consumed");
+    node.send("review", 2, completion);
+    assert_eq!(node.ack().await, 2, "the saved completion is acknowledged");
+    let stored: String = central.links.db.lock().unwrap().conn()
+        .query_row("SELECT run_id FROM merge_owner_review_receipts", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(stored, run_id);
+
+    // Replayed completions do not need a fresh heartbeat, but new starts must not use the
+    // old link's advertised capability after a restart or release rollback.
+    for capabilities in [None, Some("owner-review:v1")] {
+        if let Some(cap) = capabilities {
+            let mut heartbeat = load();
+            heartbeat.capabilities.push(cap.to_owned());
+            node.send("old-capability", 3, Body::Load(heartbeat));
+            assert_eq!(node.ack().await, 3);
+        }
+        let unsupported = tokio::time::timeout(
+            Duration::from_secs(2),
+            central.links.owner_review(identity.node(), "A", claim, &request),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(unsupported.message().contains("does not support owner review receipts"));
+    }
+}
+
 /// `LAPTOP` enrolled with a fresh key: its identity, as `node join` writes it.
 fn enrolled(db: &Db) -> NodeIdentity {
     let code = issue(db, LAPTOP, 100.0).unwrap();
@@ -171,6 +295,36 @@ impl NodeEnd {
             node: identity.node().clone(),
         };
         (end, first)
+    }
+
+    async fn answer_sealed(mut wire: Wire, identity: &NodeIdentity) -> NodeEnd {
+        let offer: ChallengeOffer = serde_json::from_str(&wire.rx.recv().await.unwrap()).unwrap();
+        let ephemeral = Ephemeral::generate().unwrap();
+        let handshake = Handshake {
+            node: identity.node().clone(),
+            challenge: offer.challenge,
+            central_ephemeral: offer.ephemeral.unwrap(),
+            node_ephemeral: ephemeral.public().clone(),
+            central_key: offer.central_key.unwrap(),
+        };
+        let answer = ChallengeAnswer {
+            v: MAJOR,
+            node: identity.node().clone(),
+            signature: identity.sign_handshake(&handshake),
+            ephemeral: Some(ephemeral.public().clone()),
+        };
+        assert!(wire.send(serde_json::to_string(&answer).unwrap()));
+        let accept: ChallengeAccept = serde_json::from_str(&wire.rx.recv().await.unwrap()).unwrap();
+        assert!(super::super::channel::verify_accept(
+            &handshake.central_key,
+            &handshake,
+            &accept
+        ));
+        let keys = ephemeral.agree(&handshake.central_ephemeral, &handshake, Side::Node).unwrap();
+        NodeEnd {
+            wire: sealed(wire, keys),
+            node: identity.node().clone(),
+        }
     }
 
     fn send(&self, id: &str, seq: u64, body: Body) {

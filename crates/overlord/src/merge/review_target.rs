@@ -9,7 +9,9 @@ use overlord_db::Db;
 use super::attach::repo_auth;
 use super::gh::{call_with, gh_failed};
 use super::gh_rest;
-use super::slots::{Slot, invalidate_review_base, observe_review_base, observed_merge_base};
+use super::slots::{
+    ReviewObservation, Slot, invalidate_review_base, observe_review_base, prepare_review_base,
+};
 use crate::github_app::daemon::GhAuth;
 use crate::locks::lock;
 use crate::sha::{is_sha40, short};
@@ -20,6 +22,7 @@ pub(super) struct PrTarget<'a> {
     pub base: &'a str,
     pub base_tip: &'a str,
     pub head: &'a str,
+    pub observation: ReviewObservation,
 }
 
 /// Re-read an open slot's pull request before a review starts, its result is recorded, or it is handed to land.
@@ -39,6 +42,8 @@ pub(crate) async fn current(
     let auth = repo_auth(db, exec, github, &slot.workspace, &slot.repo).await?;
     let reader = Arc::clone(exec);
     let repo = slot.repo.clone();
+    let observation = ReviewObservation::begin(&lock(db), slot)?
+        .ok_or_else(|| Error::refused("the slot changed before reading its review target"))?;
     let (found, auth) = tokio::task::spawn_blocking(move || {
         let found = gh_rest::pull(
             reader.as_ref(),
@@ -46,13 +51,15 @@ pub(crate) async fn current(
             &repo,
             pr,
             crate::github_quota::wall_now(),
-        )?
-        .filter(|found| found.pr_state() == PrState::Open)
-        .ok_or_else(|| Error::refused(format!("{repo}#{pr} is not open")))?;
+        )?;
         Ok::<_, Error>((found, auth))
     })
     .await
     .map_err(Error::internal)??;
+    let Some(found) = found.filter(|found| found.pr_state() == PrState::Open) else {
+        invalidate_review_base(&lock(db), slot, observation, now)?;
+        return Err(Error::refused(format!("{}#{pr} is not open", slot.repo)));
+    };
     observe(
         db,
         exec,
@@ -62,6 +69,7 @@ pub(crate) async fn current(
             base: &found.base.name,
             base_tip: &found.base.sha,
             head: &found.head.sha,
+            observation,
         },
         now,
     )
@@ -77,6 +85,7 @@ pub(super) async fn observe(
     now: f64,
 ) -> Result<String, Error> {
     if target.head != slot.head_sha {
+        invalidate_review_base(&lock(db), slot, target.observation, now)?;
         return Err(Error::refused(format!(
             "slot {} is on {}, not {}: refresh to the current PR head before reviewing it",
             slot.label(),
@@ -85,7 +94,7 @@ pub(super) async fn observe(
         )));
     }
     if target.base != slot.base {
-        invalidate_review_base(&lock(db), slot, now)?;
+        invalidate_review_base(&lock(db), slot, target.observation, now)?;
         return Err(Error::refused(format!(
             "slot {} targets {}, but GitHub now shows {}: reattach the PR to update its base before reviewing",
             slot.label(),
@@ -93,7 +102,9 @@ pub(super) async fn observe(
             target.base
         )));
     }
-    if let Some(merge_base) = observed_merge_base(&lock(db), slot, target.base_tip)? {
+    if let Some(merge_base) =
+        prepare_review_base(&lock(db), slot, target.observation, target.base_tip)?
+    {
         return Ok(merge_base);
     }
     let reader = Arc::clone(exec);
@@ -105,15 +116,23 @@ pub(super) async fn observe(
         merge_base(reader.as_ref(), &auth, &repo, &base_tip, &head)
     })
     .await
-    .map_err(Error::internal)?;
+    .map_err(Error::internal)
+    .and_then(|found| found);
     let db = lock(db);
     match found {
         Ok(merge_base) => {
-            observe_review_base(&db, slot, target.base_tip, &merge_base, now)?;
+            observe_review_base(
+                &db,
+                slot,
+                target.observation,
+                target.base_tip,
+                &merge_base,
+                now,
+            )?;
             Ok(merge_base)
         }
         Err(error) => {
-            invalidate_review_base(&db, slot, now)?;
+            invalidate_review_base(&db, slot, target.observation, now)?;
             Err(error)
         }
     }

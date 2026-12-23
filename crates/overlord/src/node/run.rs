@@ -247,7 +247,7 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     hosting.set_review_sink(ReviewSink::new(move |owner, _, receipt, _| {
         receipts.send(Body::OwnerReview(OwnerReviewBody::Completed {
             owner: owner.to_owned(),
-            receipt,
+            receipt: receipt.clone(),
         }))?;
         Ok(())
     }))?;

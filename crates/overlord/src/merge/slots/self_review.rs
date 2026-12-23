@@ -1,7 +1,7 @@
 //! Authenticated owner reviews of the exact PR head and independently observed merge base. `merge_review` records
 //! the latest receipt, but only the managed review host can supply evidence or a verdict.
 
-use super::rows::{Slot, SlotState, event, event_kind, slot_of_no};
+use super::rows::{Slot, SlotState, event, event_kind};
 use crate::sha::short;
 use overlord_core::Error;
 use overlord_db::Db;
@@ -328,22 +328,73 @@ fn lookup_review_base(
     ).optional()?)
 }
 
-fn target_is_current(db: &Db, slot: &Slot) -> Result<bool, Error> {
-    Ok(
-        slot_of_no(db, &slot.workspace, slot.slot_no)?.is_some_and(|current| {
-            current.state.is_open()
-                && slot.pr.is_some()
-                && current.pr == slot.pr
-                && current.repo == slot.repo
-                && current.head_sha == slot.head_sha
-                && current.base == slot.base
-        }),
-    )
+/// Orders GitHub PR reads for a slot across the daemon and CLI, independently of comparison completion.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ReviewObservation(i64);
+
+impl ReviewObservation {
+    /// Reserve an observation before dispatching its PR read. An outdated slot cannot reserve one.
+    pub(crate) fn begin(db: &Db, slot: &Slot) -> Result<Option<Self>, Error> {
+        db.atomically(|| {
+            Ok(db
+                .conn()
+                .query_row(
+                    &format!(
+                        "UPDATE merge_slot SET review_observation=review_observation+1
+                          WHERE workspace=?1 AND slot_no=?2 AND repo=?3 AND pr=?4 AND head_sha=?5 AND base=?6
+                            AND state IN {}
+                          RETURNING review_observation",
+                        SlotState::LIVE_ATTACHED_SQL,
+                    ),
+                    params![slot.workspace, slot.slot_no, slot.repo, slot.pr, slot.head_sha, slot.base],
+                    |r| r.get(0).map(Self),
+                )
+                .optional()?)
+        })
+    }
+
+    fn require_current(self, db: &Db, slot: &Slot) -> Result<(), Error> {
+        let current: bool = db.conn().query_row(
+            &format!(
+                "SELECT EXISTS (SELECT 1 FROM merge_slot
+                   WHERE workspace=?1 AND slot_no=?2 AND repo=?3 AND pr=?4 AND head_sha=?5 AND base=?6
+                     AND review_observation=?7 AND state IN {})",
+                SlotState::LIVE_ATTACHED_SQL,
+            ),
+            params![slot.workspace, slot.slot_no, slot.repo, slot.pr, slot.head_sha, slot.base, self.0],
+            |r| r.get(0),
+        )?;
+        if current {
+            Ok(())
+        } else {
+            Err(Error::refused(
+                "the slot's review target observation was superseded; read the current PR again",
+            ))
+        }
+    }
+}
+
+/// Reuse an exact comparison or hide the old target while the new base tip is being compared.
+pub(crate) fn prepare_review_base(
+    db: &Db,
+    slot: &Slot,
+    observation: ReviewObservation,
+    base_tip: &str,
+) -> Result<Option<String>, Error> {
+    db.atomically(|| {
+        observation.require_current(db, slot)?;
+        let cached = observed_merge_base(db, slot, base_tip)?;
+        if cached.is_none() {
+            clear_review_base(db, slot)?;
+        }
+        Ok(cached)
+    })
 }
 
 pub(crate) fn observe_review_base(
     db: &Db,
     slot: &Slot,
+    observation: ReviewObservation,
     base_tip: &str,
     merge_base: &str,
     now: f64,
@@ -354,9 +405,7 @@ pub(crate) fn observe_review_base(
         ));
     }
     db.atomically(|| {
-        if !target_is_current(db, slot)? {
-            return Err(Error::refused("the slot's review target changed while observing its merge base"));
-        }
+        observation.require_current(db, slot)?;
         db.conn().execute(
             "INSERT INTO merge_review_targets (workspace,slot_no,repo,pr,head,base,base_tip,merge_base)
              VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
@@ -369,17 +418,25 @@ pub(crate) fn observe_review_base(
     })
 }
 
-pub(crate) fn invalidate_review_base(db: &Db, slot: &Slot, now: f64) -> Result<(), Error> {
+pub(crate) fn invalidate_review_base(
+    db: &Db,
+    slot: &Slot,
+    observation: ReviewObservation,
+    now: f64,
+) -> Result<(), Error> {
     db.atomically(|| {
-        if target_is_current(db, slot)? {
-            db.conn().execute(
-                "DELETE FROM merge_review_targets WHERE workspace=?1 AND slot_no=?2",
-                params![slot.workspace, slot.slot_no],
-            )?;
-            demote_unreviewed(db, &slot.workspace, slot.slot_no, now)?;
-        }
-        Ok(())
+        observation.require_current(db, slot)?;
+        clear_review_base(db, slot)?;
+        demote_unreviewed(db, &slot.workspace, slot.slot_no, now)
     })
+}
+
+fn clear_review_base(db: &Db, slot: &Slot) -> Result<(), Error> {
+    db.conn().execute(
+        "DELETE FROM merge_review_targets WHERE workspace=?1 AND slot_no=?2",
+        params![slot.workspace, slot.slot_no],
+    )?;
+    Ok(())
 }
 
 struct LatestReceipt {
@@ -459,7 +516,7 @@ pub(crate) fn self_review_passes(db: &Db, key: &str, slot: &Slot) -> Result<bool
     Ok(self_review_on(db, key, slot)?.is_some_and(|r| r.findings == 0))
 }
 
-const OWN_REVIEW: &str = "use `merge_review_start` to run OMP's `/review` or `ocr delegate` on that exact head and merge base, then record it with `merge_review`";
+const OWN_REVIEW: &str = "use `merge_review_start` with `omp-review` on that exact head and merge base, then record it with `merge_review`";
 
 /// What the slot's owner must do before the current head can pass the review gate.
 pub(super) fn self_review_problem(
@@ -537,7 +594,7 @@ pub(crate) fn test_seed_review_receipt(
         )
         .unwrap()
         .to_string();
-        observe_review_base(db, slot, TEST_REVIEW_BASE_TIP, TEST_REVIEW_BASE, now)?;
+        test_observe_review_base(db, slot, TEST_REVIEW_BASE, now)?;
         accept_review_receipt(
             db,
             key,
@@ -546,6 +603,13 @@ pub(crate) fn test_seed_review_receipt(
             now,
         )
     })
+}
+
+#[cfg(test)]
+fn test_observe_review_base(db: &Db, slot: &Slot, merge_base: &str, now: f64) -> Result<(), Error> {
+    let observation = ReviewObservation::begin(db, slot)?
+        .ok_or_else(|| Error::internal("the fixture slot must have an attached PR"))?;
+    observe_review_base(db, slot, observation, TEST_REVIEW_BASE_TIP, merge_base, now)
 }
 
 #[cfg(test)]
@@ -599,11 +663,13 @@ mod tests {
         reason = "assert that the queried fixture slot, receipt, or status message exists"
     )]
 
+    use super::super::rows::slot_of_no;
     use super::*;
 
     const KEY: &str = "/w";
     const HEAD: &str = "1111111111111111111111111111111111111111";
     const OTHER_BASE: &str = "dddddddddddddddddddddddddddddddddddddddd";
+    const OTHER_TIP: &str = "2222222222222222222222222222222222222222";
 
     fn attached() -> Result<(Db, Slot), Error> {
         let db = overlord_db::testdb();
@@ -653,15 +719,79 @@ mod tests {
             self_review_on(&db, KEY, &slot)?.map(|review| review.ts),
             Some(10.0)
         );
-        observe_review_base(&db, &slot, TEST_REVIEW_BASE_TIP, OTHER_BASE, 11.0)?;
+        test_observe_review_base(&db, &slot, OTHER_BASE, 11.0)?;
         assert!(!self_review_passes(&db, KEY, &slot)?);
+        Ok(())
+    }
+
+    #[test]
+    fn late_comparison_cannot_replace_or_clear_a_newer_review_target() -> Result<(), Error> {
+        let world = overlord_testkit::World::new();
+        let state = overlord_core::state::StateDir::resolve(&world.env)?;
+        let db_path = state.path().join("review-order.db");
+        let db = Db::open(&db_path, &world.env)?;
+        let cli = Db::open(&db_path, &world.env)?;
+        let slot = attach(&db)?;
+        test_record_review(&db, KEY, &slot, &claim(), 10.0)?;
+        db.conn().execute(
+            "UPDATE merge_slot SET state='called', called_ts=11, expires_ts=100, call_ttl_minutes=2",
+            [],
+        )?;
+
+        let older = ReviewObservation::begin(&db, &slot)?.unwrap();
+        assert!(prepare_review_base(&db, &slot, older, OTHER_TIP)?.is_none());
+        let newer = ReviewObservation::begin(&cli, &slot)?.unwrap();
+        assert!(prepare_review_base(&cli, &slot, newer, TEST_REVIEW_BASE_TIP)?.is_none());
+        observe_review_base(
+            &cli,
+            &slot,
+            newer,
+            TEST_REVIEW_BASE_TIP,
+            TEST_REVIEW_BASE,
+            12.0,
+        )?;
+
+        assert!(observe_review_base(&db, &slot, older, OTHER_TIP, OTHER_BASE, 13.0).is_err());
+        assert_eq!(
+            observed_merge_base(&db, &slot, TEST_REVIEW_BASE_TIP)?.as_deref(),
+            Some(TEST_REVIEW_BASE)
+        );
+        assert!(invalidate_review_base(&db, &slot, older, 14.0).is_err());
+        assert!(self_review_passes(&db, KEY, &slot)?);
+        assert_eq!(slot_of_no(&db, KEY, 1)?.unwrap().state, SlotState::Called);
+        Ok(())
+    }
+
+    #[test]
+    fn new_unresolved_base_hides_the_prior_receipt_and_blocks_older_snapshots() -> Result<(), Error> {
+        let (db, slot) = attached()?;
+        test_record_review(&db, KEY, &slot, &claim(), 10.0)?;
+        let older = ReviewObservation::begin(&db, &slot)?.unwrap();
+        let newer = ReviewObservation::begin(&db, &slot)?.unwrap();
+
+        // This read is already fenced out even though its old comparison is still cached.
+        assert!(prepare_review_base(&db, &slot, older, TEST_REVIEW_BASE_TIP).is_err());
+        assert!(prepare_review_base(&db, &slot, newer, OTHER_TIP)?.is_none());
+        assert!(review_merge_base(&db, &slot)?.is_none());
+        assert!(!self_review_passes(&db, KEY, &slot)?);
+        assert!(
+            observe_review_base(&db, &slot, older, TEST_REVIEW_BASE_TIP, TEST_REVIEW_BASE, 11.0)
+                .is_err()
+        );
+
+        invalidate_review_base(&db, &slot, newer, 12.0)?;
+        assert!(
+            observe_review_base(&db, &slot, older, TEST_REVIEW_BASE_TIP, TEST_REVIEW_BASE, 13.0)
+                .is_err()
+        );
+        assert!(owner_review_target(&db, KEY, "Ann", "o/r", 2).is_err());
         Ok(())
     }
 
     #[test]
     fn exact_agent_claims_and_legacy_rows_cannot_supply_a_review() -> Result<(), Error> {
         let (db, slot) = attached()?;
-        observe_review_base(&db, &slot, TEST_REVIEW_BASE_TIP, TEST_REVIEW_BASE, 10.0)?;
+        test_observe_review_base(&db, &slot, TEST_REVIEW_BASE, 10.0)?;
         db.conn().execute(
             "INSERT INTO merge_self_reviews (workspace, repo, pr, sha, tool, findings, summary, session, ts)
              VALUES ('/w', 'o/r', 2, ?1, 'omp-review', 0, 'old claim', 'Ann', 1)",
@@ -733,7 +863,7 @@ mod tests {
         };
         let mut receipt = test_receipt(&slot, &report, 1, "1970-01-01T00:00:10.000Z".into());
         assert!(accept_review_receipt(&db, KEY, "Ann", &receipt, 10.0).is_err());
-        observe_review_base(&db, &slot, TEST_REVIEW_BASE_TIP, TEST_REVIEW_BASE, 10.0)?;
+        test_observe_review_base(&db, &slot, TEST_REVIEW_BASE, 10.0)?;
         assert!(accept_review_receipt(&db, KEY, "Bob", &receipt, 10.0).is_err());
 
         receipt.merge_base = OTHER_BASE.to_owned();
@@ -756,7 +886,7 @@ mod tests {
     fn base_and_assignment_changes_make_previously_recorded_receipts_stale() -> Result<(), Error> {
         let (db, slot) = attached()?;
         test_record_review(&db, KEY, &slot, &claim(), 10.0)?;
-        observe_review_base(&db, &slot, TEST_REVIEW_BASE_TIP, OTHER_BASE, 11.0)?;
+        test_observe_review_base(&db, &slot, OTHER_BASE, 11.0)?;
         assert!(!self_review_passes(&db, KEY, &slot)?);
         assert!(record_self_review(&db, KEY, &slot, &claim(), 12.0).is_err());
 

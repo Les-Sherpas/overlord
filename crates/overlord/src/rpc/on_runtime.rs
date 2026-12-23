@@ -137,6 +137,7 @@ impl Backend for OnRuntime {
         owner: &'a str,
         request: &'a overlord_node_proto::session::OwnerReviewRequest,
         run_id: &'a str,
+        expires_at_ms: u64,
     ) -> BoxFuture<'a, String> {
         let (inner, owner, request, run_id) = (
             self.inner(),
@@ -144,7 +145,17 @@ impl Backend for OnRuntime {
             request.clone(),
             run_id.to_owned(),
         );
-        self.on(async move { inner.node_owner_review(&owner, &request, &run_id).await })
+        let task = self.handle.spawn(async move {
+            inner
+                .node_owner_review(&owner, &request, &run_id, expires_at_ms)
+                .await
+        });
+        // A lost runtime task may already have dispatched this run.
+        Box::pin(async move {
+            task.await.map_err(|e| {
+                Error::Unanswered(format!("owner review reply from session runtime: {e}"))
+            })?
+        })
     }
     fn notify<'a>(&'a self, session: &'a str, text: &'a str) -> BoxFuture<'a, ()> {
         let (inner, session, text) = (self.inner(), session.to_owned(), text.to_owned());

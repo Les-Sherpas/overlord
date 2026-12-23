@@ -34,7 +34,8 @@ use std::time::Duration;
 use overlord_core::{Clock, Error};
 use overlord_node_proto::enroll::{ChallengeAccept, ChallengeAnswer, ChallengeOffer, Handshake};
 use overlord_node_proto::{
-    AckBody, Body, ErrorCode, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId, decode,
+    AckBody, Body, ErrorCode, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId, OwnerReviewBody,
+    decode,
 };
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -143,7 +144,18 @@ impl Outbox {
 
     /// Queue `body` as frame `id`: its `seq`, or [`OutboxFull`] when it would pass the cap.
     pub fn push(&mut self, id: FrameId, body: Body) -> Result<u64, OutboxFull> {
-        self.keep(id, body, true)
+        // Like link control traffic, review replies are needed to settle a central admission.
+        // In particular a native completion is taken from OMP once, so it must enter replay
+        // even while ordinary traffic has exhausted the budget.
+        let capped = !matches!(
+            body,
+            Body::OwnerReview(
+                OwnerReviewBody::Started { .. }
+                    | OwnerReviewBody::Refused { .. }
+                    | OwnerReviewBody::Completed { .. }
+            )
+        );
+        self.keep(id, body, capped)
     }
 
     /// Queue a frame of the link itself (`hello`, `load`, `ack`, `error`) past the cap: the link must go on to drain a

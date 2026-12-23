@@ -30,6 +30,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use overlord_core::clock::to_ms;
 use overlord_core::{Clock, Error};
 use overlord_db::Db;
 use overlord_node_proto::enroll::{
@@ -61,7 +62,8 @@ use super::offline::ParkReason;
 use super::placed::{EventTaken, PlacedSessions, PlacementCall, PlacementId};
 use super::wire::Wire;
 use super::{enroll, registry};
-use crate::rpc::{owner_review, supervisor::COMMAND_TIMEOUT};
+use crate::rpc::owner_review;
+use crate::rpc::supervisor::{BRIEF_PROMPT_TIMEOUT, COMMAND_TIMEOUT, READY_TIMEOUT};
 use crate::vault::{CentralVault, CentralWindow};
 
 /// A node whose last `load` is older than this is offline: three heartbeats missed.
@@ -70,6 +72,14 @@ pub const LOAD_STALE: Duration = Duration::from_secs(45);
 pub const ANSWER_WITHIN: Duration = Duration::from_secs(30);
 /// How long a call waits for the node to acknowledge the central's frame.
 pub const CALL_WITHIN: Duration = Duration::from_secs(30);
+/// One start window: delivery, a cold child's ready frame, negotiation, filter, state, resume,
+/// its fallback prompt, and the review's own state query and admission.
+const REVIEW_START_WITHIN: Duration = Duration::from_secs(
+    CALL_WITHIN.as_secs()
+        + READY_TIMEOUT.as_secs()
+        + 6 * COMMAND_TIMEOUT.as_secs()
+        + BRIEF_PROMPT_TIMEOUT.as_secs(),
+);
 /// How many connections may wait in the challenge at once: past it, a new one is closed before anything is read, so
 /// clients that never answer cannot pile up on the central.
 pub const HANDSHAKES_MAX: usize = 16;
@@ -97,7 +107,7 @@ struct Taken {
     saved: u64,
 }
 
-/// What [`Taken::admit_seq`] did with one `seq`.
+/// How [`Taken`] classifies an incoming `seq` before it is consumed.
 #[derive(Debug, PartialEq, Eq)]
 enum Took {
     New,
@@ -108,18 +118,21 @@ enum Took {
 }
 
 impl Taken {
-    fn admit_seq(&mut self, seq: u64) -> Took {
+    fn classify(&self, seq: u64) -> Took {
         if seq <= self.through || self.ahead.contains(&seq) {
-            return Took::Again;
+            Took::Again
+        } else if seq > self.through.saturating_add(1) && self.ahead.len() >= TAKEN_AHEAD_MAX {
+            Took::TooFarAhead
+        } else {
+            Took::New
         }
-        if seq > self.through.saturating_add(1) && self.ahead.len() >= TAKEN_AHEAD_MAX {
-            return Took::TooFarAhead;
-        }
+    }
+
+    fn consume(&mut self, seq: u64) {
         self.ahead.insert(seq);
         while self.ahead.remove(&(self.through + 1)) {
             self.through += 1;
         }
-        Took::New
     }
 }
 
@@ -155,6 +168,8 @@ struct Conn {
     /// Notified to end the connection now: the node was revoked, or a newer connection replaced this one.
     closed: Arc<Notify>,
     sealed: bool,
+    /// Negotiated anew on every connection; a restarted node may be on an older release.
+    owner_review: bool,
 }
 
 /// One node as the central knows it.
@@ -721,7 +736,10 @@ impl Links {
         claim: PlacementId,
         request: &OwnerReviewRequest,
     ) -> Result<String, Error> {
+        owner_review::validate_review_method(request.method)?;
         let run_id = owner_review::new_run_id()?;
+        let expires_at_ms = to_ms(self.clock.now() + REVIEW_START_WITHIN.as_secs_f64()) as u64;
+        let wait = self.clock.sleep(REVIEW_START_WITHIN);
         let (started, answer) = oneshot::channel();
         {
             let mut nodes = self.nodes();
@@ -731,17 +749,18 @@ impl Links {
                 .ok_or_else(|| {
                     Error::Unavailable(format!("node {} has no sealed uplink", node.0))
                 })?;
-            if !link.load.as_ref().is_some_and(|(load, _)| {
-                load.capabilities
-                    .iter()
-                    .any(|c| c == CAPABILITY_OWNER_REVIEW)
-            }) {
+            if !link.conn.as_ref().is_some_and(|conn| conn.owner_review) {
                 return Err(Error::refused(format!(
                     "node {} does not support owner review receipts",
                     link.name
                 )));
             }
             self.placed.with_owner_review(owner, claim, node, || {
+                if link.owner_reviews.get(owner).is_some_and(|pending| pending.claim == claim) {
+                    return Err(Error::refused(format!(
+                        "rpc {owner}: an owner review is already admitted or awaiting an answer"
+                    )));
+                }
                 self.send_on(
                     link,
                     node,
@@ -749,6 +768,7 @@ impl Links {
                         owner: owner.to_owned(),
                         run_id: run_id.clone(),
                         request: request.clone(),
+                        expires_at_ms,
                     }),
                 )
                 .ok_or_else(|| Error::Unavailable(format!("node {} disconnected", node.0)))?;
@@ -764,40 +784,34 @@ impl Links {
                 Ok(())
             })?;
         }
-        let result = tokio::select! {
+        // Expiry ends this call, not the admission. A node may have dispatched before expiry
+        // and be disconnected while it holds the acknowledgment or its native completion.
+        tokio::select! {
+            biased;
             result = answer => result.unwrap_or_else(|_| Err(Error::Unanswered(format!("rpc {owner}: remote owner review admission ended")))),
-            () = self.clock.sleep(CALL_WITHIN + COMMAND_TIMEOUT + COMMAND_TIMEOUT) => {
-                Err(Error::Unanswered(format!("rpc {owner}: no remote owner review acknowledgment")))
+            () = wait => {
+                Err(Error::Unanswered(format!("rpc {owner}: no remote owner review acknowledgment; it may have started")))
             }
-        };
-        if result.is_err()
-            && let Some(link) = self.nodes().get_mut(node)
-            && link
-                .owner_reviews
-                .get(owner)
-                .is_some_and(|pending| pending.run_id == run_id)
-        {
-            link.owner_reviews.remove(owner);
-        }
-        result.map(|()| run_id)
+        }.map(|()| run_id)
     }
 
-    fn review_answer(&self, node: &NodeId, link: &mut NodeLink, body: &OwnerReviewBody) -> bool {
+    /// The completion is consumed only if its save committed or its admission is definitively invalid.
+    fn review_answer(&self, node: &NodeId, link: &mut NodeLink, body: &OwnerReviewBody) -> Result<bool, Error> {
         if !link.conn.as_ref().is_some_and(|conn| conn.sealed) {
-            return false;
+            return Ok(false);
         }
         let (owner, run_id) = match body {
             OwnerReviewBody::Started { owner, run_id }
             | OwnerReviewBody::Refused { owner, run_id, .. } => (owner, run_id),
             OwnerReviewBody::Completed { owner, receipt } => (owner, &receipt.run_id),
-            OwnerReviewBody::Start { .. } => return false,
+            OwnerReviewBody::Start { .. } => return Ok(false),
         };
         let Some(pending) = link
             .owner_reviews
             .get_mut(owner)
             .filter(|pending| pending.run_id == *run_id)
         else {
-            return false;
+            return Ok(false);
         };
         let result = match body {
             OwnerReviewBody::Started { .. } => {
@@ -817,8 +831,11 @@ impl Links {
                         )
                     })
             }
-            OwnerReviewBody::Start { .. } => return false,
+            OwnerReviewBody::Start { .. } => return Ok(false),
         };
+        if let Err(error @ Error::Internal(_)) = result {
+            return Err(error);
+        }
         let keep = matches!(body, OwnerReviewBody::Started { .. }) && result.is_ok();
         let reviewed = matches!(body, OwnerReviewBody::Completed { .. }) && result.is_ok();
         if let Some(started) = pending.started.take() {
@@ -832,7 +849,7 @@ impl Links {
         if !keep {
             link.owner_reviews.remove(owner);
         }
-        reviewed
+        Ok(reviewed)
     }
 
     /// Run `exec` on the node named `node` and wait for how it ended: its `exec_result`, the frame's `request` a fresh
@@ -1301,6 +1318,7 @@ impl Links {
                 generation,
                 closed: Arc::clone(&closed),
                 sealed: is_sealed,
+                owner_review: false,
             });
             if let Some(replaced) = replaced {
                 replaced.closed.notify_one();
@@ -1479,7 +1497,6 @@ impl Links {
     fn handle_message(&self, node: &NodeId, generation: u64, text: &str) -> Next {
         // Set by a frame that moved a fact the passes weigh; published once the nodes lock is released, below.
         let mut moved = false;
-        let mut slot_reviewed = false;
         let mut nodes = self.nodes();
         let Some(link) = nodes.get_mut(node) else {
             return Next::Close;
@@ -1529,7 +1546,7 @@ impl Links {
             );
             return Next::Go;
         }
-        match link.taken.admit_seq(frame.seq) {
+        match link.taken.classify(frame.seq) {
             Took::New => {}
             Took::Again => {
                 let through = link.taken.through;
@@ -1554,6 +1571,20 @@ impl Links {
                 return Next::Close;
             }
         }
+        let slot_reviewed = if let Body::OwnerReview(body) = &frame.body {
+            match self.review_answer(node, link, body) {
+                Ok(saved) => saved,
+                Err(error) => {
+                    // There is no negative ack that leaves a single message eligible for replay:
+                    // disconnect before taking its seq, so the node resends its existing outbox.
+                    tracing::warn!("node {}: owner review receipt not saved; requesting replay: {error}", link.name);
+                    return Next::Close;
+                }
+            }
+        } else {
+            false
+        };
+        link.taken.consume(frame.seq);
         link.ids.insert(frame.id.clone(), frame.seq);
         let mut next = Next::Go;
         match frame.body {
@@ -1603,6 +1634,9 @@ impl Links {
                 }
             }
             Body::Load(load) => {
+                if let Some(conn) = link.conn.as_mut() {
+                    conn.owner_review = load.capabilities.iter().any(|c| c == CAPABILITY_OWNER_REVIEW);
+                }
                 self.vault.loaded(node, &link.name, &load.windows);
                 if let Some(failed) = load
                     .upgrade
@@ -1663,7 +1697,7 @@ impl Links {
                     let _ = answered.send(Err(error));
                 }
             }
-            Body::OwnerReview(body) => slot_reviewed = self.review_answer(node, link, &body),
+            Body::OwnerReview(_) => {} // Classified and applied before committing the sequence.
             Body::Event(event) => match self.placed.event(node, &link.name, event) {
                 EventTaken::Nothing => {}
                 EventTaken::File { session, file } => {

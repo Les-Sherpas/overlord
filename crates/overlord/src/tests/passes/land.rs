@@ -551,6 +551,87 @@ async fn an_update_restarts_the_call_for_the_ttl_it_was_called_for_not_the_works
     );
 }
 
+#[tokio::test]
+async fn an_adopted_branch_update_warns_its_owner_when_required_ci_never_starts() {
+    let fx = Fx::new();
+    called(&fx);
+    behind(&fx, 2);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "BEHIND",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    fx.exec.on(
+        &format!("commits/{HEAD_B}"),
+        Ran::ok(format!("{HEAD_A} {BASE_TIP}")),
+    );
+    behind(&fx, 0);
+    fx.exec.on(
+        &format!("repos/{MERGE_REPO}/rules/branches/main"),
+        Ran::ok("ci/woodpecker/pr/unit\n"),
+    );
+    open(
+        &fx,
+        HEAD_B,
+        "MERGEABLE",
+        "BLOCKED",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let adopted_at = T0 + 60.0;
+    round(&fx, &mut pass, adopted_at).await;
+    let deadline = adopted_at + REQUIRED_CHECKS_MISSING_SECONDS;
+    round(&fx, &mut pass, deadline - 1.0).await;
+    let missing_ci_notices = || {
+        told(&fx, "Ann")
+            .into_iter()
+            .filter(|notice| notice.contains("never reported on its head"))
+            .collect::<Vec<_>>()
+    };
+    assert!(missing_ci_notices().is_empty(), "time starts at adoption");
+
+    round(&fx, &mut pass, deadline).await;
+    round(&fx, &mut pass, deadline + 1.0).await;
+    let notices = missing_ci_notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(&format!(
+        "never reported on its head {} in 10 minutes (ci/woodpecker/pr/unit)",
+        crate::sha::short(HEAD_B)
+    )));
+    assert!(notices[0].contains("`git commit --allow-empty"));
+    let slot = merge_slot_now(&fx);
+    assert_eq!(
+        (
+            slot.state,
+            slot.head_sha.as_str(),
+            slot.called_ts,
+            slot.expires_ts
+        ),
+        (SlotState::Preparing, HEAD_B, None, None),
+        "warning about CI neither restores the former call nor readies the update"
+    );
+
+    open(
+        &fx,
+        HEAD_B,
+        "MERGEABLE",
+        "CLEAN",
+        &[("ci/woodpecker/pr/unit", Some("SUCCESS"))],
+    );
+    round(&fx, &mut pass, deadline + 2.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+    assert!(merges(&fx).is_empty(), "green does not replace the review");
+
+    record_passing_review(&fx, HEAD_B, deadline + 3.0);
+    round(&fx, &mut pass, deadline + 4.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    assert!(merges(&fx).is_empty(), "ready does not restore the former call");
+}
+
 /// A check the base requires holds the land until it reports. If it never does, the slot returns to its owner
 /// instead of treating the missing check as a policy block.
 #[tokio::test]

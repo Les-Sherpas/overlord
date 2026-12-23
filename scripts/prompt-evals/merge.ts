@@ -112,7 +112,7 @@ function waiting(slot: Slot): Row {
     slot,
     state: "preparing",
     position: 1,
-    waiting: `review missing: no authenticated review on ${short(slot)}: use \`merge_review_start\` to run OMP's \`/review\` or \`ocr delegate\` on that exact head and merge base, then record it with \`merge_review\``,
+    waiting: `review missing: no authenticated review on ${short(slot)}: use \`merge_review_start\` with \`omp-review\` on that exact head and merge base, then record it with \`merge_review\``,
   };
 }
 

@@ -10,6 +10,7 @@ use overlord_db::Db;
 use serde::Serialize;
 
 use crate::idleness::cases::Case;
+use crate::idleness::gate::UNDECLARED_STOP;
 use crate::idleness::json::{BlockerJson, blocker_card_json};
 use crate::merge::ci::{link_verdict, names, slot_ci};
 use crate::merge::policy::{AutoMerge, auto_merge};
@@ -17,9 +18,9 @@ use crate::merge::slots::{Slot, SlotState, live_slots, minutes};
 use crate::merge::train::{carrying_slot, landed_member, landed_slot_rows};
 use crate::sha::short;
 use crate::store::asks::{HandoffWait, handoff_wait, handoff_waits, pending_asks};
-use crate::store::blockers::{BlockerKind, BlockerRow, open_all as open_cards};
+use crate::store::blockers::{self, BlockerKind, BlockerRow, open_all as open_cards};
 use crate::store::sessions::{GONE_SECONDS, read_session};
-use crate::store::task_deps::{DepRow, open_all as open_deps};
+use crate::store::task_deps::{self, DepRow, open_all as open_deps};
 use crate::store::task_links::LinkState;
 use crate::store::tickets::Ticket;
 use overlord_core::github::PrChecks;
@@ -102,6 +103,24 @@ pub fn waiting_on_one(
     slug: &str,
     now: f64,
 ) -> Result<Option<WaitingOn>, Error> {
+    read_waiting_on_one(db, key, slug, now, |_| true)
+}
+
+/// Whether review is actionable apart from the stop card the gate itself would clear.
+pub(crate) fn needs_review_for_gate(db: &Db, key: &str, slug: &str, now: f64) -> Result<bool, Error> {
+    Ok(read_waiting_on_one(db, key, slug, now, |card| {
+        !(card.kind == BlockerKind::BrokenAgent && card.name == UNDECLARED_STOP)
+    })?
+    .is_some_and(|waiting| waiting.kind == WaitingKind::MergeNeedsReview))
+}
+
+fn read_waiting_on_one(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    now: f64,
+    show_card: impl FnMut(&BlockerRow) -> bool,
+) -> Result<Option<WaitingOn>, Error> {
     let tickets = crate::store::tickets::list(db, key)?;
     let Some(t) = tickets
         .iter()
@@ -112,8 +131,18 @@ pub fn waiting_on_one(
     let Some(row) = ticket_rows(db, key)?.remove(slug) else {
         return Ok(None);
     };
-    let sessions: Vec<String> = t.session.iter().cloned().collect();
-    let (deps, cards) = open_records(db, key)?;
+    let sessions = t.session.as_slice();
+    let deps = task_deps::open_of(db, key, slug)?
+        .into_iter()
+        .take(1)
+        .map(|dep| (slug.to_owned(), dep))
+        .collect();
+    let cards = blockers::open_of(db, key, slug)?
+        .into_iter()
+        .find(show_card)
+        .into_iter()
+        .map(|card| (slug.to_owned(), card))
+        .collect();
     let facts = Facts {
         tickets: &tickets,
         queues: SessionQueues::read(
@@ -122,7 +151,7 @@ pub fn waiting_on_one(
             tickets.iter().filter(|q| q.session == t.session),
             now,
         )?,
-        asking: pending_asks(db, &sessions)?
+        asking: pending_asks(db, sessions)?
             .into_iter()
             .filter(|a| !a.is_linked_handoff())
             .map(|a| a.session)

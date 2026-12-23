@@ -266,7 +266,7 @@ impl<'a> Guard<'a> {
 }
 
 /// Why no session merges a pull request (`gh pr merge`, `--admin` included, and the merge API), for every session.
-pub(crate) const MERGE_TOLD: &str = "No session merges a pull request. The owning session runs OMP's `/review` or `ocr delegate` and records the result for the exact current head with `merge_review`. Fix findings, push and review and record the new SHA. Overlord marks the slot ready after a clean recorded review and green CI on that head. Overlord hands off to the merge queue on managed bases; elsewhere the orchestrator calls a ready slot with `merge_call` and Overlord lands it.";
+pub(crate) const MERGE_TOLD: &str = "No session merges a pull request. The owner starts a managed OMP review with `merge_review_start` (`omp-review`) and records the verified result with `merge_review`. Fix findings, then review and record the new head and merge base. Overlord marks the slot ready after a clean recorded review and green CI on that head. Overlord hands off to the merge queue on managed bases; elsewhere the orchestrator calls a ready slot with `merge_call` and Overlord lands it.";
 
 /// What a session other than the main one reads after a refusal whose text does not already route it to the main
 /// session.

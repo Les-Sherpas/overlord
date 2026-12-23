@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use overlord_core::Error;
 use overlord_db::Db;
-use overlord_node_proto::session::{OwnerReviewReceipt, OwnerReviewRequest, OwnerReviewVerdict};
+use overlord_node_proto::session::{
+    OwnerReviewMethod, OwnerReviewReceipt, OwnerReviewRequest, OwnerReviewVerdict,
+};
 
 use crate::merge::slots::{accept_review_receipt, owner_review_target};
 
@@ -14,7 +16,7 @@ use crate::merge::slots::{accept_review_receipt, owner_review_target};
 pub(crate) struct ReviewSink(Arc<ReceiveReview>);
 
 type ReceiveReview =
-    dyn Fn(&str, &OwnerReviewRequest, OwnerReviewReceipt, f64) -> Result<(), Error> + Send + Sync;
+    dyn Fn(&str, &OwnerReviewRequest, &OwnerReviewReceipt, f64) -> Result<(), Error> + Send + Sync;
 
 impl fmt::Debug for ReviewSink {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -24,7 +26,7 @@ impl fmt::Debug for ReviewSink {
 
 impl ReviewSink {
     pub(crate) fn new(
-        receive: impl Fn(&str, &OwnerReviewRequest, OwnerReviewReceipt, f64) -> Result<(), Error>
+        receive: impl Fn(&str, &OwnerReviewRequest, &OwnerReviewReceipt, f64) -> Result<(), Error>
         + Send
         + Sync
         + 'static,
@@ -36,10 +38,20 @@ impl ReviewSink {
         &self,
         owner: &str,
         request: &OwnerReviewRequest,
-        receipt: OwnerReviewReceipt,
+        receipt: &OwnerReviewReceipt,
         now: f64,
     ) -> Result<(), Error> {
         (self.0)(owner, request, receipt, now)
+    }
+}
+
+/// OCR's current delegate does not isolate excluded paths before reading the diff.
+pub(crate) fn validate_review_method(method: OwnerReviewMethod) -> Result<(), Error> {
+    match method {
+        OwnerReviewMethod::OmpReview => Ok(()),
+        OwnerReviewMethod::OcrDelegate => Err(Error::refused(
+            "managed OCR delegate is unavailable: use `omp-review` in `merge_review_start`",
+        )),
     }
 }
 
@@ -81,6 +93,7 @@ pub(crate) fn save(
     receipt: &OwnerReviewReceipt,
     now: f64,
 ) -> Result<(), Error> {
+    validate_review_method(request.method)?;
     if !matches_target(request, receipt) {
         return Err(Error::refused(
             "owner review receipt does not match the admitted target",

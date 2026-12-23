@@ -3577,12 +3577,12 @@ async fn a_check_red_on_a_live_slots_head_tells_the_orchestrator_once_per_head_a
         count_events(&fx.db(), KEY, 1, crate::merge::ci_red::TOLD).unwrap(),
         3
     );
-    let holder: Vec<String> = fx
-        .told
-        .sent()
+    let notices = fx.told.sent();
+    let holder: Vec<_> = notices
         .iter()
         .filter(|n| n.0 == "Ann")
-        .map(|n| head(n).to_owned())
+        .map(head)
+        .filter(|text| text.contains("check red:"))
         .collect();
     assert_eq!(
         holder,
@@ -3854,7 +3854,7 @@ async fn a_retried_close_checks_the_head_again_and_a_closed_pull_request_the_tra
     patches_differ(&fx);
     // The first close fails; before the next round #5 gets a commit the train lacks.
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
-    assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Ready);
+    assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Preparing);
     // #6 was closed unmerged on a head the train never held: closed outside, no merged-in-train event.
     assert_eq!(slot_with_pr(&fx, 6).state, SlotState::Cancelled);
     assert!(
@@ -3867,7 +3867,7 @@ async fn a_retried_close_checks_the_head_again_and_a_closed_pull_request_the_tra
     on_pr(&fx, 5, "OPEN", HEAD_C, None);
     fx.exec.on("gh pr close", Ran::ok(""));
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
-    assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Ready);
+    assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Preparing);
     assert_eq!(
         fx.exec.calls("gh pr close 5 ").len(),
         1,
@@ -3903,12 +3903,12 @@ async fn a_carried_pull_request_with_new_commits_is_told_once_and_left_open_when
             && text.contains("ccccccc")),
         "{sent:?}"
     );
-    // The train merges without #5's new commits: #5 stays open, ready again; #6 is closed with the train.
+    // The train merges without #5's new commits: #5 stays open and needs its own review; #6 closes with the train.
     on_pr(&fx, 30, "MERGED", HEAD_A, Some("m30"));
     fx.exec.on("gh pr close", Ran::ok(""));
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
     let five = slot_with_pr(&fx, 5);
-    assert_eq!(five.state, SlotState::Ready);
+    assert_eq!(five.state, SlotState::Preparing);
     none(&fx.exec.calls("gh pr close 5 "));
     assert_eq!(slot_with_pr(&fx, 6).state, SlotState::Merged);
     assert!(

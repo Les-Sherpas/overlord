@@ -2084,14 +2084,19 @@ async fn moves_a_settled_child_into_a_directory_confirmed_by_its_cwd_and_refuses
 // the quiet point (new)
 
 #[tokio::test]
-async fn owner_review_uses_the_native_completion_not_the_stdout_hint() {
+async fn owner_review_delivers_the_native_completion_after_overlap_and_transient_save_failure() {
     let fake = Fake::new();
     let cache = fake.root().join("review.json");
     let fake = fake.with("FAKE_AGENT_OWNER_REVIEW_CACHE", cache.to_string_lossy());
-    let (sup, logs, _) = supervisor(&fake, &clock(), |_| {});
+    let clock = clock();
+    let (sup, logs, _) = supervisor(&fake, &clock, |_| {});
     let (tx, mut receipts) = tokio::sync::mpsc::unbounded_channel();
+    let fail_save = AtomicBool::new(true);
     sup.set_review_sink(ReviewSink::new(move |_, _, receipt, _| {
-        tx.send(receipt).map_err(Error::internal)
+        if fail_save.swap(false, Ordering::Relaxed) {
+            return Err(Error::internal("test store temporarily busy"));
+        }
+        tx.send(receipt.clone()).map_err(Error::internal)
     }))
     .unwrap();
     let mut launch = spec(&fake);
@@ -2111,7 +2116,17 @@ async fn owner_review_uses_the_native_completion_not_the_stdout_hint() {
         incarnation: 2,
         epoch: 3,
     };
+    let expired = sup
+        .node_owner_review(SESSION, &request, "expired-run", 1_800_000_000_000)
+        .await
+        .unwrap_err();
+    assert!(matches!(expired, Error::Refused { .. }));
+    assert!(expired.message().contains("expired before dispatch"));
+
     let run_id = sup.owner_review(SESSION, &request).await.unwrap();
+    let overlap = sup.owner_review(SESSION, &request).await.unwrap_err();
+    assert!(matches!(overlap, Error::Refused { .. }));
+    assert!(overlap.message().contains("already admitted"));
     let mut cached = json!({
         "type": "owner_review_receipt",
         "version": 1,
@@ -2134,12 +2149,25 @@ async fn owner_review_uses_the_native_completion_not_the_stdout_hint() {
     std::fs::write(&cache, cached.to_string()).unwrap();
 
     fake.processes.emit(pid, &forged);
+    logs.until(&format!(
+        "rpc {SESSION}: retrying owner review receipt delivery: test store temporarily busy"
+    ))
+    .await;
+    std::fs::remove_file(&cache).unwrap();
+    clock.advance(ms(1_000));
     let received = tokio::time::timeout(ms(2_000), receipts.recv())
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(received.run_id, run_id);
     assert_eq!(received.verdict, OwnerReviewVerdict::Findings);
     assert_eq!(received.open_findings, 1);
+    let native: Vec<_> = recorded(&fake)
+        .into_iter()
+        .filter(|command| command["type"] == "owner_review")
+        .map(|command| command["runId"].clone())
+        .collect();
+    assert_eq!(native, [json!(run_id)]);
 
     // A genuine cached object from a different OMP conversation is not an owner review here.
     let next = sup.owner_review(SESSION, &request).await.unwrap();

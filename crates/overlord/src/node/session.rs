@@ -329,12 +329,19 @@ impl NodeSessions {
                 owner,
                 run_id,
                 request,
+                expires_at_ms,
             }) => {
                 let (backend, uplink) = (Arc::clone(&self.backend), Arc::clone(&self.uplink));
                 tokio::spawn(async move {
-                    let result = backend.node_owner_review(&owner, &request, &run_id).await;
+                    let result = backend
+                        .node_owner_review(&owner, &request, &run_id, expires_at_ms)
+                        .await;
                     let reply = match result {
                         Ok(_) => OwnerReviewBody::Started { owner, run_id },
+                        Err(error @ Error::Unanswered(_)) => {
+                            tracing::warn!("node: owner review admission for {owner} is uncertain: {error}");
+                            return;
+                        }
                         Err(error) => OwnerReviewBody::Refused {
                             owner,
                             run_id,

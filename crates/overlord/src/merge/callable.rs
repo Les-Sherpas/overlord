@@ -5,7 +5,7 @@
 //! its head that gate a call ([`super::gh::call_checks`], less the
 //! `merge.ignored-checks` patterns) pass or are none, as GitHub read them this round on the head it holds.
 //!
-//! Each step happens once per (slot, head), logged in `merge_event` with the head as detail once its notice reached the
+//! Each first step is logged in `merge_event` with the head as detail once its notice reached the
 //! orchestrator or, failing it, the main session, so a restart repeats none, a notice nobody took is sent again next
 //! round, and a head that moves starts them over:
 //! - [`TOLD`]: the orchestrator hears "slot N is ready to call" the first round the slot is callable on that head,
@@ -15,6 +15,7 @@
 //! - [`ASKED`]: `merge.auto-merge` asks for the slot and the user has not approved it: the main session raises a `go`
 //!   question ([`question_id`], `merge-call-<slot>`) whose Go answer reaches it as `[ask merge-call-<slot>]`, on which
 //!   it runs `overlord merge approve --slot <slot>`; the question is withdrawn once the slot no longer waits for it.
+//!   A withdrawn, unanswered question can open again when the same head becomes callable again.
 //!
 //! The idle time counts from the later of the slot's [`TOLD`] and the last call of its base that ended: time spent
 //! behind another slot's call is not idle.
@@ -38,7 +39,7 @@ use super::slots::{
 use crate::config::stored::{CALLABLE_NUDGE_SECONDS, CALLABLE_NUDGE_SETTING};
 use crate::lenses::questions::{Question, QuestionKind};
 use crate::sha::short;
-use crate::store::asks::{AskKind, pending_asks, withdraw_question};
+use crate::store::asks::{AskKind, AskState, latest_question, pending_asks, withdraw_question};
 use crate::store::sessions::recorded_main_name;
 use crate::store::stored::stored_seconds;
 use crate::swarm::Swarm;
@@ -125,8 +126,7 @@ pub async fn tell_callable(
                 asking.insert(question_id(slot_no));
             }
             Ok(false) => {}
-            // A slot this round could not read keeps whatever question it has: its head's ASKED is logged, so a
-            // question withdrawn now would never be asked again.
+            // A slot this round could not read keeps whatever question it has.
             Err(e) => {
                 asking.insert(question_id(slot_no));
                 tracing::info!(
@@ -239,40 +239,71 @@ async fn tell_one(
 }
 
 /// `merge.auto-merge` asks for this callable slot (`ask`, or `deploys-ask` on a repository that deploys) and the user
-/// has not approved it: raise the main session's `go` question that asks them (once per head) and tell the
-/// orchestrator to wait for the approval. True while the question should stay open.
+/// has not approved it: raise or reopen the main session's `go` question and tell the orchestrator to wait for the
+/// approval. True while the question should stay open.
 async fn ask_user(s: &Swarm, slot: &Slot, why: &str, lane: &Lane, now: f64) -> Result<bool, Error> {
     let key = &slot.workspace;
-    if !event_logged(&s.db(), key, slot.slot_no, ASKED, &slot.head_sha)? {
-        let effect = deploy_effect(&s.db(), key, slot)?;
-        let main = crate::store::sessions::main_name(&s.db(), key)?;
-        let question = ask_question(slot, why, effect)?;
-        crate::lenses::store::set_question(&s.db(), key, &main, &question, None, now)?;
-        event(&s.db(), key, slot.slot_no, now, ASKED, &slot.head_sha)?;
-        let then = if lane.is_ecluse() {
-            "overlordd hands it to écluse once they approved it; nobody calls it"
-        } else {
-            "you are told once they approved it, then call it. Do not call it before"
-        };
-        let body = format!(
-            "slot {} ({}) is ready to call: {why}. {}: overlord asked the user (a question in the main session's \
-             chat naming its pull request, base {} and {effect}); {then}.",
-            slot.label(),
-            slot.name(),
-            auto_merge(&s.db(), key)?.asks_because(),
-            slot.base
-        );
-        tell(s, slot, &body, "ask").await;
-    }
+    let effect = {
+        let db = s.db();
+        let main = crate::store::sessions::main_name(&db, key)?;
+        let last_asked_head: Option<String> = db
+            .conn()
+            .query_row(
+                "SELECT detail FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3 ORDER BY id DESC LIMIT 1",
+                params![key, slot.slot_no, ASKED],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let asked = last_asked_head.as_deref() == Some(slot.head_sha.as_str());
+        // The card id is reused across heads. An older head's decision cannot be inferred from a newer head's card.
+        if !asked
+            && last_asked_head.is_some()
+            && event_logged(&db, key, slot.slot_no, ASKED, &slot.head_sha)?
+        {
+            return Ok(false);
+        }
+        let id = question_id(slot.slot_no);
+        if asked {
+            match latest_question(&db, &main, &id)?.map(|row| row.state) {
+                Some(AskState::Pending) => return Ok(true),
+                Some(AskState::Answered | AskState::Cancelled) => return Ok(false),
+                Some(AskState::Superseded | AskState::Gone) | None => {}
+            }
+        }
+        let effect = deploy_effect(&db, key, slot)?;
+        let question = ask_question(slot, id, why, effect)?;
+        db.atomically(|| -> Result<(), Error> {
+            crate::lenses::store::set_question(&db, key, &main, &question, None, now)?;
+            if !asked {
+                event(&db, key, slot.slot_no, now, ASKED, &slot.head_sha)?;
+            }
+            Ok(())
+        })?;
+        effect
+    };
+    let then = if lane.is_ecluse() {
+        "overlordd hands it to écluse once they approved it; nobody calls it"
+    } else {
+        "you are told once they approved it, then call it. Do not call it before"
+    };
+    let body = format!(
+        "slot {} ({}) is ready to call: {why}. {}: overlord asked the user (a question in the main session's \
+         chat naming its pull request, base {} and {effect}); {then}.",
+        slot.label(),
+        slot.name(),
+        auto_merge(&s.db(), key)?.asks_because(),
+        slot.base
+    );
+    tell(s, slot, &body, "ask").await;
     Ok(true)
 }
 
 /// The `go` question that asks the user whether the slot may be called: its pull request, base and deploy effect; a Go
 /// answer reaches the main session, which approves the call.
-fn ask_question(slot: &Slot, why: &str, effect: &str) -> Result<Question, Error> {
+fn ask_question(slot: &Slot, id: String, why: &str, effect: &str) -> Result<Question, Error> {
     let pr = slot.pr.unwrap_or_default();
     Question {
-        id: question_id(slot.slot_no),
+        id,
         title: format!("Call merge slot {}?", slot.label()),
         context: vec![
             format!(

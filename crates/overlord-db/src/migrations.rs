@@ -1724,7 +1724,9 @@ fn retire_daemon_reviews(c: &Connection) -> rusqlite::Result<()> {
         [now],
     )?;
     c.execute_batch(
-        "CREATE TABLE merge_review_targets (
+        "ALTER TABLE merge_slot ADD COLUMN review_observation INTEGER NOT NULL DEFAULT 0
+            CHECK (typeof(review_observation) = 'integer' AND review_observation >= 0);
+         CREATE TABLE merge_review_targets (
             workspace TEXT NOT NULL, slot_no INTEGER NOT NULL,
             repo TEXT NOT NULL, pr INTEGER NOT NULL, head TEXT NOT NULL, base TEXT NOT NULL,
             base_tip TEXT NOT NULL, merge_base TEXT NOT NULL,

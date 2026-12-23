@@ -247,13 +247,27 @@ struct ChildRef {
     /// The supervisor requested SIGTERM because this child's frame stream could not be decoded.
     protocol_interrupted: bool,
     /// Lines to its stdin, newline included.
-    stdin: mpsc::UnboundedSender<String>,
+    stdin: mpsc::UnboundedSender<StdinLine>,
     /// True after exit handling (legacy stop policy, even when waiting failed).
     exited: watch::Receiver<bool>,
     /// Separate positive proof for reassign, published before notifying `exited`.
     exit_proved: Arc<AtomicBool>,
     term: mpsc::Sender<ReassignTerm>,
     owner_review: Option<owner_review::Admission>,
+}
+
+#[derive(Debug)]
+struct StdinLine {
+    text: String,
+    /// Only a remote review start expires while queued on the stdin writer.
+    review_start: Option<ReviewStart>,
+}
+
+#[derive(Debug)]
+struct ReviewStart {
+    request_id: String,
+    run_id: String,
+    expires_at_ms: u64,
 }
 
 /// A request whose ownership, cancellation and OS signal result belong to one child's task.
@@ -2324,6 +2338,17 @@ impl Supervisor {
         command: Value,
         kind: ReplyKind,
     ) -> Result<Pending, Error> {
+        self.begin_queued(entry, session, command, kind, None)
+    }
+
+    fn begin_queued(
+        &self,
+        entry: &mut Entry,
+        session: &str,
+        command: Value,
+        kind: ReplyKind,
+        deadline: Option<(&str, u64)>,
+    ) -> Result<Pending, Error> {
         let what = command
             .get("type")
             .and_then(Value::as_str)
@@ -2351,11 +2376,15 @@ impl Supervisor {
         };
         line.insert("id".to_owned(), Value::from(id.clone()));
         let (tx, rx) = oneshot::channel();
-        if child
-            .stdin
-            .send(format!("{}\n", Value::Object(line)))
-            .is_err()
-        {
+        let line = StdinLine {
+            text: format!("{}\n", Value::Object(line)),
+            review_start: deadline.map(|(run_id, expires_at_ms)| ReviewStart {
+                request_id: id.clone(),
+                run_id: run_id.to_owned(),
+                expires_at_ms,
+            }),
+        };
+        if child.stdin.send(line).is_err() {
             return Err(Error::refused(format!(
                 "rpc {session} {what}: the child's stdin is closed"
             )));
@@ -2425,12 +2454,18 @@ impl Supervisor {
         let Some(child) = &entry.child else {
             return Err(Error::refused(format!("rpc {session} is not running")));
         };
-        child.stdin.send(format!("{line}\n")).map_err(|_| {
-            Error::refused(format!(
-                "rpc {session} {}: the child's stdin is closed",
-                line.get("type").and_then(Value::as_str).unwrap_or("?")
-            ))
-        })
+        child
+            .stdin
+            .send(StdinLine {
+                text: format!("{line}\n"),
+                review_start: None,
+            })
+            .map_err(|_| {
+                Error::refused(format!(
+                    "rpc {session} {}: the child's stdin is closed",
+                    line.get("type").and_then(Value::as_str).unwrap_or("?")
+                ))
+            })
     }
 
     /// Back off a failed child: `RESTART_BASE` doubling to `RESTART_MAX`, reset after `STABLE_SECONDS` up. The
@@ -2590,7 +2625,10 @@ impl Backend for Supervisor {
         owner: &'a str,
         request: &'a overlord_node_proto::session::OwnerReviewRequest,
     ) -> BoxFuture<'a, String> {
-        Box::pin(async move { self.start_owner_review(owner, request, new_run_id()?).await })
+        Box::pin(async move {
+            self.start_owner_review(owner, request, new_run_id()?, None)
+                .await
+        })
     }
 
     fn node_owner_review<'a>(
@@ -2598,8 +2636,9 @@ impl Backend for Supervisor {
         owner: &'a str,
         request: &'a overlord_node_proto::session::OwnerReviewRequest,
         run_id: &'a str,
+        expires_at_ms: u64,
     ) -> BoxFuture<'a, String> {
-        Box::pin(self.start_owner_review(owner, request, run_id.to_owned()))
+        Box::pin(self.start_owner_review(owner, request, run_id.to_owned(), Some(expires_at_ms)))
     }
 
     fn notify<'a>(&'a self, session: &'a str, text: &'a str) -> BoxFuture<'a, ()> {

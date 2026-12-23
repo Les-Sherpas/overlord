@@ -17,7 +17,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 use crate::api::auth::sessions::same_token;
 use crate::api::{ApiError, Shared, schema};
 use crate::merge::review_eligibility::{TestedTarget, eligible};
-use crate::store::tokens::token_owner;
+use crate::store::tokens::has_client_token_prefix;
 
 pub(crate) const FULL_PATH: &str = "/api/internal/ecluse/v1/review-eligibility";
 const TOKEN_FILE_LIMIT: u16 = 4096;
@@ -118,7 +118,8 @@ async fn review_eligibility(
             .and_then(|value| value.strip_prefix("Bearer "))
             .filter(|value| !value.is_empty())
             .ok_or_else(unauthorized)?;
-        if values.next().is_some() || same_token(given, &deps.token) {
+        if values.next().is_some() || has_client_token_prefix(given) || same_token(given, &deps.token)
+        {
             return Err(unauthorized());
         }
         let dir = StateDir::resolve(&deps.env).map_err(|_| unavailable())?;
@@ -127,13 +128,6 @@ async fn review_eligibility(
             return Err(unauthorized());
         }
         let db = deps.db();
-        // Even a misprovisioned file must not allow an existing session, user, or condition token.
-        if token_owner(&db, given)
-            .map_err(|_| unavailable())?
-            .is_some()
-        {
-            return Err(unauthorized());
-        }
         let Query(query) =
             Query::<EligibilityQuery>::try_from_uri(&uri).map_err(|_| malformed())?;
         let target = TestedTarget::new(
@@ -171,7 +165,7 @@ mod tests {
         record_self_review, slot_of_no, test_record_review, test_seed_review_receipt,
     };
     use crate::store::stored::store_value;
-    use crate::store::tokens::issue_session_token;
+    use crate::store::tokens::{issue_session_token, retire_session_tokens};
     use crate::tests::api_support::{As, Fixture, KEY, T0, TOKEN, app, send, send_with, sign_in};
 
     const DEDICATED: &str = "synthetic-ecluse-review-eligibility";
@@ -272,19 +266,28 @@ mod tests {
                 .status,
             StatusCode::UNAUTHORIZED
         );
-        provision(&fixture, &child)?;
-        assert_eq!(
-            send(
-                &api,
-                Method::GET,
-                &exact,
-                &As::Header(format!("Bearer {child}")),
-                None
-            )
-            .await
-            .status,
-            StatusCode::UNAUTHORIZED
-        );
+        let replacement = issue_session_token(&db, KEY, "Ann", T0 + 1.0)?;
+        retire_session_tokens(&db, KEY, "Ann", &replacement, T0 + 1.0)?;
+        for reserved in [
+            child.as_str(),
+            replacement.as_str(),
+            "ovl_u_example",
+            "ovl_c_example",
+        ] {
+            provision(&fixture, reserved)?;
+            assert_eq!(
+                send(
+                    &api,
+                    Method::GET,
+                    &exact,
+                    &As::Header(format!("Bearer {reserved}")),
+                    None
+                )
+                .await
+                .status,
+                StatusCode::UNAUTHORIZED
+            );
+        }
         Ok(())
     }
 

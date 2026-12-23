@@ -21,9 +21,9 @@
 //!    [`UNCHECKED_WAIT_SECONDS`], or a scheduled/runnable-probe wait with `next_ts = NULL`) opens a broken-infra
 //!    [`UNCHECKED_WAIT_CAUSE`] card on the ticket and notifies the main session once per card so a broken wait never
 //!    silently holds a ticket forever.
-//! 5. Missing review ([`check_reviews`]): a preparing slot whose current owner is idle and not held gets one
-//!    actionable nudge for the exact review target. If it is still missing after the stuck threshold, the supervisor
-//!    reports it once without waking that owner again.
+//! 5. Missing review ([`check_reviews`]): a preparing slot on an idle owner's head ticket gets one actionable nudge
+//!    for the exact review target unless a declared wait holds it. If it is still missing after the stuck threshold,
+//!    the supervisor reports it once without waking that owner again.
 //!
 //! Each act is a `supervisor_pushes` row ([`RELAUNCH_KIND`], [`WAIT_AUDIT_KIND`], [`UNDELIVERED_KIND`],
 //! [`UNCHECKED_WAIT_KIND`]): what bounds the relaunches and makes the others said once.
@@ -46,7 +46,7 @@ use crate::config::stored::{
 use crate::daemon::boot::OpenSwarm;
 use crate::future::BoxFuture;
 use crate::idleness::cases::Case;
-use crate::idleness::records::{clear_broken, covered, open_broken};
+use crate::idleness::records::{clear_broken, open_broken};
 use crate::locks::lock;
 use crate::merge::ci::{gating_checks, is_ignored, slot_ci};
 use crate::merge::gh::ignored_checks;
@@ -55,11 +55,14 @@ use crate::merge::slots::{self, MERGED_TS_SQL, Slot, SlotState};
 use crate::notice::{Notice, OVERLORD, tell, tell_main};
 use crate::rpc::Backend;
 use crate::sha::short;
+use crate::store::asks::{pending_asks, pending_handoff};
 use crate::store::blockers::{self, BlockerKind, BlockerRow};
 use crate::store::sessions::main_name;
 use crate::store::stored::stored_minutes;
+use crate::store::task_deps;
 use crate::store::task_link_checks::{TrunkCiKind, trunk_of_tasks};
 use crate::store::task_links::{LinkRow, LinkState, links_of};
+use crate::store::tickets::HEAD_TICKET_SQL;
 use crate::swarm::set_model::{SetModelOptions, restart_session};
 
 /// How long a session must read dead, from its first sighting, before it is relaunched: the session host's own
@@ -327,19 +330,16 @@ fn review_action(
     let Some(pr) = slot.pr else {
         return Ok(None);
     };
-    // A failing check takes precedence so that one idle owner does not receive both CI and review nudges.
-    if slot_ci(db, d.key, slot.slot_no)?.is_some_and(|ci| !ci.red_on(&slot.head_sha).is_empty()) {
-        return Ok(None);
-    }
-    let Some(reason) = slots::review_missing(db, d.key, slot)? else {
-        return Ok(None);
-    };
+    // Recheck the live assignment and head: the held-ticket snapshot predates the other audits and their awaits.
     let assignment = db
         .conn()
         .query_row(
-            "SELECT a.incarnation, a.epoch
-               FROM ticket_assignments a JOIN subjects s USING (workspace, slug)
-              WHERE s.workspace=?1 AND s.slug=?2 AND s.session=?3 AND s.closed_ts IS NULL",
+            &format!(
+                "SELECT a.incarnation, a.epoch
+                   FROM ticket_assignments a JOIN subjects s USING (workspace, slug)
+                  WHERE s.workspace=?1 AND s.slug=?2 AND s.session=?3 AND s.closed_ts IS NULL
+                    AND {HEAD_TICKET_SQL}"
+            ),
             params![d.key, t.slug, t.session],
             |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
         )
@@ -347,9 +347,21 @@ fn review_action(
     let Some((incarnation, epoch)) = assignment else {
         return Ok(None);
     };
-    let stop = covered(db, d.key, &t.slug, Some(&t.session), d.now)?;
+    // A failing check takes precedence so that one idle owner does not receive both CI and review nudges.
+    if slot_ci(db, d.key, slot.slot_no)?.is_some_and(|ci| !ci.red_on(&slot.head_sha).is_empty()) {
+        return Ok(None);
+    }
+    let Some(reason) = slots::review_missing(db, d.key, slot)? else {
+        return Ok(None);
+    };
     // A real declared hold wins. Derived waits on another slot must not hide this slot's actionable review.
-    if stop.ask || stop.deps > 0 || stop.cards > 0 {
+    if !pending_asks(db, std::slice::from_ref(&t.session))?.is_empty()
+        || pending_handoff(db, d.key, &t.slug)?
+        || !task_deps::open_of(db, d.key, &t.slug)?.is_empty()
+        || blockers::open_of(db, d.key, &t.slug)?
+            .iter()
+            .any(|c| matches!(c.kind, BlockerKind::Wait | BlockerKind::Parked))
+    {
         return Ok(None);
     }
     let base = slots::review_merge_base(db, slot)?;
@@ -1368,6 +1380,42 @@ mod review_tests {
             sent.iter().map(|(to, _)| to.as_str()).collect::<Vec<_>>(),
             ["Owner", "Lead"]
         );
+    }
+
+    #[tokio::test]
+    async fn review_watchdog_only_nudges_and_escalates_the_fifo_head() {
+        let fx = Fixture::new();
+        fx.set_target(HEAD, BASE);
+        // Same creation time as `ticket`: the slug decides which ticket runs first.
+        fx.exec(
+            "INSERT INTO subjects (workspace, slug, title, session, created_ts)
+             VALUES (?1, 'ahead', 'Ahead', ?2, 1)",
+            "Owner",
+        );
+        assert_eq!(fx.pass(10.0, "Owner", LiveState::Idle).await, NO_PUSHES);
+
+        fx.exec(
+            "UPDATE subjects SET session=?2 WHERE workspace=?1 AND slug='ahead'",
+            "Next",
+        );
+        assert_eq!(fx.one_idle_push(20.0, "Owner").await.kind, "nudge");
+
+        fx.exec(
+            "UPDATE subjects SET session=?2 WHERE workspace=?1 AND slug='ahead'",
+            "Owner",
+        );
+        assert_eq!(
+            fx.pass(STUCK + 20.0, "Owner", LiveState::Idle).await,
+            NO_PUSHES
+        );
+
+        fx.exec(
+            "UPDATE subjects SET session=?2 WHERE workspace=?1 AND slug='ahead'",
+            "Next",
+        );
+        let stall = fx.one_idle_push(STUCK + 30.0, "Owner").await;
+        assert_eq!(stall.kind, "stalled");
+        assert_eq!(stall.to, "Lead");
     }
 
     #[tokio::test]

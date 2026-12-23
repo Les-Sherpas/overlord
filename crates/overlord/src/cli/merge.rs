@@ -614,8 +614,9 @@ async fn review_start(mut ctx: Ctx) -> Result<Output, Error> {
     let method = match ctx.required("method")? {
         "omp-review" => OwnerReviewMethod::OmpReview,
         "ocr-delegate" => OwnerReviewMethod::OcrDelegate,
-        _ => return Err(Error::refused("choose `omp-review` or `ocr-delegate`")),
+        _ => return Err(Error::refused("choose `omp-review`")),
     };
+    crate::rpc::owner_review::validate_review_method(method)?;
     let (slot, pr) = {
         let db = k.db();
         let slot = live_slot(&db, &k.key, slot_no)?;

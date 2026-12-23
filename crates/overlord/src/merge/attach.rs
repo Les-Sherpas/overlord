@@ -468,7 +468,7 @@ fn attached_notice(c: &AttachCtx<'_>, slot: &Slot, pr: i64, by: &str) -> Result<
 
 - {line}{train}{carried}
 
-The slot owner uses `merge_review_start` for OMP `/review` or `ocr delegate` and records the verified result with \
+The slot owner uses `merge_review_start` with `omp-review` and records the verified result with \
          `merge_review`. Fix open findings, then review and record the new head. Overlord marks the slot ready once \
          the head has a passing review and every check on it is green; `merge_update` with `hold: true` keeps it back.",
         slot.label(),
@@ -524,7 +524,7 @@ pub async fn attach_found(
         Ok(attached) => {
             let body = format!(
                 "overlord attached `{}` on {} to slot {}: it is the open pull request of branch `{}`. Run your \
-                 gate on that head: use `merge_review_start` for OMP `/review` or `ocr delegate`, then record the \
+                 gate on that head: use `merge_review_start` with `omp-review`, then record the \
                  verified result with `merge_review`. Fix open findings, then review and record the new head. Overlord \
                  marks the slot ready once its head has a passing review and every check on it is green \
                  (`merge_update` with `hold: true` and a `reason` keeps it back).",

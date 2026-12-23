@@ -31,7 +31,7 @@ impl Role {
                 "These tools are your overlord verbs, the main session's: dispatch tickets, run the sessions, read the board, file documents for the user (`artifact_publish`). Call them; never run `overlord` in a shell. A decision you take is never a question to the user; what only they can decide or do is a `question`. A refusal's text says why and what to do instead."
             }
             Role::Builder => {
-                "These tools are your overlord verbs: your ticket's notes, title, waits and close, your merge slot (`merge_order` as soon as you know you will open a pull request, `merge_attach`, `merge_review_start`, `merge_review`, `merge_update`, `merge_cancel`). Start OMP `/review` or actual `ocr delegate` in your own session with `merge_review_start`, then record the verified result with `merge_review`. A different head or merge base needs a new review. The slot is ready after a clean recorded review and green CI on its head. Call these tools; never run `overlord` in a shell. A refusal's text says why and what to do instead."
+                "These tools are your overlord verbs: your ticket's notes, title, waits and close, your merge slot (`merge_order` as soon as you know you will open a pull request, `merge_attach`, `merge_review_start`, `merge_review`, `merge_update`, `merge_cancel`). Start your OMP review with `merge_review_start` (`omp-review`), then record the verified result with `merge_review`. A different head or merge base needs a new review. The slot is ready after a clean recorded review and green CI on its head. Call these tools; never run `overlord` in a shell. A refusal's text says why and what to do instead."
             }
             Role::Documentalist => {
                 "These tools are your overlord verbs: your ticket's notes, title, waits and close, and the workspace's memory. You have no merge slot and no delivery tools: your ticket has no pull request. Call them; never run `overlord` in a shell. A refusal's text says why and what to do instead."
@@ -178,8 +178,8 @@ const TABLE: &[Entry] = &[
     shaped("merge order", BUILDER_MAIN, &[], &["repo"]),
     entry("merge attach", BUILDER_MAIN),
     entry("merge update", BUILDER_MAIN),
-    entry("merge review-start", &[Role::Builder]),
-    entry("merge review", &[Role::Builder]),
+    entry("merge review-start", BUILDER_MAIN),
+    entry("merge review", BUILDER_MAIN),
     entry("merge cancel", BUILDER_MAIN),
     entry("merge admin ask", MAIN),
     entry("merge admin request", BUILDER_MAIN),
@@ -1162,6 +1162,7 @@ mod tests {
         assert!(!names(Role::Builder).contains(&"merge_waive".to_owned()));
         assert!(!names(Role::Orchestrator).contains(&"merge_order".to_owned()));
         for verb in ["merge_review_start", "merge_review"] {
+            assert!(names(Role::Main).contains(&verb.to_owned()));
             assert!(names(Role::Builder).contains(&verb.to_owned()));
             assert!(!names(Role::Orchestrator).contains(&verb.to_owned()));
         }

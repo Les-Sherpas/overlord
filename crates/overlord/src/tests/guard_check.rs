@@ -110,12 +110,9 @@ fn a_sessions_merge_is_refused_with_one_line_saying_what_to_do() {
         ),
         "{text}"
     );
-    assert!(
-        text.ends_with(
-            "The orchestrator calls a ready slot with `merge_call` and never merges by hand."
-        ),
-        "{text}"
-    );
+    assert!(text.contains("`merge_review_start`"), "{text}");
+    assert!(text.contains("`merge_review`"), "{text}");
+    assert!(text.contains("Overlord lands it."), "{text}");
     assert!(!text.to_lowercase().contains("strike"), "{text}");
     assert_eq!(r["notify"], Value::Null);
     assert!(r["state"].is_object());

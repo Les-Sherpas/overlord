@@ -762,7 +762,7 @@ pub struct DenyBody {
     pub request: String,
 }
 
-pub const CAPABILITY_OWNER_REVIEW: &str = "owner-review:v1";
+pub const CAPABILITY_OWNER_REVIEW: &str = "owner-review:v2";
 
 /// Internal owner review traffic, distinct from agent event streaming.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -772,6 +772,8 @@ pub enum OwnerReviewBody {
         owner: String,
         run_id: String,
         request: OwnerReviewRequest,
+        /// UTC epoch milliseconds: the node must not dispatch the native review at or after this time.
+        expires_at_ms: u64,
     },
     Started {
         owner: String,

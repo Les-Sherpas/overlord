@@ -10,9 +10,9 @@
 //! 2. It waits for every check on that head that gates it (`merge.ignored-checks` left out) to finish green, and for
 //!    every check the base requires (`gh::required_checks`) to report on it: a CI that never builds the head (one that
 //!    missed GitHub's event for the update's merge commit) would leave GitHub blocking the merge. A head no check at
-//!    all reported on is never merged either. One still missing [`REQUIRED_CHECKS_MISSING_SECONDS`] after the land took
-//!    the head sends the slot back to its session, to start its CI with a new commit. écluse's own check run never
-//!    counts (`ready_gate::own_checks`).
+//!    all reported on is never merged either. One still missing [`REQUIRED_CHECKS_MISSING_SECONDS`] after the call or
+//!    update adoption prompts the slot's session to start its CI with a new commit. An adopted head stays `preparing`
+//!    and still needs its own review. écluse's own check run never counts (`ready_gate::own_checks`).
 //! 3. It merges through the GitHub API with the repository's method, pinned to that head: a squash's subject and body
 //!    are the Conventional Commit message `merge call` checked, read again now. The mass-deletion gate runs again on
 //!    that head first.
@@ -82,9 +82,11 @@ pub const REFUSED: &str = "land-refused";
 /// once per head and cause, so a land that cannot run never sits silent until its call runs out.
 pub const FAILED: &str = "land-failed";
 
-/// How long a check the base requires, or any check at all, may be missing from a called head before the land takes
-/// it for a CI that will never build that head: Woodpecker posts its pending statuses within a minute of the event,
-/// so ten minutes without one is an event it never got or dropped.
+/// The owner was told that CI never started on an adopted update: detail, the update head.
+const UPDATE_CI_MISSING: &str = "land-update-ci-missing";
+
+/// How long a called or adopted head may be missing a required check, or any check at all. Woodpecker normally posts
+/// pending statuses within a minute: ten minutes without one means the event was missed.
 pub const REQUIRED_CHECKS_MISSING_SECONDS: f64 = 600.0;
 
 /// What the land knows of a called slot this round, the input of [`decide`].
@@ -261,22 +263,8 @@ pub fn decide(f: &LandFacts<'_>) -> LandStep {
             short(&v.head)
         ));
     }
-    if !f.missing_required.is_empty() {
-        if f.watched_for >= REQUIRED_CHECKS_MISSING_SECONDS {
-            return LandStep::SendBack(SendBack::ChecksNeverRan(f.missing_required.to_vec()));
-        }
-        return LandStep::Wait(format!(
-            "waiting for {} {} requires to start on {}",
-            plural(f.missing_required.len(), "check"),
-            v.base,
-            short(&v.head)
-        ));
-    }
-    if f.ci.total == 0 && f.checkless == Checkless::Refused {
-        if f.watched_for >= REQUIRED_CHECKS_MISSING_SECONDS {
-            return LandStep::SendBack(SendBack::NoChecks);
-        }
-        return LandStep::Wait(format!("waiting for checks to start on {}", short(&v.head)));
+    if let Some(step) = missing_ci_step(v, f.ci, f.missing_required, f.checkless, f.watched_for) {
+        return step;
     }
     if v.mergeable == "UNKNOWN" || v.merge_state_status == "UNKNOWN" {
         return LandStep::Wait("GitHub is still working out whether it merges".to_owned());
@@ -288,6 +276,39 @@ pub fn decide(f: &LandFacts<'_>) -> LandStep {
         return LandStep::Blocked;
     }
     LandStep::Merge
+}
+
+/// The timeout for checks that never reported, used once no check is red or running.
+fn missing_ci_step(
+    view: &LandView,
+    ci: &Ci,
+    missing: &[String],
+    checkless: Checkless,
+    watched_for: f64,
+) -> Option<LandStep> {
+    let overdue = watched_for >= REQUIRED_CHECKS_MISSING_SECONDS;
+    if !missing.is_empty() {
+        return Some(if overdue {
+            LandStep::SendBack(SendBack::ChecksNeverRan(missing.to_vec()))
+        } else {
+            LandStep::Wait(format!(
+                "waiting for {} {} requires to start on {}",
+                plural(missing.len(), "check"),
+                view.base,
+                short(&view.head)
+            ))
+        });
+    }
+    (ci.total == 0 && checkless == Checkless::Refused).then(|| {
+        if overdue {
+            LandStep::SendBack(SendBack::NoChecks)
+        } else {
+            LandStep::Wait(format!(
+                "waiting for checks to start on {}",
+                short(&view.head)
+            ))
+        }
+    })
 }
 
 fn plural(n: usize, what: &str) -> String {
@@ -405,8 +426,7 @@ fn note_step(db: &Db, slot: &Slot, text: &str, now: f64) -> Result<(), Error> {
     Ok(())
 }
 
-/// Take called slot `slot_no` one step on its land, given what this round's check of its sequenced paths found; a
-/// failure is recorded on the slot ([`failed`]) and the next round tries again.
+/// Advance a called slot's land or watch for missing CI on its adopted update.
 pub async fn land_slot(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -457,7 +477,14 @@ async fn failed(s: &Swarm, key: &str, slot_no: i64, why: &str, now: f64) -> Resu
     Ok(())
 }
 
-/// What a land step reads of a called slot before it talks to GitHub.
+/// An active call can land; an adopted update can only lead to a missing-CI notice.
+#[derive(Clone, Copy)]
+enum LandWatch {
+    Called { updated_this_call: bool },
+    Adopted { watched_for: f64 },
+}
+
+/// What a land step reads before it talks to GitHub.
 struct LandInputs {
     slot: Slot,
     pr: i64,
@@ -465,21 +492,45 @@ struct LandInputs {
     covered: Vec<String>,
     /// A `ci_override` on the head covers "no check ran on it" (`ci::SlotCi::covers_no_checks_on`).
     overridden_checkless: bool,
-    /// Overlord updated the head during this call.
-    updated_this_call: bool,
+    watch: LandWatch,
 }
 
-/// The inputs of `land` for called slot `slot_no`; `None` when it is no longer called or has no pull request.
-fn read_land_inputs(s: &Swarm, key: &str, slot_no: i64) -> Result<Option<LandInputs>, Error> {
+fn read_land_inputs(
+    s: &Swarm,
+    key: &str,
+    slot_no: i64,
+    now: f64,
+) -> Result<Option<LandInputs>, Error> {
     let db = s.db();
-    let Some(slot) = slot_of_no(&db, key, slot_no)?.filter(|t| t.state == SlotState::Called) else {
+    let Some(slot) = slot_of_no(&db, key, slot_no)? else {
         return Ok(None);
     };
     let Some(pr) = slot.pr else {
         return Ok(None);
     };
-    let since = slot.called_ts.unwrap_or(f64::MAX);
-    let updated_this_call = event_since(&db, key, slot_no, UPDATED, None, since)?.is_some();
+    let watch = match slot.state {
+        SlotState::Called => {
+            let since = slot.called_ts.unwrap_or(f64::MAX);
+            LandWatch::Called {
+                updated_this_call: event_since(&db, key, slot_no, UPDATED, None, since)?.is_some(),
+            }
+        }
+        SlotState::Preparing => {
+            let head = Some(slot.head_sha.as_str());
+            let Some(adopted_at) = event_since(&db, key, slot_no, ADOPTED, head, f64::NEG_INFINITY)?
+            else {
+                return Ok(None);
+            };
+            let watched_for = now - adopted_at;
+            if watched_for < REQUIRED_CHECKS_MISSING_SECONDS
+                || event_since(&db, key, slot_no, UPDATE_CI_MISSING, head, adopted_at)?.is_some()
+            {
+                return Ok(None);
+            }
+            LandWatch::Adopted { watched_for }
+        }
+        _ => return Ok(None),
+    };
     let slot_ci = slot_ci(&db, key, slot_no)?;
     let covered = slot_ci
         .as_ref()
@@ -492,7 +543,7 @@ fn read_land_inputs(s: &Swarm, key: &str, slot_no: i64) -> Result<Option<LandInp
         ignored,
         covered,
         overridden_checkless,
-        updated_this_call,
+        watch,
     }))
 }
 
@@ -527,14 +578,13 @@ async fn read_required_checks(
     .map_err(Error::internal)?
 }
 
-/// Called `slot`'s pull request off GitHub, and how far its head is behind its base: not read once an update already
-/// ran this call, nor for a head that moved or a pull request no longer open.
+/// Read `slot`'s pull request and, if requested and still open on that head, how far it is behind its base.
 async fn read_land_pr(
     exec: &Arc<dyn Exec>,
     auth: &GhAuth,
     slot: &Slot,
     pr: i64,
-    updated_this_call: bool,
+    compare_base: bool,
 ) -> Result<(LandView, Option<i64>), Error> {
     let (reader, repo, head, read_auth) = (
         Arc::clone(exec),
@@ -545,7 +595,7 @@ async fn read_land_pr(
     tokio::task::spawn_blocking(move || -> Result<(LandView, Option<i64>), Error> {
         let env = read_auth.env();
         let view = read_land_view(reader.as_ref(), &read_auth, &repo, pr)?;
-        let behind = if updated_this_call || view.head != head || view.state != PrState::Open {
+        let behind = if !compare_base || view.head != head || view.state != PrState::Open {
             None
         } else {
             Some(behind_by(
@@ -599,8 +649,8 @@ async fn land(
         ignored,
         covered,
         overridden_checkless,
-        updated_this_call,
-    }) = read_land_inputs(s, key, slot_no)?
+        watch,
+    }) = read_land_inputs(s, key, slot_no, now)?
     else {
         return Ok(());
     };
@@ -608,12 +658,15 @@ async fn land(
     // one whose lane cannot be read is not landed this round.
     match lanes.of(&s.db, exec, &s.github, key, &t).await {
         Ok(lane) if lane.is_ecluse() => {
-            return note_step(
-                &s.db(),
-                &t,
-                "écluse lands this repository: this call ends unmerged",
-                now,
-            );
+            return match watch {
+                LandWatch::Called { .. } => note_step(
+                    &s.db(),
+                    &t,
+                    "écluse lands this repository: this call ends unmerged",
+                    now,
+                ),
+                LandWatch::Adopted { .. } => Ok(()),
+            };
         }
         Ok(_) => {}
         Err(e) => return Err(e),
@@ -627,16 +680,30 @@ async fn land(
             .quota
             .spent_until(&quota_key, crate::github_quota::Pool::Core, wall)
     {
-        let text = format!(
-            "waiting for GitHub's REST quota of {} to reset at {}",
-            auth.who(),
-            overlord_core::time::hhmm(reset)
-        );
-        return note_step(&s.db(), &t, &text, now);
+        return match watch {
+            LandWatch::Called { .. } => {
+                let text = format!(
+                    "waiting for GitHub's REST quota of {} to reset at {}",
+                    auth.who(),
+                    overlord_core::time::hhmm(reset)
+                );
+                note_step(&s.db(), &t, &text, now)
+            }
+            LandWatch::Adopted { .. } => Ok(()),
+        };
     }
-    let (view, behind) = read_land_pr(exec, &auth, &t, pr, updated_this_call).await?;
+    let compare_base = matches!(
+        watch,
+        LandWatch::Called {
+            updated_this_call: false
+        }
+    );
+    let (view, behind) = read_land_pr(exec, &auth, &t, pr, compare_base).await?;
     // A head that moved is the settle's (`adopt_update`, else back to preparing), never merged here.
-    if view.head != t.head_sha {
+    if view.head != t.head_sha
+        || (matches!(watch, LandWatch::Adopted { .. })
+            && (view.state != PrState::Open || view.base != t.base))
+    {
         return Ok(());
     }
     let own = own_checks(&view.rollup);
@@ -645,8 +712,9 @@ async fn land(
         red: uncovered(&gating.red, &covered),
         ..gating
     };
-    // Only a head whose own checks are green gets this far in `decide`: before that the land waits on them anyway.
-    let (missing, no_ci) = if ci.is_red() || !ci.pending.is_empty() {
+    // Before checking for absent CI, wait for the verdict of any checks that already reported.
+    let red_or_pending = ci.is_red() || !ci.pending.is_empty();
+    let (missing, no_ci) = if red_or_pending {
         (Vec::new(), false)
     } else {
         let checkless = own.is_empty() && !overridden_checkless;
@@ -654,12 +722,26 @@ async fn land(
             read_required_checks(exec, &auth, &t.repo, &view.base, checkless).await?;
         (missing_required(&required, &own, &ignored), no_ci)
     };
+    let checkless = Checkless::of(no_ci, overridden_checkless);
+    let updated_this_call = match watch {
+        LandWatch::Called { updated_this_call } => updated_this_call,
+        LandWatch::Adopted { watched_for } => {
+            return if !red_or_pending
+                && let Some(LandStep::SendBack(why)) =
+                    missing_ci_step(&view, &ci, &missing, checkless, watched_for)
+            {
+                tell_update_ci_missing(s, &t, &why, now).await
+            } else {
+                Ok(())
+            };
+        }
+    };
     let recorded = read_recorded(&s.db(), key, &t, pr, now)?;
     let step = decide(&LandFacts {
         view: &view,
         ci: &ci,
         missing_required: &missing,
-        checkless: Checkless::of(no_ci, overridden_checkless),
+        checkless,
         watched_for: now - t.called_ts.unwrap_or(now),
         behind_by: behind,
         updated_this_call,
@@ -875,6 +957,51 @@ async fn merge(
         }
         Asked::Refused(why) => refused(s, slot, "GitHub", "merge it", &why, now).await,
     }
+}
+
+/// Report missing CI on an adopted head without changing its state or preventing it from readying if CI turns up.
+async fn tell_update_ci_missing(
+    s: &Swarm,
+    slot: &Slot,
+    why: &SendBack,
+    now: f64,
+) -> Result<(), Error> {
+    let reason = why.reason(&slot.base);
+    let written = {
+        let db = s.db();
+        let note = format!("branch update: {reason}");
+        db.tx(|_| -> Result<bool, Error> {
+            let written = db.conn().execute(
+                "UPDATE merge_slot SET note=?1
+                 WHERE workspace=?2 AND slot_no=?3 AND state='preparing' AND head_sha=?4 AND updated_ts=?5",
+                params![note, slot.workspace, slot.slot_no, slot.head_sha, slot.updated_ts],
+            )? != 0;
+            if written {
+                event(
+                    &db,
+                    &slot.workspace,
+                    slot.slot_no,
+                    now,
+                    UPDATE_CI_MISSING,
+                    &slot.head_sha,
+                )?;
+            }
+            Ok(written)
+        })?
+    };
+    if written {
+        let worker = tell_worker(&s.db, s.notify.as_ref(), slot, None, &why.worker_body(slot)).await;
+        let body = format!(
+            "slot {} (`{}`) is still preparing on its branch update: {reason}. Its owner must get CI running and \
+             record a clean review before it is ready again.",
+            slot.label(),
+            slot.name()
+        );
+        let orchestrator = tell_orchestrator(&s.db, s.notify.as_ref(), slot, None, &body).await;
+        worker?;
+        orchestrator?;
+    }
+    Ok(())
 }
 
 /// Send called `slot` back to its session: `preparing` on its head, its session told what to fix, the orchestrator

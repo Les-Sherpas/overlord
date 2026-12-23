@@ -3,7 +3,7 @@
   "unavailable_heading": "overlord guard: refused before it ran (rule `guard-unavailable`)",
   "unavailable_own": "The guard's checker could not answer, and this call names a program it guards (`git`, `gh`, `hub`, `curl`, `wget`, an HTTP client or `overlord`): outside the main session such a call waits for the checker. Retry in a moment; if it keeps failing, tell the main session.",
   "heading": "merge guard: refused before it ran (rule `unparsed-merge`)",
-  "own": "No session merges a pull request. The owning session runs OMP's `/review` or `ocr delegate` and records the result for the exact current head with `merge_review`. Fix findings, push and review and record the new SHA. Overlord marks the slot ready after a clean recorded review and green CI on that head. Overlord hands off to the merge queue on managed bases; elsewhere the orchestrator calls a ready slot with `merge_call` and Overlord lands it.",
+  "own": "No session merges a pull request. The owner starts a managed OMP review with `merge_review_start` (`omp-review`) and records the verified result with `merge_review`. Fix findings, then review and record the new head and merge base. Overlord marks the slot ready after a clean recorded review and green CI on that head. Overlord hands off to the merge queue on managed bases; elsewhere the orchestrator calls a ready slot with `merge_call` and Overlord lands it.",
   "cases": [
     { "tool": "bash", "input": { "command": "gh pr merge 5" }, "matched": "gh pr merge 5" },
     {

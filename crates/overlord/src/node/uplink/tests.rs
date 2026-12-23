@@ -17,10 +17,12 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use overlord_core::Error;
 use overlord_core::clock::FakeClock;
 use overlord_node_proto::enroll::{Challenge, ChallengeAnswer, ChallengeOffer, Handshake};
-use overlord_node_proto::session::SessionStatus;
+use overlord_node_proto::session::{
+    OwnerReviewMethod, OwnerReviewReceipt, OwnerReviewVerdict, SessionStatus,
+};
 use overlord_node_proto::{
     AckBody, Body, ErrorCode, EventBody, Frame, FrameId, FrameType, HelloBody, HostFacts, LoadBody,
-    MAJOR, NodeCaps, NodeId, SendBody, SendMessage, SessionEvent, decode,
+    MAJOR, NodeCaps, NodeId, OwnerReviewBody, SendBody, SendMessage, SessionEvent, decode,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
@@ -751,4 +753,44 @@ fn the_outbox_refuses_past_its_cap_with_outbox_full_until_an_ack_frees_it() {
     outbox.ack_through(10);
     assert!(outbox.is_empty());
     assert_eq!(outbox.bytes(), 0);
+}
+
+#[test]
+fn an_owner_review_completion_is_replayed_after_a_full_outbox_until_its_ack() {
+    let node = NodeId(NODE.to_owned());
+    let ordinary_id = FrameId("ordinary".to_owned());
+    let receipt_id = FrameId("review".to_owned());
+    let ordinary = event("A", 1);
+    let cap = serde_json::to_string(&Frame::new(ordinary_id.clone(), 1, node.clone(), ordinary.clone()))
+        .unwrap()
+        .len();
+    let mut outbox = Outbox::new(node, cap);
+    outbox.push(ordinary_id, ordinary).unwrap();
+    let completion = Body::OwnerReview(OwnerReviewBody::Completed {
+        owner: "A".to_owned(),
+        receipt: OwnerReviewReceipt {
+            version: 1,
+            run_id: "abcd0000-0000-4000-8000-000000000001".to_owned(),
+            session_id: "abcd0000-0000-4000-8000-000000000002".to_owned(),
+            method: OwnerReviewMethod::OmpReview,
+            repository: "owner/repo".to_owned(),
+            pull_request: 5,
+            head: "a".repeat(40),
+            merge_base: "b".repeat(40),
+            started_at: "2026-12-23T09:00:00Z".to_owned(),
+            completed_at: "2026-12-23T09:01:00Z".to_owned(),
+            verdict: OwnerReviewVerdict::Findings,
+            open_findings: 1,
+            summary: "Native review found a regression".to_owned(),
+        },
+    });
+    let receipt_seq = outbox.push(receipt_id.clone(), completion.clone()).unwrap();
+    outbox.ack_through(receipt_seq - 1);
+    let replayed = decode(outbox.replay().next().unwrap()).unwrap();
+    assert_eq!(replayed.id, receipt_id);
+    assert_eq!(replayed.body, completion);
+    assert!(outbox.push(FrameId("ordinary-2".to_owned()), event("A", 2)).is_err());
+
+    outbox.ack_through(receipt_seq);
+    assert!(outbox.replay().next().is_none());
 }
