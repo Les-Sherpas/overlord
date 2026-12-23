@@ -9,6 +9,10 @@ const VALUE_ROW = '[data-reader-row="ask:41"]';
 const SEND = '[data-question="export-cap"] button[type="submit"]';
 const DISMISS = '[data-question="export-cap"] button[type="button"]';
 const DONE = '[data-question="unlock-vault"] [data-reader-primary]';
+const SHEET = '[data-slot="sheet-content"]';
+const TAB = '[role="tabpanel"]';
+const READER = '[data-surface="reader"]';
+const ITEM = "div:has(> section[aria-labelledby])";
 
 type Arrival = JSHandle<{
   read: () => {
@@ -20,71 +24,115 @@ type Arrival = JSHandle<{
     height: number;
   } | null;
   first: () => number[] | null;
+  pinned: () => { fade: Element | null; animations: Animation[] } | null;
 }>;
 
 /** Start before the trigger: a locator first seen after the entrance could miss the entire slide. */
-function observeArrival(page: Page, selector: string): Promise<Arrival> {
-  return page.evaluateHandle((selector) => {
-    const read = () => {
-      const button = document.querySelector(selector);
-      if (button === null) {
-        return null;
-      }
-      const { x, y, width, height } = button.getBoundingClientRect();
-      // The button's own 1px pressed feedback is intentional. Strip it, not any ancestor's translation.
-      const pressY = Number.parseFloat(getComputedStyle(button).translate.split(" ")[1] ?? "0");
-      const bounds = [x, y - pressY, width, height].map((n) => Math.round(n * 100) / 100);
-      return { bounds, button, x, y, width, height };
-    };
-    let first: number[] | null = null;
-    const observer = new MutationObserver(() => {
-      const seen = read();
-      if (seen !== null) {
-        first = seen.bounds;
-        observer.disconnect();
-      }
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
-    return { read, first: () => first };
-  }, selector);
-}
-
-async function clickIncoming(page: Page, arrival: Arrival, inSheet = false) {
-  const sample = await page.waitForFunction(
-    ({ arrival, inSheet }) => {
-      const read = arrival.read();
-      if (read === null) {
-        return null;
-      }
-      const { bounds, button, x, y, width, height } = read;
-      const hitX = x + width * 0.83;
-      const hitY = y + height * 0.83;
-      const sheet = button.closest('[data-slot="sheet-content"]');
-      if ((sheet !== null) !== inSheet || !button.contains(document.elementFromPoint(hitX, hitY))) {
-        return null;
-      }
-      if (sheet !== null) {
-        const opacity = Number(getComputedStyle(sheet).opacity);
-        if (opacity < 0.28 || opacity === 1) {
+function observeArrival(
+  page: Page,
+  selector: string,
+  fadeSelector: string | null,
+): Promise<Arrival> {
+  return page.evaluateHandle(
+    ({ selector, fadeSelector }) => {
+      const read = () => {
+        const button = document.querySelector(selector);
+        if (button === null) {
           return null;
         }
-        // Pin the phone fade at a visible frame through pointerdown even on a busy runner.
-        for (const animation of sheet.getAnimations()) {
-          animation.pause();
+        const { x, y, width, height } = button.getBoundingClientRect();
+        const bounds = [x, y, width, height].map((n) => Math.round(n * 100) / 100);
+        return { bounds, button, x, y, width, height };
+      };
+      let first: number[] | null = null;
+      let pinned: { fade: Element | null; animations: Animation[] } | null = null;
+      const pin = (fade: Element) => {
+        const animations = fade.getAnimations().filter((a) => a.playState === "running");
+        if (animations.length === 0) {
+          requestAnimationFrame(() => pin(fade));
+          return;
         }
-      }
-      return { bounds, hitX, hitY };
+        // Seek the real entrance before Playwright sends input; never wait for an actionable settled frame.
+        for (const animation of animations) {
+          const timing = animation.effect?.getTiming();
+          if (typeof timing?.duration !== "number") {
+            throw new Error("expected a finite entrance animation");
+          }
+          animation.pause();
+          animation.currentTime = (timing.delay ?? 0) + timing.duration * 0.43;
+        }
+        pinned = { fade, animations };
+      };
+      const observer = new MutationObserver(() => {
+        const seen = read();
+        if (seen === null) {
+          return;
+        }
+        first = seen.bounds;
+        observer.disconnect();
+        if (fadeSelector === null) {
+          pinned = { fade: null, animations: [] };
+          return;
+        }
+        const fade = seen.button.closest(fadeSelector);
+        if (fade === null) {
+          throw new Error(`expected ${fadeSelector} around the arriving action`);
+        }
+        pin(fade);
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      return { read, first: () => first, pinned: () => pinned };
     },
-    { arrival, inSheet },
+    { selector, fadeSelector },
+  );
+}
+
+async function clickIncoming(page: Page, arrival: Arrival) {
+  const sample = await page.waitForFunction(
+    ({ read, pinned }) => {
+      const target = read();
+      const phase = pinned();
+      if (target === null || phase === null) {
+        return null;
+      }
+      const { bounds, button, x, y, width, height } = target;
+      const hitX = x + width * 0.83;
+      const hitY = y + height * 0.83;
+      const inFade = () => {
+        if (phase.fade === null) {
+          return button.closest('[data-slot="sheet-content"]') === null;
+        }
+        const opacity = Number(getComputedStyle(phase.fade).opacity);
+        return opacity >= 0.28 && opacity < 1;
+      };
+      if (!inFade() || !button.contains(document.elementFromPoint(hitX, hitY))) {
+        return null;
+      }
+      let pressed = false;
+      button.addEventListener(
+        "pointerdown",
+        (event) => {
+          pressed = event.isTrusted && inFade();
+        },
+        { once: true },
+      );
+      return { bounds, hitX, hitY, pressed: () => pressed };
+    },
+    arrival,
     { timeout: TIMEOUT },
   );
-  const press = await sample.jsonValue();
+  const press = await sample.evaluate(
+    (seen) => seen && { bounds: seen.bounds, x: seen.hitX, y: seen.hitY },
+  );
   assert(press !== null);
-  await page.mouse.move(press.hitX, press.hitY);
+  await page.mouse.move(press.x, press.y);
   await page.mouse.down();
-  await arrival.evaluate(({ read }) => {
-    const sheet = read()?.button.closest('[data-slot="sheet-content"]');
-    for (const animation of sheet?.getAnimations() ?? []) {
+  assert(
+    await sample.evaluate((seen) => seen?.pressed()),
+    "pointerdown must reach the incoming action",
+  );
+  await arrival.evaluate(({ pinned }) => {
+    for (const animation of pinned()?.animations ?? []) {
       animation.play();
     }
   });
@@ -118,7 +166,18 @@ async function settledHitBounds(page: Page, arrival: Arrival) {
           return null;
         }
       }
-      return target.bounds;
+      const { button, bounds } = target;
+      if (button.getAnimations().some((animation) => animation.playState === "running")) {
+        return null;
+      }
+      // Only normalize the Button atom's settled :active offset, never the incoming button's CSS.
+      const nudged =
+        button.matches(":active") &&
+        button.classList.contains("active:not-aria-[haspopup]:translate-y-px") &&
+        getComputedStyle(button).translate === "0px 1px";
+      return nudged
+        ? bounds.map((n, axis) => (axis === 1 ? Math.round((n - 1) * 100) / 100 : n))
+        : bounds;
     },
     arrival,
     { timeout: TIMEOUT },
@@ -133,12 +192,6 @@ const browser = await chromium.launch();
 async function runStory(width: number, story: string, run: (page: Page) => Promise<void>) {
   const page = await browser.newPage({ viewport: { height: 900, width } });
   try {
-    if (width === 375) {
-      // Only slow the sheet's CSS entrance. Motion schedules the desktop fades against real time.
-      const cdp = await page.context().newCDPSession(page);
-      await cdp.send("Animation.enable");
-      await cdp.send("Animation.setPlaybackRate", { playbackRate: 0.15 });
-    }
     const url = new URL("/iframe.html", server?.url ?? source);
     url.searchParams.set("id", `organisms-questions-questionstab--${story}`);
     url.searchParams.set("viewMode", "story");
@@ -163,9 +216,9 @@ try {
       ["Dismiss…", DISMISS],
     ] as const) {
       await runStory(width, "open-value-reader", async (page) => {
-        const arrival = await observeArrival(page, selector);
+        const arrival = await observeArrival(page, selector, width === 375 ? SHEET : null);
         await page.getByRole("button", { name: "Open value question" }).click();
-        await clickIncoming(page, arrival, width === 375);
+        await clickIncoming(page, arrival);
         const undo = page.getByRole("button", { exact: true, name: "Undo" });
         if (action === "Dismiss…") {
           await page.getByRole("button", { exact: true, name: "Keep the ask" }).waitFor({
@@ -182,9 +235,9 @@ try {
     }
   }
   await runStory(1440, "open-reader-from-list", async (page) => {
-    const row = await observeArrival(page, VALUE_ROW);
-    const send = await observeArrival(page, SEND);
-    const done = await observeArrival(page, DONE);
+    const row = await observeArrival(page, VALUE_ROW, TAB);
+    const send = await observeArrival(page, SEND, READER);
+    const done = await observeArrival(page, DONE, ITEM);
     await page.getByRole("button", { name: /2 asks waiting on you/u }).click();
     await clickIncoming(page, row);
     await clickIncoming(page, send);
