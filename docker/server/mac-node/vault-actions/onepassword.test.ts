@@ -313,6 +313,31 @@ it("save is a single exact-vault create; another request cannot overwrite or sil
   assert.equal(saves.length, 1);
 });
 
+it("revocation between checkpoint completion and SDK dispatch refuses without a save attempt", async () => {
+  const { adapter, saves } = synthetic();
+  let scopeLive = true;
+  const authorization = auth(request("save_new"), () => scopeLive);
+  const bytes = new TextEncoder().encode(secretText);
+  const secret = SecretHandle.create(bytes, authorization, "save");
+  assert.ok(secret);
+  const checkpoint: OnePasswordCheckpoint = (stage) => {
+    assert.equal(stage, "save");
+    // Run after the checkpoint's own await continuation but before the
+    // save continuation that can call the provider.
+    queueMicrotask(() =>
+      queueMicrotask(() => {
+        scopeLive = false;
+      }),
+    );
+    return Promise.resolve(true);
+  };
+  assert.deepEqual((await adapter.saveNew({ authorization, draft, secret, checkpoint })).outcome, {
+    state: "refused",
+    code: "scope_revoked",
+  });
+  assert.equal(saves.length, 0);
+});
+
 it("lost save acknowledgment reconciles only unique exact-scope original tagged metadata", async () => {
   const { adapter, checkpoint, saves, state } = synthetic();
   const req = request("save_new");

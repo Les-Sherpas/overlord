@@ -607,10 +607,10 @@ export class OnePasswordAdapter {
         if (blocked) {
           return { outcome: refused(blocked) };
         }
-        if (!(await this.#checkpoint(authorization, checkpoint, "save"))) {
-          return {
-            outcome: refused(live(authorization) ? "storage_unavailable" : "scope_revoked"),
-          };
+        const recorded = await this.#checkpoint(authorization, checkpoint, "save");
+        const liveAtCreate = live(authorization);
+        if (!recorded || !liveAtCreate) {
+          return { outcome: refused(liveAtCreate ? "storage_unavailable" : "scope_revoked") };
         }
         dispatched = true;
         const item = await this.#sdk.items.create(params);
@@ -1014,7 +1014,7 @@ export class OnePasswordAdapter {
     stage: "save" | "create_share",
   ) {
     try {
-      return live(authorization) && (await checkpoint(stage)) && live(authorization);
+      return live(authorization) && (await checkpoint(stage));
     } catch {
       return false;
     }
