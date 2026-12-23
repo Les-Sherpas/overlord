@@ -23,6 +23,7 @@ use crate::store::tickets::{open_of_session, record_of};
 use crate::store::workspaces::workspace_keys;
 use crate::swarm::Swarm;
 use crate::swarm::reconcile::{Live, live_of};
+use crate::swarm::waiting_on::{WaitingKind, waiting_on_one};
 
 /// The cause code of the card a gate opens.
 pub const UNDECLARED_STOP: &str = "undeclared-stop";
@@ -251,6 +252,14 @@ async fn gate_session(
             {
                 let db = s.db();
                 if blockers::handoff_wake_explains_stop(&db, key, &slug, last)? {
+                    clear_broken(&db, key, &slug, UNDECLARED_STOP, now)?;
+                    forget_carried_rung(&db, key, &slug)?;
+                    return Ok(());
+                }
+                if waiting_on_one(&db, key, &slug, now)?
+                    .is_some_and(|waiting| waiting.kind == WaitingKind::MergeNeedsReview)
+                {
+                    // This is an actionable stop, not a held wait; the supervisor owns its deduplicated nudges.
                     clear_broken(&db, key, &slug, UNDECLARED_STOP, now)?;
                     forget_carried_rung(&db, key, &slug)?;
                     return Ok(());

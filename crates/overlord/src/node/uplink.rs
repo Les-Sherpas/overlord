@@ -745,7 +745,8 @@ fn handle_message(
         | Body::Tail(_)
         | Body::Peers(_)
         | Body::Irc(_)
-        | Body::IrcResult(_) => {
+        | Body::IrcResult(_)
+        | Body::OwnerReview(_) => {
             let seq = frame.seq;
             if inbound.send(frame).is_ok() {
                 shared.push_control(Body::Ack(AckBody { through: seq }));

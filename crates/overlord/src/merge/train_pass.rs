@@ -171,7 +171,7 @@ async fn close_carried(
 /// How many failed closes of one carried pull request are told to the orchestrator.
 const CLOSE_FAILURES_TOLD: i64 = 3;
 
-/// `m` stays open: its current head is not in the merged train. Its slot is `ready` again; both sides are told.
+/// `m` stays open: its current head is not in the merged train. Its slot goes back to the queue; both sides are told.
 async fn leave_behind(s: &Swarm, key: &str, train: &Slot, m: &Member, head: &str, now: f64) {
     let name = m.name();
     let train_name = m.train_name();
@@ -184,8 +184,9 @@ async fn leave_behind(s: &Swarm, key: &str, train: &Slot, m: &Member, head: &str
                 &back,
                 "left behind",
                 &format!(
-                    "`{train_name}` merged without `{name}`'s head ({head}), so `{name}` stays open. Its slot is \
-                     ready again: keep working it; it merges on its own call."
+                    "`{train_name}` merged without `{name}`'s head ({head}), so `{name}` stays open. Check its slot \
+                     with `merge_status`; start the review of any new head with `merge_review_start` and record \
+                     its verified result with `merge_review`."
                 ),
             )
             .await;
@@ -194,7 +195,7 @@ async fn leave_behind(s: &Swarm, key: &str, train: &Slot, m: &Member, head: &str
                 train,
                 "left behind",
                 &format!(
-                    "`{train_name}` merged without `{name}`'s head ({head}): `{name}` stays open and ready."
+                    "`{train_name}` merged without `{name}`'s head ({head}): `{name}` stays open on its own slot."
                 ),
             )
             .await;

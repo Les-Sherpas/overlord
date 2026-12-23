@@ -1,0 +1,26 @@
+{
+  "v": 1,
+  "id": "01JF7Q8M2X3Y4Z5A6B7C8D9EZZ",
+  "seq": 17,
+  "node": "nd_a",
+  "t": "owner_review",
+  "body": {
+    "kind": "completed",
+    "owner": "Worker",
+    "receipt": {
+      "version": 1,
+      "runId": "8c689acc-f52e-4ab1-98cb-04b4c221e771",
+      "sessionId": "3e9b55ee-7bbb-4a43-92e3-ee6485eed555",
+      "method": "omp-review",
+      "repository": "example-co/example-repo",
+      "pullRequest": 417,
+      "head": "0123456789abcdef0123456789abcdef01234567",
+      "mergeBase": "89abcdef0123456789abcdef0123456789abcdef",
+      "startedAt": "2026-12-23T09:00:00.000Z",
+      "completedAt": "2026-12-23T09:01:00.000Z",
+      "verdict": "findings",
+      "openFindings": 1,
+      "summary": "The failure branch leaves the call open."
+    }
+  }
+}

@@ -127,7 +127,8 @@ const RULES: Readonly<Record<string, readonly RuleV1[]>> = {
     rule({
       id: "slot-ready",
       part: "merge",
-      template: "Mark the slot ready once the gate is green on its head.",
+      template:
+        "Start your review with merge_review_start and record the verified result with merge_review. The slot becomes ready after a clean review on the current head and merge base and green CI.",
     }),
   ],
   peers: [

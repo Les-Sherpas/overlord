@@ -11,6 +11,7 @@ pub mod chantiers;
 pub mod commands;
 pub mod conditions;
 pub mod dashboard;
+pub(crate) mod ecluse;
 pub mod egress;
 pub mod events;
 pub mod files;
@@ -59,6 +60,7 @@ pub fn router() -> OpenApiRouter<Shared> {
         .merge(commands::router())
         .merge(conditions::router())
         .merge(lenses::router())
+        .merge(ecluse::router())
         .merge(egress::router())
         .merge(events::router())
         .merge(stream::router())

@@ -442,34 +442,16 @@ fn compose_loops(
     }
     let tables = Arc::new(tables);
     let host = hostname();
-    let general = consumer_count(&rt.env);
-    let review = vec![crate::merge::head_review::REVIEW_ACTION.to_owned()];
-    for n in 0..general {
+    let consumers = consumer_count(&rt.env);
+    for n in 0..consumers {
         daemon.add_loop(Box::new(Consumer::new(
             consumer_name(&host, n),
             job_deps(rt)?,
             Arc::clone(&tables),
-            ClaimFilter {
-                except: Some(review.clone()),
-                ..ClaimFilter::default()
-            },
+            ClaimFilter::default(),
         )));
     }
-    // Head reviews run on consumers of their own, one job per claim: a review is minutes of omp that would hold every
-    // other job behind it, and their number caps how many run at once.
-    for n in general..general + crate::merge::head_review::CONSUMERS {
-        daemon.add_loop(Box::new(Consumer::new(
-            consumer_name(&host, n),
-            job_deps(rt)?,
-            Arc::clone(&tables),
-            ClaimFilter {
-                only: Some(review.clone()),
-                batch: Some(1),
-                ..ClaimFilter::default()
-            },
-        )));
-    }
-    Ok((daemon, general))
+    Ok((daemon, consumers))
 }
 
 /// `overlord daemon`: hold the sessions' store through boot, serving, and runtime shutdown.

@@ -1,11 +1,12 @@
-//! The land: what overlordd does with a called slot, so no merge waits on a model's turn. Each round of the slots pass
-//! ([`super::pass`]) takes every called slot one step on, reading its pull request off GitHub as the repository's `gh`
+//! The land: how overlordd merges a called slot without another agent turn on an unchanged head. Each round of the
+//! slots pass ([`super::pass`]) takes every called slot one step on, reading its pull request as the repository's `gh`
 //! account ([`decide`] picks the step from what it read):
 //!
 //! 1. A branch behind its base is brought up to date through GitHub's update-branch API, once per call when it is
 //!    behind, and again whenever GitHub's branch protection says it must be (`BEHIND`). The merge commit GitHub makes
-//!    is adopted as the slot's head ([`adopt_update`]): its first parent is the head the land updated, so it is the
-//!    reviewed patch on a newer base, never a push. Each update restarts the call's deadline.
+//!    is adopted as the slot's head ([`adopt_update`]): its first parent is the head the land updated. Asking GitHub
+//!    for an update restarts the call's deadline. Adoption ends the call: the slot's owner must record a review on
+//!    the update commit itself before the slot can be ready and called again.
 //! 2. It waits for every check on that head that gates it (`merge.ignored-checks` left out) to finish green, and for
 //!    every check the base requires (`gh::required_checks`) to report on it: a CI that never builds the head (one that
 //!    missed GitHub's event for the update's merge commit) would leave GitHub blocking the merge. A head no check at
@@ -17,8 +18,8 @@
 //!    that head first.
 //!
 //! Before any of these, a head that changes a sequenced path its base changed since the branch point
-//! (`super::sequenced`, checked this round) is renumbered by the orchestrator, never sent back ([`super::renumber`]).
-//! The land merges the renumbered head once its checks are green.
+//! (`super::sequenced`, checked this round) is renumbered by the orchestrator ([`super::renumber`]). Once the fix-up
+//! is adopted, the slot likewise needs its owner's passing review on the new head before another call.
 //!
 //! The GitHub calls it makes are [`super::gh`]'s ([`read_land_view`], [`update_branch`], [`merge_pr`]); its writes
 //! to the slot are compare-and-sets on the called head ([`change_called`]).
@@ -53,11 +54,11 @@ use super::gh::{
     Asked, behind_by, merge_pr, parents, read_land_view, required_checks, update_branch,
 };
 use super::ready_gate::{Checkless, own_checks};
-use super::renumber::{RENUMBERED, ask_renumber, renumber_asked_on};
+use super::renumber::{ask_renumber, renumber_asked_on};
 use super::sequenced::{Collision, Sequenced};
 use super::slots::{
-    CalledChange, Settled, Slot, SlotState, change_called, event, event_since, restarted_deadline,
-    settle, slot_of_no, tell_orchestrator, tell_worker,
+    CalledChange, Settled, Slot, SlotState, adopt_head, change_called, event, event_since,
+    restarted_deadline, self_review_passes, settle, slot_of_no, tell_orchestrator, tell_worker,
 };
 use super::train::carried_prs;
 use crate::github_app::daemon::GhAuth;
@@ -81,9 +82,9 @@ pub const REFUSED: &str = "land-refused";
 /// once per head and cause, so a land that cannot run never sits silent until its call runs out.
 pub const FAILED: &str = "land-failed";
 
-/// How long a check the base requires, or any check at all, may be missing from a head the land took (called, updated, renumbered) before
-/// the land takes it for a CI that will never build that head: Woodpecker posts its pending statuses within a minute
-/// of the event, so ten minutes without one is an event it never got or dropped.
+/// How long a check the base requires, or any check at all, may be missing from a called head before the land takes
+/// it for a CI that will never build that head: Woodpecker posts its pending statuses within a minute of the event,
+/// so ten minutes without one is an event it never got or dropped.
 pub const REQUIRED_CHECKS_MISSING_SECONDS: f64 = 600.0;
 
 /// What the land knows of a called slot this round, the input of [`decide`].
@@ -98,8 +99,7 @@ pub struct LandFacts<'a> {
     /// Whether a head no check ran on may merge: its repository runs no CI on its base, or a `ci_override` on this head
     /// covers it. The repository is read only for a head with no check at all.
     pub checkless: Checkless,
-    /// Seconds since the land took this head: its adoption from the land's update or the orchestrator's renumber,
-    /// else the call.
+    /// Seconds since the call on this head.
     pub watched_for: f64,
     /// How many commits the base has that the head lacks; `None` when not read (an update already ran this call).
     pub behind_by: Option<i64>,
@@ -152,6 +152,8 @@ impl SendBack {
     fn worker_body(&self, slot: &Slot) -> String {
         let label = slot.label();
         let pr = slot.pr.unwrap_or(0);
+        let review = "Use `merge_review_start` to review the new head, then record the verified result with \
+                      `merge_review`. Overlord marks it ready once the review is clean and its checks are green.";
         let fix = match self {
             SendBack::Draft => format!(
                 "its pull request is a draft, which overlord never lands. Mark it ready for review (`gh pr ready {pr} \
@@ -161,14 +163,12 @@ impl SendBack {
             SendBack::Conflict(why) => format!(
                 "it conflicts with {base} ({why}). `git fetch origin` and `git rebase origin/{base}`, resolve every \
                  conflict, rerun your gate, `git push --force-with-lease`, give the slot its new `head` \
-                 (`merge_update`): overlord reviews that head and marks it ready again once its review left no finding \
-                 open and it is green.",
+                 (`merge_update`). {review}",
                 base = slot.base
             ),
             SendBack::MassDeletion(refusal) => format!(
-                "{refusal} Then push the fix: overlord reviews the new head and marks it ready once its review left \
-                 no finding open and it is green; or, once \
-                 the deletion is allowed, mark it ready again (`merge_update` with `ready: true`)."
+                "{refusal} Push the fix and give the slot its new `head` (`merge_update`). {review} Or, once the \
+                 deletion is allowed, mark the same head ready again (`merge_update` with `ready: true`)."
             ),
             SendBack::NotConventional(why) => {
                 format!("{why}; then mark it ready again (`merge_update` with `ready: true`).")
@@ -177,8 +177,7 @@ impl SendBack {
                 "the checks {base} requires never reported on its head {head} in {minutes} minutes ({names}): its CI \
                  never built that commit, so GitHub blocks the merge. Start the CI with a new commit on that head: \
                  `git pull --ff-only` on your branch (it fetches {head}), `git commit --allow-empty -m \"ci: run the \
-                 required checks\"`, `git push` and give the slot its new `head` (`merge_update`): overlord reviews \
-                 it and marks it ready again once its review left no finding open and every check on it is green.",
+                 required checks\"`, `git push` and give the slot its new `head` (`merge_update`). {review}",
                 base = slot.base,
                 head = short(&slot.head_sha),
                 minutes = REQUIRED_CHECKS_MISSING_SECONDS / 60.0,
@@ -188,8 +187,7 @@ impl SendBack {
                 "no check reported on its head {head} in {minutes} minutes: nothing shows it builds, and overlord never \
                  lands such a head. Start the CI with a new commit on that head: `git pull --ff-only` on your branch (it \
                  fetches {head}), `git commit --allow-empty -m \"ci: run the checks\"`, `git push`, give the slot its \
-                 new `head` (`merge_update`): overlord reviews it and marks it ready again once its review left no \
-                 finding open and every check on it is green.",
+                 new `head` (`merge_update`). {review}",
                 head = short(&slot.head_sha),
                 minutes = REQUIRED_CHECKS_MISSING_SECONDS / 60.0,
             ),
@@ -301,9 +299,8 @@ fn plural(n: usize, what: &str) -> String {
 }
 
 /// Adopt `github_head` as called `slot`'s head when the land's own update made it: an update of `slot`'s head was asked
-/// during this call, and `github_head` is a merge commit whose first parent is that head. The call's deadline restarts,
-/// and an override of red checks on the old head carries over. True when adopted; any other move of a called slot's
-/// head is a push, which `slots::settlement` sends back to `preparing`.
+/// during this call, and `github_head` is a merge commit whose first parent is that head. Adoption ends the call
+/// and returns the slot to preparing for a review on the update commit itself. True when adopted.
 pub async fn adopt_update(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -343,19 +340,13 @@ pub async fn adopt_update(
         return Ok(false);
     }
     let db = s.db();
-    let expires = restarted_deadline(&db, slot, now)?;
     let note = format!(
-        "landing: {} is up to date with {}",
+        "{} is up to date with {}; waiting for the owner's review",
         short(github_head),
         slot.base
     );
     db.tx(|_| -> Result<bool, Error> {
-        let adopt = CalledChange::AdoptUpdate {
-            head: github_head,
-            expires,
-            note: &note,
-        };
-        if !change_called(&db, slot, adopt, now)? {
+        if !adopt_head(&db, slot, github_head, &note, now)? {
             return Ok(false);
         }
         event(
@@ -375,7 +366,7 @@ pub async fn adopt_update(
 /// Its merge base with the base branch is the branch point a sequenced path is compared from.
 pub fn branch_head(db: &Db, slot: &Slot) -> Result<String, Error> {
     let mut head = slot.head_sha.clone();
-    // Each step follows one logged update back; a call holds at most a few, so the bound only ends a corrupt chain.
+    // Each step follows one logged update back; the bound keeps a corrupt chain from looping.
     for _ in 0..64 {
         let adopted_ts: Option<f64> = db
             .conn()
@@ -476,8 +467,6 @@ struct LandInputs {
     overridden_checkless: bool,
     /// Overlord updated the head during this call.
     updated_this_call: bool,
-    /// When the land took the head: its adoption from an update or a renumber during this call, else the call.
-    head_since: f64,
 }
 
 /// The inputs of `land` for called slot `slot_no`; `None` when it is no longer called or has no pull request.
@@ -491,9 +480,6 @@ fn read_land_inputs(s: &Swarm, key: &str, slot_no: i64) -> Result<Option<LandInp
     };
     let since = slot.called_ts.unwrap_or(f64::MAX);
     let updated_this_call = event_since(&db, key, slot_no, UPDATED, None, since)?.is_some();
-    let adopted = event_since(&db, key, slot_no, ADOPTED, Some(&slot.head_sha), since)?;
-    let renumbered = event_since(&db, key, slot_no, RENUMBERED, Some(&slot.head_sha), since)?;
-    let head_since = adopted.into_iter().chain(renumbered).fold(since, f64::max);
     let slot_ci = slot_ci(&db, key, slot_no)?;
     let covered = slot_ci
         .as_ref()
@@ -507,7 +493,6 @@ fn read_land_inputs(s: &Swarm, key: &str, slot_no: i64) -> Result<Option<LandInp
         covered,
         overridden_checkless,
         updated_this_call,
-        head_since,
     }))
 }
 
@@ -615,7 +600,6 @@ async fn land(
         covered,
         overridden_checkless,
         updated_this_call,
-        head_since,
     }) = read_land_inputs(s, key, slot_no)?
     else {
         return Ok(());
@@ -676,7 +660,7 @@ async fn land(
         ci: &ci,
         missing_required: &missing,
         checkless: Checkless::of(no_ci, overridden_checkless),
-        watched_for: now - head_since,
+        watched_for: now - t.called_ts.unwrap_or(now),
         behind_by: behind,
         updated_this_call,
         head_facts_read: recorded.head_facts_read,
@@ -826,6 +810,25 @@ async fn merge(
     } else {
         auth
     };
+    super::review_target::current(&s.db, exec, &s.github, slot, now).await?;
+    {
+        let db = s.db();
+        let Some(current) = slot_of_no(&db, key, slot.slot_no)?.filter(|t| {
+            t.state == SlotState::Called
+                && t.head_sha == slot.head_sha
+                && t.called_ts == slot.called_ts
+        }) else {
+            return Ok(());
+        };
+        if !self_review_passes(&db, key, &current)? {
+            return note_step(
+                &db,
+                &current,
+                "waiting for the owner's review on this head",
+                now,
+            );
+        }
+    }
     let merged_as = auth.who().to_owned();
     let (reader, repo, head) = (Arc::clone(exec), slot.repo.clone(), slot.head_sha.clone());
     let asked = tokio::task::spawn_blocking(move || {

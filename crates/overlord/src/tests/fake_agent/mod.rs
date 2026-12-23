@@ -260,6 +260,7 @@ struct Config {
     refuse_v2: bool,
     legacy_thinking: bool,
     entries_bytes: Option<usize>,
+    owner_review_cache: Option<PathBuf>,
 }
 
 impl Config {
@@ -301,6 +302,7 @@ impl Config {
             entries_bytes: env
                 .raw("FAKE_AGENT_ENTRIES_BYTES")
                 .and_then(|n| n.parse().ok()),
+            owner_review_cache: env.get("FAKE_AGENT_OWNER_REVIEW_CACHE").map(PathBuf::from),
         }
     }
 }
@@ -805,6 +807,9 @@ fn run(
         if fake.config.composer_predictions {
             ready["supportsComposerPredictions"] = json!(true);
         }
+        if fake.config.owner_review_cache.is_some() {
+            ready["ownerReviewReceiptVersion"] = json!(1);
+        }
         fake.send(&ready);
     }
     let mut prompted = None;
@@ -892,6 +897,19 @@ fn handle(fake: &Arc<Fake>, prompted: Option<&Arc<Script>>, command: &Value) {
             fake.reply(id, &kind, Some(json!({ "protocolVersion": 2 })), None);
             fake.set_protocol(2);
         }
+        "owner_review" if config.owner_review_cache.is_some() => {
+            fake.reply(id, &kind, Some(json!({ "runId": command["runId"] })), None);
+        }
+        "take_owner_review_receipt" if config.owner_review_cache.is_some() => {
+            let receipt = config
+                .owner_review_cache
+                .as_ref()
+                .and_then(|path| std::fs::read(path).ok())
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .filter(|value| value["runId"] == command["runId"]);
+            fake.reply(id, &kind, Some(json!({ "receipt": receipt })), None);
+        }
+
         "get_entries" => {
             let entries = match config.entries_bytes {
                 Some(bytes) => json!([{ "id": "one", "text": "x".repeat(bytes) }]),

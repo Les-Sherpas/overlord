@@ -1,0 +1,107 @@
+//! The host's admission fence for native OMP review receipts.
+
+use std::fmt::{self, Write as _};
+use std::sync::Arc;
+
+use overlord_core::Error;
+use overlord_db::Db;
+use overlord_node_proto::session::{OwnerReviewReceipt, OwnerReviewRequest, OwnerReviewVerdict};
+
+use crate::merge::slots::{accept_review_receipt, owner_review_target};
+
+/// Deliver only a verified native completion, with the original host-side admission.
+#[derive(Clone)]
+pub(crate) struct ReviewSink(Arc<ReceiveReview>);
+
+type ReceiveReview =
+    dyn Fn(&str, &OwnerReviewRequest, OwnerReviewReceipt, f64) -> Result<(), Error> + Send + Sync;
+
+impl fmt::Debug for ReviewSink {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ReviewSink").finish_non_exhaustive()
+    }
+}
+
+impl ReviewSink {
+    pub(crate) fn new(
+        receive: impl Fn(&str, &OwnerReviewRequest, OwnerReviewReceipt, f64) -> Result<(), Error>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        Self(Arc::new(receive))
+    }
+
+    pub(super) fn receive(
+        &self,
+        owner: &str,
+        request: &OwnerReviewRequest,
+        receipt: OwnerReviewReceipt,
+        now: f64,
+    ) -> Result<(), Error> {
+        (self.0)(owner, request, receipt, now)
+    }
+}
+
+/// Only the host chooses the run's `UUIDv4`, from the system random generator.
+pub(crate) fn new_run_id() -> Result<String, Error> {
+    let mut bytes = [0; 16];
+    aws_lc_rs::rand::fill(&mut bytes).map_err(|_| Error::internal("no random bytes"))?;
+    let [_, _, _, _, _, _, version, _, variant, ..] = &mut bytes;
+    *version = (*version & 0x0f) | 0x40;
+    *variant = (*variant & 0x3f) | 0x80;
+    let mut id = String::with_capacity(36);
+    for (position, byte) in bytes.into_iter().enumerate() {
+        if matches!(position, 4 | 6 | 8 | 10) {
+            id.push('-');
+        }
+        write!(id, "{byte:02x}").map_err(Error::internal)?;
+    }
+    Ok(id)
+}
+
+pub(crate) fn matches_target(request: &OwnerReviewRequest, receipt: &OwnerReviewReceipt) -> bool {
+    receipt.version == 1
+        && receipt.repository == request.repository
+        && receipt.pull_request == request.pull_request
+        && receipt.head == request.head
+        && receipt.merge_base == request.merge_base
+        && receipt.method == request.method
+        && !receipt.summary.trim().is_empty()
+        && match receipt.verdict {
+            OwnerReviewVerdict::Clean => receipt.open_findings == 0,
+            OwnerReviewVerdict::Findings => receipt.open_findings > 0,
+        }
+}
+
+pub(crate) fn save(
+    db: &Db,
+    owner: &str,
+    request: &OwnerReviewRequest,
+    receipt: &OwnerReviewReceipt,
+    now: f64,
+) -> Result<(), Error> {
+    if !matches_target(request, receipt) {
+        return Err(Error::refused(
+            "owner review receipt does not match the admitted target",
+        ));
+    }
+    db.atomically(|| {
+        let current = owner_review_target(
+            db,
+            &request.workspace,
+            owner,
+            &request.repository,
+            request.pull_request,
+        )?;
+        if current.slot_no != request.slot_no
+            || current.head != request.head
+            || current.merge_base != request.merge_base
+            || current.incarnation != request.incarnation
+            || current.epoch != request.epoch
+        {
+            return Err(Error::refused("owner review admission no longer holds"));
+        }
+        accept_review_receipt(db, &request.workspace, owner, receipt, now)
+    })
+}

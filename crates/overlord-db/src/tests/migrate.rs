@@ -6390,3 +6390,159 @@ fn step_152_keeps_existing_split_role_models_as_legacy() {
         ["lead:m:high:0", "worker:p/m:high:-:0"],
     );
 }
+
+#[test]
+fn step_153_retires_review_jobs_and_live_head_rows_without_deleting_history() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..152]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO jobs (id, type, payload, enqueued, deliveries, claimed_by, claimed_ts) VALUES
+           (1, 'merge.review', '{\"pr\":1}', 1, 0, NULL, NULL),
+           (2, 'merge.review', '{\"pr\":2}', 2, 1, 'worker', 3),
+           (3, 'backup.run', '{}', 3, 1, 'worker', 4);
+         INSERT INTO jobs_dead (job_id, type, payload, enqueued, dead, error) VALUES
+           ('0', 'merge.review', '{}', 0, 1, 'reviewer failed');
+         INSERT INTO crons (workspace, name, schedule, action, created_ts, updated_ts) VALUES
+           ('/w', 'review', '@daily', 'merge.review', 0, 0),
+           ('/w', 'backup', '@daily', 'backup.run', 0, 0);
+         INSERT INTO merge_head_reviews
+           (workspace, repo, pr, sha, slot_no, state, due_ts, job_id, queued_ts, started_ts, ended_ts, report)
+         VALUES
+           ('/w', 'o/r', 1, 'a', 1, 'waiting', 10, NULL, 1, NULL, NULL, NULL),
+           ('/w', 'o/r', 2, 'b', 2, 'queued', 10, 1, 1, NULL, NULL, NULL),
+           ('/w', 'o/r', 3, 'c', 3, 'running', 10, 2, 1, 3, NULL, NULL),
+           ('/w', 'o/r', 4, 'd', 4, 'done', 10, 0, 1, 2, 3, '{\"findings\":[]}'),
+           ('/w', 'o/r', 5, 'e', 5, 'superseded', 10, NULL, 1, NULL, 2, NULL);",
+    )
+    .unwrap();
+
+    migrate(&c, &MIGRATIONS[..153]).unwrap();
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT id || ':' || type || ':' || claimed_by FROM jobs"
+        ),
+        ["3:backup.run:worker"],
+    );
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT job_id || ':' || payload || ':' || enqueued || ':' || error
+               FROM jobs_dead WHERE dead >= enqueued ORDER BY job_id",
+        ),
+        [
+            "0:{}:0.0:reviewer failed",
+            "1:{\"pr\":1}:1.0:daemon head review retired: the slot owner must record the review with merge_review",
+            "2:{\"pr\":2}:2.0:daemon head review retired: the slot owner must record the review with merge_review",
+        ],
+    );
+    assert_eq!(
+        rows_of(&c, "SELECT name || ':' || enabled FROM crons ORDER BY name"),
+        ["backup:1", "review:0"],
+    );
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT sha || ':' || state || ':' || coalesce(job_id, '-') FROM merge_head_reviews
+              WHERE ended_ts IS NOT NULL ORDER BY sha",
+        ),
+        [
+            "a:superseded:-",
+            "b:superseded:1",
+            "c:superseded:2",
+            "d:done:0",
+            "e:superseded:-"
+        ],
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM merge_head_reviews WHERE
+               (sha='c' AND started_ts=3)
+               OR (sha='d' AND ended_ts=3 AND report='{\"findings\":[]}')
+               OR (sha='e' AND ended_ts=2)",
+        ),
+        3,
+    );
+}
+
+#[test]
+fn step_153_redoes_readiness_even_for_exact_owner_claims_without_a_receipt() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..152]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO sessions (workspace, name, created_ts) VALUES ('/w', 'Ann', 0);
+         INSERT INTO subjects (workspace, slug, session, created_ts) VALUES ('/w', 't', 'Ann', 0);
+         INSERT INTO merge_slot
+           (workspace, slot_no, repo, pr, base, slug, session, head_sha, state,
+            ordered_ts, updated_ts, called_ts, expires_ts, call_ttl_minutes)
+         VALUES
+           ('/w', 1, 'O/R', 1, 'main', 't', 'Ann', 'head', 'ready', 0, 6, NULL, NULL, NULL),
+           ('/w', 2, 'O/R', 2, 'main', 't', 'Ann', 'head', 'called', 0, 6, 6, 8, 2),
+           ('/w', 3, 'O/R', 3, 'main', 't', 'Ann', 'head', 'ready', 0, 6, NULL, NULL, NULL),
+           ('/w', 4, 'O/R', 4, 'main', 't', 'Ann', 'head', 'called', 0, 6, 6, 8, 2),
+           ('/w', 5, 'O/R', 5, 'main', 't', 'Ann', 'head', 'called', 0, 6, 6, 8, 2),
+           ('/w', 6, 'O/R', 6, 'main', 't', 'Ann', 'head', 'merged', 0, 6, 6, 8, 2);
+         INSERT INTO merge_self_reviews (workspace, repo, pr, sha, tool, findings, summary, session, ts)
+         VALUES
+           ('/w', 'o/r', 1, 'head', 'omp-review', 0, 'daemon reviewed', 'overlord', 4),
+           ('/w', 'o/r', 2, 'old', 'ocr', 0, 'old head', 'Ann', 1),
+           ('/w', 'o/r', 3, 'head', 'ocr', 1, 'first pass', 'Ann', 3),
+           ('/w', 'o/r', 3, 'head', 'ocr', 0, 'resolved', 'Ann', 3),
+           ('/w', 'o/r', 3, 'head', 'omp-review', 1, 'daemon found something', 'overlord', 5),
+           ('/w', 'o/r', 4, 'head', 'ocr', 0, 'passed earlier', 'Ann', 1),
+           ('/w', 'o/r', 4, 'head', 'ocr', 1, 'found a bug', 'Ann', 2),
+           ('/w', 'o/r', 4, 'head', 'omp-review', 0, 'daemon passed', 'overlord', 4),
+           ('/w', 'o/r', 5, 'head', 'ocr', 0, 'passed', 'Ann', 2),
+           ('/w', 'o/r', 5, 'head', 'ocr', 1, 'older timestamp', 'Ann', 1);",
+    )
+    .unwrap();
+    let verdicts = || {
+        rows_of(
+            &c,
+            "SELECT json_array(id, workspace, repo, pr, sha, tool, findings, summary, session, ts)
+               FROM merge_self_reviews ORDER BY id",
+        )
+    };
+    let before = verdicts();
+
+    migrate(&c, &MIGRATIONS[..153]).unwrap();
+    assert_eq!(verdicts(), before);
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT slot_no || ':' || state || ':' ||
+                    CASE WHEN called_ts IS NULL AND expires_ts IS NULL AND call_ttl_minutes IS NULL THEN 'no call'
+                         ELSE called_ts || '/' || expires_ts || '/' || call_ttl_minutes END
+               FROM merge_slot ORDER BY slot_no",
+        ),
+        [
+            "1:preparing:no call",
+            "2:preparing:no call",
+            "3:preparing:no call",
+            "4:preparing:no call",
+            "5:preparing:no call",
+            "6:merged:6.0/8.0/2",
+        ],
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM merge_slot WHERE state='preparing' AND phase_ts=updated_ts AND updated_ts>6",
+        ),
+        5,
+    );
+    assert_eq!(
+        count(
+            &c,
+            "SELECT count(*) FROM merge_self_reviews WHERE receipt_run_id IS NULL"
+        ),
+        10,
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM merge_current_owner_reviews"),
+        0
+    );
+}

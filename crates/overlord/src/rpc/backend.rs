@@ -9,7 +9,9 @@ use std::fmt;
 use std::time::Duration;
 
 use overlord_core::Error;
-use overlord_node_proto::session::{Ask, AskReply, ImageContent, SpawnSpec, StreamingBehavior};
+use overlord_node_proto::session::{
+    Ask, AskReply, ImageContent, OwnerReviewRequest, SpawnSpec, StreamingBehavior,
+};
 use serde_json::Value;
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -115,6 +117,33 @@ pub trait Backend: Send + Sync + fmt::Debug {
         behavior: Option<StreamingBehavior>,
         images: &'a [ImageContent],
     ) -> BoxFuture<'a, ()>;
+    /// Start an explicitly admitted owner review and return its acknowledged run ID, not its verdict.
+    fn owner_review<'a>(
+        &'a self,
+        owner: &'a str,
+        _request: &'a OwnerReviewRequest,
+    ) -> BoxFuture<'a, String> {
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "rpc {owner}: owner review is unavailable"
+            )))
+        })
+    }
+
+    /// The node daemon's internal start for an admission already named by the central.
+    fn node_owner_review<'a>(
+        &'a self,
+        owner: &'a str,
+        _request: &'a OwnerReviewRequest,
+        _run_id: &'a str,
+    ) -> BoxFuture<'a, String> {
+        Box::pin(async move {
+            Err(Error::refused(format!(
+                "rpc {owner}: owner review is unavailable"
+            )))
+        })
+    }
+
     /// One of overlordd's notices to the session's agent: run at once when it is idle, queued after its turn otherwise.
     /// The supervisor sends it over omp's IRC as `overlord` ([`crate::mesh`]); this default, and its fallback, is a
     /// follow-up prompt.

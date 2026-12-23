@@ -7,15 +7,12 @@ use super::callable::{
     told_orch,
 };
 use super::*;
-use crate::merge::slots::{NewSelfReview, ReviewTool, record_self_review};
+use crate::merge::slots::{NewSelfReview, ReviewTool, test_record_review};
 
 /// Ann's self-review of slot #1 on `sha` (its head then), leaving `findings` open, as `merge review` records it.
 pub(super) fn self_reviewed(fx: &Fx, sha: &str, findings: i64, at: f64) {
-    let on = Slot {
-        head_sha: sha.to_owned(),
-        ..merge_slot_now(fx)
-    };
-    record_self_review(
+    let on = merge_slot_now(fx);
+    test_record_review(
         &fx.db(),
         KEY,
         &on,
@@ -44,7 +41,7 @@ pub(super) fn open_for_gate(fx: &Fx, head: &str, rust: &str, mergeable: &str) {
         Ran::ok(
             json!({
                 "state": "OPEN", "title": "fix: x", "headRefOid": head, "headRefName": "fix",
-                "baseRefName": "main", "baseRefOid": "b".repeat(40), "mergeable": mergeable,
+                "baseRefName": "main", "baseRefOid": crate::merge::slots::TEST_REVIEW_BASE_TIP, "mergeable": mergeable,
                 "additions": 1, "deletions": 0, "changedFiles": 1,
                 "statusCheckRollup": [{"name": "pr / rust", "status": status, "conclusion": conclusion}],
             })
@@ -165,6 +162,35 @@ async fn a_head_with_no_self_review_is_never_marked_ready() {
 }
 
 #[tokio::test]
+async fn reobserving_a_different_merge_base_revokes_readiness_without_a_new_head() {
+    let fx = Fx::new();
+    merge_slot(&fx, "preparing");
+    self_reviewed(&fx, HEAD_A, 0, T0);
+    open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+
+    let new_tip = "f".repeat(40);
+    let mut changed: serde_json::Value =
+        serde_json::from_str(&fx.exec.answer("gh pr view").unwrap().out).unwrap();
+    changed["baseRefOid"] = json!(new_tip);
+    fx.exec.on("gh pr view", Ran::ok(changed.to_string()));
+    fx.exec.on(
+        &format!("compare/{new_tip}...{HEAD_A}?per_page=1 --jq .merge_base_commit.sha"),
+        Ran::ok("d".repeat(40)),
+    );
+    round(&fx, T0 + 2.0).await;
+    let slot = merge_slot_now(&fx);
+    assert_eq!(slot.head_sha, HEAD_A);
+    assert_eq!(slot.state, SlotState::Preparing);
+    assert!(
+        crate::merge::slots::self_review_on(&fx.db(), KEY, &slot)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn a_self_review_that_left_findings_open_never_makes_a_slot_ready_until_a_clean_one() {
     let fx = Fx::new();
     merge_slot(&fx, "preparing");
@@ -212,7 +238,11 @@ async fn a_push_after_auto_ready_readies_the_new_head_only_once_self_reviewed_an
     );
     open_for_gate(&fx, HEAD_B, "SUCCESS", "MERGEABLE");
     round(&fx, T0 + 6.0).await;
-    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    let slot = merge_slot_now(&fx);
+    assert_eq!(
+        (slot.state, slot.head_sha.as_str()),
+        (SlotState::Ready, HEAD_B)
+    );
     assert_eq!(auto_readies(&fx), 2);
 }
 
@@ -246,7 +276,7 @@ async fn a_self_reviewed_head_no_check_ran_on_is_ready_only_where_its_repository
         Ran::ok(
             json!({
                 "state": "OPEN", "title": "fix: x", "headRefOid": HEAD_A, "headRefName": "fix",
-                "baseRefName": "main", "baseRefOid": "b".repeat(40), "mergeable": "MERGEABLE",
+                "baseRefName": "main", "baseRefOid": crate::merge::slots::TEST_REVIEW_BASE_TIP, "mergeable": "MERGEABLE",
                 "additions": 1, "deletions": 0, "changedFiles": 1, "statusCheckRollup": [],
             })
             .to_string(),
@@ -260,7 +290,9 @@ async fn a_self_reviewed_head_no_check_ran_on_is_ready_only_where_its_repository
         Ran::ok(
             json!({ "data": { "repository": {
                 "actions": null, "woodpecker": null, "woodpeckerYml": null, "woodpeckerYaml": null,
-                "ref": { "target": { "history": { "nodes": [{ "oid": "b".repeat(40), "statusCheckRollup": null }] } } }
+                "ref": { "target": { "history": { "nodes": [{
+                    "oid": crate::merge::slots::TEST_REVIEW_BASE_TIP, "statusCheckRollup": null
+                }] } } }
             } } })
             .to_string(),
         ),

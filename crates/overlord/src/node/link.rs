@@ -39,13 +39,14 @@ use overlord_node_proto::host_exec::{
     CAPABILITY_HOST_EXEC, HOST_EXEC_CONFIRM_S, HostExecAnswer, HostExecBody, HostExecCall,
     HostExecResultBody, host_exec_problem,
 };
+use overlord_node_proto::session::OwnerReviewRequest;
 use overlord_node_proto::vault::{
     CAPABILITY_CREATE, CAPABILITY_UNLOCK, Provider, VaultAnswer, VaultBody, VaultCall, Via,
 };
 use overlord_node_proto::{
-    AckBody, Body, ErrorBody, ErrorCode, ExecBody, ExecMode, ExecModeBody, ExecModeResultBody,
-    ExecResultBody, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId, NodeUpgrade,
-    NodeUpgradeState, SessionBody, UpgradeBody, decode,
+    AckBody, Body, CAPABILITY_OWNER_REVIEW, ErrorBody, ErrorCode, ExecBody, ExecMode, ExecModeBody,
+    ExecModeResultBody, ExecResultBody, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId,
+    NodeUpgrade, NodeUpgradeState, OwnerReviewBody, SessionBody, UpgradeBody, decode,
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
@@ -60,6 +61,7 @@ use super::offline::ParkReason;
 use super::placed::{EventTaken, PlacedSessions, PlacementCall, PlacementId};
 use super::wire::Wire;
 use super::{enroll, registry};
+use crate::rpc::{owner_review, supervisor::COMMAND_TIMEOUT};
 use crate::vault::{CentralVault, CentralWindow};
 
 /// A node whose last `load` is older than this is offline: three heartbeats missed.
@@ -152,6 +154,7 @@ struct Conn {
     generation: u64,
     /// Notified to end the connection now: the node was revoked, or a newer connection replaced this one.
     closed: Arc<Notify>,
+    sealed: bool,
 }
 
 /// One node as the central knows it.
@@ -172,6 +175,15 @@ struct NodeLink {
     /// every connection, so the same failure comes back with a new `at` after each reconnect and is told once. Cleared
     /// when the node's running release changes.
     told_failure: Option<(String, Option<String>)>,
+    owner_reviews: BTreeMap<String, PendingOwnerReview>,
+}
+
+#[derive(Debug)]
+struct PendingOwnerReview {
+    claim: PlacementId,
+    run_id: String,
+    request: OwnerReviewRequest,
+    started: Option<oneshot::Sender<Result<(), Error>>>,
 }
 
 /// A node's move to the central's release that failed, for the main session.
@@ -702,6 +714,127 @@ impl Links {
         }
     }
 
+    pub(crate) async fn owner_review(
+        &self,
+        node: &NodeId,
+        owner: &str,
+        claim: PlacementId,
+        request: &OwnerReviewRequest,
+    ) -> Result<String, Error> {
+        let run_id = owner_review::new_run_id()?;
+        let (started, answer) = oneshot::channel();
+        {
+            let mut nodes = self.nodes();
+            let link = nodes
+                .get_mut(node)
+                .filter(|link| link.conn.as_ref().is_some_and(|conn| conn.sealed))
+                .ok_or_else(|| {
+                    Error::Unavailable(format!("node {} has no sealed uplink", node.0))
+                })?;
+            if !link.load.as_ref().is_some_and(|(load, _)| {
+                load.capabilities
+                    .iter()
+                    .any(|c| c == CAPABILITY_OWNER_REVIEW)
+            }) {
+                return Err(Error::refused(format!(
+                    "node {} does not support owner review receipts",
+                    link.name
+                )));
+            }
+            self.placed.with_owner_review(owner, claim, node, || {
+                self.send_on(
+                    link,
+                    node,
+                    Body::OwnerReview(OwnerReviewBody::Start {
+                        owner: owner.to_owned(),
+                        run_id: run_id.clone(),
+                        request: request.clone(),
+                    }),
+                )
+                .ok_or_else(|| Error::Unavailable(format!("node {} disconnected", node.0)))?;
+                link.owner_reviews.insert(
+                    owner.to_owned(),
+                    PendingOwnerReview {
+                        claim,
+                        run_id: run_id.clone(),
+                        request: request.clone(),
+                        started: Some(started),
+                    },
+                );
+                Ok(())
+            })?;
+        }
+        let result = tokio::select! {
+            result = answer => result.unwrap_or_else(|_| Err(Error::Unanswered(format!("rpc {owner}: remote owner review admission ended")))),
+            () = self.clock.sleep(CALL_WITHIN + COMMAND_TIMEOUT + COMMAND_TIMEOUT) => {
+                Err(Error::Unanswered(format!("rpc {owner}: no remote owner review acknowledgment")))
+            }
+        };
+        if result.is_err()
+            && let Some(link) = self.nodes().get_mut(node)
+            && link
+                .owner_reviews
+                .get(owner)
+                .is_some_and(|pending| pending.run_id == run_id)
+        {
+            link.owner_reviews.remove(owner);
+        }
+        result.map(|()| run_id)
+    }
+
+    fn review_answer(&self, node: &NodeId, link: &mut NodeLink, body: &OwnerReviewBody) -> bool {
+        if !link.conn.as_ref().is_some_and(|conn| conn.sealed) {
+            return false;
+        }
+        let (owner, run_id) = match body {
+            OwnerReviewBody::Started { owner, run_id }
+            | OwnerReviewBody::Refused { owner, run_id, .. } => (owner, run_id),
+            OwnerReviewBody::Completed { owner, receipt } => (owner, &receipt.run_id),
+            OwnerReviewBody::Start { .. } => return false,
+        };
+        let Some(pending) = link
+            .owner_reviews
+            .get_mut(owner)
+            .filter(|pending| pending.run_id == *run_id)
+        else {
+            return false;
+        };
+        let result = match body {
+            OwnerReviewBody::Started { .. } => {
+                self.placed
+                    .with_owner_review(owner, pending.claim, node, || Ok(()))
+            }
+            OwnerReviewBody::Refused { detail, .. } => Err(Error::refused(detail.clone())),
+            OwnerReviewBody::Completed { receipt, .. } => {
+                self.placed
+                    .with_owner_review(owner, pending.claim, node, || {
+                        owner_review::save(
+                            &crate::locks::lock(&self.db),
+                            owner,
+                            &pending.request,
+                            receipt,
+                            self.clock.now(),
+                        )
+                    })
+            }
+            OwnerReviewBody::Start { .. } => return false,
+        };
+        let keep = matches!(body, OwnerReviewBody::Started { .. }) && result.is_ok();
+        let reviewed = matches!(body, OwnerReviewBody::Completed { .. }) && result.is_ok();
+        if let Some(started) = pending.started.take() {
+            let _ = started.send(result);
+        } else if let Err(error) = result {
+            tracing::warn!(
+                "node {}: owner review receipt for {owner} not accepted: {error}",
+                link.name
+            );
+        }
+        if !keep {
+            link.owner_reviews.remove(owner);
+        }
+        reviewed
+    }
+
     /// Run `exec` on the node named `node` and wait for how it ended: its `exec_result`, the frame's `request` a fresh
     /// id (whatever the caller put there). Refused before anything is sent for a command [`exec_problem`] names, a node
     /// that is not online, and a node whose `hello` lacks `caps.exec` (an overlordd older than it, which would refuse
@@ -1104,6 +1237,7 @@ impl Links {
         else {
             return;
         };
+        let is_sealed = handshake.is_some();
         if let Some(handshake) = handshake {
             let keys = match ephemeral.agree(&handshake.node_ephemeral, &handshake, Side::Central) {
                 Ok(keys) => keys,
@@ -1166,6 +1300,7 @@ impl Links {
                 tx: wire.tx.clone(),
                 generation,
                 closed: Arc::clone(&closed),
+                sealed: is_sealed,
             });
             if let Some(replaced) = replaced {
                 replaced.closed.notify_one();
@@ -1344,6 +1479,7 @@ impl Links {
     fn handle_message(&self, node: &NodeId, generation: u64, text: &str) -> Next {
         // Set by a frame that moved a fact the passes weigh; published once the nodes lock is released, below.
         let mut moved = false;
+        let mut slot_reviewed = false;
         let mut nodes = self.nodes();
         let Some(link) = nodes.get_mut(node) else {
             return Next::Close;
@@ -1527,6 +1663,7 @@ impl Links {
                     let _ = answered.send(Err(error));
                 }
             }
+            Body::OwnerReview(body) => slot_reviewed = self.review_answer(node, link, &body),
             Body::Event(event) => match self.placed.event(node, &link.name, event) {
                 EventTaken::Nothing => {}
                 EventTaken::File { session, file } => {
@@ -1682,11 +1819,15 @@ impl Links {
         // The nodes lock is released before the db's: every other path takes them in that order (`serve` drops the db
         // guard before `unlink`).
         drop(nodes);
-        if moved {
-            crate::daemon::events::publish(
-                &crate::locks::lock(&self.db),
-                crate::daemon::events::DaemonEvent::NodeMoved,
-            );
+        if moved || slot_reviewed {
+            use crate::daemon::events::{DaemonEvent, publish};
+            let db = crate::locks::lock(&self.db);
+            if moved {
+                publish(&db, DaemonEvent::NodeMoved);
+            }
+            if slot_reviewed {
+                publish(&db, DaemonEvent::SlotMoved);
+            }
         }
         next
     }

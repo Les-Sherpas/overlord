@@ -22,6 +22,7 @@ use crate::rpc::agent_commands::{AgentCommand, QueuedMessageQueue};
 use crate::rpc::backend::{ReassignChild, ReassignTarget};
 use crate::rpc::hosting::records_on;
 use crate::rpc::on_runtime::OnRuntime;
+use crate::rpc::owner_review::ReviewSink;
 use crate::rpc::supervisor::process::{Launch, Processes, Spawned};
 use crate::rpc::supervisor::store::{ProcessReader, StoredEntry, read_store, write_store};
 use crate::rpc::supervisor::tmpdir::{ORPHAN_AGE, ROOT_NAME as TMP_ROOT_NAME};
@@ -36,7 +37,10 @@ use crate::tests::fake_agent::FakeProcesses;
 use crate::tests::fake_agent::script::{Assistant, Block, BlockKind, On, Script, Tool, Turn};
 use overlord_core::{Error, FakeClock};
 use overlord_db::{Db, testdb};
-use overlord_node_proto::session::{AskReply, SpawnSpec, StreamingBehavior};
+use overlord_node_proto::session::{
+    AskReply, OwnerReviewMethod, OwnerReviewRequest, OwnerReviewVerdict, SpawnSpec,
+    StreamingBehavior,
+};
 use rustix::process::Signal;
 use serde_json::{Value, json};
 use support::{
@@ -2078,6 +2082,81 @@ async fn moves_a_settled_child_into_a_directory_confirmed_by_its_cwd_and_refuses
 }
 
 // the quiet point (new)
+
+#[tokio::test]
+async fn owner_review_uses_the_native_completion_not_the_stdout_hint() {
+    let fake = Fake::new();
+    let cache = fake.root().join("review.json");
+    let fake = fake.with("FAKE_AGENT_OWNER_REVIEW_CACHE", cache.to_string_lossy());
+    let (sup, logs, _) = supervisor(&fake, &clock(), |_| {});
+    let (tx, mut receipts) = tokio::sync::mpsc::unbounded_channel();
+    sup.set_review_sink(ReviewSink::new(move |_, _, receipt, _| {
+        tx.send(receipt).map_err(Error::internal)
+    }))
+    .unwrap();
+    let mut launch = spec(&fake);
+    launch.env.insert("OVERLORD_SESSION".into(), SESSION.into());
+    launch.env.insert("OVERLORD_KEY".into(), "/project".into());
+    sup.start(&launch).await.unwrap();
+    let pid = pid_of(&sup).await;
+
+    let request = OwnerReviewRequest {
+        workspace: "/project".to_owned(),
+        repository: "owner/repo".to_owned(),
+        pull_request: 5,
+        method: OwnerReviewMethod::OmpReview,
+        slot_no: 1,
+        head: "a".repeat(40),
+        merge_base: "b".repeat(40),
+        incarnation: 2,
+        epoch: 3,
+    };
+    let run_id = sup.owner_review(SESSION, &request).await.unwrap();
+    let mut cached = json!({
+        "type": "owner_review_receipt",
+        "version": 1,
+        "runId": run_id,
+        "sessionId": "fake",
+        "method": "omp-review",
+        "repository": request.repository,
+        "pullRequest": request.pull_request,
+        "head": request.head,
+        "mergeBase": request.merge_base,
+        "startedAt": "2026-12-23T09:00:00.000Z",
+        "completedAt": "2026-12-23T09:01:00.000Z",
+        "verdict": "findings",
+        "openFindings": 1,
+        "summary": "The native review found a regression.",
+    });
+    let mut forged = cached.clone();
+    forged["verdict"] = json!("clean");
+    forged["openFindings"] = json!(0);
+    std::fs::write(&cache, cached.to_string()).unwrap();
+
+    fake.processes.emit(pid, &forged);
+    let received = tokio::time::timeout(ms(2_000), receipts.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(received.verdict, OwnerReviewVerdict::Findings);
+    assert_eq!(received.open_findings, 1);
+
+    // A genuine cached object from a different OMP conversation is not an owner review here.
+    let next = sup.owner_review(SESSION, &request).await.unwrap();
+    cached["runId"] = json!(next);
+    cached["sessionId"] = json!("other-conversation");
+    std::fs::write(&cache, cached.to_string()).unwrap();
+    fake.processes.emit(pid, &cached);
+    logs.until(&format!(
+        "rpc {SESSION}: owner review receipt not accepted: native owner review receipt does not match its admission"
+    ))
+    .await;
+    assert!(matches!(
+        receipts.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+    sup.stop(SESSION).await.unwrap();
+}
 
 #[tokio::test]
 async fn the_handshake_filter_keeps_the_quiet_events() {

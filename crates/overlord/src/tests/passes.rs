@@ -49,7 +49,6 @@ use tokio::sync::oneshot;
 
 mod auto_ready;
 mod callable;
-mod head_review;
 mod land;
 mod pass_wiring;
 mod rebase_needed;
@@ -330,6 +329,20 @@ impl Exec for Script {
             if let Some(ran) = crate::tests::rest_fake::rest_answer(path, self) {
                 return ran;
             }
+        }
+        if line.ends_with("--jq .merge_base_commit.sha") {
+            return self
+                .rules
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(pattern, _)| {
+                    pattern.contains(".merge_base_commit.sha") && line.contains(pattern)
+                })
+                .map_or_else(
+                    || Ran::ok(crate::merge::slots::TEST_REVIEW_BASE),
+                    |(_, ran)| ran.clone(),
+                );
         }
         if let Some(ran) = self.answer(&line) {
             return ran;
@@ -2814,10 +2827,20 @@ fn merge_slot(fx: &Fx, state: &str) {
          VALUES ('{KEY}', 'fix', '', 'Ann', {T0});
          INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, head_sha, state, ordered_ts, called_ts,
                                  expires_ts, phase_ts, updated_ts)
-         VALUES ('{KEY}', 1, '{MERGE_REPO}', 5, 'main', 'fix', 'Ann', '{HEAD_A}', '{state}', {T0}, {T0}, {expires}, {T0}, {T0});
+             VALUES ('{KEY}', 1, '{MERGE_REPO}', 5, 'main', 'fix', 'Ann', '{HEAD_A}', 'preparing', {T0}, {T0}, {expires}, {T0}, {T0});
          INSERT INTO task_links (workspace, slug, repo, base, branch, pr, state, how, slot_no, seen_ts)
          VALUES ('{KEY}', 'fix', lower('{MERGE_REPO}'), 'main', 'fix', 5, 'open', 'merge-slot', 1, {T0})"
     ));
+    if matches!(state, "ready" | "called") {
+        land::record_passing_review(fx, HEAD_A, T0);
+    }
+    fx.db()
+        .conn()
+        .execute(
+            "UPDATE merge_slot SET state=?1 WHERE workspace=?2 AND slot_no=1",
+            rusqlite::params![state, KEY],
+        )
+        .unwrap();
 }
 
 /// `gh pr view` of `#5` merged on [`HEAD_A`] as `merge`.
@@ -3093,6 +3116,78 @@ async fn a_push_pipeline_red_after_a_closed_tasks_merge_is_told_to_the_orchestra
 
 fn merge_slot_now(fx: &Fx) -> Slot {
     slot_of_no(&fx.db(), KEY, 1).unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn the_slots_pass_attaches_and_adopts_a_new_head_without_scheduling_reviews() {
+    let fx = Fx::new();
+    merge_slot(&fx, "ordered");
+    orchestrator(&fx);
+    fx.sql(&format!(
+        "UPDATE merge_slot SET pr=NULL, head_sha='' WHERE workspace='{KEY}' AND slot_no=1;
+         UPDATE task_links SET pr=NULL, state='pending' WHERE workspace='{KEY}' AND slot_no=1;"
+    ));
+    crate::store::stored::store_value(&fx.db(), KEY, "github.accounts", "alice-dev=octocat", T0)
+        .unwrap();
+    crate::store::stored::store_value(&fx.db(), KEY, "merge.conventional-owners", "", T0).unwrap();
+    fx.exec.on(
+        &format!("gh api repos/{MERGE_REPO}"),
+        Ran::ok(
+            json!({
+                "id": 1, "full_name": MERGE_REPO, "default_branch": "main", "allow_squash_merge": true,
+            })
+            .to_string(),
+        ),
+    );
+    fx.no_ecluse_file();
+    fx.exec.on(
+        &format!("gh pr list --repo {MERGE_REPO} --head fix "),
+        Ran::ok(
+            json!([{
+                "number": 5, "state": "OPEN", "title": "fix: x",
+                "headRefOid": HEAD_A, "headRefName": "fix", "baseRefName": "main",
+            }])
+            .to_string(),
+        ),
+    );
+
+    for (head, at, notice) in [
+        (HEAD_A, T0 + 1.0, "overlord attached"),
+        (HEAD_B, T0 + 300.0, "head moved"),
+    ] {
+        auto_ready::open_for_gate(&fx, head, "SUCCESS", "MERGEABLE");
+        for elapsed in [0.0, 1.0, 120.0] {
+            callable::round(&fx, at + elapsed).await;
+        }
+        let slot = merge_slot_now(&fx);
+        assert_eq!(
+            (slot.pr, slot.state, slot.head_sha.as_str()),
+            (Some(5), SlotState::Preparing, head)
+        );
+        let sent = fx.told.sent();
+        assert!(
+            sent.iter().any(|message| {
+                let text = body(message);
+                message.0 == "Ann"
+                    && text.contains(notice)
+                    && text.contains("`merge_review_start`")
+                    && text.contains("`/review`")
+                    && text.contains("`ocr delegate`")
+                    && text.contains("`merge_review`")
+            }),
+            "{sent:?}"
+        );
+        let jobs: i64 = fx
+            .db()
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM jobs WHERE type='merge.review'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(jobs, 0, "head {head} must be reviewed by its owner");
+    }
 }
 
 /// The workspace's orchestrator, `Orch`.

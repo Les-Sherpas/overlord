@@ -1,0 +1,224 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OwnerReviewBody",
+  "description": "Internal owner review traffic, distinct from agent event streaming.",
+  "oneOf": [
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "start"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "request": {
+          "$ref": "#/$defs/OwnerReviewRequest"
+        }
+      },
+      "required": [
+        "kind",
+        "owner",
+        "run_id",
+        "request"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "started"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "owner",
+        "run_id"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "refused"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "string"
+        },
+        "detail": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "owner",
+        "run_id",
+        "detail"
+      ]
+    },
+    {
+      "type": "object",
+      "properties": {
+        "kind": {
+          "type": "string",
+          "const": "completed"
+        },
+        "owner": {
+          "type": "string"
+        },
+        "receipt": {
+          "$ref": "#/$defs/OwnerReviewReceipt"
+        }
+      },
+      "required": [
+        "kind",
+        "owner",
+        "receipt"
+      ]
+    }
+  ],
+  "$defs": {
+    "OwnerReviewRequest": {
+      "description": "The exact target and ownership epoch admitted by the central host.",
+      "type": "object",
+      "properties": {
+        "workspace": {
+          "type": "string"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "pull_request": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "method": {
+          "$ref": "#/$defs/OwnerReviewMethod"
+        },
+        "slot_no": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "head": {
+          "type": "string"
+        },
+        "merge_base": {
+          "type": "string"
+        },
+        "incarnation": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "epoch": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "workspace",
+        "repository",
+        "pull_request",
+        "method",
+        "slot_no",
+        "head",
+        "merge_base",
+        "incarnation",
+        "epoch"
+      ]
+    },
+    "OwnerReviewMethod": {
+      "type": "string",
+      "enum": [
+        "omp-review",
+        "ocr-delegate"
+      ]
+    },
+    "OwnerReviewReceipt": {
+      "description": "A completed review reported by the managed OMP review runtime, not by an agent message or tool result.",
+      "type": "object",
+      "properties": {
+        "version": {
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "runId": {
+          "type": "string"
+        },
+        "sessionId": {
+          "description": "OMP's conversation ID, independent of the Overlord session name and the transcript path.",
+          "type": "string"
+        },
+        "method": {
+          "$ref": "#/$defs/OwnerReviewMethod"
+        },
+        "repository": {
+          "type": "string"
+        },
+        "pullRequest": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "head": {
+          "type": "string"
+        },
+        "mergeBase": {
+          "type": "string"
+        },
+        "startedAt": {
+          "type": "string"
+        },
+        "completedAt": {
+          "type": "string"
+        },
+        "verdict": {
+          "$ref": "#/$defs/OwnerReviewVerdict"
+        },
+        "openFindings": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "summary": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "version",
+        "runId",
+        "sessionId",
+        "method",
+        "repository",
+        "pullRequest",
+        "head",
+        "mergeBase",
+        "startedAt",
+        "completedAt",
+        "verdict",
+        "openFindings",
+        "summary"
+      ]
+    },
+    "OwnerReviewVerdict": {
+      "type": "string",
+      "enum": [
+        "clean",
+        "findings"
+      ]
+    }
+  }
+}

@@ -365,6 +365,28 @@ impl PlacedSessions {
         self.sessions().get(session).map(|p| p.id) == expected
     }
 
+    pub(crate) fn with_owner_review<T>(
+        &self,
+        owner: &str,
+        claim: PlacementId,
+        node: &NodeId,
+        op: impl FnOnce() -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let sessions = self.sessions();
+        if !sessions.get(owner).is_some_and(|placed| {
+            placed.id == claim
+                && &placed.node == node
+                && placed.parked.is_none()
+                && placed.stopping.is_none()
+                && placed.stop_admission.is_none()
+        }) {
+            return Err(Error::refused(format!(
+                "{owner}'s owner review placement changed"
+            )));
+        }
+        op()
+    }
+
     /// Enqueue only for the exact claim; a queued spawn invalidates a prior stopped projection.
     pub(crate) fn with_spawn<T>(
         &self,

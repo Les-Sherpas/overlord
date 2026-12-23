@@ -27,7 +27,10 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use host_exec::{HostExecBody, HostExecResultBody};
-use session::{Ask, AskReply, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior};
+use session::{
+    Ask, AskReply, ImageContent, OwnerReviewReceipt, OwnerReviewRequest, SessionStatus, SpawnSpec,
+    StreamingBehavior,
+};
 use vault::{GrantInfo, VaultBody, VaultResultBody, WindowInfo};
 
 /// The protocol's major, the envelope's `v`. A breaking change is a new major and a new `contract/node/v<N>/`.
@@ -200,6 +203,8 @@ pub enum Body {
     Irc(IrcBody),
     /// Both directions: the receipt for an `irc`, by its `request`.
     IrcResult(IrcResultBody),
+    /// Both directions: a centrally admitted owner review and its verified response.
+    OwnerReview(OwnerReviewBody),
     /// Both directions.
     Ack(AckBody),
     /// Both directions.
@@ -266,6 +271,7 @@ frame_types! {
     Peers => "peers" (PeersBody),
     Irc => "irc" (IrcBody),
     IrcResult => "irc_result" (IrcResultBody),
+    OwnerReview => "owner_review" (OwnerReviewBody),
     Ack => "ack" (AckBody),
     Error => "error" (ErrorBody),
 }
@@ -301,6 +307,7 @@ impl Body {
             Body::Peers(_) => FrameType::Peers,
             Body::Irc(_) => FrameType::Irc,
             Body::IrcResult(_) => FrameType::IrcResult,
+            Body::OwnerReview(_) => FrameType::OwnerReview,
             Body::Ack(_) => FrameType::Ack,
             Body::Error(_) => FrameType::Error,
         }
@@ -753,6 +760,32 @@ pub struct ApproveBody {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct DenyBody {
     pub request: String,
+}
+
+pub const CAPABILITY_OWNER_REVIEW: &str = "owner-review:v1";
+
+/// Internal owner review traffic, distinct from agent event streaming.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum OwnerReviewBody {
+    Start {
+        owner: String,
+        run_id: String,
+        request: OwnerReviewRequest,
+    },
+    Started {
+        owner: String,
+        run_id: String,
+    },
+    Refused {
+        owner: String,
+        run_id: String,
+        detail: String,
+    },
+    Completed {
+        owner: String,
+        receipt: OwnerReviewReceipt,
+    },
 }
 
 /// `event`: what happened in a session on the node.

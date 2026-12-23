@@ -103,7 +103,7 @@ function fallbackRefusal(tool: string, input: unknown, main: boolean): string | 
  * is not quoted. */
 const FALLBACK_REASON = [
   "merge guard: refused before it ran (rule `unparsed-merge`)",
-  "No session merges a pull request: overlord lands it. A worker pushes until its head is green and ends its turn: overlord reviews each head itself and marks its merge slot ready once the newest review on the head left no finding open and the head is green, and once the orchestrator calls the slot, overlord lands it itself: it brings it up to date with its base, waits for its checks and merges it through the GitHub API. The orchestrator calls a ready slot with `merge_call` and never merges by hand.",
+  "No session merges a pull request. The owning session runs OMP's `/review` or `ocr delegate` and records the result for the exact current head with `merge_review`. Fix findings, push and review and record the new SHA. Overlord marks the slot ready after a clean recorded review and green CI on that head. Overlord hands off to the merge queue on managed bases; elsewhere the orchestrator calls a ready slot with `merge_call` and Overlord lands it.",
 ].join("\n");
 
 /** The refusal a non-main session reads when the checker cannot answer a call naming a guarded program, worded as the

@@ -11,7 +11,7 @@ use overlord_core::clock::SystemClock;
 use overlord_core::exec::RealExec;
 use overlord_core::state::StateDir;
 use overlord_core::{Clock, Env, Error};
-use overlord_node_proto::{Body, Frame};
+use overlord_node_proto::{Body, Frame, OwnerReviewBody};
 
 use super::follow::{self, Follow, FollowConfig, Install, Quiesce, Started};
 use super::host::{HostProbe, MeshPeersFacts, RunningSessions, UpgradeFacts};
@@ -26,6 +26,7 @@ use crate::mesh_bridge::MeshBridge;
 use crate::mimic::config::{self as mimic_settings, MimicConfig};
 use crate::mimic::sync::{Outcome, SYNC_EVERY, sync_with};
 use crate::rpc::hosting::{Hosting, HostingOptions};
+use crate::rpc::owner_review::ReviewSink;
 use crate::rpc::supervisor::QUIET_BOUND;
 
 /// Where a node keeps its replicas: `OVERLORD_NODE_HOME`, else `~/.overlord/home` (decision D5's layout, the same
@@ -242,6 +243,14 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         Arc::clone(&clock),
     );
     let sender = uplink.sender();
+    let receipts = sender.clone();
+    hosting.set_review_sink(ReviewSink::new(move |owner, _, receipt, _| {
+        receipts.send(Body::OwnerReview(OwnerReviewBody::Completed {
+            owner: owner.to_owned(),
+            receipt,
+        }))?;
+        Ok(())
+    }))?;
     let announce: Arc<dyn Fn() + Send + Sync> = {
         let sender = sender.clone();
         Arc::new(move || {

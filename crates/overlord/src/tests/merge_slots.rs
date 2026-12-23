@@ -9,7 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use crate::merge::slots::{
-    NewSelfReview, ReviewTool, Slot, record_self_review, self_review_on, slot_of_no,
+    NewSelfReview, ReviewTool, Slot, TEST_REVIEW_BASE, self_review_on, slot_of_no,
+    test_record_review,
 };
 use crate::rpc::fake::{FakeHost, FakeRpc};
 use crate::store::sessions::{NewSession, add_worker};
@@ -316,6 +317,12 @@ impl Exec for FakeGh {
                     .get(&rest.join(" ").to_lowercase())
                 {
                     Some(out) => Program::ok(out.clone()),
+                    None if rest
+                        .last()
+                        .is_some_and(|arg| *arg == ".merge_base_commit.sha") =>
+                    {
+                        Program::ok(TEST_REVIEW_BASE)
+                    }
                     None => Program::code(1).with_err("gh: Not Found (HTTP 404)"),
                 }
             }
@@ -638,16 +645,15 @@ impl Suite {
     /// A clean self-review (`omp-review`, no finding left open) of `sha` recorded on slot `slot`, as its holder does with
     /// `merge review`, unless the head already holds one.
     fn self_reviewed(&self, slot: i64, sha: &str) {
-        let held = self.slot(slot);
-        let on = Slot {
-            head_sha: sha.to_owned(),
-            ..held
-        };
+        let on = self.slot(slot);
         let db = self.db();
-        if self_review_on(&db, KEY, &on).unwrap().is_some() {
+        if sha != on.head_sha
+            || on.session != ANN
+            || self_review_on(&db, KEY, &on).unwrap().is_some()
+        {
             return;
         }
-        record_self_review(
+        test_record_review(
             &db,
             KEY,
             &on,

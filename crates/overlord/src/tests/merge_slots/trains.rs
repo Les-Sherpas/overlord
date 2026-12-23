@@ -122,7 +122,10 @@ fn a_dropped_slot_is_ready_again_on_its_own_head_and_goes_back_on_by_the_train_s
     // The dropped slot's session and the train's are told; an attach of the train again leaves it out.
     let told = s.told_to(ANN).join("\n");
     assert!(told.contains("was dropped from the merge train"), "{told}");
-    assert!(told.contains("It is ready again on its own head"), "{told}");
+    assert!(
+        told.contains("returns to the queue on its own head"),
+        "{told}"
+    );
     assert!(
         told.contains("Remove its commits from the train branch"),
         "{told}"

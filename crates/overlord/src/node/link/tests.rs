@@ -14,9 +14,11 @@ use overlord_core::Error;
 use overlord_core::clock::FakeClock;
 use overlord_db::{Db, testdb};
 use overlord_node_proto::enroll::{ChallengeAnswer, ChallengeOffer};
+use overlord_node_proto::session::{OwnerReviewMethod, OwnerReviewRequest};
 use overlord_node_proto::{
-    AckBody, Body, ErrorCode, Frame, FrameId, HelloBody, HostFacts, LoadBody, MAJOR, NodeCaps,
-    NodeId, NodeUpgrade, NodeUpgradeState, SendBody, SendMessage, decode,
+    AckBody, Body, CAPABILITY_OWNER_REVIEW, ErrorCode, Frame, FrameId, HelloBody, HostFacts,
+    LoadBody, MAJOR, NodeCaps, NodeId, NodeUpgrade, NodeUpgradeState, SendBody, SendMessage,
+    decode,
 };
 
 use super::{
@@ -72,6 +74,40 @@ fn load() -> LoadBody {
         peers: Vec::new(),
         exec_mode: None,
     }
+}
+
+#[tokio::test]
+async fn a_legacy_unsealed_node_cannot_admit_an_owner_review_even_if_it_claims_support() {
+    let (central, identity) = central();
+    let (mut wire, _) = NodeEnd::answer(central.connect(), &identity).await;
+    central
+        .links
+        .placed
+        .place("A", identity.node(), LAPTOP, "folders/A")
+        .unwrap();
+    let (claim, _) = central.links.placed.claimed("A").unwrap();
+    let mut caps = load();
+    caps.capabilities.push(CAPABILITY_OWNER_REVIEW.to_owned());
+    wire.send("load", 1, Body::Load(caps));
+    assert_eq!(wire.ack().await, 1);
+    let request = OwnerReviewRequest {
+        workspace: "/project".to_owned(),
+        repository: "owner/repo".to_owned(),
+        pull_request: 5,
+        method: OwnerReviewMethod::OmpReview,
+        slot_no: 1,
+        head: "a".repeat(40),
+        merge_base: "b".repeat(40),
+        incarnation: 2,
+        epoch: 3,
+    };
+    assert!(matches!(
+        central
+            .links
+            .owner_review(identity.node(), "A", claim, &request)
+            .await,
+        Err(Error::Unavailable(_))
+    ));
 }
 
 /// `LAPTOP` enrolled with a fresh key: its identity, as `node join` writes it.

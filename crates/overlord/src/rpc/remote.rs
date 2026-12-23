@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use overlord_core::Error;
 use overlord_node_proto::session::{
-    AskReply, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior,
+    AskReply, ImageContent, OwnerReviewRequest, SessionStatus, SpawnSpec, StreamingBehavior,
 };
 use overlord_node_proto::{
     AskApprovalBody, Body, NodeId, NodeUpgrade, NodeUpgradeState, SendBody, SendMessage, SpawnBody,
@@ -422,6 +422,24 @@ impl Backend for RemoteBackend {
         })
     }
 
+    fn owner_review<'a>(
+        &'a self,
+        owner: &'a str,
+        request: &'a OwnerReviewRequest,
+    ) -> BoxFuture<'a, String> {
+        Box::pin(async move {
+            let (claim, placed) = self
+                .links
+                .placed
+                .claimed(owner)
+                .ok_or_else(|| not_placed(owner))?;
+            let placed = Self::require_awake(owner, placed)?;
+            self.links
+                .owner_review(&placed.node, owner, claim, request)
+                .await
+        })
+    }
+
     fn home<'a>(&'a self, session: &'a str, cwd: &'a str, label: &'a str) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if self.links.placed.home(session, cwd, label) {
@@ -769,6 +787,14 @@ impl Backend for Routed {
     ) -> BoxFuture<'a, u32> {
         // Only the local supervisor can issue this token or act on it. Do not select a new route or child.
         self.local.term_for_reassign(session, target, timeout)
+    }
+
+    fn owner_review<'a>(
+        &'a self,
+        owner: &'a str,
+        request: &'a OwnerReviewRequest,
+    ) -> BoxFuture<'a, String> {
+        Box::pin(async move { self.of(owner).await?.owner_review(owner, request).await })
     }
 
     fn home<'a>(&'a self, session: &'a str, cwd: &'a str, label: &'a str) -> BoxFuture<'a, ()> {

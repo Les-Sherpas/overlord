@@ -68,7 +68,9 @@ pub(crate) fn rest_pr(view: &Value, number: i64) -> Value {
         "merged_at": merged.then_some("2026-12-18T08:00:00Z"),
         "merge_commit_sha": view.pointer("/mergeCommit/oid").cloned().unwrap_or(Value::Null),
         "head": { "ref": text(view, "headRefName"), "sha": text(view, "headRefOid") },
-        "base": { "ref": text(view, "baseRefName"), "sha": text(view, "baseRefOid") },
+        "base": { "ref": text(view, "baseRefName"),
+            "sha": view.get("baseRefOid").and_then(Value::as_str)
+                .unwrap_or(crate::merge::slots::TEST_REVIEW_BASE_TIP) },
         "draft": view.get("isDraft").and_then(Value::as_bool).unwrap_or(false),
         "mergeable": mergeable,
         "mergeable_state": merge_state,

@@ -1689,7 +1689,93 @@ END;",
             "ALTER TABLE role_models ADD COLUMN model_exact INTEGER NOT NULL DEFAULT 0;",
         )
     },
+    // 153: retire daemon head review, preserving its audit history. Require authenticated reviews on the exact target.
+    &retire_daemon_reviews,
 ];
+
+fn retire_daemon_reviews(c: &Connection) -> rusqlite::Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    let reason =
+        "daemon head review retired: the slot owner must record the review with merge_review";
+
+    c.execute(
+        "INSERT INTO jobs_dead (job_id, type, payload, enqueued, dead, error)
+         SELECT id, type, payload, enqueued, ?1, ?2 FROM jobs WHERE type='merge.review' ORDER BY id",
+        rusqlite::params![now, reason],
+    )?;
+    c.execute("DELETE FROM jobs WHERE type='merge.review'", [])?;
+    c.execute(
+        "UPDATE crons SET enabled=0, updated_ts=?1, last_status=?2
+          WHERE action='merge.review' AND enabled=1",
+        rusqlite::params![now, reason],
+    )?;
+    c.execute(
+        "UPDATE merge_head_reviews SET state='superseded', ended_ts=?1
+          WHERE state IN ('waiting','queued','running')",
+        [now],
+    )?;
+    c.execute(
+        "UPDATE merge_slot
+            SET state='preparing', called_ts=NULL, expires_ts=NULL, call_ttl_minutes=NULL,
+                note='authenticated owner review required', phase_ts=?1, updated_ts=?1
+          WHERE state IN ('ready','called')",
+        [now],
+    )?;
+    c.execute_batch(
+        "CREATE TABLE merge_review_targets (
+            workspace TEXT NOT NULL, slot_no INTEGER NOT NULL,
+            repo TEXT NOT NULL, pr INTEGER NOT NULL, head TEXT NOT NULL, base TEXT NOT NULL,
+            base_tip TEXT NOT NULL, merge_base TEXT NOT NULL,
+            PRIMARY KEY (workspace, slot_no),
+            FOREIGN KEY (workspace, slot_no) REFERENCES merge_slot(workspace, slot_no) ON DELETE CASCADE
+         ) WITHOUT ROWID;
+         CREATE TRIGGER merge_review_target_changed
+           AFTER UPDATE OF repo, pr, head_sha, base ON merge_slot
+           WHEN OLD.repo IS NOT NEW.repo OR OLD.pr IS NOT NEW.pr
+             OR OLD.head_sha IS NOT NEW.head_sha OR OLD.base IS NOT NEW.base
+           BEGIN
+             DELETE FROM merge_review_targets WHERE workspace=NEW.workspace AND slot_no=NEW.slot_no;
+           END;
+         CREATE TABLE merge_owner_review_receipts (
+            run_id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL CHECK (version=1),
+            workspace TEXT NOT NULL REFERENCES workspaces(key), slot_no INTEGER NOT NULL,
+            repo TEXT NOT NULL, pr INTEGER NOT NULL, head TEXT NOT NULL, merge_base TEXT NOT NULL,
+            owner TEXT NOT NULL, incarnation INTEGER NOT NULL, epoch INTEGER NOT NULL,
+            session_id TEXT NOT NULL, tool TEXT NOT NULL CHECK (tool IN ('omp-review','ocr')),
+            started_at TEXT NOT NULL, completed_at TEXT NOT NULL,
+            completed_seconds INTEGER NOT NULL, completed_nanos INTEGER NOT NULL,
+            verdict TEXT NOT NULL,
+            findings INTEGER NOT NULL CHECK (
+                (verdict='clean' AND findings=0) OR (verdict='findings' AND findings>0)),
+            summary TEXT NOT NULL, received_ts REAL NOT NULL
+         );
+         CREATE INDEX merge_owner_review_receipts_target ON merge_owner_review_receipts
+           (workspace, slot_no, repo, pr, head, merge_base, owner, incarnation, epoch,
+            completed_seconds DESC, completed_nanos DESC, findings DESC);
+         ALTER TABLE merge_self_reviews ADD COLUMN receipt_run_id TEXT REFERENCES merge_owner_review_receipts(run_id);
+         ALTER TABLE merge_self_reviews ADD COLUMN record_reason TEXT;
+         CREATE UNIQUE INDEX merge_self_reviews_receipt ON merge_self_reviews(receipt_run_id)
+           WHERE receipt_run_id IS NOT NULL;
+         CREATE VIEW merge_current_owner_reviews AS
+         SELECT q.workspace, q.slot_no, r.run_id, r.head, r.tool, r.findings, r.summary, r.owner,
+                r.received_ts, sr.ts AS recorded_ts
+           FROM merge_slot q
+           JOIN merge_review_targets t USING (workspace, slot_no)
+           JOIN subjects s ON s.workspace=q.workspace AND s.slug=q.slug
+           JOIN ticket_assignments a ON a.workspace=q.workspace AND a.slug=q.slug
+           JOIN merge_owner_review_receipts r ON r.run_id=(
+             SELECT n.run_id FROM merge_owner_review_receipts n
+              WHERE n.workspace=q.workspace AND n.slot_no=q.slot_no
+                AND n.repo=q.repo AND n.pr=q.pr AND n.head=q.head_sha AND n.merge_base=t.merge_base
+                AND n.owner=q.session AND n.incarnation=a.incarnation AND n.epoch=a.epoch
+              ORDER BY n.completed_seconds DESC, n.completed_nanos DESC, n.findings DESC, n.rowid DESC LIMIT 1)
+           LEFT JOIN merge_self_reviews sr ON sr.receipt_run_id=r.run_id
+          WHERE q.repo=t.repo AND q.pr=t.pr AND q.head_sha=t.head AND q.base=t.base
+            AND s.session=q.session AND s.closed_ts IS NULL;",
+    )
+}
 
 fn task_link_wakes(c: &Connection) -> rusqlite::Result<()> {
     // NULL generation is the historic/automatic wake timestamp. Manual stamps outlive the compact outbox receipt.

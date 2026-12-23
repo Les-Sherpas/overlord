@@ -10,6 +10,54 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value, json};
 
+/// A completed review reported by the managed OMP review runtime, not by an agent message or tool result.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct OwnerReviewReceipt {
+    pub version: u32,
+    pub run_id: String,
+    /// OMP's conversation ID, independent of the Overlord session name and the transcript path.
+    pub session_id: String,
+    pub method: OwnerReviewMethod,
+    pub repository: String,
+    pub pull_request: i64,
+    pub head: String,
+    pub merge_base: String,
+    pub started_at: String,
+    pub completed_at: String,
+    pub verdict: OwnerReviewVerdict,
+    pub open_findings: i64,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum OwnerReviewMethod {
+    OmpReview,
+    OcrDelegate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum OwnerReviewVerdict {
+    Clean,
+    Findings,
+}
+
+/// The exact target and ownership epoch admitted by the central host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct OwnerReviewRequest {
+    pub workspace: String,
+    pub repository: String,
+    pub pull_request: i64,
+    pub method: OwnerReviewMethod,
+    pub slot_no: i64,
+    pub head: String,
+    pub merge_base: String,
+    pub incarnation: i64,
+    pub epoch: i64,
+}
+
 /// What `RpcHost.start` asks the session host to run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SpawnSpec {

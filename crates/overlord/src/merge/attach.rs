@@ -468,10 +468,9 @@ fn attached_notice(c: &AttachCtx<'_>, slot: &Slot, pr: i64, by: &str) -> Result<
 
 - {line}{train}{carried}
 
-Run your gate on that head: overlord \
-         reviews it itself and marks it ready once that review left no finding open and every check on it is green; \
-         `merge_update` with `hold: true` keeps it back. Each head you push, a fix of what the land sends back \
-         included, needs the gate; overlord reviews it again.",
+The slot owner uses `merge_review_start` for OMP `/review` or `ocr delegate` and records the verified result with \
+         `merge_review`. Fix open findings, then review and record the new head. Overlord marks the slot ready once \
+         the head has a passing review and every check on it is green; `merge_update` with `hold: true` keeps it back.",
         slot.label(),
         name = slot.name(),
         head = short(&slot.head_sha),
@@ -525,11 +524,10 @@ pub async fn attach_found(
         Ok(attached) => {
             let body = format!(
                 "overlord attached `{}` on {} to slot {}: it is the open pull request of branch `{}`. Run your \
-                 gate on that head. Overlord reviews every new head itself (omp's reviewer, about 90 s after it sees \
-                 it) and tells you any finding: fix and push, or dismiss what is wrong with `merge_review` \
-                 (`findings: 0`, why). It marks the slot ready once the newest review on the head left no finding \
-                 open and every check on it is green (`merge_update` with `hold: true` and a `reason` keeps it back). \
-                 Each head you push, a fix of what the land sends back included, needs the gate.",
+                 gate on that head: use `merge_review_start` for OMP `/review` or `ocr delegate`, then record the \
+                 verified result with `merge_review`. Fix open findings, then review and record the new head. Overlord \
+                 marks the slot ready once its head has a passing review and every check on it is green \
+                 (`merge_update` with `hold: true` and a `reason` keeps it back).",
                 attached.name(),
                 short(&attached.head_sha),
                 attached.label(),

@@ -4,3 +4,15 @@ text = '''
 Your pull request merges only through its slot, and only overlord merges it: `merge_order` once you know you will open
 one, then do what overlord's notices say; the `overlord-pull-request` skill, when you have it, details each step.
 '''
+
+[[rule]]
+id = "slot-ready"
+text = '''
+You own the review of your pull request. Call `merge_review_start` in your session (`method`: `omp-review` for OMP
+`/review`, or `ocr-delegate` for actual `ocr delegate`). It starts your chosen review on the current head and merge
+base and acknowledges the run ID, not a result. When your OMP runtime completes it, record the confirmed result with
+`merge_review` (`tool`: `omp-review` or `ocr`; `head`: the SHA; `findings`: the host's open count; `summary`: your note).
+A summary cannot change a verdict. Fix findings, then review and record the new head or merge base. Overlord never
+starts a review on its own. Missing review is your next action, not a declared wait. The slot is ready once the
+verified review is recorded, leaves no open finding and CI is green.
+'''

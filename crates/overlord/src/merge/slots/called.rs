@@ -17,18 +17,6 @@ pub(crate) enum CalledChange<'a> {
     Deadline { expires: f64, note: &'a str },
     /// The land brought the branch up to date: the deadline restarts.
     Updated { expires: f64, note: &'a str },
-    /// The merge commit the land's update made becomes the head; an override of red checks on the old head carries over.
-    AdoptUpdate {
-        head: &'a str,
-        expires: f64,
-        note: &'a str,
-    },
-    /// The orchestrator's renumber fix-up becomes the head: the land merges it once its checks are green.
-    AdoptRenumber {
-        head: &'a str,
-        expires: f64,
-        note: &'a str,
-    },
     /// Back to `preparing`, for its session to fix.
     SendBack { note: &'a str },
     /// Back to `ready`, its call over.
@@ -58,26 +46,6 @@ pub(crate) fn change_called(
               WHERE workspace=?4 AND slot_no=?5 AND state='called' AND head_sha=?6",
             params![expires, now, note, ws, no, head],
         )?,
-        CalledChange::AdoptUpdate {
-            head: new_head,
-            expires,
-            note,
-        } => db.conn().execute(
-            "UPDATE merge_slot SET head_sha=?1, expires_ts=?2, updated_ts=?3,
-                    ci_override_head=CASE WHEN ci_override_head=?4 THEN ?1 ELSE ci_override_head END,
-                    note=?7
-              WHERE workspace=?5 AND slot_no=?6 AND state='called' AND head_sha=?4",
-            params![new_head, expires, now, head, ws, no, note],
-        )?,
-        CalledChange::AdoptRenumber {
-            head: new_head,
-            expires,
-            note,
-        } => db.conn().execute(
-            "UPDATE merge_slot SET head_sha=?1, expires_ts=?2, updated_ts=?3, note=?7
-              WHERE workspace=?4 AND slot_no=?5 AND state='called' AND head_sha=?6",
-            params![new_head, expires, now, ws, no, head, note],
-        )?,
         CalledChange::SendBack { note } => db.conn().execute(
             "UPDATE merge_slot SET state=?1, note=?2, phase_ts=?3, updated_ts=?3
               WHERE workspace=?4 AND slot_no=?5 AND state='called' AND head_sha=?6",
@@ -89,5 +57,32 @@ pub(crate) fn change_called(
             params![SlotState::Ready.as_str(), note, now, ws, no, head],
         )?,
     };
+    Ok(written > 0)
+}
+
+/// Adopt a head attributed to a branch update or renumber. The owner must ready it again; its review and any CI
+/// override are still tied to their original commits. The caller owns the transaction and records the attribution.
+pub(crate) fn adopt_head(
+    db: &Db,
+    slot: &Slot,
+    head: &str,
+    note: &str,
+    now: f64,
+) -> Result<bool, Error> {
+    let written = db.conn().execute(
+        "UPDATE merge_slot SET head_sha=?1, state='preparing', called_ts=NULL, expires_ts=NULL,
+                call_ttl_minutes=NULL, note=?2, phase_ts=?3, updated_ts=?3
+          WHERE workspace=?4 AND slot_no=?5 AND state=?6 AND head_sha=?7 AND updated_ts=?8",
+        params![
+            head,
+            note,
+            now,
+            slot.workspace,
+            slot.slot_no,
+            slot.state.as_str(),
+            slot.head_sha,
+            slot.updated_ts,
+        ],
+    )?;
     Ok(written > 0)
 }

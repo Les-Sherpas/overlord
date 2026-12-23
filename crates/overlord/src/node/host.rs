@@ -8,7 +8,8 @@ use std::sync::Arc;
 
 use overlord_core::Env;
 use overlord_node_proto::{
-    ExecMode, HelloBody, HostFacts, LoadBody, MAJOR, MeshPeer, NodeCaps, NodeUpgrade,
+    CAPABILITY_OWNER_REVIEW, ExecMode, HelloBody, HostFacts, LoadBody, MAJOR, MeshPeer, NodeCaps,
+    NodeUpgrade,
 };
 use sysinfo::{MemoryRefreshKind, RefreshKind, System};
 
@@ -137,7 +138,7 @@ impl Probe for HostProbe {
             memory_free_bytes: HostProbe::memory().1,
             disk_free_bytes: self.disk_free(),
             queue_len: 0,
-            capabilities: Vec::new(),
+            capabilities: vec![CAPABILITY_OWNER_REVIEW.to_owned()],
             grants: Vec::new(),
             windows: Vec::new(),
             upgrade: (self.upgrade)(),

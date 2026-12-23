@@ -1,7 +1,6 @@
 //! `overlord merge order|attach|update|review|cancel|status|plan|call|approve|allow-mass-deletion|extend|revoke|waive|train …`:
-//! the merge slots a session orders as soon as it knows it will open a pull request and attaches to it; overlordd
-//! reviews each head itself (`merge::head_review`), the session may record a review (`review`: dismissing findings, or
-//! the fallback when overlord's was skipped or failed) and marks ready; the
+//! the merge slots a session orders as soon as it knows it will open a pull request and attaches to it. Its session
+//! records the exact-head review; overlordd marks it ready once that review passes and its checks are green. The
 //! orchestrator alone calls them, extends a call and revokes one. A session cancels its own slot (or the main session
 //! any); the orchestrator, the main session and the user revoke a call and waive a dependency. Nothing here merges: a
 //! call starts overlord's land of the slot (`merge::land`, run by the slots pass), and no session ever merges. A head
@@ -17,6 +16,7 @@ use overlord_core::exec::Exec;
 use overlord_core::github::{PrState, origin_repo_of, repo_name, repo_of};
 use overlord_core::json::js_trim;
 use overlord_db::Db;
+use overlord_node_proto::session::{OwnerReviewMethod, OwnerReviewRequest};
 use serde_json::Value;
 
 use super::{Ctx, Handler, Keyed, Output, Registry};
@@ -36,9 +36,9 @@ use crate::merge::ready_gate::{CiOverride, gate_ready};
 use crate::merge::slots::{
     Call, HoldEdit, NewOrder, NewSelfReview, Place, ReviewTool, Size, Slot, SlotState, Update,
     approve as approve_slot, call as call_slot, cancel as cancel_slot, extend as extend_slot,
-    live_slots, message_orchestrator, minutes, plan, record_self_review, require_orchestrator,
-    revoke as revoke_slot, slot_json, slot_line, slot_of_no, slot_of_pr, tell_orchestrator,
-    tell_worker, ttl_minutes, waive as waive_dependency,
+    live_slots, message_orchestrator, minutes, owner_review_target, plan, record_self_review,
+    require_orchestrator, revoke as revoke_slot, slot_json, slot_line, slot_of_no, slot_of_pr,
+    tell_orchestrator, tell_worker, ttl_minutes, waive as waive_dependency,
 };
 use crate::merge::train::{
     CarriageTarget, NewTrain, Train, TrainState, carried_prs, declare_train, drop_carried,
@@ -602,18 +602,81 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
     Ok(Output::Json(out))
 }
 
-/// `merge review`: the slot's holder (or the main session) records a review of the slot's attached head (optional:
-/// overlordd reviews each head itself; this dismisses its findings or stands in when it was skipped or failed):
-/// `tool` (`omp-review` or `ocr`), `head` as GitHub shows it now (it must be the slot's head), the `findings` still
-/// open on it and a `summary` of what was found and fixed or dismissed. A slot is marked ready (by overlordd's
-/// `merge::auto_ready` once its checks are green, or `merge update --ready`) only when the newest review on its head
-/// left 0 findings.
+/// Explicitly start the owning session's supervised review. The runtime acknowledges the request before inference.
+async fn review_start(mut ctx: Ctx) -> Result<Output, Error> {
+    let k = Keyed::of(&mut ctx)?;
+    let slot_no = named_slot(&ctx)?;
+    let gate = Gate {
+        does: "starts a review in its own OMP runtime",
+        instead: "only the merge slot's owner can start its review",
+    };
+    let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
+    let method = match ctx.required("method")? {
+        "omp-review" => OwnerReviewMethod::OmpReview,
+        "ocr-delegate" => OwnerReviewMethod::OcrDelegate,
+        _ => return Err(Error::refused("choose `omp-review` or `ocr-delegate`")),
+    };
+    let (slot, pr) = {
+        let db = k.db();
+        let slot = live_slot(&db, &k.key, slot_no)?;
+        if slot.session != caller {
+            return Err(Error::refused(format!(
+                "slot {} belongs to {}; only its owner can start a review",
+                slot.label(),
+                slot.session
+            )));
+        }
+        let pr = slot.pr.ok_or_else(|| {
+            Error::refused(format!(
+                "slot {} has no pull request attached: attach it first",
+                slot.label()
+            ))
+        })?;
+        (slot, pr)
+    };
+    let github = DaemonGithub::shared(&ctx.env);
+    let merge_base =
+        crate::merge::review_target::current(&k.db, &ctx.exec, &github, &slot, ctx.now).await?;
+    let request = {
+        let db = k.db();
+        let target = owner_review_target(&db, &k.key, &caller, &slot.repo, pr)?;
+        if target.slot_no != slot_no
+            || target.head != slot.head_sha
+            || target.merge_base != merge_base
+        {
+            return Err(Error::refused(format!(
+                "slot {} changed while reading its review target: try again",
+                slot.label()
+            )));
+        }
+        OwnerReviewRequest {
+            workspace: k.key.clone(),
+            repository: slot.repo.to_ascii_lowercase(),
+            pull_request: pr,
+            method,
+            slot_no,
+            head: target.head,
+            merge_base,
+            incarnation: target.incarnation,
+            epoch: target.epoch,
+        }
+    };
+    let run_id = ctx.rpc()?.owner_review(&caller, &request).await?;
+    Ok(Output::Json(serde_json::json!({
+        "run_id": run_id,
+        "head": request.head,
+        "merge_base": request.merge_base,
+    })))
+}
+
+/// `merge review`: the slot owner confirms the newest runtime-verified completion on the exact GitHub target.
+/// It cannot override the method or findings. The summary is a note distinct from the host's verdict.
 async fn review(mut ctx: Ctx) -> Result<Output, Error> {
     let k = Keyed::of(&mut ctx)?;
     let slot_no = named_slot(&ctx)?;
     let gate = Gate {
         does: "records a review of a merge slot's head",
-        instead: "a slot's review is recorded by its work ticket's session, or the main session",
+        instead: "a slot's review is recorded by its owning session",
     };
     let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
     let tool = ReviewTool::parse(js_trim(ctx.required("tool")?))?;
@@ -628,14 +691,35 @@ async fn review(mut ctx: Ctx) -> Result<Output, Error> {
         slot
     };
     let github = DaemonGithub::shared(&ctx.env);
-    let attached = slot.pr.map(|pr| (slot.repo.clone(), pr));
-    let head = full_head(&k.db, &ctx.exec, &github, &k.key, attached, &given).await?;
+    if !crate::sha::is_sha_abbrev(&given) || !crate::sha::same_commit(&given, &slot.head_sha) {
+        return Err(Error::refused(format!(
+            "slot {} is on {}, not {}: refresh and review the slot's current head",
+            slot.label(),
+            short(&slot.head_sha),
+            given
+        )));
+    }
+    let merge_base =
+        crate::merge::review_target::current(&k.db, &ctx.exec, &github, &slot, ctx.now).await?;
+    let db = k.db();
+    let current = live_slot(&db, &k.key, slot_no)?;
+    own_slot(&db, &k.key, &caller, &current)?;
+    if current.pr != slot.pr
+        || current.repo != slot.repo
+        || current.head_sha != slot.head_sha
+        || crate::merge::slots::review_merge_base(&db, &current)?.as_deref() != Some(&merge_base)
+    {
+        return Err(Error::refused(format!(
+            "slot {} changed its review target while verifying the result: read `merge_status`",
+            current.label()
+        )));
+    }
     record_self_review(
-        &k.db(),
+        &db,
         &k.key,
-        &slot,
+        &current,
         &NewSelfReview {
-            sha: &head,
+            sha: &current.head_sha,
             tool,
             findings,
             summary: &summary,
@@ -643,7 +727,7 @@ async fn review(mut ctx: Ctx) -> Result<Output, Error> {
         },
         ctx.now,
     )?;
-    let out = slot_json(&k.db(), &slot, ctx.now)?;
+    let out = slot_json(&db, &live_slot(&db, &k.key, slot_no)?, ctx.now)?;
     Ok(Output::Json(out))
 }
 
@@ -916,9 +1000,9 @@ fn require_orchestrator_caller(
 ) -> Result<String, Error> {
     let gate = Gate {
         does,
-        instead: "the orchestrator decides every merge: order your slot with `merge order`, open your pull request \
-                  and push until its checks are green, then end your turn: overlord reviews each head itself, marks the \
-                  slot ready once that review left no finding open and it is green, and lands it once called",
+        instead: "the orchestrator decides every merge: order your slot with `merge order`, open your pull request, \
+                  start the owner review with `merge_review_start` and record its verified result with `merge_review`. \
+                  Overlord marks it ready once the review is clean and its checks are green",
     };
     let session = require_session(db, key, &gate, caller)?;
     require_orchestrator(&lock(db), key, &session, does)?;
@@ -1573,9 +1657,9 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
         })?
     };
     let body = format!(
-        "slot {} (`{}`) was dropped from the merge train `{}` by {caller}: {note}\n\nIt is ready again on its own \
-         head. Fix what the train found and push: overlord reviews the new head and marks it ready again once that \
-         review left no finding open and the head is green; `merge_status` says where it stands.",
+        "slot {} (`{}`) was dropped from the merge train `{}` by {caller}: {note}\n\nIt returns to the queue on its \
+         own head. Use `merge_review_start` on any new head and record its verified result with `merge_review`; \
+         `merge_status` says where it stands.",
         back.label(),
         back.name(),
         train.name()
@@ -2151,6 +2235,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), Error> {
     registry.set("merge order", Handler::async_fn(order))?;
     registry.set("merge attach", Handler::async_fn(attach))?;
     registry.set("merge update", Handler::async_fn(update))?;
+    registry.set("merge review-start", Handler::async_fn(review_start))?;
     registry.set("merge review", Handler::async_fn(review))?;
     registry.set("merge cancel", Handler::async_fn(cancel))?;
     registry.set("merge status", Handler::sync(|ctx| status(&ctx)))?;

@@ -9,7 +9,7 @@
 )]
 
 mod api_cli;
-mod api_support;
+pub(crate) mod api_support;
 mod auth_support;
 mod brief_verb;
 mod browser_gateway;

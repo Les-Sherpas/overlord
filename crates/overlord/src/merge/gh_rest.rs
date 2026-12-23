@@ -499,6 +499,7 @@ pub fn view(
         title: pr.title,
         head: pr.head.sha,
         base: pr.base.name,
+        base_tip: pr.base.sha,
         branch: pr.head.name,
         files,
         depends: names_dependency(&body),

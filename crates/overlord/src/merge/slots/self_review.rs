@@ -1,20 +1,16 @@
-//! Recorded reviews of a slot's exact attached head (`merge_self_reviews`, [`record_self_review`]): overlordd's own
-//! (`crate::merge::head_review`, session `overlord`, tool `omp-review`), run on every new head of an attached slot,
-//! and the holder's optional ones (`merge_review`: dismissing findings of overlord's, or the fallback when overlord's
-//! was skipped or failed). `findings` counts the findings still open on that head, the summary lists what was found,
-//! fixed or dismissed; the newest record on a head wins. `merge update --ready` needs one on the current head that left
-//! no finding open ([`self_review_refusal`]); a head that moved needs a new one, which overlordd runs itself.
+//! Authenticated owner reviews of the exact PR head and independently observed merge base. `merge_review` records
+//! the latest receipt, but only the managed review host can supply evidence or a verdict.
 
-use super::rows::{Slot, event, event_kind};
-use crate::merge::head_review::{ReviewState, review_on};
+use super::rows::{Slot, SlotState, event, event_kind, slot_of_no};
 use crate::sha::short;
 use overlord_core::Error;
 use overlord_db::Db;
+use overlord_node_proto::session::{OwnerReviewMethod, OwnerReviewReceipt, OwnerReviewVerdict};
 use rusqlite::OptionalExtension as _;
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
 
-/// The tool a self-review ran: omp's reviewer (what `/review` runs) or open-code-review.
+/// The tool the agent ran: OMP's `/review` or `ocr delegate`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, utoipa::ToSchema)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReviewTool {
@@ -36,7 +32,7 @@ impl ReviewTool {
             "omp-review" => Ok(ReviewTool::OmpReview),
             "ocr" => Ok(ReviewTool::Ocr),
             other => Err(Error::refused(format!(
-                "review tool {other:?}: expected `omp-review` (omp's reviewer) or `ocr` (open-code-review)"
+                "review tool {other:?}: expected `omp-review` (OMP's `/review`) or `ocr` (`ocr delegate`)"
             ))),
         }
     }
@@ -49,7 +45,7 @@ pub struct SelfReview {
     pub tool: ReviewTool,
     /// The findings still open on this head after fixing.
     pub findings: i64,
-    /// What the review found, and what was fixed or dismissed (and why).
+    /// The authenticated review's summary.
     pub summary: String,
     /// The session that recorded it.
     pub session: String,
@@ -66,9 +62,7 @@ pub struct NewSelfReview<'a> {
     pub session: &'a str,
 }
 
-/// Record a self-review of `slot`'s attached head and log `self-review` on the slot. Refused for a slot with no pull
-/// request, a sha other than the slot's head, an empty summary or a negative number of findings. Rows are never
-/// edited: the newest one on a head is its self-review.
+/// Associate the latest authenticated receipt with the current slot, without allowing the recorder to change it.
 pub fn record_self_review(
     db: &Db,
     key: &str,
@@ -90,114 +84,349 @@ pub fn record_self_review(
             short(r.sha)
         )));
     }
-    let summary = r.summary.trim();
-    if summary.is_empty() {
+    let reason = r.summary.trim();
+    if reason.is_empty() || r.findings < 0 {
         return Err(Error::refused(
-            "`summary` is empty: say what the review found, and what was fixed or dismissed (and why)".to_owned(),
+            "`summary` must be nonempty and `findings` must be nonnegative",
         ));
     }
-    if r.findings < 0 {
-        return Err(Error::refused(format!(
-            "`findings` {} is negative: give the number of findings still open on this head",
-            r.findings
-        )));
-    }
-    let review = SelfReview {
-        sha: r.sha.to_owned(),
-        tool: r.tool,
-        findings: r.findings,
-        summary: summary.to_owned(),
-        session: r.session.to_owned(),
-        ts: now,
-    };
-    db.atomically(|| -> Result<(), Error> {
-        db.conn().execute(
-            "INSERT INTO merge_self_reviews (workspace, repo, pr, sha, tool, findings, summary, session, ts)
-             VALUES (?1, lower(?2), ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                key,
-                slot.repo,
-                pr,
-                review.sha,
+    db.atomically(|| {
+        let target = owner_review_target(db, key, r.session, &slot.repo, pr)?;
+        if target.slot_no != slot.slot_no || target.head != r.sha {
+            return Err(Error::refused("the attached review target changed; review its current head"));
+        }
+        let Some(latest) = latest_receipt(db, key, slot)? else {
+            return Err(Error::refused(format!(
+                "slot {} has no authenticated review for its current head and merge base: {OWN_REVIEW}",
+                slot.label()
+            )));
+        };
+        let mut review = latest.review;
+        if review.tool != r.tool || review.findings != r.findings {
+            return Err(Error::refused(format!(
+                "the latest authenticated review used {} and reported {} open findings; \
+                 `merge_review` cannot change its tool or verdict",
                 review.tool.as_str(),
-                review.findings,
-                review.summary,
-                review.session,
-                now
-            ],
-        )?;
-        event(
-            db,
-            key,
-            slot.slot_no,
-            now,
-            event_kind::SELF_REVIEW,
-            &described(&review),
-        )
-    })?;
-    Ok(review)
+                review.findings
+            )));
+        }
+        if !latest.recorded {
+            db.conn().execute(
+                "INSERT INTO merge_self_reviews
+                   (workspace, repo, pr, sha, tool, findings, summary, session, ts, receipt_run_id, record_reason)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                params![
+                    key, slot.repo, pr, review.sha, review.tool.as_str(), review.findings, review.summary,
+                    review.session, now, latest.run_id, reason
+                ],
+            )?;
+            review.ts = now;
+            event(db, key, slot.slot_no, now, event_kind::SELF_REVIEW, &described(&review))?;
+        }
+        Ok(review)
+    })
 }
 
-/// The newest self-review recorded on exactly `slot`'s head; `None` for a slot with no pull request or a head none was
-/// recorded on.
-pub fn self_review_on(db: &Db, key: &str, slot: &Slot) -> Result<Option<SelfReview>, Error> {
-    let Some(pr) = slot.pr else {
-        return Ok(None);
-    };
-    newest(
-        db,
-        "WHERE workspace=?1 AND repo=lower(?2) AND pr=?3 AND sha=?4",
-        params![key, slot.repo, pr, slot.head_sha],
-    )
+/// Snapshot for host review admission; re-read and compare it in the receipt acceptance transaction.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct OwnerReviewTarget {
+    pub(crate) slot_no: i64,
+    pub(crate) head: String,
+    pub(crate) merge_base: String,
+    pub(crate) incarnation: i64,
+    pub(crate) epoch: i64,
 }
 
-/// The newest self-review recorded on any head of `slot`'s pull request: the one a refusal names when the head moved
-/// since.
-fn latest_self_review(db: &Db, key: &str, slot: &Slot) -> Result<Option<SelfReview>, Error> {
-    let Some(pr) = slot.pr else {
-        return Ok(None);
-    };
-    newest(
-        db,
-        "WHERE workspace=?1 AND repo=lower(?2) AND pr=?3",
-        params![key, slot.repo, pr],
-    )
-}
-
-fn newest(db: &Db, filter: &str, args: impl rusqlite::Params) -> Result<Option<SelfReview>, Error> {
-    let row = db
-        .conn()
+pub(crate) fn owner_review_target(
+    db: &Db,
+    key: &str,
+    owner: &str,
+    repo: &str,
+    pr: i64,
+) -> Result<OwnerReviewTarget, Error> {
+    db.conn()
         .query_row(
-            &format!(
-                "SELECT sha, tool, findings, summary, session, ts FROM merge_self_reviews {filter}
-                 ORDER BY ts DESC, id DESC LIMIT 1"
-            ),
-            args,
+            "SELECT q.slot_no, q.head_sha, t.merge_base, a.incarnation, a.epoch
+               FROM merge_slot q
+               JOIN merge_review_targets t USING (workspace, slot_no)
+               JOIN subjects s ON s.workspace=q.workspace AND s.slug=q.slug
+               JOIN ticket_assignments a ON a.workspace=q.workspace AND a.slug=q.slug
+              WHERE q.workspace=?1 AND q.repo=lower(?2) AND q.pr=?3 AND q.session=?4
+                AND q.state IN ('preparing','ready','called','expired')
+                AND t.repo=q.repo AND t.pr=q.pr AND t.head=q.head_sha AND t.base=q.base
+                AND s.closed_ts IS NULL AND s.session=q.session",
+            params![key, repo, pr, owner],
             |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, String>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, String>(3)?,
-                    r.get::<_, String>(4)?,
-                    r.get::<_, f64>(5)?,
-                ))
+                Ok(OwnerReviewTarget {
+                    slot_no: r.get(0)?,
+                    head: r.get(1)?,
+                    merge_base: r.get(2)?,
+                    incarnation: r.get(3)?,
+                    epoch: r.get(4)?,
+                })
             },
         )
-        .optional()?;
-    row.map(|(sha, tool, findings, summary, session, ts)| {
-        Ok(SelfReview {
-            sha,
-            tool: ReviewTool::parse(&tool).map_err(|e| {
-                Error::internal(format!("merge_self_reviews.tool: {}", e.message()))
-            })?,
-            findings,
-            summary,
-            session,
-            ts,
+        .optional()?
+        .ok_or_else(|| {
+            Error::refused(
+                "no live slot owned by this ticket assignee with an observed review target",
+            )
         })
+}
+
+/// Accept evidence only from the authenticated local or remote review host, never from an agent/tool call.
+pub(crate) fn accept_review_receipt(
+    db: &Db,
+    key: &str,
+    owner: &str,
+    receipt: &OwnerReviewReceipt,
+    now: f64,
+) -> Result<(), Error> {
+    let (tool, verdict, completed) = validate_receipt(receipt)?;
+    db.atomically(|| {
+        let target = owner_review_target(db, key, owner, &receipt.repository, receipt.pull_request)?;
+        if receipt.head != target.head || receipt.merge_base != target.merge_base {
+            return Err(Error::refused("review receipt does not match the current head and merge base"));
+        }
+        let inserted = db.conn().execute(
+            "INSERT INTO merge_owner_review_receipts
+               (run_id,version,workspace,slot_no,repo,pr,head,merge_base,owner,incarnation,epoch,session_id,
+                tool,started_at,completed_at,completed_seconds,completed_nanos,verdict,findings,summary,received_ts)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21)
+             ON CONFLICT(run_id) DO NOTHING",
+            params![
+                receipt.run_id, receipt.version, key, target.slot_no, receipt.repository,
+                receipt.pull_request, receipt.head, receipt.merge_base, owner, target.incarnation,
+                target.epoch, receipt.session_id, tool.as_str(), receipt.started_at, receipt.completed_at,
+                completed.as_second(), completed.subsec_nanosecond(), verdict, receipt.open_findings,
+                receipt.summary, now
+            ],
+        )?;
+        if inserted == 0 {
+            return Err(Error::refused("this review run already has an authenticated receipt"));
+        }
+        demote_unreviewed(db, key, target.slot_no, now)
     })
+}
+
+fn lower_hex(b: u8) -> bool {
+    b.is_ascii_digit() || (b'a'..=b'f').contains(&b)
+}
+
+pub(crate) fn canonical_sha(text: &str) -> bool {
+    text.len() == 40 && text.bytes().all(lower_hex) && text.bytes().any(|b| b != b'0')
+}
+
+fn canonical_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            19 => matches!(b, b'8' | b'9' | b'a' | b'b'),
+            _ => lower_hex(b),
+        })
+}
+
+pub(crate) fn canonical_repo(text: &str) -> bool {
+    text.split_once('/').is_some_and(|(owner, repo)| {
+        let alpha_num = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit();
+        !owner.is_empty()
+            && owner.bytes().all(|b| alpha_num(b) || b == b'-')
+            && !repo.is_empty()
+            && !matches!(repo, "." | "..")
+            && repo
+                .bytes()
+                .all(|b| alpha_num(b) || matches!(b, b'-' | b'_' | b'.'))
+    })
+}
+
+fn receipt_timestamp(text: &str) -> Option<jiff::Timestamp> {
+    let (date, time) = text.strip_suffix('Z')?.split_once('T')?;
+    let [_, _, _, _, b'-', _, _, b'-', _, _] = date.as_bytes() else {
+        return None;
+    };
+    let clock = time.split('.').next()?;
+    let [_, _, b':', _, _, b':', sec_tens, sec_ones] = clock.as_bytes() else {
+        return None;
+    };
+    if (*sec_tens, *sec_ones) == (b'6', b'0') {
+        return None;
+    }
+    text.parse().ok()
+}
+
+fn validate_receipt(
+    r: &OwnerReviewReceipt,
+) -> Result<(ReviewTool, &'static str, jiff::Timestamp), Error> {
+    if r.version != 1
+        || !canonical_uuid(&r.run_id)
+        || !canonical_uuid(&r.session_id)
+        || !canonical_repo(&r.repository)
+        || r.pull_request <= 0
+        || !canonical_sha(&r.head)
+        || !canonical_sha(&r.merge_base)
+        || r.summary.trim().is_empty()
+    {
+        return Err(Error::refused("malformed owner review receipt"));
+    }
+    let started = receipt_timestamp(&r.started_at);
+    let completed = receipt_timestamp(&r.completed_at)
+        .filter(|completed| started.is_some_and(|start| start <= *completed))
+        .ok_or_else(|| Error::refused("review receipt has invalid run timestamps"))?;
+    let tool = match r.method {
+        OwnerReviewMethod::OmpReview => ReviewTool::OmpReview,
+        OwnerReviewMethod::OcrDelegate => ReviewTool::Ocr,
+    };
+    let verdict = match (r.verdict, r.open_findings) {
+        (OwnerReviewVerdict::Clean, 0) => "clean",
+        (OwnerReviewVerdict::Findings, 1..) => "findings",
+        _ => {
+            return Err(Error::refused(
+                "review receipt verdict and open-findings count disagree",
+            ));
+        }
+    };
+    Ok((tool, verdict, completed))
+}
+
+pub(super) fn demote_unreviewed(db: &Db, key: &str, slot_no: i64, now: f64) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE merge_slot SET state='preparing', called_ts=NULL, expires_ts=NULL,
+                call_ttl_minutes=NULL, note=NULL, phase_ts=?1, updated_ts=?1
+          WHERE workspace=?2 AND slot_no=?3 AND state IN ('ready','called')
+            AND NOT EXISTS (
+                SELECT 1 FROM merge_current_owner_reviews r
+                 WHERE r.workspace=?2 AND r.slot_no=?3 AND r.findings=0 AND r.recorded_ts IS NOT NULL)",
+        params![now, key, slot_no],
+    )?;
+    Ok(())
+}
+
+pub(crate) fn observed_merge_base(
+    db: &Db,
+    slot: &Slot,
+    base_tip: &str,
+) -> Result<Option<String>, Error> {
+    lookup_review_base(db, slot, Some(base_tip))
+}
+
+pub(crate) fn review_merge_base(db: &Db, slot: &Slot) -> Result<Option<String>, Error> {
+    lookup_review_base(db, slot, None)
+}
+
+fn lookup_review_base(
+    db: &Db,
+    slot: &Slot,
+    base_tip: Option<&str>,
+) -> Result<Option<String>, Error> {
+    Ok(db.conn().query_row(
+        "SELECT t.merge_base FROM merge_review_targets t JOIN merge_slot q USING (workspace, slot_no)
+          WHERE t.workspace=?1 AND t.slot_no=?2 AND t.repo=?3 AND t.pr=?4 AND t.head=?5 AND t.base=?6
+            AND (?7 IS NULL OR t.base_tip=?7)
+            AND q.repo=t.repo AND q.pr=t.pr AND q.head_sha=t.head AND q.base=t.base",
+        params![slot.workspace, slot.slot_no, slot.repo, slot.pr, slot.head_sha, slot.base, base_tip],
+        |r| r.get(0),
+    ).optional()?)
+}
+
+fn target_is_current(db: &Db, slot: &Slot) -> Result<bool, Error> {
+    Ok(
+        slot_of_no(db, &slot.workspace, slot.slot_no)?.is_some_and(|current| {
+            current.state.is_open()
+                && slot.pr.is_some()
+                && current.pr == slot.pr
+                && current.repo == slot.repo
+                && current.head_sha == slot.head_sha
+                && current.base == slot.base
+        }),
+    )
+}
+
+pub(crate) fn observe_review_base(
+    db: &Db,
+    slot: &Slot,
+    base_tip: &str,
+    merge_base: &str,
+    now: f64,
+) -> Result<(), Error> {
+    if !canonical_sha(base_tip) || !canonical_sha(merge_base) {
+        return Err(Error::refused(
+            "review target requires full canonical base SHAs",
+        ));
+    }
+    db.atomically(|| {
+        if !target_is_current(db, slot)? {
+            return Err(Error::refused("the slot's review target changed while observing its merge base"));
+        }
+        db.conn().execute(
+            "INSERT INTO merge_review_targets (workspace,slot_no,repo,pr,head,base,base_tip,merge_base)
+             VALUES (?1,?2,?3,?4,?5,?6,?7,?8)
+             ON CONFLICT(workspace,slot_no) DO UPDATE SET
+                repo=excluded.repo, pr=excluded.pr, head=excluded.head, base=excluded.base,
+                base_tip=excluded.base_tip, merge_base=excluded.merge_base",
+            params![slot.workspace, slot.slot_no, slot.repo, slot.pr, slot.head_sha, slot.base, base_tip, merge_base],
+        )?;
+        demote_unreviewed(db, &slot.workspace, slot.slot_no, now)
+    })
+}
+
+pub(crate) fn invalidate_review_base(db: &Db, slot: &Slot, now: f64) -> Result<(), Error> {
+    db.atomically(|| {
+        if target_is_current(db, slot)? {
+            db.conn().execute(
+                "DELETE FROM merge_review_targets WHERE workspace=?1 AND slot_no=?2",
+                params![slot.workspace, slot.slot_no],
+            )?;
+            demote_unreviewed(db, &slot.workspace, slot.slot_no, now)?;
+        }
+        Ok(())
+    })
+}
+
+struct LatestReceipt {
+    run_id: String,
+    review: SelfReview,
+    recorded: bool,
+}
+
+fn latest_receipt(db: &Db, key: &str, slot: &Slot) -> Result<Option<LatestReceipt>, Error> {
+    let row = db.conn().query_row(
+        "SELECT r.run_id, r.head, r.tool, r.findings, r.summary, r.owner, r.received_ts, r.recorded_ts
+           FROM merge_current_owner_reviews r JOIN merge_slot q USING (workspace, slot_no)
+          WHERE r.workspace=?1 AND r.slot_no=?2 AND q.repo=?3 AND q.pr=?4 AND q.head_sha=?5 AND q.base=?6
+            AND r.owner=?7",
+        params![key, slot.slot_no, slot.repo, slot.pr, slot.head_sha, slot.base, slot.session],
+        |r| {
+            Ok((
+                r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, String>(5)?,
+                r.get::<_, f64>(6)?, r.get::<_, Option<f64>>(7)?,
+            ))
+        },
+    ).optional()?;
+    row.map(
+        |(run_id, sha, tool, findings, summary, session, received, recorded)| {
+            Ok(LatestReceipt {
+                run_id,
+                review: SelfReview {
+                    sha,
+                    tool: ReviewTool::parse(&tool)?,
+                    findings,
+                    summary,
+                    session,
+                    ts: recorded.unwrap_or(received),
+                },
+                recorded: recorded.is_some(),
+            })
+        },
+    )
     .transpose()
+}
+
+/// The newest authenticated review: findings block immediately; a clean receipt needs `merge_review`.
+pub fn self_review_on(db: &Db, key: &str, slot: &Slot) -> Result<Option<SelfReview>, Error> {
+    Ok(latest_receipt(db, key, slot)?
+        .filter(|r| r.recorded || r.review.findings > 0)
+        .map(|r| r.review))
 }
 
 /// `omp-review on abc1234, 2 findings` (the ones left open).
@@ -211,81 +440,336 @@ fn described(r: &SelfReview) -> String {
     )
 }
 
-/// What a reader shows: `not attached`, `none on abc1234`, or `omp-review on abc1234, 2 findings`.
+/// What a reader shows for the attached target's authenticated review.
 pub fn self_review_label(db: &Db, key: &str, slot: &Slot) -> Result<String, Error> {
     if slot.pr.is_none() {
         return Ok("not attached".to_owned());
     }
-    Ok(match self_review_on(db, key, slot)? {
-        Some(r) => described(&r),
+    Ok(match latest_receipt(db, key, slot)? {
+        Some(r) if r.recorded || r.review.findings > 0 => described(&r.review),
+        Some(_) => format!(
+            "review complete on {}; awaiting merge_review",
+            short(&slot.head_sha)
+        ),
         None => format!("none on {}", short(&slot.head_sha)),
     })
 }
 
-/// What a refusal tells the holder to do when overlord's review of its head failed or was skipped.
-const OWN_REVIEW: &str = "run omp's reviewer yourself (the `task` tool with `agent: \"reviewer\"`) and record it with `merge_review`";
+pub(crate) fn self_review_passes(db: &Db, key: &str, slot: &Slot) -> Result<bool, Error> {
+    Ok(self_review_on(db, key, slot)?.is_some_and(|r| r.findings == 0))
+}
 
-/// Why `merge update --ready` refuses `slot` on its review at `now`, `None` when it may be ready: the newest review on
-/// the current head left findings open; overlord's review of it is still waiting, queued or running; overlord's review
-/// failed or was skipped (record one with `merge_review`); or none is recorded and none is under way (naming the head an
-/// older one was recorded on).
-pub(crate) fn self_review_refusal(
+const OWN_REVIEW: &str = "use `merge_review_start` to run OMP's `/review` or `ocr delegate` on that exact head and merge base, then record it with `merge_review`";
+
+/// What the slot's owner must do before the current head can pass the review gate.
+pub(super) fn self_review_problem(
     db: &Db,
     key: &str,
     slot: &Slot,
-    now: f64,
-) -> Result<Option<Error>, Error> {
+) -> Result<Option<String>, Error> {
     let head = short(&slot.head_sha);
-    if let Some(r) = self_review_on(db, key, slot)? {
+    if let Some(latest) = latest_receipt(db, key, slot)? {
+        let r = latest.review;
         if r.findings == 0 {
-            return Ok(None);
+            return Ok((!latest.recorded).then(|| {
+                format!(
+                    "authenticated review complete on {head}: record it with `merge_review` (`tool: {}`, `findings: 0`)",
+                    r.tool.as_str()
+                )
+            }));
         }
         let plural = if r.findings == 1 { "" } else { "s" };
-        return Ok(Some(Error::refused(format!(
-            "slot {}: the review on {head} (by {}) left {} finding{plural} open: fix them and push (overlord reviews \
-             the new head), or dismiss what is wrong with `merge_review` (`findings: 0`, `summary` why)",
-            slot.label(),
+        return Ok(Some(format!(
+            "the authenticated review on {head} (by {}) left {} finding{plural} open: \
+             address them and rerun the owner review",
+            r.session, r.findings
+        )));
+    }
+    Ok(Some(format!(
+        "no authenticated review on {head}: {OWN_REVIEW}"
+    )))
+}
+
+pub(super) fn self_review_refusal(db: &Db, key: &str, slot: &Slot) -> Result<Option<Error>, Error> {
+    Ok(self_review_problem(db, key, slot)?
+        .map(|reason| Error::refused(format!("slot {}: {reason}", slot.label()))))
+}
+
+/// An attached, unheld preparing slot can get its owner review while CI runs.
+pub(crate) fn review_missing(db: &Db, key: &str, slot: &Slot) -> Result<Option<String>, Error> {
+    if slot.state != SlotState::Preparing
+        || slot.hold.is_some()
+        || slot.pr.is_none()
+        || crate::merge::train::carrying_slot(db, key, slot.slot_no)?.is_some()
+    {
+        return Ok(None);
+    }
+    self_review_problem(db, key, slot)
+}
+
+#[cfg(test)]
+pub(crate) const TEST_REVIEW_BASE_TIP: &str = "ba5eba5eba5eba5eba5eba5eba5eba5eba5eba5e";
+#[cfg(test)]
+pub(crate) const TEST_REVIEW_BASE: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+
+#[cfg(test)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "fixture times are finite nonnegative Unix seconds within Jiff's range"
+)]
+pub(crate) fn test_seed_review_receipt(
+    db: &Db,
+    key: &str,
+    slot: &Slot,
+    r: &NewSelfReview<'_>,
+    now: f64,
+) -> Result<(), Error> {
+    db.atomically(|| {
+        let id = db.conn().query_row(
+            "SELECT COALESCE(MAX(rowid), 0) + 1 FROM merge_owner_review_receipts",
+            [],
+            |r| r.get::<_, i64>(0),
+        )?;
+        let at = std::time::Duration::try_from_secs_f64(now).unwrap();
+        let completed = jiff::Timestamp::new(
+            i64::try_from(at.as_secs()).unwrap(),
+            i32::try_from(at.subsec_nanos()).unwrap(),
+        )
+        .unwrap()
+        .to_string();
+        observe_review_base(db, slot, TEST_REVIEW_BASE_TIP, TEST_REVIEW_BASE, now)?;
+        accept_review_receipt(
+            db,
+            key,
             r.session,
-            r.findings
-        ))));
+            &test_receipt(slot, r, id, completed),
+            now,
+        )
+    })
+}
+
+#[cfg(test)]
+#[expect(clippy::unwrap_used, reason = "the test slot must have an attached PR")]
+fn test_receipt(
+    slot: &Slot,
+    r: &NewSelfReview<'_>,
+    id: i64,
+    completed: String,
+) -> OwnerReviewReceipt {
+    OwnerReviewReceipt {
+        version: 1,
+        run_id: format!("abcd0000-0000-4000-8000-{id:012x}"),
+        session_id: "abcd0000-0000-4000-8000-000000000001".to_owned(),
+        method: match r.tool {
+            ReviewTool::OmpReview => OwnerReviewMethod::OmpReview,
+            ReviewTool::Ocr => OwnerReviewMethod::OcrDelegate,
+        },
+        repository: slot.repo.clone(),
+        pull_request: slot.pr.unwrap(),
+        head: r.sha.to_owned(),
+        merge_base: TEST_REVIEW_BASE.to_owned(),
+        started_at: completed.clone(),
+        completed_at: completed,
+        verdict: if r.findings == 0 {
+            OwnerReviewVerdict::Clean
+        } else {
+            OwnerReviewVerdict::Findings
+        },
+        open_findings: r.findings,
+        summary: r.summary.to_owned(),
     }
-    match review_on(db, key, slot)? {
-        Some(r) if r.state.is_live() => {
-            return Ok(Some(Error::refused(format!(
-                "slot {}: overlord is reviewing {head} ({} {}m ago): it marks the slot ready once that review leaves \
-                 no finding open and every check is green",
-                slot.label(),
-                r.state.as_str(),
-                super::minutes(now - r.queued_ts).max(0)
-            ))));
-        }
-        Some(r) if r.state == ReviewState::Failed => {
-            return Ok(Some(Error::refused(format!(
-                "slot {}: overlord's review of {head} failed: {}; {OWN_REVIEW}",
-                slot.label(),
-                r.error.as_deref().unwrap_or("no reason recorded")
-            ))));
-        }
-        Some(r) if r.state == ReviewState::Skipped => {
-            return Ok(Some(Error::refused(format!(
-                "slot {}: overlord skipped its review of {head}: {}; {OWN_REVIEW}",
-                slot.label(),
-                r.error.as_deref().unwrap_or("no reason recorded")
-            ))));
-        }
-        _ => {}
+}
+
+#[cfg(test)]
+pub(crate) fn test_record_review(
+    db: &Db,
+    key: &str,
+    slot: &Slot,
+    r: &NewSelfReview<'_>,
+    now: f64,
+) -> Result<SelfReview, Error> {
+    test_seed_review_receipt(db, key, slot, r, now)?;
+    record_self_review(db, key, slot, r, now)
+}
+
+#[cfg(test)]
+mod tests {
+    #![expect(
+        clippy::unwrap_used,
+        reason = "assert that the queried fixture slot, receipt, or status message exists"
+    )]
+
+    use super::*;
+
+    const KEY: &str = "/w";
+    const HEAD: &str = "1111111111111111111111111111111111111111";
+    const OTHER_BASE: &str = "dddddddddddddddddddddddddddddddddddddddd";
+
+    fn attached() -> Result<(Db, Slot), Error> {
+        let db = overlord_db::testdb();
+        let slot = attach(&db)?;
+        Ok((db, slot))
     }
-    let moved = match latest_self_review(db, key, slot)? {
-        Some(r) => format!(
-            " (the head moved since: the last one was recorded on {})",
-            short(&r.sha)
-        ),
-        None => String::new(),
-    };
-    Ok(Some(Error::refused(format!(
-        "slot {}: no review on {head}{moved}: overlord reviews each head of an attached slot within a couple of minutes \
-         of seeing it and marks the slot ready once that review leaves no finding open and every check is green; or \
-         record one yourself with `merge_review`",
-        slot.label()
-    ))))
+
+    fn attach(db: &Db) -> Result<Slot, Error> {
+        db.conn().execute_batch(
+            "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+             INSERT INTO sessions (workspace, name, created_ts) VALUES ('/w', 'Ann', 0), ('/w', 'Bob', 0);
+             INSERT INTO subjects (workspace, slug, session, created_ts) VALUES ('/w', 'fix', 'Ann', 0);",
+        )?;
+        db.conn().execute(
+            "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha,
+                                     state, ordered_ts, updated_ts)
+             VALUES ('/w', 1, 'o/r', 'main', 'fix', 'Ann', 2, ?1, 'preparing', 0, 0)",
+            [HEAD],
+        )?;
+        Ok(slot_of_no(db, KEY, 1)?.unwrap())
+    }
+
+    fn claim() -> NewSelfReview<'static> {
+        NewSelfReview {
+            sha: HEAD,
+            tool: ReviewTool::OmpReview,
+            findings: 0,
+            summary: "owner claim",
+            session: "Ann",
+        }
+    }
+
+    #[test]
+    fn reopening_state_preserves_the_receipt_and_exact_head_result() -> Result<(), Error> {
+        let world = overlord_testkit::World::new();
+        let state = overlord_core::state::StateDir::resolve(&world.env)?;
+        let db_path = state.path().join("review-test.db");
+        let db = Db::open(&db_path, &world.env)?;
+        let slot = attach(&db)?;
+        test_record_review(&db, KEY, &slot, &claim(), 10.0)?;
+        drop(db);
+
+        let db = Db::open(&db_path, &world.env)?;
+        let slot = slot_of_no(&db, KEY, 1)?.unwrap();
+        assert!(self_review_passes(&db, KEY, &slot)?);
+        assert_eq!(
+            self_review_on(&db, KEY, &slot)?.map(|review| review.ts),
+            Some(10.0)
+        );
+        observe_review_base(&db, &slot, TEST_REVIEW_BASE_TIP, OTHER_BASE, 11.0)?;
+        assert!(!self_review_passes(&db, KEY, &slot)?);
+        Ok(())
+    }
+
+    #[test]
+    fn exact_agent_claims_and_legacy_rows_cannot_supply_a_review() -> Result<(), Error> {
+        let (db, slot) = attached()?;
+        observe_review_base(&db, &slot, TEST_REVIEW_BASE_TIP, TEST_REVIEW_BASE, 10.0)?;
+        db.conn().execute(
+            "INSERT INTO merge_self_reviews (workspace, repo, pr, sha, tool, findings, summary, session, ts)
+             VALUES ('/w', 'o/r', 2, ?1, 'omp-review', 0, 'old claim', 'Ann', 1)",
+            [HEAD],
+        )?;
+        assert!(record_self_review(&db, KEY, &slot, &claim(), 11.0).is_err());
+        assert!(!self_review_passes(&db, KEY, &slot)?);
+        assert!(
+            review_missing(&db, KEY, &slot)?
+                .unwrap()
+                .contains("no authenticated review")
+        );
+
+        let report = NewSelfReview {
+            summary: "trusted summary",
+            ..claim()
+        };
+        test_seed_review_receipt(&db, KEY, &slot, &report, 12.0)?;
+        assert!(
+            review_missing(&db, KEY, &slot)?
+                .unwrap()
+                .contains("review complete")
+        );
+        assert!(!self_review_passes(&db, KEY, &slot)?);
+        let mismatched_tool = NewSelfReview {
+            tool: ReviewTool::Ocr,
+            ..claim()
+        };
+        assert!(record_self_review(&db, KEY, &slot, &mismatched_tool, 13.0).is_err());
+        let review = record_self_review(&db, KEY, &slot, &claim(), 14.0)?;
+        assert_eq!(review.summary, "trusted summary");
+        assert!(self_review_passes(&db, KEY, &slot)?);
+        Ok(())
+    }
+
+    #[test]
+    fn newest_findings_demote_a_call_and_cannot_be_overwritten_by_a_delayed_clean_run()
+    -> Result<(), Error> {
+        let (db, slot) = attached()?;
+        test_record_review(&db, KEY, &slot, &claim(), 10.0)?;
+        db.conn().execute(
+            "UPDATE merge_slot SET state='called', called_ts=11, expires_ts=100, call_ttl_minutes=2",
+            [],
+        )?;
+        let report = NewSelfReview {
+            findings: 2,
+            summary: "found a bug",
+            ..claim()
+        };
+        test_seed_review_receipt(&db, KEY, &slot, &report, 13.0)?;
+        assert!(!self_review_passes(&db, KEY, &slot)?);
+        assert_eq!(
+            slot_of_no(&db, KEY, 1)?.unwrap().state,
+            SlotState::Preparing
+        );
+        test_seed_review_receipt(&db, KEY, &slot, &claim(), 12.0)?;
+        assert!(record_self_review(&db, KEY, &slot, &claim(), 14.0).is_err());
+        assert_eq!(self_review_on(&db, KEY, &slot)?.unwrap().findings, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn ingress_requires_the_observed_exact_target_and_cannot_replay_a_run_as_clean()
+    -> Result<(), Error> {
+        let (db, slot) = attached()?;
+        let report = NewSelfReview {
+            findings: 1,
+            ..claim()
+        };
+        let mut receipt = test_receipt(&slot, &report, 1, "1970-01-01T00:00:10.000Z".into());
+        assert!(accept_review_receipt(&db, KEY, "Ann", &receipt, 10.0).is_err());
+        observe_review_base(&db, &slot, TEST_REVIEW_BASE_TIP, TEST_REVIEW_BASE, 10.0)?;
+        assert!(accept_review_receipt(&db, KEY, "Bob", &receipt, 10.0).is_err());
+
+        receipt.merge_base = OTHER_BASE.to_owned();
+        assert!(accept_review_receipt(&db, KEY, "Ann", &receipt, 10.0).is_err());
+        receipt.merge_base = TEST_REVIEW_BASE.to_owned();
+        receipt.head = OTHER_BASE.to_owned();
+        assert!(accept_review_receipt(&db, KEY, "Ann", &receipt, 10.0).is_err());
+        receipt.head = HEAD.to_owned();
+        accept_review_receipt(&db, KEY, "Ann", &receipt, 10.0)?;
+
+        receipt.completed_at = "1970-01-01T00:00:11.000Z".into();
+        receipt.verdict = OwnerReviewVerdict::Clean;
+        receipt.open_findings = 0;
+        assert!(accept_review_receipt(&db, KEY, "Ann", &receipt, 11.0).is_err());
+        assert_eq!(self_review_on(&db, KEY, &slot)?.unwrap().findings, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn base_and_assignment_changes_make_previously_recorded_receipts_stale() -> Result<(), Error> {
+        let (db, slot) = attached()?;
+        test_record_review(&db, KEY, &slot, &claim(), 10.0)?;
+        observe_review_base(&db, &slot, TEST_REVIEW_BASE_TIP, OTHER_BASE, 11.0)?;
+        assert!(!self_review_passes(&db, KEY, &slot)?);
+        assert!(record_self_review(&db, KEY, &slot, &claim(), 12.0).is_err());
+
+        test_record_review(&db, KEY, &slot, &claim(), 13.0)?;
+        let prior = owner_review_target(&db, KEY, "Ann", "o/r", 2)?;
+        db.conn().execute_batch(
+            "UPDATE subjects SET session='Bob' WHERE slug='fix';
+             UPDATE subjects SET session='Ann' WHERE slug='fix';",
+        )?;
+        let current = owner_review_target(&db, KEY, "Ann", "o/r", 2)?;
+        assert_ne!(prior, current);
+        assert!(record_self_review(&db, KEY, &slot, &claim(), 14.0).is_err());
+        assert!(!self_review_passes(&db, KEY, &slot)?);
+        Ok(())
+    }
 }

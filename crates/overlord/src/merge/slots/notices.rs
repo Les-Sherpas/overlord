@@ -123,8 +123,8 @@ pub async fn tell_moved_holders(
         let shown_from = if from.is_empty() { "nobody" } else { from };
         let new = format!(
             "Slot {} of `{}` is yours now: it came from {shown_from} with its ticket. You update it and fix what comes \
-             back; overlord reviews each head and marks it ready once that review left no finding open and the head is \
-             green, and lands it once it is called.{yours}",
+             back. Use `merge_review_start` for OMP's `/review` or `ocr delegate`, then record the verified result with `merge_review`; \
+             overlord marks it ready once the review is clean and the head is green, then lands it once called.{yours}",
             slot.label(),
             slot.slug,
         );

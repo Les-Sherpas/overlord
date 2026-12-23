@@ -18,6 +18,7 @@ use tokio::task::JoinHandle;
 
 use super::backend::{AskSink, Backend};
 use super::on_runtime::OnRuntime;
+use super::owner_review::{self, ReviewSink};
 use super::supervisor::process::{OsProcesses, Processes};
 use super::supervisor::{AccessOverlays, LogFn, SessionRecords, Supervisor, SupervisorOptions};
 use crate::daemon::events::DaemonEvents;
@@ -58,6 +59,7 @@ pub struct HostingOptions {
     /// The daemon's event bus, handed to its supervisor: what a child reports wakes the passes that weigh it
     /// ([`crate::daemon::events`]). `None`: nothing is published (a node's own hosting).
     pub events: Option<Arc<DaemonEvents>>,
+    pub(crate) review_sink: Option<ReviewSink>,
 }
 
 impl std::fmt::Debug for HostingOptions {
@@ -89,7 +91,11 @@ impl HostingOptions {
         let access: AccessOverlays = Arc::new(move |spawn_env| {
             overlays_for_spawn(&lock(&access_db), &access_env, spawn_env)
         });
-        let records = records_on(Arc::new(Mutex::new(sessions_db)));
+        let sessions_db = Arc::new(Mutex::new(sessions_db));
+        let records = records_on(Arc::clone(&sessions_db));
+        let review_sink = ReviewSink::new(move |owner, request, receipt, now| {
+            owner_review::save(&lock(&sessions_db), owner, request, &receipt, now)
+        });
         Ok(HostingOptions {
             store: StateDir::resolve(env)?.session_host_store(),
             env: env.clone(),
@@ -100,6 +106,7 @@ impl HostingOptions {
             access: Some(access),
             records: Some(records),
             events: Some(events),
+            review_sink: Some(review_sink),
         })
     }
 
@@ -118,6 +125,7 @@ impl HostingOptions {
             access: None,
             records: None,
             events: None,
+            review_sink: None,
         })
     }
 }
@@ -248,6 +256,9 @@ impl Hosting {
             events: opts.events,
             hibernate_after,
         });
+        if let Some(sink) = opts.review_sink {
+            supervisor.set_review_sink(sink)?;
+        }
         let to_resume = supervisor.load_stored().await;
         let rpc: Arc<dyn Backend> = Arc::new(OnRuntime::new(
             Arc::new(supervisor.clone()),
@@ -268,6 +279,11 @@ impl Hosting {
     /// Admit each native verb against this exact lock, without keeping it alive in the idle router.
     pub(crate) fn store_lock(&self) -> Weak<File> {
         Arc::downgrade(&self.store_lock)
+    }
+
+    /// Install the node's verified receipt relay before any child is resumed.
+    pub(crate) fn set_review_sink(&self, sink: ReviewSink) -> Result<(), Error> {
+        self.supervisor.set_review_sink(sink)
     }
 
     /// Relaunch the loaded sessions on their session files (`--resume`; an interrupted turn continues) and start the

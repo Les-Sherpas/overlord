@@ -425,6 +425,18 @@ pub async fn label(
         Ok(auth) => auth,
         Err(why) => return refuse(s, slot, &why, now).await,
     };
+    super::review_target::current(&s.db, exec, &s.github, slot, now).await?;
+    {
+        let db = s.db();
+        let Some(current) = slot_of_no(&db, key, slot.slot_no)?
+            .filter(|current| current.state == SlotState::Ready && current.head_sha == head)
+        else {
+            return Ok(());
+        };
+        if !super::slots::self_review_passes(&db, key, &current)? {
+            return Ok(());
+        }
+    }
     add_label(exec, &auth, &slot.repo, pr, label).await?;
     event(&s.db(), key, slot.slot_no, now, LABELLED, &detail)?;
     tracing::info!(

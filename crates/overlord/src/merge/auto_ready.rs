@@ -1,11 +1,11 @@
 //! overlordd marks a slot ready itself: each round of the slots pass ([`super::pass`]), a `preparing` slot with its
 //! pull request attached, not held (`merge update --hold`) and not riding a train, whose head the round read is the
-//! slot's and whose newest recorded review of that exact head (overlord's own, `super::head_review`, or its holder's
-//! `merge_review`) left no finding open ([`super::slots::self_review_on`]), goes through the same gate a session's
+//! slot's and whose newest agent review of that exact head left no finding open ([`super::slots::self_review_passes`]),
+//! goes through the same gate a session's
 //! `merge update --ready` runs ([`super::ready_gate::gate_ready`], never with a `ci_override`) and, passing it, is set
 //! ready by the same transition ([`super::slots::auto_ready`]), logged `ready-auto`, and its session is told. A red or
 //! running check, a missing required one, a conflict or a mass deletion keeps it `preparing` until a later round
-//! passes; a head that moves drops ready as before, and the new head needs its own review, which overlordd runs.
+//! passes; a head that moves drops ready and the owner records a review on the new head.
 //! Before the round's callable check runs, so an écluse repository's slot gets its label the same round.
 
 use std::sync::Arc;
@@ -17,14 +17,9 @@ use rusqlite::OptionalExtension as _;
 
 use super::gh::PrView;
 use super::ready_gate::{Checkless, ReadyFacts, gate_ready, not_ready};
-use super::slots::{Slot, SlotState, auto_ready, self_review_on, slot_of_no, tell_worker};
+use super::slots::{Slot, SlotState, auto_ready, self_review_passes, slot_of_no, tell_worker};
 use crate::sha::short;
 use crate::swarm::Swarm;
-
-/// Whether the newest review recorded on `slot`'s current head (overlord's or its holder's) left no finding open.
-fn self_reviewed_clean(db: &Db, key: &str, slot: &Slot) -> Result<bool, Error> {
-    Ok(self_review_on(db, key, slot)?.is_some_and(|r| r.findings == 0))
-}
 
 /// Whether slot `t`, as the round read its pull request (`view`), is one overlordd may try to mark ready now: what
 /// the database and the round's read already say, before the gate reads GitHub again. Its checks are held to the
@@ -60,7 +55,7 @@ fn candidate(
     if !checks_pass {
         return Ok(false);
     }
-    self_reviewed_clean(db, key, t)
+    self_review_passes(db, key, t)
 }
 
 /// Whether the land sent `t` back on its current head (`land::SENT_BACK`, detail `<head> <reason>`). Some of what a land
@@ -144,7 +139,7 @@ async fn ready_one(
         "overlord marked slot {} ({}) ready: its review left no finding open and {checks} on {}, mergeable. Nothing \
          to do: it is called and landed in turn, and overlord brings its branch up to date itself. Do not rebase or \
          push it unless the change must ship in this pull request: a push sends it back to `preparing`, even \
-         mid-land. To keep it back, `merge_update` with `hold: true` and a `reason`.",
+         mid-land, and needs a new review. To keep it back, `merge_update` with `hold: true` and a `reason`.",
         ready.label(),
         ready.name(),
         short(&ready.head_sha)

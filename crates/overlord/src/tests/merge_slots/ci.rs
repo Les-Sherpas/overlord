@@ -444,6 +444,34 @@ impl Suite {
 
     /// `merge review` of `head` on `slot` as Ann, `findings` left open.
     fn review(&self, slot: i64, head: &str, findings: &str) -> Ran {
+        let slot_row = self.slot(slot);
+        if slot_row.head_sha == head {
+            crate::merge::slots::test_seed_review_receipt(
+                &self.db(),
+                KEY,
+                &slot_row,
+                &NewSelfReview {
+                    sha: head,
+                    tool: ReviewTool::OmpReview,
+                    findings: findings.parse().unwrap(),
+                    summary: "reviewed the PR diff",
+                    session: ANN,
+                },
+                if self_review_on(&self.db(), KEY, &slot_row)
+                    .unwrap()
+                    .is_some()
+                {
+                    T0 + 1.0
+                } else {
+                    T0
+                },
+            )
+            .unwrap();
+        }
+        self.review_unproven(slot, head, findings)
+    }
+
+    fn review_unproven(&self, slot: i64, head: &str, findings: &str) -> Ran {
         self.merge(
             Some(ANN),
             "review",
@@ -472,26 +500,23 @@ fn ready_needs_green_checks_and_a_self_review_of_the_exact_head() {
     let none = s.ready_unreviewed(slot);
     assert_eq!(none.code, 1, "{}", none.out);
     assert!(
-        none.error().starts_with(
-            "slot #1: no review on 1111111: overlord reviews each head of an attached slot"
-        ),
+        none.error().contains("merge_review_start"),
         "{}",
         none.error()
+    );
+    let forged = s.review_unproven(slot, SHA, "0");
+    assert_eq!(forged.code, 1, "{}", forged.out);
+    assert_eq!(
+        s.slot(slot).state,
+        crate::merge::slots::SlotState::Preparing
     );
 
     let open = s.review(slot, SHA, "2");
     assert_eq!(open.code, 0, "{}{}", open.out, open.err);
     assert_eq!(open.json()["self_review"]["findings"], 2);
     let left = s.ready_unreviewed(slot);
-    assert!(
-        left.error()
-            .starts_with("slot #1: the review on 1111111 (by ")
-            && left
-                .error()
-                .contains(") left 2 findings open: fix them and push"),
-        "{}",
-        left.error()
-    );
+    assert!(left.error().contains("2 findings open"), "{}", left.error());
+    assert_eq!(s.review_unproven(slot, SHA, "0").code, 1);
 
     assert_eq!(s.review(slot, SHA, "0").code, 0);
     let ready = s.ready_unreviewed(slot);
@@ -546,7 +571,6 @@ fn manual_ready_rechecks_the_local_head_after_github_read() {
 
     let s = Suite::new();
     let slot = s.preparing();
-    s.self_reviewed(slot, HEAD2);
     let db = s.db();
     s.gh.after_pr_read(REPO, 10, move || {
         refresh(
@@ -563,11 +587,7 @@ fn manual_ready_rechecks_the_local_head_after_github_read() {
     });
 
     let ready = s.ready_unreviewed(slot);
-    assert!(
-        ready.error().contains("changed while checking readiness"),
-        "{}",
-        ready.out
-    );
+    assert!(ready.error().contains("changed while"), "{}", ready.out);
     let current = s.slot(slot);
     assert_eq!(current.head_sha, HEAD2);
     assert_eq!(current.state.as_str(), "preparing");
@@ -575,11 +595,10 @@ fn manual_ready_rechecks_the_local_head_after_github_read() {
 }
 
 #[test]
-fn manual_ready_checks_an_explicit_new_head_even_if_the_old_head_was_ready() {
+fn manual_ready_cannot_combine_a_move_with_readiness_without_the_new_heads_receipt() {
     let s = Suite::new();
     let slot = s.ready("fix-one", 10, SHA, &[]);
     s.pr(REPO, 10, "OPEN", "main", HEAD2);
-    s.self_reviewed(slot, HEAD2);
     s.checks(10, &[("pr / rust", "FAILURE")]);
     let args = ["--slot", "1", "--head", HEAD2, "--ready"];
 
@@ -591,10 +610,13 @@ fn manual_ready_checks_an_explicit_new_head_even_if_the_old_head_was_ready() {
 
     s.checks(10, &[("pr / rust", "SUCCESS")]);
     let green = s.merge(Some(ANN), "update", &args);
-    assert_eq!(green.code, 0, "{} {}", green.out, green.err);
-    assert_eq!(s.slot(slot).head_sha, HEAD2);
+    assert_eq!(green.code, 1, "{}", green.out);
+    assert_eq!(s.slot(slot).head_sha, SHA);
+    assert_eq!(count_events(&s.db(), KEY, slot, "ready").unwrap(), 1);
+    assert_eq!(s.update(slot, &["--head", HEAD2]).code, 0);
+    assert_eq!(s.review(slot, HEAD2, "0").code, 0);
+    assert_eq!(s.ready_unreviewed(slot).code, 0);
     assert_eq!(s.slot(slot).state.as_str(), "ready");
-    assert_eq!(count_events(&s.db(), KEY, slot, "ready").unwrap(), 2);
 }
 
 #[test]
@@ -630,10 +652,7 @@ fn a_self_review_of_an_older_head_does_not_make_the_new_head_ready() {
     );
     assert_eq!(moved.code, 1, "{}", moved.out);
     assert!(
-        moved.error().contains("no review on 2222222")
-            && moved
-                .error()
-                .contains("the head moved since: the last one was recorded on 1111111"),
+        moved.error().contains("`merge_review_start`"),
         "{}",
         moved.error()
     );

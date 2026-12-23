@@ -1,6 +1,6 @@
 //! Merge slots: a session orders one as soon as it knows it will open a pull request ([`order`]), attaches the pull
-//! request when it exists ([`attach`]) and refreshes or holds it ([`refresh`]); overlordd reviews each head itself
-//! (`merge::head_review`) and marks it ready once its newest review left no finding open and it is green
+//! request when it exists ([`attach`]), records its review and refreshes or holds it ([`refresh`]); overlordd marks
+//! it ready once the newest agent review on its exact head left no finding open and the head is green
 //! ([`auto_ready`], `merge::auto_ready`), its session only to requeue or override CI, and the
 //! orchestrator alone calls it ([`call`]) for a while ([`extend`] renews it, [`revoke`] takes it back). A call starts
 //! overlord's land of the slot ([`super::land`]): overlordd brings its branch up to date, waits for its checks and merges
@@ -14,8 +14,7 @@
 //! read, else the declared areas; a slot with no pull request never defers one), `merge.auto-merge` being `no` and a
 //! dependency that is not merged keeping a slot out of the order.
 //!
-//! The reviews of a head live here too ([`self_review`], `merge_self_reviews`): overlord's own (session `overlord`) or
-//! one the holder records with `merge_review`; `ready` needs one on the current head. `merge_event` is
+//! Agent reviews ([`self_review`], `merge_self_reviews`) are recorded with `merge_review` on the exact head. `merge_event` is
 //! the slots' log ([`rows`]). Each concern is its own submodule; every public name is re-exported here, so callers name
 //! `merge::slots::…` whichever file holds it.
 
@@ -32,7 +31,7 @@ mod stalled;
 mod transitions;
 mod views;
 
-pub(crate) use called::{CalledChange, change_called};
+pub(crate) use called::{CalledChange, adopt_head, change_called};
 pub use calls::*;
 pub use notices::*;
 pub use plan::*;
@@ -43,9 +42,17 @@ pub(crate) use queries::{
 };
 pub(crate) use rows::merged_kinds_sql;
 pub use rows::*;
-pub(crate) use self_review::self_review_refusal;
 pub use self_review::{
     NewSelfReview, ReviewTool, SelfReview, record_self_review, self_review_label, self_review_on,
+};
+#[cfg(test)]
+pub(crate) use self_review::{
+    TEST_REVIEW_BASE, TEST_REVIEW_BASE_TIP, test_record_review, test_seed_review_receipt,
+};
+pub(crate) use self_review::{
+    accept_review_receipt, canonical_repo, canonical_sha, invalidate_review_base,
+    observe_review_base, observed_merge_base, owner_review_target, review_merge_base,
+    review_missing, self_review_passes,
 };
 pub use settle::*;
 pub use stalled::*;

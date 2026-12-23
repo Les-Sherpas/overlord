@@ -46,8 +46,8 @@ use overlord_node_proto::replica::GeneratedEntry;
 use overlord_node_proto::session::{SessionStatus, SpawnSpec};
 use overlord_node_proto::vault::{VaultAnswer, VaultRefusal, VaultResultBody};
 use overlord_node_proto::{
-    Body, ErrorCode, EventBody, Frame, FrameId, Op, OpBody, Refusal, SendBody, SendMessage,
-    SessionEvent, SpawnBody, StopBody, StopMode,
+    Body, ErrorCode, EventBody, Frame, FrameId, Op, OpBody, OwnerReviewBody, Refusal, SendBody,
+    SendMessage, SessionEvent, SpawnBody, StopBody, StopMode,
 };
 use tokio::sync::watch;
 
@@ -325,6 +325,28 @@ impl NodeSessions {
         let done = match frame.body {
             Body::Spawn(spawn) => self.spawn(spawn).await,
             Body::Send(send) => self.send(send).await,
+            Body::OwnerReview(OwnerReviewBody::Start {
+                owner,
+                run_id,
+                request,
+            }) => {
+                let (backend, uplink) = (Arc::clone(&self.backend), Arc::clone(&self.uplink));
+                tokio::spawn(async move {
+                    let result = backend.node_owner_review(&owner, &request, &run_id).await;
+                    let reply = match result {
+                        Ok(_) => OwnerReviewBody::Started { owner, run_id },
+                        Err(error) => OwnerReviewBody::Refused {
+                            owner,
+                            run_id,
+                            detail: error.message().to_owned(),
+                        },
+                    };
+                    if let Err(full) = uplink.send(Body::OwnerReview(reply)) {
+                        tracing::warn!("node: owner review acknowledgment not queued: {full}");
+                    }
+                });
+                Ok(())
+            }
             Body::Stop(stop) => {
                 let name = stop.session.clone();
                 let done = self.stop(stop);

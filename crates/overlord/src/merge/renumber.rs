@@ -1,11 +1,11 @@
 //! The renumber of a slot whose head changes a sequenced path its base changed since the branch point
-//! ([`super::sequenced`], checked each round): never sent back, the orchestrator is asked once per head
+//! ([`super::sequenced`], checked each round): the orchestrator is asked once per head
 //! ([`RENUMBER_ASKED`]) to rebase the branch on its base, renumber the pull request's own entries after the base's last
 //! one, run the repository's check and push one fix-up commit, the one push the guard lets the orchestrator make
 //! (`guard::facts`, `renumber_push`, [`renumber_push_allowed`]). A called slot is asked by the land ([`super::land`]); a
 //! ready slot écluse lands by label is asked before it is labelled ([`super::ecluse`]). The head that push makes is
-//! adopted as the slot's head ([`adopt_renumber`], [`RENUMBERED`]), and the land merges it, or overlordd labels it, once
-//! its checks are green.
+//! adopted as the slot's head ([`adopt_renumber`], [`RENUMBERED`]); the slot returns to preparing until its owner
+//! records a passing review on that exact head and the ready gate passes again.
 
 use overlord_core::Error;
 use overlord_db::Db;
@@ -13,7 +13,8 @@ use rusqlite::{OptionalExtension as _, params};
 
 use super::sequenced::Collision;
 use super::slots::{
-    CalledChange, Slot, SlotState, change_called, event, restarted_deadline, tell_orchestrator,
+    CalledChange, Slot, SlotState, adopt_head, change_called, event, restarted_deadline,
+    tell_orchestrator,
 };
 use crate::sha::short;
 use crate::swarm::Swarm;
@@ -77,8 +78,7 @@ pub fn renumber_push_allowed(
 
 /// Adopt `github_head` as `slot`'s head when it is the orchestrator's renumber fix-up: the orchestrator was asked to
 /// renumber `slot`'s head (during this call for a called slot, before its label for a ready one), and the branch moved.
-/// A called slot's deadline restarts and the land merges the fix-up once its checks are green
-/// ([`super::land::decide`]); a ready slot stays ready and is labelled once its checks are green. True when adopted.
+/// Either slot returns to preparing for an agent review on the fix-up. True when adopted.
 pub fn adopt_renumber(db: &Db, slot: &Slot, github_head: &str, now: f64) -> Result<bool, Error> {
     if !matches!(slot.state, SlotState::Called | SlotState::Ready)
         || github_head == slot.head_sha
@@ -87,58 +87,13 @@ pub fn adopt_renumber(db: &Db, slot: &Slot, github_head: &str, now: f64) -> Resu
     {
         return Ok(false);
     }
-    if slot.state == SlotState::Ready {
-        return adopt_ready_renumber(db, slot, github_head, now);
-    }
-    let expires = restarted_deadline(db, slot, now)?;
     let note = format!(
-        "landing: renumbered onto {} as {}, waiting for its checks",
+        "renumbered onto {} as {}; waiting for the owner's review",
         slot.base,
         short(github_head)
     );
     db.tx(|_| -> Result<bool, Error> {
-        let adopt = CalledChange::AdoptRenumber {
-            head: github_head,
-            expires,
-            note: &note,
-        };
-        if !change_called(db, slot, adopt, now)? {
-            return Ok(false);
-        }
-        event(
-            db,
-            &slot.workspace,
-            slot.slot_no,
-            now,
-            RENUMBERED,
-            github_head,
-        )?;
-        Ok(true)
-    })
-}
-
-/// [`adopt_renumber`] for a ready slot: it stays ready on the fix-up head.
-fn adopt_ready_renumber(db: &Db, slot: &Slot, github_head: &str, now: f64) -> Result<bool, Error> {
-    let note = format!(
-        "renumbered onto {} as {}, waiting for its checks",
-        slot.base,
-        short(github_head)
-    );
-    db.tx(|_| -> Result<bool, Error> {
-        let written = db.conn().execute(
-            "UPDATE merge_slot SET head_sha=?1, updated_ts=?2, note=?3
-              WHERE workspace=?4 AND slot_no=?5 AND state=?6 AND head_sha=?7",
-            params![
-                github_head,
-                now,
-                note,
-                slot.workspace,
-                slot.slot_no,
-                SlotState::Ready.as_str(),
-                slot.head_sha
-            ],
-        )?;
-        if written == 0 {
+        if !adopt_head(db, slot, github_head, &note, now)? {
             return Ok(false);
         }
         event(
@@ -161,7 +116,7 @@ pub fn renumber_body(slot: &Slot, branch: &str, c: &Collision) -> String {
     let (is, then, extend, cannot) = if slot.state == SlotState::Called {
         (
             "is called",
-            "lands it",
+            "call it again before it can land",
             " `merge_extend` the call while you work.",
             format!(
                 "`merge_revoke` (`slot` {}, `reason` what blocks it); its session then fixes it",
@@ -171,7 +126,7 @@ pub fn renumber_body(slot: &Slot, branch: &str, c: &Collision) -> String {
     } else {
         (
             "is ready for écluse",
-            "labels it for écluse",
+            "Overlord labels it for écluse",
             "",
             "tell its session what blocks it; it stays unlabelled until its head no longer collides".to_owned(),
         )
@@ -184,9 +139,10 @@ pub fn renumber_body(slot: &Slot, branch: &str, c: &Collision) -> String {
          entries after {base}'s last one, in whatever numbering that path uses. Run the repository's check for it \
          (through `run_process`), commit the renumber as one commit, and push it with `git push \
          --force-with-lease={branch}:{head} origin HEAD:{branch}`: while this renumber is asked, the guard lets you push \
-         to `{branch}` of {repo} and nowhere else, never a plain `--force`. Overlord adopts the new head and {then} \
-         once its checks are green. Read the file, its tests and its history for the numbering: overlord parses \
-         none.{extend} A renumber you cannot make: {cannot}.",
+         to `{branch}` of {repo} and nowhere else, never a plain `--force`. Overlord adopts the new head. The slot's \
+         owner reviews that exact head and records it with `merge_review`; once the slot is ready again, {then}. \
+         Read the file, its tests and its history for the numbering: overlord parses none.{extend} A renumber you \
+         cannot make: {cannot}.",
         label = slot.label(),
         name = slot.name(),
         short = short(head),

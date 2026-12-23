@@ -5215,6 +5215,102 @@
         }
       }
     },
+    "/api/internal/ecluse/v1/review-eligibility": {
+      "get": {
+        "tags": [
+          "internal"
+        ],
+        "security": [
+          {
+            "ecluseReviewEligibility": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "repository",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "pull_request",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer"
+            }
+          },
+          {
+            "name": "head",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "merge_base",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "base_tip",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Whether the exact tested target currently passes Overlord's local review and approval checks. The caller still pins and verifies the target when landing.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Eligibility"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed review eligibility target",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Missing or wrong dedicated Écluse bearer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Verifier credential or local state unavailable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/egress": {
       "get": {
         "tags": [
@@ -24475,6 +24571,17 @@
         },
         "additionalProperties": false
       },
+      "Eligibility": {
+        "type": "object",
+        "required": [
+          "eligible"
+        ],
+        "properties": {
+          "eligible": {
+            "type": "boolean"
+          }
+        }
+      },
       "EnvMode": {
         "type": "string",
         "enum": [
@@ -32740,7 +32847,7 @@
       },
       "ReviewTool": {
         "type": "string",
-        "description": "The tool a self-review ran: omp's reviewer (what `/review` runs) or open-code-review.",
+        "description": "The tool the agent ran: OMP's `/review` or `ocr delegate`.",
         "enum": [
           "omp-review",
           "ocr"
@@ -33984,7 +34091,7 @@
           },
           "summary": {
             "type": "string",
-            "description": "What the review found, and what was fixed or dismissed (and why)."
+            "description": "The authenticated review's summary."
           },
           "session": {
             "type": "string",
@@ -35942,7 +36049,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/SelfReview",
-                "description": "The newest review recorded on its current head (overlord's own, session `overlord`, or its holder's\n`merge_review`); null while none is."
+                "description": "The verified review of the slot owner's current target: open findings immediately, a clean result once recorded."
               },
               {
                 "type": "null"
@@ -40489,6 +40596,10 @@
     },
     "securitySchemes": {
       "bearer": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "ecluseReviewEligibility": {
         "type": "http",
         "scheme": "bearer"
       },

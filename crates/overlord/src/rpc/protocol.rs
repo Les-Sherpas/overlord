@@ -33,6 +33,8 @@ pub struct ReadyProtocol {
     pub max_frame_bytes: Option<usize>,
     /// `maxReassembledFrameBytes`: the largest logical frame the child reassembles.
     pub max_reassembled_bytes: Option<usize>,
+    /// Receipt protocol v1 is independent of the frame encoding protocol.
+    pub owner_review_receipt_v1: bool,
 }
 
 impl ReadyProtocol {
@@ -51,6 +53,10 @@ impl ReadyProtocol {
                 }),
             max_frame_bytes: byte_count(frame, "maxFrameBytes"),
             max_reassembled_bytes: byte_count(frame, "maxReassembledFrameBytes"),
+            owner_review_receipt_v1: frame
+                .get("ownerReviewReceiptVersion")
+                .and_then(Value::as_u64)
+                == Some(1),
         }
     }
 

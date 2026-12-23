@@ -1,6 +1,7 @@
 //! A slot that becomes callable tells the orchestrator once per head, and one left uncalled on a free base is chased:
 //! a nudge after ten minutes. Under `merge.auto-merge: ask` the user is asked through the main session's `go` question.
 
+use super::land::record_passing_review;
 use super::*;
 use crate::lenses::questions::{Question, QuestionKind};
 use crate::sha::short;
@@ -36,10 +37,12 @@ fn open_with_checks(fx: &Fx, head: &str, linux: &str) {
                 "headRefOid": head,
                 "headRefName": "fix",
                 "baseRefName": "main",
-                "baseRefOid": "b".repeat(40),
+                "baseRefOid": crate::merge::slots::TEST_REVIEW_BASE_TIP,
                 "additions": 1,
                 "deletions": 0,
                 "changedFiles": 1,
+                "mergeable": "MERGEABLE",
+                "mergeStateStatus": "CLEAN",
                 "statusCheckRollup": [
                     {"name": "pr / rust", "status": "COMPLETED", "conclusion": linux},
                     {"name": "pr / docs-preview", "status": "COMPLETED", "conclusion": "FAILURE"},
@@ -580,8 +583,7 @@ fn removed_labels(fx: &Fx) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_callable_slot_of_the_label_lane_is_labelled_by_overlordds_app_once_per_head_with_no_review()
- {
+async fn a_reviewed_slot_of_the_label_lane_is_labelled_once_by_the_app_without_posting_a_review() {
     let mut fx = Fx::new();
     let _app = labelled_lane_slot(&mut fx);
     round(&fx, T0 + 1.0).await;
@@ -734,8 +736,7 @@ fn migration_on(fx: &Fx, head: &str, status: &str) {
 }
 
 #[tokio::test]
-async fn a_colliding_migration_is_renumbered_by_the_orchestrator_before_its_label_then_labelled_on_the_new_head()
- {
+async fn a_renumbered_head_is_not_labelled_for_ecluse_until_its_owner_reviews_it() {
     let mut fx = Fx::new();
     let _app = labelled_lane_slot(&mut fx);
     migration_on(&fx, HEAD_A, "diverged");
@@ -766,12 +767,25 @@ async fn a_colliding_migration_is_renumbered_by_the_orchestrator_before_its_labe
         "the guard lets the orchestrator push its fix-up"
     );
 
-    // The orchestrator pushes the renumbered head: adopted, still ready, and labelled once green there.
+    // The orchestrator pushes the renumbered head: adopted, but green is not enough to queue it.
     open_with_checks(&fx, HEAD_B, "SUCCESS");
     migration_on(&fx, HEAD_B, "ahead");
     github_takes_labels(&fx);
     round(&fx, T0 + 3.0).await;
     round(&fx, T0 + 4.0).await;
+    let slot = merge_slot_now(&fx);
+    assert_eq!(
+        (slot.state, slot.head_sha.as_str()),
+        (SlotState::Preparing, HEAD_B)
+    );
+    assert_eq!(added_labels(&fx), Vec::<String>::new());
+    assert_eq!(
+        count_events(&fx.db(), KEY, 1, crate::merge::renumber::RENUMBERED).unwrap(),
+        1
+    );
+
+    record_passing_review(&fx, HEAD_B, T0 + 5.0);
+    round(&fx, T0 + 6.0).await;
     let slot = merge_slot_now(&fx);
     assert_eq!(
         (slot.state, slot.head_sha.as_str()),
@@ -809,7 +823,7 @@ fn open_with_rollup(fx: &Fx, head: &str, checks: &[(&str, &str)]) {
                 "headRefOid": head,
                 "headRefName": "fix",
                 "baseRefName": "main",
-                "baseRefOid": "b".repeat(40),
+                "baseRefOid": crate::merge::slots::TEST_REVIEW_BASE_TIP,
                 "additions": 1,
                 "deletions": 0,
                 "changedFiles": 1,

@@ -5,8 +5,8 @@ use super::*;
 
 use crate::merge::slots::{
     Call, CalledChange, NewOrder, NewSelfReview, Plan, ReviewTool, Settled, Size, SlotState,
-    Update, attach, call, cancel, change_called, order, plan, record_self_review, refresh, settle,
-    slot_of_no,
+    Update, attach, call, cancel, change_called, order, plan, refresh, settle, slot_of_no,
+    test_record_review,
 };
 
 /// What a test says of a slot it orders: the rest is a medium slot of Ann's on `REPO`'s `main`, for `fix-one` unless `slug`
@@ -71,7 +71,7 @@ pub(super) fn attached(db: &Db, slot: i64, repo: &str, pr: i64, at: f64) {
 /// The slot's holder self-reviews its attached head (clean), then marks the slot ready.
 fn made_ready(db: &Db, slot: i64, at: f64) {
     let held = slot_of_no(db, KEY, slot).unwrap().unwrap();
-    record_self_review(
+    test_record_review(
         db,
         KEY,
         &held,
@@ -143,15 +143,12 @@ fn ready_slots_are_called_before_preparing_ones_and_those_before_ordered_ones() 
     );
     assert_eq!(plan.callable, [ready_one]);
     assert_eq!(waiting(&plan, ready_one), "ready to call");
-    assert_eq!(
-        waiting(&plan, preparing),
-        "attached: CI and overlord's review run (self-review: none on 0000000)"
-    );
+    assert!(waiting(&plan, preparing).contains("`merge_review_start`"));
     assert_eq!(waiting(&plan, only_ordered), "no pull request attached yet");
 }
 
 #[test]
-fn a_preparing_slots_line_says_overlords_review_of_its_head() {
+fn a_preparing_slots_line_tells_its_owner_to_review_even_with_legacy_daemon_history() {
     let s = Suite::new();
     let db = s.db();
     let preparing = ordered(&db, Want::default(), 1.0);
@@ -160,14 +157,11 @@ fn a_preparing_slots_line_says_overlords_review_of_its_head() {
     db.conn()
         .execute(
             "INSERT INTO merge_head_reviews (workspace, repo, pr, sha, slot_no, state, due_ts, queued_ts)
-             VALUES (?1, lower(?2), 11, ?3, ?4, 'running', ?5, ?5)",
+             VALUES (?1, lower(?2), 11, ?3, ?4, 'superseded', ?5, ?5)",
             rusqlite::params![KEY, REPO, sha, preparing, T0 - 180.0],
         )
         .unwrap();
-    assert_eq!(
-        waiting(&plan(&db, KEY, T0).unwrap(), preparing),
-        "attached: CI and overlord's review run (self-review: none on 0000000; overlord reviewing (running 3m ago))"
-    );
+    assert!(waiting(&plan(&db, KEY, T0).unwrap(), preparing).contains("`merge_review_start`"));
 }
 
 #[test]

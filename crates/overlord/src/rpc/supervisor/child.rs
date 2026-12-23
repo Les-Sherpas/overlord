@@ -157,6 +157,7 @@ fn response_frame(entry: &mut Entry, session: &str, current: bool, frame: &Map<S
         ReplyKind::Command => None,
         ReplyKind::PromptAck => Some("prompt"),
         ReplyKind::ModelSwitch => Some("set_model"),
+        ReplyKind::OwnerReview(command) => Some(command),
     };
     if expected.is_some_and(|expected| !current || command != Some(expected) || success.is_none()) {
         entry.pending.insert(request_id, reply);
@@ -649,6 +650,7 @@ impl Supervisor {
             exited,
             exit_proved: Arc::clone(&exit_proved),
             term,
+            owner_review: None,
         });
         entry.pid = Some(pid);
         entry.argv = argv;
@@ -1164,9 +1166,14 @@ impl Supervisor {
             child_id,
             pid,
         } = ids;
-        let Some(kind) = frame.get("type").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(kind) = frame.get("type").and_then(Value::as_str) else {
             return;
         };
+        // Reserved transport hint, never a watch event or evidence by itself.
+        if kind == "owner_review_receipt" {
+            self.review_wake(session, entry_id, child_id, &frame);
+            return;
+        }
         // What this frame makes due for the daemon's passes, published once the state lock is released.
         let mut published = None;
         let call = 'locked: {
@@ -1176,16 +1183,18 @@ impl Supervisor {
             };
             let current = entry.child.as_ref().is_some_and(|c| c.child_id == child_id);
             if current {
-                published = self.track_call(entry, &kind, &frame);
+                published = self.track_call(entry, kind, &frame);
             }
             if !typed(&frame) {
                 // A session event whose fields the schema types otherwise (`message` is an object on message frames).
                 self.relay(entry, session, pid, frame);
                 break 'locked None;
             }
-            match kind.as_str() {
+            match kind {
                 "ready" => {
-                    ready_frame(entry, &frame);
+                    if current && entry.ready_waiter.is_some() {
+                        ready_frame(entry, &frame);
+                    }
                     None
                 }
                 "response" => {
