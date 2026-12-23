@@ -62,7 +62,7 @@ pub(in crate::api) async fn cache_policy(request: Request, next: Next) -> Respon
     path = "/tasks/atlas",
     tag = "reads",
     security(("session" = [])),
-    description = "CI refs decorate a wait, not topology or settlement. Join only to the same-scope owner reader sample already accepted before this Atlas request started, with matching owner, link, phase and SHA. Version the captured reader sample by receipt, not by value equality: if it is replaced, omit CI until a fresh Atlas read validates the replacement. Never join newer owner data to an earlier Atlas proof, even when the candidate SHA matches. Stale Atlas samples do not authorize actions.",
+    description = "CI refs decorate a wait, not topology or settlement. Join only to the same-scope owner reader sample already accepted before this Atlas request started, with matching owner, link, phase and SHA. Main also requires matching nonempty sample_key values in the reference and the owner reader. Version the captured reader sample by receipt, not by value equality: if it is replaced, omit CI until a fresh Atlas read validates the replacement. Never join newer owner data to an earlier Atlas proof, even when the SHA matches. Stale Atlas samples do not authorize actions.",
     params(AtlasScope),
     responses(
         (status = 200, description = "Fresh authorized dependency facts, or a typed over-limit answer without graph data", body = AtlasResponse),

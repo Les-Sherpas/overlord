@@ -237,7 +237,7 @@ async fn tell_red(
     };
     // A run-only link can still aid the original notice, but its latest jobs cannot attest a stored step.
     let job = match red.on {
-        PostMergeOn::Push => exact_job(&link.repo, &check.url),
+        PostMergeOn::Push => exact_job(&link.repo, &check.url, &link.merge_sha),
         PostMergeOn::Tag => None,
     };
     let step = failed_step_for_job(exec.as_ref(), env, &link.repo, &check, job).await;
