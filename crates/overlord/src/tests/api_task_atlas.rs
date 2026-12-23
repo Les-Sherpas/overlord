@@ -1531,6 +1531,8 @@ fn domain_rows(db: &Db) -> String {
             (SELECT json_group_array(json_array(id, state, answered_ts, handoff_epoch)) FROM asks),
             (SELECT json_group_array(json_array(workspace, link_id, kind, sha, name, state, url, since, queued, started, finished, step))
                FROM task_link_trunk_checks),
+            (SELECT json_group_array(json_array(workspace, link_id, incarnation, repo, repo_id, pr, base, slot_no, merge_sha, sample_key))
+               FROM task_link_main_observations),
             (SELECT count(*) FROM unconfirmed_handoff_wakes))", [], |row| row.get(0),
     ).unwrap()
 }
@@ -1661,8 +1663,22 @@ async fn producer_fixture_preserves_shared_bindings_until_each_clears_and_never_
     assert_eq!(queue["sha"], QUEUE_CANDIDATE);
     assert_eq!(queue["checks"]["head"], QUEUE_CANDIDATE);
 
+    w.db.conn().execute(
+        "INSERT INTO merge_slot (workspace,slot_no,repo,base,slug,session,pr,head_sha,state,ordered_ts,updated_ts)
+         VALUES (?1,72,'atlas-example/imaginary','main','a','Ann',42,?2,'merged',?3,?3)",
+        (KEY, BRANCH_HEAD, T0),
+    ).unwrap();
+    crate::merge::slots::event(
+        &w.db,
+        KEY,
+        72,
+        T0,
+        crate::merge::slots::event_kind::MERGED,
+        "Synthetic merge",
+    )
+    .unwrap();
     assert_eq!(w.db.conn().execute(
-        "UPDATE task_links SET state='merged', merge_sha=?1 WHERE workspace=?2 AND link_id=?3",
+        "UPDATE task_links SET state='merged', slot_no=72, merge_sha=?1 WHERE workspace=?2 AND link_id=?3",
         (MAIN_HEAD, KEY, link),
     ).unwrap(), 1);
     task_link_checks::record_trunk(
@@ -1671,18 +1687,47 @@ async fn producer_fixture_preserves_shared_bindings_until_each_clears_and_never_
         link,
         TrunkCiKind::Main,
         MAIN_HEAD,
+        &[check(CheckState::Fail, "Synthetic legacy Main failure")],
+        T0,
+    )
+    .unwrap();
+    let main_legacy_reader = owner_check_reader(&w).await;
+    let unproved_main = w.snapshot(KEY).await;
+    assert!(
+        binding_for(&unproved_main, first)
+            .1
+            .get("ci_refs")
+            .is_none()
+    );
+    let merged = task_links::merged_since(&w.db, KEY, T0).unwrap();
+    assert_eq!(merged.len(), 1);
+    task_link_checks::record_main_observation(
+        &w.db,
+        KEY,
+        &merged[0],
+        Some(702),
         &[check(CheckState::Pending, CHECK_CANARY)],
         NOW,
     )
     .unwrap();
+    // Normalize only the invented proof key for reproducible fixture bytes.
+    let sample_key = "abf40db0ae564ca3a1c824b60a17442c";
+    assert_eq!(w.db.conn().execute(
+        "UPDATE task_link_main_observations SET sample_key=?1 WHERE workspace=?2 AND link_id=?3",
+        (sample_key, KEY, link),
+    ).unwrap(), 1);
     let main_reader = owner_check_reader(&w).await;
+    let before_main_read = domain_rows(&w.db);
     let main_while_waiting = w.snapshot(KEY).await;
+    assert_eq!(domain_rows(&w.db), before_main_read);
     assert_eq!(
         main_while_waiting["topology_revision"],
         initial["topology_revision"]
     );
     assert_eq!(targets(&main_while_waiting, shared), BTreeSet::from([a, b]));
-    let main_refs = json!([expect_ci("main", MAIN_HEAD)]);
+    let mut main_ref = expect_ci("main", MAIN_HEAD);
+    main_ref["sample_key"] = json!(sample_key);
+    let main_refs = json!([main_ref]);
     assert_eq!(
         binding_for(&main_while_waiting, first).1["ci_refs"],
         main_refs
@@ -1764,6 +1809,7 @@ async fn producer_fixture_preserves_shared_bindings_until_each_clears_and_never_
         "shared": initial, "one_remaining": one_remaining, "both_cleared": both_cleared,
         "owner_only": owner_only, "chain": chain, "partial": partial, "over_limit": over_limit.json(),
         "main_while_waiting": main_while_waiting, "branch_reader": branch_reader, "main_reader": main_reader,
+        "main_legacy_reader": main_legacy_reader,
         "queue_while_waiting": queue_while_waiting, "queue_reader": queue_reader,
     });
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -210,6 +210,9 @@ pub(super) struct AtlasCiRef {
     pub link_id: i64,
     pub phase: AtlasCiPhase,
     pub sha: String,
+    /// For Main, compare to the owner reader's sample key before using its checks.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, ToSchema)]

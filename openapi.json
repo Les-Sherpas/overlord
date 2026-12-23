@@ -22386,6 +22386,13 @@
           },
           "sha": {
             "type": "string"
+          },
+          "sample_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For Main, compare to the owner reader's sample key before using its checks."
           }
         }
       },
@@ -39831,6 +39838,13 @@
           "sha": {
             "type": "string",
             "description": "The merge commit (`main`) or the merge-queue candidate (`queue`)."
+          },
+          "sample_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Present only on a Main sample whose exact link, slot and provider repository were verified."
           },
           "checks": {
             "$ref": "#/components/schemas/LinkChecks"

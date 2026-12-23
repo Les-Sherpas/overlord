@@ -399,12 +399,22 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
         "wrong main commit must not become Main CI"
     );
     task_link_checks::record_trunk(&db, KEY, 4, TrunkCiKind::Main, MERGE, &checks, NOW).unwrap();
+    assert!(
+        ci_refs(&snapshot(&db, Visibility::OWNER)).is_null(),
+        "a legacy row at the right commit does not attest Main"
+    );
+    finish_merge_slot(&db, 1);
+    let merged = crate::store::task_links::merged_since(&db, KEY, OLDER).unwrap();
+    task_link_checks::record_main_observation(&db, KEY, &merged[0], Some(11), &checks, NOW)
+        .unwrap();
     let main = snapshot(&db, Visibility::OWNER);
     let main_refs = ci_refs(&main);
     assert_eq!(main_refs.as_array().unwrap().len(), 1);
     assert_eq!(main_refs[0]["phase"], "main");
     assert_eq!(main_refs[0]["sha"], MERGE);
     assert_eq!(main_refs[0]["link_id"], 4);
+    assert_eq!(main_refs[0]["sample_key"].as_str().unwrap().len(), 32);
+    assert!(branch_refs[0].get("sample_key").is_none());
     assert_eq!(main["topology_revision"], branch["topology_revision"]);
     assert_eq!(main["blockages"], branch["blockages"]);
     assert_eq!(pairs(&main, false), pairs(&branch, false));
@@ -527,6 +537,98 @@ fn cancelled_attached_ci_stays_suppressed_when_the_pull_transfers() {
     }
 }
 
+fn finish_merge_slot(db: &Db, slot: i64) {
+    db.conn()
+        .execute(
+            "UPDATE merge_slot SET state='merged' WHERE workspace=?1 AND slot_no=?2",
+            (KEY, slot),
+        )
+        .unwrap();
+    crate::merge::slots::event(
+        db,
+        KEY,
+        slot,
+        NOW,
+        crate::merge::slots::event_kind::MERGED,
+        "Synthetic merge",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_link_reused_by_another_repo_cannot_inherit_main_at_an_identical_sha() {
+    const MIRROR: &str = "https://github.com/mirror/widgets/pull/42";
+    let db = world();
+    for slug in ["old-owner", "mirror-owner", "waiter"] {
+        task(&db, slug, None, false, OLDER);
+    }
+    for (slot, slug, repo, repo_id) in [
+        (1, "old-owner", "example/widgets", 11),
+        (2, "mirror-owner", "mirror/widgets", 12),
+    ] {
+        db.conn().execute(
+            "INSERT INTO merge_slot (workspace,slot_no,repo,base,slug,session,pr,head_sha,state,ordered_ts,updated_ts)
+             VALUES (?1,?2,?3,'main',?4,'AtlasLead',42,?5,'preparing',?6,?6)",
+            (KEY, slot, repo, slug, HEAD, OLDER),
+        ).unwrap();
+        db.conn().execute(
+            "INSERT INTO task_links (workspace,slug,repo,repo_id,pr,slot_no,state,how,seen_ts,merge_sha)
+             VALUES (?1,?2,?3,?4,42,?5,'merged','recorded',?6,?7)",
+            (KEY, slug, repo, repo_id, slot, OLDER, MERGE),
+        ).unwrap();
+        assert_eq!(db.conn().last_insert_rowid(), 1);
+        finish_merge_slot(&db, slot);
+        if slot == 1 {
+            let old = crate::store::task_links::merged_since(&db, KEY, OLDER).unwrap();
+            let checks = [synthetic_ci(CheckState::Fail)];
+            task_link_checks::record_main_observation(&db, KEY, &old[0], Some(11), &checks, OLDER)
+                .unwrap();
+            tickets::remove(&db, KEY, slug).unwrap();
+        }
+    }
+    row(
+        &db,
+        1,
+        "waiter",
+        "probe:pr-merged",
+        &json!({"pr":MIRROR}).to_string(),
+    );
+    let before = snapshot(&db, Visibility::OWNER);
+    assert!(ci_refs(&before).is_null());
+    let raw = task_link_checks::trunk_of_tasks(&db, KEY, &["mirror-owner".to_owned()]).unwrap();
+    assert_eq!(raw[&1][0].sha, MERGE);
+    assert_eq!(raw[&1][0].sample_key, None);
+
+    let new = crate::store::task_links::merged_since(&db, KEY, OLDER).unwrap();
+    let checks = [synthetic_ci(CheckState::Pending)];
+    task_link_checks::record_main_observation(&db, KEY, &new[0], Some(11), &checks, NOW).unwrap();
+    assert_eq!(
+        snapshot(&db, Visibility::OWNER),
+        before,
+        "the original repository cannot attest the mirror"
+    );
+    task_link_checks::record_main_observation(&db, KEY, &new[0], Some(12), &checks, NOW).unwrap();
+    let after = snapshot(&db, Visibility::OWNER);
+    assert_eq!(ci_refs(&after)[0]["phase"], "main");
+    assert_eq!(ci_refs(&after)[0]["sha"], MERGE);
+    assert_eq!(after["topology_revision"], before["topology_revision"]);
+    assert_eq!(after["blockages"], before["blockages"]);
+    assert_eq!(pairs(&after, false), pairs(&before, false));
+}
+
+fn synthetic_ci(state: CheckState) -> CheckRead {
+    CheckRead {
+        check: CiCheck {
+            name: "Synthetic previous run".to_owned(),
+            url: String::new(),
+        },
+        state,
+        started: None,
+        finished: None,
+        queued: true,
+    }
+}
+
 fn ci_refs(sample: &Value) -> &Value {
     &sample["relationships"][0]["bindings"][0]["ci_refs"]
 }
@@ -545,16 +647,7 @@ fn an_orphan_queue_candidate_is_ignored_even_when_its_link_id_is_reused() {
             (KEY, OLDER),
         )
         .unwrap();
-    let checks = [CheckRead {
-        check: CiCheck {
-            name: "Synthetic previous run".to_owned(),
-            url: String::new(),
-        },
-        state: CheckState::Pending,
-        started: None,
-        finished: None,
-        queued: true,
-    }];
+    let checks = [synthetic_ci(CheckState::Pending)];
     task_link_checks::record(&db, KEY, 1, HEAD, &checks, NOW).unwrap();
     task_link_checks::record_trunk(&db, KEY, 1, TrunkCiKind::Queue, QUEUE, &checks, NOW).unwrap();
     tickets::remove(&db, KEY, "old-owner").unwrap();
@@ -595,9 +688,7 @@ fn an_orphan_queue_candidate_is_ignored_even_when_its_link_id_is_reused() {
         .unwrap();
     task_link_checks::record_trunk(&db, KEY, 1, TrunkCiKind::Main, MERGE, &checks, NOW).unwrap();
     let main = snapshot(&db, Visibility::OWNER);
-    assert_eq!(ci_refs(&main).as_array().unwrap().len(), 1);
-    assert_eq!(ci_refs(&main)[0]["phase"], "main");
-    assert_eq!(ci_refs(&main)[0]["sha"], MERGE);
+    assert!(ci_refs(&main).is_null(), "legacy Main is not evidence");
     assert_eq!(main["topology_revision"], branch["topology_revision"]);
     assert_eq!(main["blockages"], branch["blockages"]);
 
@@ -615,11 +706,11 @@ fn an_orphan_queue_candidate_is_ignored_even_when_its_link_id_is_reused() {
 
     db.conn()
         .execute(
-            "UPDATE task_links SET link_id=?2 WHERE workspace=?1 AND link_id=1",
+            "UPDATE task_links SET link_id=?2,state='open',merge_sha=NULL WHERE workspace=?1 AND link_id=1",
             (KEY, BIG),
         )
         .unwrap();
-    task_link_checks::record_trunk(&db, KEY, BIG, TrunkCiKind::Main, MERGE, &checks, NOW).unwrap();
+    task_link_checks::record(&db, KEY, BIG, HEAD, &checks, NOW).unwrap();
     let oversized = snapshot(&db, Visibility::OWNER);
     let oversized = &oversized["relationships"][0]["bindings"][0];
     assert_eq!(oversized["provenance"], binding["provenance"]);

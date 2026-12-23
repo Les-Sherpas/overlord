@@ -286,7 +286,8 @@
                 "owner_display_id": "B",
                 "link_id": 1,
                 "phase": "main",
-                "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "sample_key": "abf40db0ae564ca3a1c824b60a17442c"
               }
             ]
           }
@@ -917,7 +918,8 @@
                 "owner_display_id": "B",
                 "link_id": 1,
                 "phase": "main",
-                "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "sample_key": "abf40db0ae564ca3a1c824b60a17442c"
               }
             ]
           }
@@ -957,7 +959,8 @@
                 "owner_display_id": "B",
                 "link_id": 1,
                 "phase": "main",
-                "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+                "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "sample_key": "abf40db0ae564ca3a1c824b60a17442c"
               }
             ]
           }
@@ -1095,14 +1098,136 @@
       {
         "link": 1,
         "repo": "atlas-example/imaginary",
-        "base": "",
+        "base": "main",
         "branch": "feat/imaginary",
         "pr": 42,
         "url": "https://github.com/atlas-example/imaginary/pull/42",
         "state": "merged",
         "merge_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        "slot": null,
-        "slot_state": null,
+        "slot": 72,
+        "slot_state": "merged",
+        "self_review": null,
+        "checks": {
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pass": 4,
+          "pending": 3,
+          "fail": [],
+          "ignored": 0,
+          "runs": [
+            {
+              "name": "Synthetic compile",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            },
+            {
+              "name": "Synthetic integration",
+              "state": "running",
+              "started": 1800000001,
+              "finished": null,
+              "usual": null
+            },
+            {
+              "name": "Synthetic lint",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            },
+            {
+              "name": "Synthetic owner-reader check",
+              "state": "running",
+              "started": 1800000001,
+              "finished": null,
+              "usual": null
+            },
+            {
+              "name": "Synthetic packaging",
+              "state": "queued",
+              "started": null,
+              "finished": null,
+              "usual": null
+            },
+            {
+              "name": "Synthetic types",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            },
+            {
+              "name": "Synthetic unit tests",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            }
+          ]
+        },
+        "trunk": [
+          {
+            "kind": "main",
+            "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "sample_key": "abf40db0ae564ca3a1c824b60a17442c",
+            "checks": {
+              "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "pass": 0,
+              "pending": 1,
+              "fail": [],
+              "ignored": 0,
+              "runs": [
+                {
+                  "name": "Synthetic owner-reader check",
+                  "state": "running",
+                  "started": 1800000001,
+                  "finished": null,
+                  "usual": null
+                }
+              ]
+            }
+          },
+          {
+            "kind": "queue",
+            "sha": "cccccccccccccccccccccccccccccccccccccccc",
+            "checks": {
+              "head": "cccccccccccccccccccccccccccccccccccccccc",
+              "pass": 0,
+              "pending": 1,
+              "fail": [],
+              "ignored": 0,
+              "runs": [
+                {
+                  "name": "Synthetic owner-reader check",
+                  "state": "running",
+                  "started": 1800000001,
+                  "finished": null,
+                  "usual": null
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "main_legacy_reader": {
+    "workspace": "/test/workspace",
+    "id": "B",
+    "slug": "a",
+    "closed": null,
+    "links": [
+      {
+        "link": 1,
+        "repo": "atlas-example/imaginary",
+        "base": "main",
+        "branch": "feat/imaginary",
+        "pr": 42,
+        "url": "https://github.com/atlas-example/imaginary/pull/42",
+        "state": "merged",
+        "merge_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "slot": 72,
+        "slot_state": "merged",
         "self_review": null,
         "checks": {
           "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -1169,15 +1294,22 @@
             "checks": {
               "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
               "pass": 0,
-              "pending": 1,
-              "fail": [],
+              "pending": 0,
+              "fail": [
+                {
+                  "name": "Synthetic legacy Main failure",
+                  "url": "",
+                  "step": null,
+                  "log": null
+                }
+              ],
               "ignored": 0,
               "runs": [
                 {
-                  "name": "Synthetic owner-reader check",
-                  "state": "running",
+                  "name": "Synthetic legacy Main failure",
+                  "state": "failed",
                   "started": 1800000001,
-                  "finished": null,
+                  "finished": 1800000000,
                   "usual": null
                 }
               ]

@@ -11,6 +11,7 @@ use overlord_core::github::{
 };
 use overlord_core::json::js_trim;
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::date_parse::date_parse;
 use crate::merge::gh::call_with;
@@ -267,7 +268,7 @@ impl Run {
 }
 
 const HISTORY_QUERY: &str = "query($owner: String!, $name: String!, $branch: String!, $count: Int!) { \
-repository(owner: $owner, name: $name) { ref(qualifiedName: $branch) { target { ... on Commit { \
+repository(owner: $owner, name: $name) { databaseId ref(qualifiedName: $branch) { target { ... on Commit { \
 history(first: $count) { nodes { oid messageHeadline committedDate author { name } \
 statusCheckRollup { contexts(first: 100) { nodes { ... on CheckRun { name status conclusion detailsUrl } \
 ... on StatusContext { context state targetUrl } } } } } } } } } } }";
@@ -284,6 +285,8 @@ struct Data {
 
 #[derive(Deserialize)]
 struct RepositoryJson {
+    #[serde(default, rename = "databaseId")]
+    database_id: Value,
     #[serde(rename = "ref")]
     branch: Option<RefJson>,
 }
@@ -383,6 +386,22 @@ pub async fn main_history(
     repo: &str,
     branch: &str,
 ) -> Result<Vec<Commit>, Error> {
+    main_history_with_repo_id(exec, env, repo, branch)
+        .await
+        .map(|(_, commits)| commits)
+}
+
+/// Read the branch history and the positive repository database ID from the same GitHub response, if provided.
+///
+/// # Errors
+///
+/// Returns an error when the repository name is malformed, the GraphQL request fails, or the branch history is unreadable.
+pub(crate) async fn main_history_with_repo_id(
+    exec: &dyn Exec,
+    env: &[(String, String)],
+    repo: &str,
+    branch: &str,
+) -> Result<(Option<i64>, Vec<Commit>), Error> {
     let (owner, name) = repo
         .split_once('/')
         .ok_or_else(|| Error::refused(format!("{repo}: the repository is owner/name")))?;
@@ -413,17 +432,22 @@ pub async fn main_history(
             js_trim(&ran.err)
         )));
     }
-    let reply: Reply = serde_json::from_str(&ran.out).map_err(|e| {
+    parse_history(&ran.out, repo, branch)
+}
+
+fn parse_history(out: &str, repo: &str, branch: &str) -> Result<(Option<i64>, Vec<Commit>), Error> {
+    let reply: Reply = serde_json::from_str(out).map_err(|e| {
         Error::internal(format!(
             "gh api graphql ({repo} {branch} history): malformed reply: {e}"
         ))
     })?;
-    let branch_json = reply
+    let (database_id, branch_json) = reply
         .data
         .repository
-        .and_then(|r| r.branch)
+        .and_then(|r| r.branch.map(|branch| (r.database_id, branch)))
         .ok_or_else(|| Error::internal(format!("{repo}: no branch {branch}")))?;
-    Ok(branch_json
+    let repo_id = database_id.as_i64().filter(|&id| id > 0);
+    let commits = branch_json
         .target
         .history
         .nodes
@@ -452,7 +476,8 @@ pub async fn main_history(
                 release_checks,
             }
         })
-        .collect())
+        .collect();
+    Ok((repo_id, commits))
 }
 
 /// The tag a release-please release commit cuts: `chore(main): release 9.0.1 (#1076)` is `v9.0.1`; any other subject
@@ -639,6 +664,39 @@ mod tests {
             .is_none(),
             "a Woodpecker status is not ours any more"
         );
+    }
+
+    #[test]
+    fn history_only_uses_a_positive_repository_database_id() {
+        use serde_json::json;
+
+        for (database_id, expected) in [
+            (Some(json!(42)), Some(42)),
+            (None, None),
+            (Some(Value::Null), None),
+            (Some(json!(0)), None),
+            (Some(json!(-42)), None),
+            (Some(json!("42")), None),
+        ] {
+            let mut reply = json!({
+                "data": { "repository": { "ref": { "target": { "history": { "nodes": [
+                    { "oid": "abcd", "messageHeadline": "Fix #5" }
+                ] } } } } }
+            });
+            if let Some(id) = database_id {
+                reply
+                    .pointer_mut("/data/repository")
+                    .and_then(Value::as_object_mut)
+                    .unwrap()
+                    .insert("databaseId".into(), id);
+            }
+            let (repo_id, commits) = parse_history(&reply.to_string(), "o/r", "main").unwrap();
+            assert_eq!(repo_id, expected, "{reply}");
+            let [commit] = commits.as_slice() else {
+                panic!("expected history even without an ID, got {commits:?}");
+            };
+            assert_eq!(commit.sha, "abcd");
+        }
     }
 
     #[test]

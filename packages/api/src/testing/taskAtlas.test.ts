@@ -79,7 +79,13 @@ function checksOf(workspace: string, binding: Binding, phase: CiPhase, ownerRead
   const checks =
     ref.phase === "branch"
       ? link.checks
-      : link.trunk.find((one) => one.kind === ref.phase && one.sha === ref.sha)?.checks;
+      : link.trunk.find(
+          (one) =>
+            one.kind === "main" &&
+            one.sha === ref.sha &&
+            ref.sample_key !== undefined &&
+            one.sample_key === ref.sample_key,
+        )?.checks;
   return checks?.head === ref.sha ? checks : undefined;
 }
 
@@ -168,6 +174,23 @@ describe("generated Dependency Atlas contract", () => {
     expect(main).toMatchObject({ pass: 0, pending: 1 });
     expect(branch?.runs.find((r) => r.state === "running")?.usual).toBeNull();
     expect(main?.runs.find((r) => r.state === "running")?.usual).toBeNull();
+
+    const legacy = fixture.main_legacy_reader.links[0]?.trunk.find((run) => run.kind === "main");
+    expect(legacy?.sha).toBe(fixture.main_reader.links[0]?.merge_sha);
+    expect(legacy?.checks.fail).toHaveLength(1);
+    expect(
+      checksOf(mainSnapshot.workspace, mainRef, "main", sameRead(fixture.main_legacy_reader)),
+    ).toBeUndefined();
+    const wrongProof = {
+      ...fixture.main_reader,
+      links: fixture.main_reader.links.map((link) => ({
+        ...link,
+        trunk: link.trunk.map((one) =>
+          one.kind === "main" ? { ...one, sample_key: "0123456789abcdef0123456789abcdef" } : one,
+        ),
+      })),
+    };
+    expect(checksOf(mainSnapshot.workspace, mainRef, "main", sameRead(wrongProof))).toBeUndefined();
 
     const stale = structuredClone(fixture.branch_reader);
     for (const link of stale.links) link.checks.head = "cccccccccccccccccccccccccccccccccccccccc";

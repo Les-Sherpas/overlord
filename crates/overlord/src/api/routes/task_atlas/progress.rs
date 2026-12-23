@@ -38,7 +38,7 @@ pub(super) fn attach(db: &Db, workspace: &str, p: &mut Projection<'_>) -> Result
     Ok(())
 }
 
-/// Branch CI must match the current slot head and main CI the recorded merge commit.
+/// Branch CI must match the current slot head; Main must match the recorded merge commit and its proved owner sample.
 /// Écluse candidates do not attest the local slot that caused admission, so Atlas does not return Queue refs.
 /// Nothing here opens or serializes a provider response or log.
 fn exact_link(
@@ -65,14 +65,17 @@ fn exact_link(
                      AND c.link_id=p.link_id GROUP BY c.link_id
                      HAVING min(c.head)=p.checks_head AND max(c.head)=p.checks_head)
                   THEN p.checks_head END,
-             CASE WHEN p.state='merged' AND EXISTS (SELECT 1 FROM task_link_trunk_checks c
+             CASE WHEN o.sample_key IS NOT NULL AND EXISTS (SELECT 1 FROM task_link_trunk_checks c
                      WHERE c.workspace=p.workspace AND c.link_id=p.link_id AND c.kind='main'
-                     GROUP BY c.link_id HAVING min(c.sha)=p.merge_sha AND max(c.sha)=p.merge_sha)
-                  THEN p.merge_sha END
+                     GROUP BY c.link_id HAVING min(c.sha)=o.merge_sha AND max(c.sha)=o.merge_sha)
+                  THEN o.merge_sha END,
+             o.sample_key
            FROM task_links p JOIN subjects s ON s.workspace=p.workspace AND s.slug=p.slug
            LEFT JOIN merge_slot q ON q.workspace=p.workspace AND q.slot_no=p.slot_no
                  AND q.slug=p.slug AND lower(q.repo)=p.repo AND q.pr=p.pr
-          WHERE p.workspace=?1 AND p.repo=lower(?2) AND p.pr=?3 AND p.slug=?4
+           LEFT JOIN task_link_main_observations o ON ",
+        crate::store::task_link_checks::main_observation_match_sql!(),
+        " WHERE p.workspace=?1 AND p.repo=lower(?2) AND p.pr=?3 AND p.slug=?4
             AND s.closed_ts IS NULL AND s.id IS NOT NULL",
     ))?;
     Ok(stmt
@@ -93,6 +96,10 @@ fn exact_link(
                         link_id,
                         phase,
                         sha,
+                        sample_key: match phase {
+                            AtlasCiPhase::Branch => None,
+                            AtlasCiPhase::Main => row.get(4)?,
+                        },
                     });
                 }
             }

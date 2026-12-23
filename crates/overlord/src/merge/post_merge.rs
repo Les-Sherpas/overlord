@@ -1,7 +1,7 @@
 //! Push and tag CI after a merge (docs/design/2026-12-12-task-prs, "Push and tag CI on every linked repo"): each slots
 //! round, every repository and base a merge slot merged a link into within [`WINDOW_SECONDS`] has its history read once
-//! (`ci_main::github::main_history`, the check runs a workspace with `ci-main.repo` watches). A run red on a link's
-//! merge commit, and a release job red on a commit holding it (that commit or a newer one), is told to the link's
+//! (the check runs a workspace with `ci-main.repo` watches). A run red on a link's merge commit, and a release job red
+//! on a commit holding it (that commit or a newer one), is told to the link's
 //! holder as `check-red` with `on: push|tag` ([`super::link_notice::tell_post_merge_red`]). When its task is closed or
 //! no live session holds its slot, the orchestrator is told instead ([`super::ci_red::CiRed`], `on: push|tag`) and
 //! escalates to the main session, unless the link merged into `ci-main.repo`'s main ([`ci_main_watches`]), which
@@ -21,11 +21,11 @@ use super::attach::repo_auth;
 use super::ci_red::{CiRed, FailedStep, RedOn, failed_step};
 use super::link_notice::{PostMergeOn, tell_post_merge_red};
 use super::slots::{event, event_logged, slot_of_no, tell_orchestrator_on};
-use crate::ci_main::github::{Check, Commit, main_history};
+use crate::ci_main::github::{Check, Commit, main_history_with_repo_id};
 use crate::ci_main::pass::{BRANCH, REPO_SETTING};
 use crate::sha::short;
 use crate::store::stored::stored_text;
-use crate::store::task_link_checks::{TrunkCiKind, record_trunk, record_trunk_step};
+use crate::store::task_link_checks::{record_main_observation, record_main_step};
 use crate::store::task_links::{MergedLink, merged_since};
 use crate::swarm::Swarm;
 
@@ -127,24 +127,26 @@ pub async fn watch_post_merge(
             }
         };
         let env = auth.env();
-        let history = match main_history(exec.as_ref(), env, &repo, &base).await {
-            Ok(history) => history,
-            Err(e) => {
-                tracing::info!(
-                    "overlordd: post-merge CI {key}: {repo}#{base}: {}",
-                    e.message()
-                );
-                continue;
-            }
-        };
+        let (repo_id, history) =
+            match main_history_with_repo_id(exec.as_ref(), env, &repo, &base).await {
+                Ok(read) => read,
+                Err(e) => {
+                    tracing::info!(
+                        "overlordd: post-merge CI {key}: {repo}#{base}: {}",
+                        e.message()
+                    );
+                    continue;
+                }
+            };
         for link in &links {
-            record_main_ci(s, key, link, &history, now);
+            record_main_ci(s, key, link, repo_id, &history, now);
             for red in reds_of(&history, &link.merge_sha) {
                 let told = tell_red(
                     s,
                     exec,
                     key,
                     link,
+                    repo_id,
                     &red,
                     ci_main_watches(&watched, &repo, &base),
                     env,
@@ -167,20 +169,19 @@ pub async fn watch_post_merge(
 
 /// Record the gate checks `history` shows on `link`'s merge commit as its `main` trunk CI; nothing when that commit is
 /// older than what was read. A failure to record is logged.
-fn record_main_ci(s: &Swarm, key: &str, link: &MergedLink, history: &[Commit], now: f64) {
+fn record_main_ci(
+    s: &Swarm,
+    key: &str,
+    link: &MergedLink,
+    repo_id: Option<i64>,
+    history: &[Commit],
+    now: f64,
+) {
     let Some(commit) = history.iter().find(|c| c.sha == link.merge_sha) else {
         return;
     };
     let reads: Vec<_> = commit.checks.iter().map(Check::read).collect();
-    if let Err(e) = record_trunk(
-        &s.db(),
-        key,
-        link.link_id,
-        TrunkCiKind::Main,
-        &commit.sha,
-        &reads,
-        now,
-    ) {
+    if let Err(e) = record_main_observation(&s.db(), key, link, repo_id, &reads, now) {
         tracing::warn!(
             "overlordd: post-merge CI {key}: {}#{}: main CI: {}",
             link.repo,
@@ -201,6 +202,7 @@ async fn tell_red(
     exec: &Arc<dyn Exec>,
     key: &str,
     link: &MergedLink,
+    repo_id: Option<i64>,
     red: &Red<'_>,
     watched_by_ci_main: bool,
     env: &[(String, String)],
@@ -220,15 +222,7 @@ async fn tell_red(
     let step = failed_step(exec.as_ref(), env, &link.repo, &check).await;
     if red.on == PostMergeOn::Push
         && let FailedStep::Read { step: failed, .. } = &step
-        && let Err(e) = record_trunk_step(
-            &s.db(),
-            key,
-            link.link_id,
-            TrunkCiKind::Main,
-            red.sha,
-            &check.name,
-            failed,
-        )
+        && let Err(e) = record_main_step(&s.db(), key, link, repo_id, &check, failed)
     {
         tracing::warn!(
             "overlordd: post-merge CI {key}: {}#{}: {}: step: {}",
