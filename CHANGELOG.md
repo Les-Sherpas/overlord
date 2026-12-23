@@ -2,6 +2,23 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [17.11.0](https://github.com/Les-Sherpas/overlord/compare/v17.10.0...v17.11.0) (2026-12-23)
+
+
+### Features
+
+* **waits:** wake a ticket on an authorized Slack reply ([#492](https://github.com/Les-Sherpas/overlord/issues/492)) ([574a6f5](https://github.com/Les-Sherpas/overlord/commit/574a6f5a9daadb7342cba016c5616b2dfa2a9285))
+
+
+### Bug Fixes
+
+* **guard:** keep private session launch state out of diagnostics ([#487](https://github.com/Les-Sherpas/overlord/issues/487)) ([f41853a](https://github.com/Les-Sherpas/overlord/commit/f41853ac06529bf615f68008132410303242a21d))
+* **idleness:** persist ordinary wait settlement wakes ([#488](https://github.com/Les-Sherpas/overlord/issues/488)) ([e232fda](https://github.com/Les-Sherpas/overlord/commit/e232fda43b705f534debfa195cca042f7feaf896))
+* **merge:** stop daemon PR reviews ([#494](https://github.com/Les-Sherpas/overlord/issues/494)) ([1e7afcc](https://github.com/Les-Sherpas/overlord/commit/1e7afcc7498c3476498cadd68fc6470658dbf534))
+* **questions:** keep first-click targets stationary ([#493](https://github.com/Les-Sherpas/overlord/issues/493)) ([5dee11a](https://github.com/Les-Sherpas/overlord/commit/5dee11adbd82af371f0fb9de09af989f91f470b2))
+* **release:** verify carried debs and gate APT on image builds ([#495](https://github.com/Les-Sherpas/overlord/issues/495)) ([294b784](https://github.com/Les-Sherpas/overlord/commit/294b78471ff50d3e45c72b3b792dd0483a900b8f))
+* **scheduler:** reject cycles through queued ticket starts ([#489](https://github.com/Les-Sherpas/overlord/issues/489)) ([6e570fe](https://github.com/Les-Sherpas/overlord/commit/6e570feed208b415fb0f5068d3d8cad764947e62))
+
 ## [17.10.0](https://github.com/Les-Sherpas/overlord/compare/v17.9.2...v17.10.0) (2026-12-23)
 
 
