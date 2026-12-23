@@ -1189,15 +1189,17 @@ async fn producer_fixture_preserves_shared_bindings_until_each_clears_and_never_
         "owner_only": owner_only, "chain": chain, "partial": partial, "over_limit": over_limit.json(),
         "main_while_waiting": main_while_waiting, "branch_reader": branch_reader, "main_reader": main_reader,
     });
-    let text = serde_json::to_string_pretty(&output).unwrap();
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../packages/api/src/testing/fixtures/task-atlas.json");
     if std::env::var("OVERLORD_ATLAS_BLESS").as_deref() == Ok("1") {
+        let text = serde_json::to_string_pretty(&output).unwrap();
         std::fs::write(&path, format!("{text}\n")).unwrap();
     }
-    let committed = std::fs::read_to_string(&path).unwrap_or_default();
+    let committed = std::fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
     assert!(
-        committed == format!("{text}\n"),
+        committed.as_ref() == Some(&output),
         "{} is not the current synthetic route fixture; set OVERLORD_ATLAS_BLESS=1 for this test",
         path.display(),
     );

@@ -773,12 +773,8 @@
     ],
     "lanes": [
       {
-        "pending": [
-          "es-_mWK9BaZrLf_mArDyAg7z5F3kfZd4u3kNPPUdw9E"
-        ],
-        "nonpending": [
-          "XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc"
-        ]
+        "pending": ["es-_mWK9BaZrLf_mArDyAg7z5F3kfZd4u3kNPPUdw9E"],
+        "nonpending": ["XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc"]
       }
     ],
     "annotations": [

@@ -1,5 +1,5 @@
-# gitleaks' default rules, run by the leaks job of .github/workflows/pr.yml over each pull request's commits. The allowlist names
-# the exact fake values the tests and the sanitize reports hold, never a path: a real secret pasted beside them still fails.
+# gitleaks' default rules, run by the leaks job of .github/workflows/pr.yml over each pull request's commits. Exceptions
+# name exact invented values, never a whole file: a real secret pasted beside them still fails.
 [extend]
 useDefault = true
 
@@ -35,4 +35,29 @@ regexes = [
   # four-byte body, no key. A real key has neither a backtick after its header nor a `\n` escape in its body.
   '''^-----BEGIN RSA PRIVATE KEY-----` \(PKCS#1\) or a `-----BEGIN PRIVATE KEY-----` \(PKCS#8\) block\.''',
   '''^-----BEGIN EC PRIVATE KEY-----\\nAAAA\\n-----END EC PRIVATE KEY-----"''',
+]
+
+[[allowlists]]
+description = "Exact public graph identifiers from the generated, synthetic Atlas fixture; never credentials"
+condition = "AND"
+paths = ['''^packages/api/src/testing/fixtures/task-atlas\.json$''']
+regexTarget = "secret"
+regexes = [
+  '''^1ma5za8vuxp0uoDelGsFXGIOeYNb64B_evPQHyB5XB0$''',
+  '''^3juSqsVComWmWS_uZAJ6tEGlrPtQl2s-5i-x_XKXaaY$''',
+  '''^4I_UoYX1xg12BukmgXweTC81ZEpKsOzAS5FlBe9iHNU$''',
+  '''^4ng_YEGRboCwlIOKEIUD8yjxDaMzHHJmvRxjb2Mfqes$''',
+  '''^I32S3U5ptHwh3GymEUnlE6X5y71rEFT5Aro5k87ObxE$''',
+  '''^JVlLH5zjkCXZWuO_LK8VU-wru2iIlaCCIG5vahwrlBo$''',
+  '''^Pf_XndvdP1Vp3aHOov994HG8bfbtan5ZeCRInJNg7Ro$''',
+  '''^X4Rg7oio0rd6U-85SNmwcMP0Dq0xaGRRlXp3_3KV3A8$''',
+  '''^XfMrypBHNsxl8M3r63hCT9NsJVOezvaKdP4fxsS4Qac$''',
+  '''^XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc$''',
+  '''^Ya50W5tMyByKmyiaj-G-pG86g6XUUdxjo75OjANZ9uI$''',
+  '''^ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ$''',
+  '''^es-_mWK9BaZrLf_mArDyAg7z5F3kfZd4u3kNPPUdw9E$''',
+  '''^rk2QiWVd2sgX9SlBnQ-E7XWQMtkqErJoZpHmVxhBxEQ$''',
+  '''^s31U40faWm9V8TzpkB3LtxbMGVUXpWwMF_ArBQopMcU$''',
+  '''^sEW2eAjg1YU5cR_xuzKDm6azZk7aQaff5q309pdADcQ$''',
+  '''^ytK7xTAlPyDHsmIsfZjJabi9zsZ2LOtuls2N1chURd4$''',
 ]
