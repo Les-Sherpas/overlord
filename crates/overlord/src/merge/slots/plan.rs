@@ -132,6 +132,9 @@ fn out_of_order_reason(
             None,
         )));
     }
+    if let Some(reason) = crate::merge::train::hold_blocker(db, slot)? {
+        return Ok(Some((reason, None)));
+    }
     if slot.state == SlotState::Called {
         return Ok(None);
     }

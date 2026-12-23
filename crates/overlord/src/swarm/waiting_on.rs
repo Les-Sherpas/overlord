@@ -1056,8 +1056,10 @@ mod tests {
             KEY,
             &crate::merge::train::NewTrain {
                 repo: REPO,
+                repo_id: 1,
                 base: "main",
                 driver: "Bob",
+                branch: Some("train/i"),
                 slots: &[slot.slot_no],
                 note: None,
             },
@@ -1314,6 +1316,7 @@ mod tests {
             KEY,
             &NewOrder {
                 repo: REPO,
+                repo_id: None,
                 base: "main",
                 default_base: "main",
                 slug: "o",

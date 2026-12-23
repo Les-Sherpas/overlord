@@ -118,10 +118,11 @@ fn deallocate(ctx: &Ctx) -> Result<Output, Error> {
 }
 
 fn rm(ctx: &Ctx) -> Result<Output, Error> {
-    Ok(Output::Json(tickets::remove(
+    Ok(Output::Json(tickets::remove_at(
         ctx.db()?,
         ctx.key()?,
         ctx.required("slug")?,
+        ctx.now,
     )?))
 }
 

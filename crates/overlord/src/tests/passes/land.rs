@@ -184,6 +184,176 @@ async fn a_green_up_to_date_called_slot_is_merged_by_overlord_pinned_to_its_head
     assert_eq!(merges(&fx).len(), 1, "merged once");
 }
 
+#[tokio::test]
+async fn a_train_called_while_a_member_was_held_never_dispatches_its_merge() {
+    let fx = Fx::new();
+    called(&fx);
+    carry_ordered_slot(&fx);
+    // An older daemon could leave a called train with a held member. The dispatcher must not trust that call.
+    fx.sql("UPDATE merge_slot SET hold_reason='wait for approval' WHERE slot_no=2");
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    round(&fx, &mut SlotsPass::new(fx.exec()), T0 + 1.0).await;
+
+    assert_eq!(merges(&fx), Vec::<String>::new());
+    let train = merge_slot_now(&fx);
+    assert_eq!((train.state, train.called_ts), (SlotState::Preparing, None));
+    assert!(train.note.unwrap().contains("wait for approval"));
+}
+
+#[tokio::test]
+async fn a_pr_dispatched_as_an_ordinary_slot_cannot_later_acknowledge_a_carriage_hold() {
+    use crate::merge::slots::{Update, refresh};
+
+    let fx = Fx::new();
+    called(&fx);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    round(&fx, &mut SlotsPass::new(fx.exec()), T0 + 1.0).await;
+    assert_eq!(merges(&fx).len(), 1);
+    carry_ordered_slot(&fx);
+    refresh(
+        &fx.db(),
+        KEY,
+        1,
+        &Update {
+            head: Some(HEAD_B.to_owned()),
+            ..Update::default()
+        },
+        T0 + 1.5,
+    )
+    .unwrap();
+    let err = refresh(&fx.db(), KEY, 2, &carriage_hold_request(), T0 + 2.0).unwrap_err();
+    assert!(
+        err.message()
+            .contains("already handed this pull request off")
+    );
+    assert!(
+        slot_of_no(&fx.db(), KEY, 2)
+            .unwrap()
+            .unwrap()
+            .hold
+            .is_none()
+    );
+}
+
+fn carriage_hold_request() -> crate::merge::slots::Update {
+    use crate::merge::slots::{HoldEdit, Update};
+
+    Update {
+        hold: Some(HoldEdit::Hold("wait for approval".to_owned())),
+        ..Update::default()
+    }
+}
+
+/// Revoke a call after its native merge has dispatched but before GitHub answers it.
+#[derive(Debug)]
+struct RevokeDuringMerge {
+    exec: Arc<Script>,
+    db: Arc<Mutex<Db>>,
+}
+
+impl Exec for RevokeDuringMerge {
+    fn run(&self, call: &Call) -> Ran {
+        if call.argv.iter().any(|arg| arg.ends_with("/pulls/5/merge")) {
+            use crate::merge::slots::{refresh, revoke};
+
+            let db = self.db.try_lock().unwrap();
+            let err = refresh(&db, KEY, 2, &carriage_hold_request(), T0 + 2.25).unwrap_err();
+            assert!(
+                err.message()
+                    .contains("already handed this pull request off")
+            );
+            revoke(&db, KEY, 1, "call ended before GitHub replied", T0 + 2.5).unwrap();
+        }
+        self.exec.run(call)
+    }
+
+    fn run_async<'a>(
+        &'a self,
+        call: &'a Call,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Ran> + Send + 'a>> {
+        self.exec.run_async(call)
+    }
+}
+
+#[tokio::test]
+async fn a_definite_native_rejection_releases_only_its_attempt_after_the_call_ends() {
+    use crate::merge::slots::refresh;
+
+    for previous_answer in [
+        None,
+        Some(Ran::code(1).with_err("gh: Head SHA changed (HTTP 409)")),
+        Some(Ran {
+            code: 1,
+            out: "HTTP/2.0 409 Conflict\nContent-Type: application/json\r\n\r\n{\"message\":\"Gateway conflict\"}"
+                .to_owned(),
+            err: "gh: Gateway returned HTTP 409".to_owned(),
+            ..Ran::default()
+        }),
+    ] {
+        let fx = Fx::new();
+        called(&fx);
+        fx.exec.on(&format!("repo-id {MERGE_REPO}"), Ran::ok("1"));
+        carry_ordered_slot(&fx);
+        open(
+            &fx,
+            HEAD_A,
+            "MERGEABLE",
+            "CLEAN",
+            &[("pr / rust", Some("SUCCESS"))],
+        );
+        let prior_ambiguity = previous_answer.is_some();
+        let endpoint = format!("repos/{MERGE_REPO}/pulls/5/merge");
+        if let Some(answer) = previous_answer {
+            // Diagnostics or a proxy's status do not prove this earlier request failed.
+            // Avoid marking a base conflict: the slot remains called for the next round.
+            fx.exec.on(&endpoint, answer);
+            round(&fx, &mut SlotsPass::new(fx.exec()), T0 + 1.0).await;
+            assert_eq!(merges(&fx).len(), 1);
+            assert_eq!(merge_slot_now(&fx).state, SlotState::Called);
+        }
+        fx.exec.on(
+            &endpoint,
+            Ran {
+                code: 1,
+                out: "HTTP/2.0 409 Conflict\nX-GitHub-Request-Id: test\r\nContent-Type: application/json\r\n\r\n\
+                      {\"message\":\"Head SHA changed\"}"
+                    .to_owned(),
+                err: "gh: Head SHA changed (HTTP 409)".to_owned(),
+                ..Ran::default()
+            },
+        );
+        let mut pass = SlotsPass::new(Arc::new(RevokeDuringMerge {
+            exec: Arc::clone(&fx.exec),
+            db: Arc::clone(&fx.swarm.db),
+        }));
+        round(&fx, &mut pass, T0 + 2.0).await;
+
+        assert_eq!(merges(&fx).len(), if prior_ambiguity { 2 } else { 1 });
+        let result = refresh(&fx.db(), KEY, 2, &carriage_hold_request(), T0 + 3.0);
+        if prior_ambiguity {
+            let err = result.unwrap_err();
+            assert!(
+                err.message()
+                    .contains("already handed this pull request off")
+            );
+        } else {
+            assert!(result.unwrap().hold.is_some());
+        }
+    }
+}
+
 /// GitHub's refusal of a REST read once the account's hour is spent, resetting at `reset`.
 fn rest_quota_spent(reset: f64) -> Ran {
     Ran {

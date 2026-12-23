@@ -330,6 +330,7 @@ fn slot_numbers_are_per_workspace_monotonic_and_never_reused() {
             key,
             &crate::merge::slots::NewOrder {
                 repo: REPO,
+                repo_id: None,
                 base: "main",
                 default_base: "main",
                 slug: "fix-one",
@@ -366,6 +367,7 @@ fn an_order_whose_pending_link_fails_does_not_consume_a_slot_number_or_log_an_ev
         .unwrap();
     let order = crate::merge::slots::NewOrder {
         repo: REPO,
+        repo_id: None,
         base: "main",
         default_base: "main",
         slug: "fix-one",

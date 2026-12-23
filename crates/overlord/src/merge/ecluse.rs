@@ -25,6 +25,7 @@
 //! [`queues`] reads écluse's queues back (`GET /v1/queues`) for plugins (`ecluse.queues`, `api::routes::plugin_v1`): the
 //! browser never talks to écluse, which sits behind an IP allowlist and this token.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -34,6 +35,7 @@ use overlord_core::github::{CheckRead, CheckState, CiCheck};
 use overlord_core::http::HttpClient;
 use overlord_core::{Env, Error, Exec};
 use overlord_db::Db;
+use rusqlite::OptionalExtension as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -228,43 +230,80 @@ async fn app_of(
     }))
 }
 
-/// Add `label` to `repo#pr`, as overlordd's App.
-pub(super) async fn add_label(
+enum LabelAttempt {
+    Applied,
+    Rejected(Error),
+    Unknown(Error),
+}
+
+#[derive(Deserialize)]
+struct LabelRejection<'a> {
+    #[serde(borrow)]
+    message: Cow<'a, str>,
+}
+
+fn definitely_rejected(ran: &Ran) -> bool {
+    // GitHub documents these authentication, permission, endpoint and rate-limit rejections.
+    // A proxy status, incomplete body or interrupted gh invocation does not prove non-mutation.
+    ran.code == 1
+        && !ran.timed_out
+        && !ran.aborted
+        && !ran.output_exceeded
+        && super::gh::http_reply(&ran.out).is_some_and(|reply| {
+            matches!(reply.status, 401 | 403 | 404 | 410 | 422 | 429)
+                && reply
+                    .header("x-github-request-id")
+                    .is_some_and(|id| !id.is_empty())
+                && serde_json::from_str::<LabelRejection<'_>>(reply.body)
+                    .is_ok_and(|error| !error.message.trim().is_empty())
+        })
+}
+
+/// Distinguish an origin refusal that did not mutate the PR from a response that might have been lost.
+async fn add_label(
     exec: &Arc<dyn Exec>,
     auth: &GhAuth,
     repo: &str,
     pr: i64,
     label: &str,
-) -> Result<(), Error> {
+) -> LabelAttempt {
     let path = format!("repos/{repo}/issues/{pr}/labels");
     let field = format!("labels[]={label}");
     let ran = gh(
         exec,
         auth,
-        &["gh", "api", "-X", "POST", &path, "-f", &field],
+        &["gh", "api", "--include", "-X", "POST", &path, "-f", &field],
     )
     .await;
-    if ran.code != 0 {
-        return Err(gh_error(&format!("gh api {path} (add `{label}`)"), &ran));
+    if ran.code == 0 {
+        return LabelAttempt::Applied;
     }
-    Ok(())
+    let error = gh_error(&format!("gh api {path} (add `{label}`)"), &ran);
+    if definitely_rejected(&ran) {
+        LabelAttempt::Rejected(error)
+    } else {
+        LabelAttempt::Unknown(error)
+    }
 }
 
-/// Remove `label` from `repo#pr`; a label the pull request no longer carries is removed already.
-pub(super) async fn remove_label(
+/// Remove `label` from `repo#pr`; false if no label was there to remove.
+async fn remove_label(
     exec: &Arc<dyn Exec>,
     auth: &GhAuth,
     repo: &str,
     pr: i64,
     label: &str,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let name = percent_encoding::utf8_percent_encode(label, percent_encoding::NON_ALPHANUMERIC);
     let path = format!("repos/{repo}/issues/{pr}/labels/{name}");
     let ran = gh(exec, auth, &["gh", "api", "-X", "DELETE", &path]).await;
-    if ran.code != 0 && !ran.err.contains("HTTP 404") {
-        return Err(gh_error(&format!("gh api {path} (remove `{label}`)"), &ran));
+    if ran.code == 0 {
+        return Ok(true);
     }
-    Ok(())
+    if ran.err.contains("HTTP 404") {
+        return Ok(false);
+    }
+    Err(gh_error(&format!("gh api {path} (remove `{label}`)"), &ran))
 }
 
 /// Who writes labels on `repo`: overlordd's App.
@@ -334,37 +373,137 @@ async fn gates(
     Ok(Some(read))
 }
 
-/// The slot's head carries écluse's label: detail, `<head> <label>`. Its label is on while it was logged more often than
-/// [`UNLABELLED`] with the same detail.
+/// GitHub confirmed the label POST: detail, `<head> <label>`.
 pub const LABELLED: &str = "ecluse-labelled";
 /// overlordd took the label off the slot's pull request again (or found it gone with the merge): detail, as
 /// [`LABELLED`]'s.
 pub const UNLABELLED: &str = "ecluse-unlabelled";
 
-/// Whether `slot_no` carries the label `detail` (`<head> <label>`) overlordd added.
-fn label_on(db: &Db, key: &str, slot_no: i64, detail: &str) -> Result<bool, Error> {
-    let count = |kind: &str| -> Result<i64, Error> {
-        Ok(db.conn().query_row(
-            "SELECT COUNT(*) FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3 AND detail=?4",
-            rusqlite::params![key, slot_no, kind, detail],
-            |r| r.get(0),
-        )?)
-    };
-    Ok(count(LABELLED)? > count(UNLABELLED)?)
+/// A POST can be in flight or have failed without a definitive response. Reconcile the label without retrying it.
+const LABEL_REQUESTED: &str = "ecluse-label-requested";
+const ADMISSION_ATTEMPT: &str = "ecluse-admission-attempt";
+const ADMISSION_REJECTED: &str = "ecluse-admission-rejected";
+const AMBIGUOUS_WITHDRAWN: &str = "ecluse-ambiguous-admission-withdrawn";
+// The identity of a deleted slot's PR: `<repo-fence-key>#<pr> <last-known-repo-name>`.
+const DETACHED_LABEL_PR: &str = "ecluse-detached-label-pr";
+const DETACHED_PR_KEY: &str = "substr(p.detail,1,instr(p.detail,' ')-1)";
+
+/// Preserve both historical admissions and labels that still need withdrawal when deleting a ticket. The label
+/// events retain their sequence on the old slot number; the PR they address must no longer depend on its rows.
+/// A surviving slot can also lose repository identity if one of the ticket's links supplied it.
+pub(crate) fn preserve_label_prs_before_delete_in(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    now: f64,
+) -> Result<(), Error> {
+    let repo = super::repo_moves::fence_repo_expr("s.workspace", "s.repo", "s.slot_no");
+    db.conn().execute(
+        &format!(
+            "WITH affected AS (
+                 SELECT workspace,slot_no FROM merge_slot WHERE workspace=?1 AND slug=?2
+                 UNION SELECT s.workspace,s.slot_no
+                 FROM (SELECT DISTINCT repo FROM task_links WHERE workspace=?1 AND slug=?2
+                       AND repo_id IS NOT NULL) l JOIN merge_slot s USING (repo)
+             )
+             INSERT INTO merge_event (workspace,slot_no,ts,kind,detail)
+             SELECT s.workspace,s.slot_no,?3,?4,{repo} || '#' || s.pr || ' ' || s.repo
+             FROM affected a JOIN merge_slot s USING (workspace,slot_no) WHERE s.pr IS NOT NULL
+               AND EXISTS(SELECT 1 FROM merge_event e WHERE e.workspace=s.workspace
+                          AND e.slot_no=s.slot_no AND e.kind IN (?5,?6))
+               AND NOT EXISTS(SELECT 1 FROM merge_event p WHERE p.workspace=s.workspace
+                              AND p.slot_no=s.slot_no AND p.kind=?4)"
+        ),
+        rusqlite::params![key, slug, now, DETACHED_LABEL_PR, LABELLED, LABEL_REQUESTED],
+    )?;
+    Ok(())
 }
 
-/// The labels overlordd added in workspace `key` and has not taken off: each slot and its `<head> <label>` detail.
-fn labels_on(db: &Db, key: &str) -> Result<Vec<(i64, String)>, Error> {
-    let mut stmt = db.conn().prepare(
-        "SELECT e.slot_no, e.detail FROM merge_event e WHERE e.workspace=?1 AND e.kind=?2
-          GROUP BY e.slot_no, e.detail
-         HAVING COUNT(*) > (SELECT COUNT(*) FROM merge_event u
-                             WHERE u.workspace=?1 AND u.slot_no=e.slot_no AND u.kind=?3 AND u.detail=e.detail)",
-    )?;
+fn detached_pr(db: &Db, key: &str, slot_no: i64) -> Result<Option<String>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT detail FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3",
+            rusqlite::params![key, slot_no, DETACHED_LABEL_PR],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Admission may be in flight or have happened already. Label withdrawal is neither proof of rejection nor
+/// cancellation, and a definite rejection closes only the corresponding attempt.
+pub(super) fn admission_dispatched(db: &Db, repo: &str, pr: i64) -> Result<bool, Error> {
+    let slot_repo = super::repo_moves::fence_repo_expr("s.workspace", "s.repo", "s.slot_no");
+    Ok(db.conn().query_row(
+        &format!("SELECT EXISTS(SELECT 1 FROM merge_event e WHERE kind=?3 AND detail=?1 || '#' || ?2
+          AND NOT EXISTS(SELECT 1 FROM merge_event r WHERE r.kind=?4 AND r.detail=CAST(e.id AS TEXT))
+          UNION ALL SELECT 1 FROM merge_slot s JOIN merge_event e ON e.workspace=s.workspace AND e.slot_no=s.slot_no
+          WHERE s.pr=?2 AND {slot_repo}=?1 AND e.kind=?5
+          UNION ALL SELECT 1 FROM merge_event p JOIN merge_event e USING (workspace,slot_no)
+          WHERE p.kind=?6 AND {DETACHED_PR_KEY}=?1 || '#' || ?2 AND e.kind=?5)"),
+        rusqlite::params![repo, pr, ADMISSION_ATTEMPT, ADMISSION_REJECTED, LABELLED, DETACHED_LABEL_PR],
+        |r| r.get(0),
+    )?)
+}
+
+fn admission_identity(db: &Db, slot: &Slot, pr: i64) -> Result<String, Error> {
+    let repo = super::repo_moves::fence_repo(db, &slot.workspace, &slot.repo, Some(slot.slot_no))?;
+    Ok(format!("{repo}#{pr}"))
+}
+
+const LATEST_LABEL_EVENT: &str = "e.id=(SELECT max(last.id) FROM merge_event last
+    WHERE last.workspace=e.workspace AND last.slot_no=e.slot_no AND last.detail=e.detail
+      AND last.kind IN (:labelled,:requested,:unlabelled))";
+
+/// A label applies to the whole PR, not the recorded head or workspace. An outstanding label must come off first.
+fn label_on_pr(db: &Db, slot: &Slot) -> Result<bool, Error> {
+    let Some(pr) = slot.pr else { return Ok(false) };
+    let repo = super::repo_moves::fence_repo(db, &slot.workspace, &slot.repo, Some(slot.slot_no))?;
+    let slot_repo = super::repo_moves::fence_repo_expr("s.workspace", "s.repo", "s.slot_no");
+    let pr_key = format!("{repo}#{pr}");
+    let previous = format!("{pr_key} {}", slot.head_sha);
+    Ok(db.conn().query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM merge_event WHERE kind=:ambiguous AND detail=:identity
+          UNION ALL SELECT 1 FROM merge_slot s
+          JOIN merge_event e ON e.workspace=s.workspace AND e.slot_no=s.slot_no
+          WHERE s.pr=:pr AND {slot_repo}=:repo
+            AND e.kind IN (:labelled,:requested) AND {LATEST_LABEL_EVENT}
+          UNION ALL SELECT 1 FROM merge_event p JOIN merge_event e USING (workspace,slot_no)
+          WHERE p.kind=:detached AND {DETACHED_PR_KEY}=:pr_key
+            AND e.kind IN (:labelled,:requested) AND {LATEST_LABEL_EVENT})"
+        ),
+        rusqlite::named_params! {
+            ":labelled": LABELLED,
+            ":requested": LABEL_REQUESTED,
+            ":unlabelled": UNLABELLED,
+            ":repo": repo,
+            ":pr": slot.pr,
+            ":ambiguous": AMBIGUOUS_WITHDRAWN,
+            ":identity": previous,
+            ":detached": DETACHED_LABEL_PR,
+            ":pr_key": pr_key,
+        },
+        |r| r.get(0),
+    )?)
+}
+
+/// Labels confirmed or requested in workspace `key` and not taken off: slot, `<head> <label>`, and confirmation.
+fn labels_on(db: &Db, key: &str) -> Result<Vec<(i64, String, bool)>, Error> {
+    let mut stmt = db.conn().prepare(&format!(
+        "SELECT e.slot_no, e.detail, e.kind=:labelled FROM merge_event e
+         WHERE e.workspace=:workspace AND e.kind IN (:labelled,:requested) AND {LATEST_LABEL_EVENT}"
+    ))?;
     let rows = stmt
-        .query_map(rusqlite::params![key, LABELLED, UNLABELLED], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-        })?
+        .query_map(
+            rusqlite::named_params! {
+                ":workspace": key,
+                ":labelled": LABELLED,
+                ":requested": LABEL_REQUESTED,
+                ":unlabelled": UNLABELLED,
+            },
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -390,7 +529,7 @@ pub async fn label(
     {
         let db = s.db();
         if !still_ready(&db, slot)?
-            || label_on(&db, key, slot.slot_no, &detail)?
+            || label_on_pr(&db, slot)?
             || event_logged(&db, key, slot.slot_no, REFUSED, head)?
         {
             return Ok(());
@@ -416,22 +555,91 @@ pub async fn label(
         );
         return Ok(());
     }
-    if gates(s, exec, slot, pr, &lane.admission_checks, now)
-        .await?
-        .is_none()
-    {
+    let Some(read) = gates(s, exec, slot, pr, &lane.admission_checks, now).await? else {
         return Ok(());
-    }
+    };
     let auth = match label_auth(&s.github, &slot.repo).await? {
         Ok(auth) => auth,
         Err(why) => return refuse(s, slot, &why, now).await,
     };
-    // A review can send the slot back while the GitHub reads are in flight.
-    if !still_ready(&s.db(), slot)? {
+    // A review or member hold can send the slot back while the GitHub reads are in flight. Once dispatch
+    // wins, a member's hold cannot be acknowledged on a head that Écluse may already be landing.
+    let attempt = {
+        let db = s.db();
+        db.tx(|_| {
+            if !still_ready(&db, slot)? || label_on_pr(&db, slot)? {
+                return Ok::<_, Error>(None);
+            }
+            let view = &read.view;
+            if view.base != slot.base {
+                super::train::pause_in(
+                    &db,
+                    slot,
+                    "GitHub's base branch changed; attach the pull request again",
+                    now,
+                )?;
+                return Ok(None);
+            }
+            if let Some(reason) = super::train::dispatch_blocker(
+                &db,
+                slot,
+                view.number,
+                view.base_repo_id,
+                view.head_repo_id,
+                &view.branch,
+                now,
+            )? {
+                super::train::pause_in(&db, slot, &reason, now)?;
+                return Ok(None);
+            }
+            event(&db, key, slot.slot_no, now, LABEL_REQUESTED, &detail)?;
+            let identity = admission_identity(&db, slot, pr)?;
+            event(&db, key, slot.slot_no, now, ADMISSION_ATTEMPT, &identity)?;
+            Ok(Some(db.conn().last_insert_rowid()))
+        })?
+    };
+    let Some(attempt) = attempt else {
         return Ok(());
+    };
+    match add_label(exec, &auth, &slot.repo, pr, label).await {
+        LabelAttempt::Applied => {}
+        LabelAttempt::Unknown(error) => return Err(error),
+        LabelAttempt::Rejected(error) => {
+            let db = s.db();
+            db.tx(|_| {
+                event(
+                    &db,
+                    key,
+                    slot.slot_no,
+                    now,
+                    ADMISSION_REJECTED,
+                    &attempt.to_string(),
+                )?;
+                event(&db, key, slot.slot_no, now, UNLABELLED, &detail)
+            })?;
+            return Err(error);
+        }
     }
-    add_label(exec, &auth, &slot.repo, pr, label).await?;
-    event(&s.db(), key, slot.slot_no, now, LABELLED, &detail)?;
+    let keep_label = {
+        let db = s.db();
+        event(&db, key, slot.slot_no, now, LABELLED, &detail)?;
+        still_ready(&db, slot)?
+    };
+    if !keep_label {
+        // Record the label first so a failed withdrawal is retried. Reuse the withdrawal path:
+        // the repository may have moved while the POST was in flight.
+        return withdraw(
+            s,
+            exec,
+            &mut Lanes::default(),
+            key,
+            slot.slot_no,
+            &detail,
+            true,
+            now,
+        )
+        .await;
+    }
     tracing::info!(
         "overlordd: slots {key}: {} labelled `{label}` for écluse on {}",
         slot.label(),
@@ -450,7 +658,7 @@ fn labelled_claim(db: &Db, slot: &Slot) -> Result<Option<Claim>, Error> {
         let prefix = format!("{} ", other.head_sha);
         if labels_on(db, &slot.workspace)?
             .iter()
-            .any(|(no, detail)| *no == other.slot_no && detail.starts_with(&prefix))
+            .any(|(no, detail, _)| *no == other.slot_no && detail.starts_with(&prefix))
         {
             return Ok(Some(claim));
         }
@@ -458,11 +666,9 @@ fn labelled_claim(db: &Db, slot: &Slot) -> Result<Option<Claim>, Error> {
     Ok(None)
 }
 
-/// Take écluse's label off every pull request overlordd labelled whose slot no longer holds it: cancelled or settled,
-/// or its head moved. A slot still ready on the head it was labelled on keeps its label, whatever the plan makes of it
-/// meanwhile: the pull request is in écluse's queue, and the plan deferring it behind another slot that shares a file
-/// would only dequeue it (and cost its build). A merged slot's label went with the merge (écluse takes it off). A slot whose lane cannot be read this pass keeps its label until it can; a
-/// failure is logged and the next round tries again.
+/// Withdraw labels left by ambiguous POSTs and confirmed labels whose slot is no longer independently ready on
+/// the labelled head. A mere plan deferral doesn't dequeue a ready slot. Écluse removes merged slots' labels.
+/// A failed withdrawal or lane read is retried next round.
 pub async fn withdraw_labels(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -477,8 +683,8 @@ pub async fn withdraw_labels(
             return;
         }
     };
-    for (slot_no, detail) in labels {
-        if let Err(e) = withdraw(s, exec, lanes, key, slot_no, &detail, now).await {
+    for (slot_no, detail, confirmed) in labels {
+        if let Err(e) = withdraw(s, exec, lanes, key, slot_no, &detail, confirmed, now).await {
             tracing::info!(
                 "overlordd: slots {key}: #{slot_no}: écluse label: {}",
                 e.message()
@@ -498,38 +704,113 @@ async fn withdraw(
     key: &str,
     slot_no: i64,
     detail: &str,
+    confirmed: bool,
     now: f64,
 ) -> Result<(), Error> {
     let Some((head, label)) = detail.split_once(' ') else {
         return Ok(());
     };
-    let slot = {
+    let (slot, detached, live_repo_key) = {
         let db = s.db();
-        let Some(slot) = slot_of_no(&db, key, slot_no)? else {
-            return Ok(());
+        let slot = slot_of_no(&db, key, slot_no)?;
+        if let Some(slot) = &slot {
+            if slot.state == SlotState::Merged {
+                return event(&db, key, slot_no, now, UNLABELLED, detail);
+            }
+            if confirmed && slot.head_sha == head && independently_ready(&db, slot)? {
+                return Ok(());
+            }
+        }
+        let detached = detached_pr(&db, key, slot_no)?;
+        let live_repo_key = match (&detached, &slot) {
+            (None, Some(slot)) => Some(super::repo_moves::fence_repo(
+                &db,
+                key,
+                &slot.repo,
+                Some(slot_no),
+            )?),
+            _ => None,
         };
-        if slot.state == SlotState::Merged {
-            return event(&db, key, slot_no, now, UNLABELLED, detail);
-        }
-        if slot.head_sha == head && independently_ready(&db, &slot)? {
-            return Ok(());
-        }
-        slot
+        (slot, detached, live_repo_key)
     };
-    let Some(pr) = slot.pr else { return Ok(()) };
-    lanes.of(&s.db, exec, &s.github, key, &slot).await?;
-    let auth = label_auth(&s.github, &slot.repo)
+    let (repo_key, recorded_name, pr) = if let Some(detached) = detached.as_deref() {
+        parse_detached_pr(detached)?
+    } else if let (Some(slot), Some(repo_key)) = (&slot, live_repo_key.as_deref()) {
+        let Some(pr) = slot.pr else { return Ok(()) };
+        if !repo_key.starts_with("id:") {
+            // Legacy slots without a known repository ID keep their existing lane check.
+            lanes.of(&s.db, exec, &s.github, key, slot).await?;
+        }
+        (repo_key, slot.repo.as_str(), pr)
+    } else {
+        return Ok(());
+    };
+    // A repository can move or its old name can be reused. A known ID that cannot be resolved
+    // must not fall back to the recorded name.
+    let repo = if let Some(id) = repo_key.strip_prefix("id:") {
+        let id = id.parse().map_err(Error::internal)?;
+        let auth = repo_auth(&s.db, exec, &s.github, key, recorded_name).await?;
+        let exec = Arc::clone(exec);
+        let name = tokio::task::spawn_blocking(move || {
+            super::gh::repo_name_of_id(exec.as_ref(), id, &auth)
+        })
+        .await
+        .map_err(Error::internal)??;
+        let Some(name) = name else { return Ok(()) };
+        Cow::Owned(name)
+    } else {
+        Cow::Borrowed(recorded_name)
+    };
+    let auth = label_auth(&s.github, &repo)
         .await?
         .map_err(Error::Unavailable)?;
-    remove_label(exec, &auth, &slot.repo, pr, label).await?;
-    event(&s.db(), key, slot_no, now, UNLABELLED, detail)?;
+    let removed = remove_label(exec, &auth, &repo, pr, label).await?;
+    if !removed && !confirmed {
+        // A 404 can precede a timed-out POST taking effect. Keep reconciling and don't submit another POST.
+        return Ok(());
+    }
+    {
+        let db = s.db();
+        db.tx(|_| {
+            if !confirmed {
+                // A positive DELETE removes the label, but cannot settle the possibly accepted queue attempt.
+                let identity = if let Some(detached) = detached_pr(&db, key, slot_no)? {
+                    let (identity, _) = detached
+                        .split_once(' ')
+                        .ok_or_else(|| Error::internal("invalid detached Écluse pull request"))?;
+                    identity.to_owned()
+                } else if let Some(slot) = &slot {
+                    admission_identity(&db, slot, pr)?
+                } else {
+                    return Err(Error::internal("missing detached Écluse pull request"));
+                };
+                event(
+                    &db,
+                    key,
+                    slot_no,
+                    now,
+                    AMBIGUOUS_WITHDRAWN,
+                    &format!("{identity} {head}"),
+                )?;
+            }
+            event(&db, key, slot_no, now, UNLABELLED, detail)
+        })?;
+    }
     tracing::info!(
-        "overlordd: slots {key}: {} unlabelled `{label}` ({}, head {})",
-        slot.label(),
-        slot.state.as_str(),
-        short(&slot.head_sha)
+        "overlordd: slots {key}: #{slot_no} unlabelled `{label}` from {repo}#{pr} (head {})",
+        short(head)
     );
     Ok(())
+}
+
+fn parse_detached_pr(detail: &str) -> Result<(&str, &str, i64), Error> {
+    let (identity, name) = detail
+        .split_once(' ')
+        .ok_or_else(|| Error::internal("invalid detached Écluse pull request"))?;
+    let (repo, pr) = identity
+        .rsplit_once('#')
+        .ok_or_else(|| Error::internal("invalid detached Écluse pull request identity"))?;
+    Ok((repo, name, pr.parse().map_err(Error::internal)?))
 }
 
 /// Ready `slot`'s head fails the ready gate ([`not_ready`]) as écluse would get it: the slot goes back to `preparing`
@@ -591,7 +872,8 @@ async fn unready(s: &Swarm, slot: &Slot, problem: &NotReady, now: f64) -> Result
 fn independently_ready(db: &Db, slot: &Slot) -> Result<bool, Error> {
     Ok(slot.state == SlotState::Ready
         && slot.hold.is_none()
-        && super::train::carrying_slot(db, &slot.workspace, slot.slot_no)?.is_none())
+        && super::train::carrying_slot(db, &slot.workspace, slot.slot_no)?.is_none()
+        && super::train::hold_blocker(db, slot)?.is_none())
 }
 
 fn still_ready(db: &Db, slot: &Slot) -> Result<bool, Error> {

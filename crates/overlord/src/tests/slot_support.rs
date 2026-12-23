@@ -31,6 +31,7 @@ pub fn ready_slot(db: &Db, key: &str, r: &ReadySlot<'_>, now: f64) -> Slot {
         key,
         &NewOrder {
             repo: r.repo,
+            repo_id: None,
             base: r.base,
             default_base: r.base,
             slug: r.slug,

@@ -460,6 +460,7 @@ Cases: `pr-checks-done` checks on your pull request (`target` its URL); `trunk-c
                     Opt::string("repo").help("the repository as owner/name, e.g. acme/app (the CLI defaults to its checkout's origin)"),
                     Opt::string("base").help("the branch the train merges into, e.g. main; default: the repository's default branch"),
                     Opt::string("driver").help("the session building the train branch; default: this caller"),
+                    Opt::string("branch").help("the dedicated train/<slug> output; when omitted, the declaration returns the reserved branch to use"),
                     Opt::strings("slots").help("a slot to carry, one per value, in the order the train merges them, e.g. [\"451\", \"452\"]"),
                     Opt::string("note").help("one line on why the train is declared, shown with it"),
                 ])),
@@ -473,7 +474,7 @@ Cases: `pr-checks-done` checks on your pull request (`target` its URL); `trunk-c
                     Opt::int("id").help("a declared train's id, when it has no slot of its own yet"),
                     Opt::int("carried").required().help("the slot to carry"),
                 ])),
-                ("drop", keyed_verb("Take a slot off a merge train when it cannot be fixed on the train: it returns to its own head and readiness gate. Then remove its commits from the train branch.\n\nName the train by its own `slot` or a declared train's `id`. Run by its driver, the orchestrator or the main session; refused for a train already ended or merged.", vec![
+                ("drop", keyed_verb("Take a slot off a merge train and return it to its own head and readiness gate. Then remove its commits from the train branch. If the slot is held, this train ends instead: its combined output cannot be reused, and all its slots return to their own pull requests with their holds unchanged.\n\nName the train by its own `slot` or a declared train's `id`. Run by its driver, the orchestrator or the main session; refused for a train already ended or merged.", vec![
                     Opt::int("slot").help("the train's own slot; omit it and name a declared train by `id`"),
                     Opt::int("id").help("a declared train's id, when it has no slot of its own yet"),
                     Opt::int("carried").required().help("the carried slot to take off"),

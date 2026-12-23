@@ -333,8 +333,10 @@ fn declared_train(retired: bool) -> Fixture {
             KEY,
             &crate::merge::train::NewTrain {
                 repo: "o/r",
+                repo_id: 1,
                 base: "main",
                 driver: "Ann",
+                branch: Some("train/fix"),
                 slots: &[1, 2],
                 note: None,
             },

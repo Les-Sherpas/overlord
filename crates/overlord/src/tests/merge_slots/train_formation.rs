@@ -27,6 +27,8 @@ impl Suite {
                 &second.to_string(),
                 "--note",
                 "one stack for the crates",
+                "--branch",
+                "train/fix-two",
             ],
         );
         assert_eq!(declared.code, 0, "{}{}", declared.out, declared.err);
@@ -42,7 +44,10 @@ impl Suite {
             assert_eq!(self.update(slot, &["--ready"]).code, 0);
         }
         self.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10, #11\n");
-        let train_slot = self.order("fix-two", &[]).slot();
+        lock(&self.gh.views)
+            .get_mut(&format!("{STORED}#20"))
+            .unwrap()["headRefName"] = json!("train/fix-two");
+        let train_slot = self.order("fix-two", &["--branch", "train/fix-two"]).slot();
         let adopted = self.attach(train_slot, 20);
         assert_eq!(adopted.code, 0, "{}{}", adopted.out, adopted.err);
         train_slot
@@ -340,6 +345,821 @@ fn slots_are_put_on_and_taken_off_a_declared_train_by_its_id_and_an_ordered_one_
 }
 
 #[test]
+fn train_declaration_rolls_back_if_an_ordered_or_preparing_carriage_is_held() {
+    for attached in [false, true] {
+        let s = Suite::new();
+        let first = s.order("fix-one", &[]).slot();
+        let held = s.order("fix-one", &[]).slot();
+        if attached {
+            s.pr(REPO, 11, "OPEN", "main", HEAD2);
+            assert_eq!(s.attach(held, 11).code, 0);
+        }
+        assert_eq!(
+            s.update(held, &["--hold=true", "--reason", "wait for approval"])
+                .code,
+            0
+        );
+        let db = s.db();
+        let new = crate::merge::train::NewTrain {
+            repo: REPO,
+            repo_id: s.gh.repo(REPO).unwrap()["id"].as_i64().unwrap(),
+            base: "main",
+            driver: ANN,
+            branch: None,
+            slots: &[first, held],
+            note: None,
+        };
+        let refused = crate::merge::train::declare_train(&db, KEY, &new, T0).unwrap_err();
+        assert!(refused.message().contains("wait for approval"));
+        assert_eq!(crate::merge::train::open_trains_of(&db, KEY).unwrap(), []);
+        assert_eq!(active_members(&db, KEY).unwrap(), []);
+        assert_eq!(count_events(&db, KEY, first, "carried").unwrap(), 0);
+
+        assert_eq!(s.update(held, &["--hold=false"]).code, 0);
+        let (_, taken) = crate::merge::train::declare_train(&db, KEY, &new, T0).unwrap();
+        assert_eq!(
+            taken.iter().map(|slot| slot.slot_no).collect::<Vec<_>>(),
+            [first, held]
+        );
+    }
+}
+
+#[test]
+fn a_member_hold_blocks_train_readiness_and_call_until_released() {
+    let s = Suite::new();
+    s.declared_from_ordered_slots();
+    let train = s.train_slot_adopting_the_declaration();
+    let hold = ["--hold=true", "--reason", "wait for approval"];
+
+    assert_eq!(s.update(1, &hold).code, 0);
+    assert!(
+        s.update(train, &["--ready"])
+            .error()
+            .contains("wait for approval")
+    );
+    assert_eq!(s.slot(train).state.as_str(), "preparing");
+
+    assert_eq!(s.update(1, &["--hold=false"]).code, 0);
+    assert_eq!(s.update(train, &["--ready"]).code, 0);
+    assert_eq!(s.update(1, &hold).code, 0);
+    assert!(s.call(train).error().contains("wait for approval"));
+    assert_eq!(s.slot(train).state.as_str(), "preparing");
+
+    assert_eq!(s.update(1, &["--hold=false"]).code, 0);
+    assert_eq!(s.update(train, &["--ready"]).code, 0);
+    assert_eq!(s.call(train).code, 0);
+    assert_eq!(s.update(1, &hold).code, 0);
+    let stopped = s.slot(train);
+    assert_eq!(stopped.state.as_str(), "preparing");
+    assert_eq!(stopped.called_ts, None);
+    assert!(stopped.note.unwrap().contains("wait for approval"));
+}
+
+#[test]
+fn dropping_a_held_carriage_ends_only_its_train_and_blocks_every_head_of_its_pr() {
+    let s = Suite::new();
+    let id = s.declared_from_ordered_slots();
+    let train = s.train_slot_adopting_the_declaration();
+    assert_eq!(s.update(train, &["--ready"]).code, 0);
+    assert_eq!(s.call(train).code, 0);
+    assert_eq!(
+        s.update(1, &["--hold=true", "--reason", "wait for approval"])
+            .code,
+        0
+    );
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD3, "Carries #10, #11\n");
+    let dropped = s.train(
+        Some(ANN),
+        "drop",
+        &[
+            "--slot",
+            &train.to_string(),
+            "--carried",
+            "1",
+            "--note",
+            "ship the other patch",
+        ],
+    );
+    assert_eq!(dropped.code, 0, "{}", dropped.out);
+    assert_eq!(s.slot(1).hold.as_deref(), Some("wait for approval"));
+    assert_eq!(
+        train_of_id(&s.db(), KEY, id).unwrap().unwrap().state,
+        TrainState::Ended
+    );
+    assert_eq!(s.slot(1).state.as_str(), "preparing");
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD3, "Ticket: fix-two\n");
+    let refused = s.update(train, &["--head", HEAD3, "--ready"]);
+    assert!(
+        refused
+            .error()
+            .contains("train ended after a held carriage left"),
+        "{}",
+        refused.out
+    );
+    assert_eq!(
+        s.call(2).code,
+        0,
+        "the unheld member can still land on its own"
+    );
+    let other = s.ready("fix-two", 30, HEAD2, &[]);
+    let refused = s.train(
+        Some(ANN),
+        "add",
+        &[
+            "--slot",
+            &other.to_string(),
+            "--carried",
+            &train.to_string(),
+        ],
+    );
+    assert!(
+        refused
+            .error()
+            .contains("train ended after a held carriage left"),
+        "{}",
+        refused.out
+    );
+}
+
+#[test]
+fn a_held_drop_during_assembly_retires_its_output_even_without_carries_prose() {
+    let s = Suite::new();
+    let id = s.declared_from_ordered_slots().to_string();
+    assert_eq!(
+        s.update(1, &["--hold=true", "--reason", "wait for approval"])
+            .code,
+        0
+    );
+    let dropped = s.train(
+        Some(ANN),
+        "drop",
+        &[
+            "--id",
+            &id,
+            "--carried",
+            "1",
+            "--note",
+            "ship the other patch",
+        ],
+    );
+    assert_eq!(dropped.code, 0, "{}", dropped.out);
+    s.pr_body(REPO, 11, "OPEN", "main", HEAD2, "Ticket: fix-one\n");
+    assert_eq!(s.attach(2, 11).code, 0);
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Ticket: fix-two\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
+    let train = s.order("fix-two", &["--branch", "train/fix-two"]).slot();
+    let refused = s.attach(train, 20);
+    assert!(
+        refused
+            .error()
+            .contains("train ended after a held carriage left"),
+        "{}",
+        refused.out
+    );
+    s.pr_body(REPO, 22, "OPEN", "main", HEAD3, "Ticket: fix-one\n");
+    let base_id = s.gh.repo(REPO).unwrap()["id"].as_i64().unwrap();
+    let fork = s.order("fix-one", &["--branch", "feat/fork"]).slot();
+    {
+        let mut views = lock(&s.gh.views);
+        let view = views.get_mut(&format!("{STORED}#22")).unwrap();
+        view["headRefName"] = json!("train/fix-two");
+        view["headRepositoryId"] = json!(null);
+    }
+    assert!(
+        s.attach(fork, 22)
+            .error()
+            .contains("did not prove the source")
+    );
+    lock(&s.gh.views).get_mut(&format!("{STORED}#22")).unwrap()["headRepositoryId"] =
+        json!(base_id + 1);
+    assert_eq!(
+        s.attach(fork, 22).code,
+        0,
+        "a fork's distinct branch is not retired"
+    );
+    assert_eq!(s.update(fork, &["--ready"]).code, 0);
+    assert_eq!(s.slot(1).hold.as_deref(), Some("wait for approval"));
+    assert_eq!(s.update(2, &["--ready"]).code, 0);
+    assert_eq!(s.call(2).code, 0);
+    s.pr_body(REPO, 21, "OPEN", "main", HEAD3, "Ticket: fix-one\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#21")).unwrap()["headRefName"] =
+        json!("train/fix-one");
+    let other = s.order("fix-one", &["--branch", "train/fix-one"]).slot();
+    assert_eq!(
+        s.attach(other, 21).code,
+        0,
+        "another ticket's branch was not retired"
+    );
+}
+
+#[test]
+fn a_legacy_declaration_retires_its_unique_proven_pending_output_before_reattach() {
+    let s = Suite::new();
+    let id = s.declared_from_ordered_slots();
+    let output = s.order("fix-two", &["--branch", "train/fix-two"]).slot();
+    let repo_id = s.gh.repo(REPO).unwrap()["id"].as_i64().unwrap();
+    let db = s.db();
+    db.conn()
+        .execute(
+            "DELETE FROM merge_event WHERE workspace=?1 AND slot_no=-?2",
+            rusqlite::params![KEY, id],
+        )
+        .unwrap();
+    db.conn()
+        .execute(
+            "UPDATE task_links SET repo_id=?1 WHERE workspace=?2 AND slot_no=?3",
+            rusqlite::params![repo_id, KEY, output],
+        )
+        .unwrap();
+    let observed = Slot {
+        pr: Some(20),
+        ..s.slot(output)
+    };
+    crate::merge::train::record_source_in(&db, &observed, Some(repo_id), "train/fix-two", T0)
+        .unwrap();
+    assert_eq!(s.update(1, &["--hold=true", "--reason", "wait"]).code, 0);
+    let response = s.train(
+        Some(ANN),
+        "drop",
+        &[
+            "--id",
+            &id.to_string(),
+            "--carried",
+            "1",
+            "--note",
+            "keep it out",
+        ],
+    );
+    assert_eq!(response.code, 0, "{}", response.out);
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Ticket: fix-two\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
+    assert!(
+        s.attach(output, 20)
+            .error()
+            .contains("train ended after a held carriage left")
+    );
+}
+
+#[test]
+fn a_held_departure_can_end_an_old_declaration_without_an_output() {
+    let s = Suite::new();
+    let id = s.declared_from_ordered_slots();
+    let db = s.db();
+    db.conn()
+        .execute(
+            "DELETE FROM merge_event WHERE workspace=?1 AND slot_no=-?2",
+            rusqlite::params![KEY, id],
+        )
+        .unwrap();
+    assert_eq!(s.update(1, &["--hold=true", "--reason", "wait"]).code, 0);
+    let response = s.train(
+        Some(ANN),
+        "drop",
+        &[
+            "--id",
+            &id.to_string(),
+            "--carried",
+            "1",
+            "--note",
+            "keep it out",
+        ],
+    );
+    assert_eq!(response.code, 0, "{}", response.out);
+    assert_eq!(
+        train_of_id(&db, KEY, id).unwrap().unwrap().state,
+        TrainState::Ended
+    );
+    assert!(s.slot(1).hold.is_some());
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Ticket: fix-two\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
+    let ordinary = s.order("fix-two", &[]).slot();
+    assert_eq!(
+        s.attach(ordinary, 20).code,
+        0,
+        "there was no proven output to retire"
+    );
+}
+
+#[test]
+fn ambiguous_old_candidates_cannot_consume_a_pending_output() {
+    let s = Suite::new();
+    let id = s.declared_from_ordered_slots();
+    let output = s.order("fix-two", &["--branch", "train/fix-two"]).slot();
+    let other = s.order("fix-one", &["--branch", "train/fix-one"]).slot();
+    let repo_id = s.gh.repo(REPO).unwrap()["id"].as_i64().unwrap();
+    let db = s.db();
+    db.conn()
+        .execute(
+            "DELETE FROM merge_event WHERE workspace=?1 AND slot_no=-?2",
+            rusqlite::params![KEY, id],
+        )
+        .unwrap();
+    db.conn()
+        .execute(
+            "UPDATE task_links SET repo_id=?1 WHERE workspace=?2 AND slot_no IN (?3,?4)",
+            rusqlite::params![repo_id, KEY, output, other],
+        )
+        .unwrap();
+    assert_eq!(
+        s.update(1, &["--hold=true", "--reason", "keep it out"])
+            .code,
+        0
+    );
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Ticket: fix-two\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
+    assert!(
+        s.attach(output, 20)
+            .error()
+            .contains("ambiguous old train declaration")
+    );
+    assert!(
+        crate::store::task_links::pending_of_slot(&db, KEY, output)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        train_of_id(&db, KEY, id).unwrap().unwrap().state,
+        TrainState::Assembling
+    );
+}
+
+#[test]
+fn pending_train_outputs_and_carriage_memberships_cannot_claim_each_other() {
+    let s = Suite::new();
+    let slot = s
+        .order("fix-one", &["--branch", "train/prospective"])
+        .slot();
+    let id = s.declared_from_ordered_slots();
+    let declared = id.to_string();
+    let add = ["--id", &declared, "--carried", &slot.to_string()];
+    assert_eq!(s.train(Some(ANN), "add", &add).code, 0);
+    let response = s.train(
+        Some(ANN),
+        "declare",
+        &[
+            "--repo",
+            REPO,
+            "--base",
+            "release",
+            "--branch",
+            "train/prospective",
+        ],
+    );
+    assert!(response.error().contains("rides another train"));
+
+    let reserved = s.order("fix-one", &["--branch", "train/fix-two"]).slot();
+    let response = s.train(
+        Some(ANN),
+        "add",
+        &["--id", &declared, "--carried", &reserved.to_string()],
+    );
+    assert!(response.error().contains("a train never carries a train"));
+    assert!(
+        crate::merge::train::carrying_slot(&s.db(), KEY, reserved)
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn an_attach_cannot_claim_a_reserved_output_on_a_stale_holder_read() {
+    let s = Suite::new();
+    let id = s.declared_from_ordered_slots();
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Ticket: fix-two\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
+    let output = s.order("fix-two", &["--branch", "train/fix-two"]).slot();
+    let db = s.db();
+    s.gh.after_pr_read(REPO, 20, move || {
+        db.conn()
+            .execute(
+                "UPDATE merge_slot SET session='Bob' WHERE workspace=?1 AND slot_no=?2",
+                rusqlite::params![KEY, output],
+            )
+            .unwrap();
+    });
+    let refused = s.attach(output, 20);
+    assert!(refused.error().contains("changed while attaching"));
+    assert!(s.slot(output).pr.is_none());
+    assert_eq!(
+        train_of_id(&s.db(), KEY, id).unwrap().unwrap().state,
+        TrainState::Assembling
+    );
+}
+
+#[test]
+fn carries_cannot_transfer_another_lanes_reserved_output() {
+    let s = Suite::new();
+    let first = s.declared_from_ordered_slots();
+    let carried = s.order("fix-one", &["--base", "release"]).slot();
+    let carriers = carried.to_string();
+    let declare = |branch| {
+        s.train(
+            Some(ANN),
+            "declare",
+            &[
+                "--repo", REPO, "--base", "release", "--branch", branch, "--slots", &carriers,
+            ],
+        )
+    };
+    assert!(
+        declare("train/fix-two")
+            .error()
+            .contains("already belongs to an open train")
+    );
+    assert!(
+        crate::merge::train::carrying_slot(&s.db(), KEY, carried)
+            .unwrap()
+            .is_none()
+    );
+    let second = declare("train/release");
+    assert_eq!(second.code, 0, "{}", second.out);
+    let second = second.json()["id"].as_i64().unwrap();
+    let candidate = s
+        .order(
+            "fix-two",
+            &["--base", "release", "--branch", "feat/release"],
+        )
+        .slot();
+    s.pr_body(REPO, 20, "OPEN", "release", HEAD20, "Carries #10\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
+    assert!(
+        s.attach(candidate, 20)
+            .error()
+            .contains("reserved by another train")
+    );
+    assert!(s.slot(candidate).pr.is_none());
+    s.pr_body(REPO, 20, "OPEN", "release", HEAD20, "Ticket: fix-two\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/release");
+    let attached = s.attach(candidate, 20);
+    assert_eq!(attached.code, 0, "{}", attached.out);
+    assert_eq!(
+        train_of_id(&s.db(), KEY, first).unwrap().unwrap().state,
+        TrainState::Assembling
+    );
+    assert_eq!(
+        train_of_id(&s.db(), KEY, second).unwrap().unwrap().state,
+        TrainState::Live
+    );
+}
+
+#[test]
+fn an_active_carriage_cannot_acknowledge_a_hold_after_the_train_merges() {
+    let s = Suite::new();
+    s.declared_from_ordered_slots();
+    let no = s.train_slot_adopting_the_declaration();
+    let train_slot = s.slot(no);
+    let db = s.db();
+    merged_in(&db, KEY, &train_slot, T0).unwrap();
+    let refused = crate::merge::slots::refresh(
+        &db,
+        KEY,
+        1,
+        &crate::merge::slots::Update {
+            hold: Some(crate::merge::slots::HoldEdit::Hold("wait".to_owned())),
+            ..Default::default()
+        },
+        T0 + 1.0,
+    )
+    .unwrap_err();
+    assert!(refused.message().contains("train already merged"));
+    assert!(
+        crate::merge::slots::slot_of_no(&db, KEY, 1)
+            .unwrap()
+            .unwrap()
+            .hold
+            .is_none()
+    );
+}
+
+#[test]
+fn a_learned_destination_id_fences_a_legacy_pr_alias_without_link_ids() {
+    let s = Suite::new();
+    let original = s.ready("fix-two", 20, HEAD20, &[]);
+    let db = s.db();
+    let alias = "/other";
+    init_workspace(&db, alias, "Al", T0, &WorkspaceFields::default()).unwrap();
+    db.conn()
+        .execute(
+            "DELETE FROM task_links WHERE workspace=?1 AND slot_no=?2",
+            rusqlite::params![KEY, original],
+        )
+        .unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO subjects (workspace,slug,title,session,created_ts)
+        VALUES (?1,'alias','','Al',?2)",
+            rusqlite::params![alias, T0],
+        )
+        .unwrap();
+    db.conn().execute(
+        "INSERT INTO merge_slot (workspace,slot_no,repo,pr,base,slug,session,state,head_sha,ordered_ts,phase_ts,updated_ts)
+         VALUES (?1,1,?2,20,'main','alias','Al','preparing',?3,?4,?4,?4)",
+        rusqlite::params![alias, STORED, HEAD20, T0],
+    ).unwrap();
+    let slot = s.slot(original);
+    db.tx(|_| {
+        assert!(
+            crate::merge::train::dispatch_blocker(
+                &db,
+                &slot,
+                Some(20),
+                Some(42),
+                Some(42),
+                "feat/resolved",
+                T0
+            )?
+            .is_none()
+        );
+        crate::merge::train::record_land_dispatch_in(&db, &slot, T0)?;
+        Ok::<_, overlord_core::Error>(())
+    })
+    .unwrap();
+    let refused = crate::merge::slots::refresh(
+        &db,
+        alias,
+        1,
+        &crate::merge::slots::Update {
+            hold: Some(crate::merge::slots::HoldEdit::Hold("wait".to_owned())),
+            ..Default::default()
+        },
+        T0 + 1.0,
+    )
+    .unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("already handed this pull request off")
+    );
+}
+
+#[test]
+fn an_ordinary_native_dispatch_fences_late_holds_on_its_pr_alias() {
+    let s = Suite::new();
+    let original = s.ready("fix-two", 20, HEAD20, &[]);
+    let db = s.db();
+    let alias = "/other";
+    init_workspace(&db, alias, "Al", T0, &WorkspaceFields::default()).unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO subjects (workspace,slug,title,session,created_ts)
+        VALUES (?1,'alias','','Al',?2)",
+            rusqlite::params![alias, T0],
+        )
+        .unwrap();
+    db.conn().execute(
+        "INSERT INTO merge_slot (workspace,slot_no,repo,pr,base,slug,session,state,head_sha,ordered_ts,phase_ts,updated_ts)
+         VALUES (?1,1,?2,20,'main','alias','Al','preparing',?3,?4,?4,?4)",
+        rusqlite::params![alias, STORED, HEAD20, T0],
+    ).unwrap();
+    crate::merge::train::record_land_dispatch_in(&db, &s.slot(original), T0).unwrap();
+    let refused = crate::merge::slots::refresh(
+        &db,
+        alias,
+        1,
+        &crate::merge::slots::Update {
+            hold: Some(crate::merge::slots::HoldEdit::Hold("wait".to_owned())),
+            ..Default::default()
+        },
+        T0 + 1.0,
+    )
+    .unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("already handed this pull request off")
+    );
+}
+
+#[test]
+fn an_assembling_output_cannot_acknowledge_a_hold_after_handoff() {
+    let s = Suite::new();
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Ticket: fix-two\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
+    let own = s.order("fix-two", &["--branch", "train/fix-two"]).slot();
+    assert_eq!(s.attach(own, 20).code, 0);
+    crate::merge::slots::event(
+        &s.db(),
+        KEY,
+        own,
+        T0,
+        crate::merge::ecluse::LABELLED,
+        &format!("{HEAD20} queue"),
+    )
+    .unwrap();
+    let _ = s.declared_from_ordered_slots();
+    for no in [own, own + 1] {
+        let refused = s.update(no, &["--hold=true", "--reason", "wait for approval"]);
+        assert!(
+            refused
+                .error()
+                .contains("already handed this pull request off"),
+            "{}",
+            refused.out
+        );
+        assert!(s.slot(no).hold.is_none());
+    }
+}
+
+#[test]
+fn a_live_train_matches_renamed_repo_and_branch_aliases_even_with_no_local_slot() {
+    let s = Suite::new();
+    let id = s.declared_from_ordered_slots();
+    let own = s.train_slot_adopting_the_declaration();
+    let db = s.db();
+    let repo_id = db
+        .conn()
+        .query_row(
+            "SELECT repo_id FROM task_links WHERE workspace=?1 AND slot_no=?2",
+            rusqlite::params![KEY, own],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap();
+    let renamed = "renamed/repo";
+    let key = "/other";
+    init_workspace(&db, key, "Al", T0, &WorkspaceFields::default()).unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO subjects (workspace,slug,title,session,created_ts)
+        VALUES (?1,'alias','','Al',?2)",
+            rusqlite::params![key, T0],
+        )
+        .unwrap();
+    for (pr, branch) in [(20, "another-head"), (21, "train/fix-two")] {
+        db.conn().execute(
+            "INSERT INTO merge_slot (workspace,slot_no,repo,pr,base,slug,session,state,head_sha,ordered_ts,phase_ts,updated_ts)
+             VALUES (?1,?2,?3,?2,'release','alias','Al','called',?4,?5,?5,?5)",
+            rusqlite::params![key, pr, renamed, HEAD20, T0],
+        ).unwrap();
+        db.conn().execute(
+            "INSERT INTO task_links (workspace,slug,repo,pr,state,branch,how,slot_no,seen_ts,repo_id)
+             VALUES (?1,'alias',?2,?3,'open',?4,'merge-slot',?3,?5,?6)",
+            rusqlite::params![key, renamed, pr, branch, T0, repo_id],
+        ).unwrap();
+        let alias = crate::merge::slots::slot_of_no(&db, key, pr)
+            .unwrap()
+            .unwrap();
+        crate::merge::train::record_source_in(&db, &alias, Some(repo_id), branch, T0).unwrap();
+    }
+    db.conn()
+        .execute("UPDATE merge_train SET slot_no=NULL WHERE id=?1", [id])
+        .unwrap();
+    let hold = crate::merge::slots::Update {
+        hold: Some(crate::merge::slots::HoldEdit::Hold("wait".to_owned())),
+        ..Default::default()
+    };
+    crate::merge::slots::refresh(&db, KEY, 1, &hold, T0 + 1.0).unwrap();
+    for pr in [20, 21] {
+        let slot = crate::merge::slots::slot_of_no(&db, key, pr)
+            .unwrap()
+            .unwrap();
+        assert_eq!(slot.state.as_str(), "preparing");
+        assert!(
+            crate::merge::train::hold_blocker(&db, &slot)
+                .unwrap()
+                .unwrap()
+                .contains("held in another workspace")
+        );
+    }
+    crate::merge::slots::refresh(
+        &db,
+        KEY,
+        1,
+        &crate::merge::slots::Update {
+            hold: Some(crate::merge::slots::HoldEdit::Release),
+            ..Default::default()
+        },
+        T0 + 2.0,
+    )
+    .unwrap();
+    crate::merge::slots::event(
+        &db,
+        key,
+        20,
+        T0 + 3.0,
+        crate::merge::ecluse::LABELLED,
+        &format!("{HEAD20} queue"),
+    )
+    .unwrap();
+    let refused = crate::merge::slots::refresh(&db, KEY, 1, &hold, T0 + 4.0).unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("already handed this pull request off")
+    );
+}
+
+#[test]
+fn merging_a_held_carriage_outside_ends_its_train_and_keeps_the_output_fenced_after_repo_rename() {
+    let s = Suite::new();
+    let id = s.declared_from_ordered_slots();
+    let no = s.train_slot_adopting_the_declaration();
+    assert_eq!(
+        s.update(1, &["--hold=true", "--reason", "keep this out"])
+            .code,
+        0
+    );
+    let db = s.db();
+    let carriage = active_members(&db, KEY)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.slot_no == 1)
+        .unwrap();
+    assert!(crate::merge::train::carried_settled_outside(&db, KEY, &carriage, true, T0).unwrap());
+    assert_eq!(
+        train_of_id(&db, KEY, id).unwrap().unwrap().state,
+        TrainState::Ended
+    );
+    let repo_id = db
+        .conn()
+        .query_row(
+            "SELECT repo_id FROM task_links WHERE workspace=?1 AND slot_no=?2",
+            rusqlite::params![KEY, no],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap();
+    let moved = crate::store::task_links::Moved {
+        repo_id,
+        to: "other/renamed".to_owned(),
+        deleted: false,
+    };
+    crate::merge::repo_moves::adopt_repo(&db, KEY, REPO, repo_id + 1, &[moved]).unwrap();
+    let slot = crate::merge::slots::slot_of_no(&db, KEY, no)
+        .unwrap()
+        .unwrap();
+    assert_eq!(slot.repo, "other/renamed");
+    assert!(
+        crate::merge::train::hold_blocker(&db, &slot)
+            .unwrap()
+            .unwrap()
+            .contains("train ended")
+    );
+}
+
+#[test]
+fn a_held_declaration_cannot_adopt_an_already_dispatched_pr() {
+    let s = Suite::new();
+    let own = s.ready("fix-two", 20, HEAD20, &[]);
+    let id = s.declared_from_ordered_slots();
+    for (slot, pr, head) in [(2, 10, SHA), (3, 11, HEAD2)] {
+        s.pr_body(REPO, pr, "OPEN", "main", head, "Ticket: fix-one\n");
+        assert_eq!(s.attach(slot, pr).code, 0);
+    }
+    assert_eq!(
+        s.update(2, &["--hold=true", "--reason", "wait for approval"])
+            .code,
+        0
+    );
+    crate::merge::slots::event(
+        &s.db(),
+        KEY,
+        own,
+        T0,
+        crate::merge::ecluse::LABELLED,
+        &format!("{HEAD20} queue"),
+    )
+    .unwrap();
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10, #11\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
+    let refused = s.attach(own, 20);
+    assert!(
+        refused
+            .error()
+            .contains("held declaration needs a new pull request")
+    );
+    assert_eq!(
+        train_of_id(&s.db(), KEY, id).unwrap().unwrap().state,
+        TrainState::Assembling
+    );
+}
+
+#[test]
+fn a_member_hold_cannot_be_acknowledged_if_its_own_pr_was_handed_off() {
+    let s = Suite::new();
+    let member = s.ready("fix-one", 10, SHA, &[]);
+    crate::merge::slots::event(&s.db(), KEY, member, T0, crate::merge::land::MERGED, HEAD3)
+        .unwrap();
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10\n");
+    let train = s.order("fix-two", &[]).slot();
+    assert_eq!(s.attach(train, 20).code, 0);
+    let refused = s.update(member, &["--hold=true", "--reason", "wait for approval"]);
+    assert!(
+        refused
+            .error()
+            .contains("already handed this pull request off")
+    );
+    assert_eq!(s.slot(member).hold, None);
+}
+
+#[test]
 fn a_train_never_carries_a_slot_of_another_repository() {
     let s = Suite::new();
     let db = s.db();
@@ -348,6 +1168,7 @@ fn a_train_never_carries_a_slot_of_another_repository() {
         KEY,
         &crate::merge::slots::NewOrder {
             repo: "Other/repo",
+            repo_id: None,
             base: "main",
             default_base: "main",
             slug: "fix-one",
@@ -367,8 +1188,10 @@ fn a_train_never_carries_a_slot_of_another_repository() {
         KEY,
         &crate::merge::train::NewTrain {
             repo: REPO,
+            repo_id: s.gh.repo(REPO).unwrap()["id"].as_i64().unwrap(),
             base: "main",
             driver: ANN,
+            branch: None,
             slots: &[foreign.slot_no],
             note: None,
         },
@@ -594,6 +1417,8 @@ fn a_train_s_own_slot_never_waits_on_the_slots_it_carries_and_is_called_once_rea
     let declared = train_of_id(&db, KEY, id).unwrap().unwrap();
     let members = active_members(&db, KEY).unwrap();
     s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10, #11, #999\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
     let refused = s.attach(train_slot, 20);
     assert_eq!(refused.code, 1, "{}", refused.out);
     assert!(
@@ -610,6 +1435,8 @@ fn a_train_s_own_slot_never_waits_on_the_slots_it_carries_and_is_called_once_rea
     );
 
     s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10, #11\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
     assert_eq!(s.attach(train_slot, 20).code, 0);
     assert_eq!(s.slot(train_slot).depends, Vec::<i64>::new());
     assert_eq!(

@@ -8,6 +8,7 @@
 //! columns (13a's merge tables), the readiness, ETA and progress writers, the role and coordinator columns.
 
 use overlord_core::Error;
+use overlord_core::clock::{Clock, SystemClock};
 use overlord_core::json::repr;
 use overlord_core::levels::{Level, parse_level};
 use overlord_core::placement::PlacementInputs;
@@ -905,9 +906,16 @@ pub fn close(
     })
 }
 
-/// Delete a ticket. Refused while it is open and held: its session may be working it. Checked in the transaction that
-/// deletes, so a ticket assigned meanwhile is seen.
+/// Delete a ticket after its merge slots depart.
+///
+/// # Errors
+/// Refuses deletion while a session holds the open ticket or a merged train still needs its slot to settle carriages.
 pub fn remove(db: &Db, key: &str, slug: &str) -> Result<Value, Error> {
+    remove_at(db, key, slug, SystemClock.now())
+}
+
+/// Delete as [`remove`] using the caller's clock for the slot and train transitions.
+pub(crate) fn remove_at(db: &Db, key: &str, slug: &str, now: f64) -> Result<Value, Error> {
     db.tx(|_| {
         let record = record_of(db, key, slug)?;
         if let Some(session) = record.session.as_deref().filter(|_| record.is_open()) {
@@ -915,7 +923,7 @@ pub fn remove(db: &Db, key: &str, slug: &str) -> Result<Value, Error> {
                 "{slug} is {session}'s open ticket: deallocate or close it first"
             )));
         }
-        delete_ticket_rows(db, key, slug)?;
+        delete_ticket_rows(db, key, slug, now)?;
         Ok(json!({ "removed": slug }))
     })
 }
@@ -927,7 +935,55 @@ pub fn remove(db: &Db, key: &str, slug: &str) -> Result<Value, Error> {
 /// so a history that outlived it would read as the next ticket of that slug's own (and its fixed-source "created" and
 /// "closed" entries would shadow the new ones), and a note, a card or a slot that outlived it would read as the next
 /// ticket's. Every delete of a ticket goes through here.
-fn delete_ticket_rows(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
+fn delete_ticket_rows(db: &Db, key: &str, slug: &str, now: f64) -> Result<(), Error> {
+    use crate::merge::{ecluse, slots, train};
+
+    // Keep the label's PR address, then depart while every carriage and its hold still exist.
+    ecluse::preserve_label_prs_before_delete_in(db, key, slug, now)?;
+    let slot_nos = db
+        .conn()
+        .prepare("SELECT slot_no FROM merge_slot WHERE workspace=?1 AND slug=?2 ORDER BY slot_no")?
+        .query_map([key, slug], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let why = "its ticket was deleted";
+    for slot_no in slot_nos {
+        let slot = slots::slot_of_no(db, key, slot_no)?.ok_or_else(|| {
+            Error::internal(format!(
+                "slot #{slot_no} disappeared during ticket deletion"
+            ))
+        })?;
+        match slot.state {
+            slots::SlotState::Cancelled => {
+                train::leave_train_in(db, key, slot_no, now)?;
+                train::dissolve_in(db, key, &slot, why, now)?;
+            }
+            slots::SlotState::Merged => {
+                if let Some(output) = train::train_of_slot_no(db, key, slot_no)? {
+                    if !train::members_of_train(db, key, output.id)?.is_empty() {
+                        return Err(Error::refused(format!(
+                            "slot #{slot_no} is a merged train still settling its carriages; wait for settlement before deleting its ticket"
+                        )));
+                    }
+                    train::merged_in(db, key, &slot, now)?;
+                }
+                if let Some(parent) = train::carrying_slot(db, key, slot_no)?
+                    && let Some(member) = train::members_of_train(db, key, parent.id)?
+                        .into_iter()
+                        .find(|m| m.slot_no == slot_no)
+                {
+                    train::end_member(db, key, &member, "merged", now)?;
+                }
+            }
+            slots::SlotState::Ordered
+            | slots::SlotState::Preparing
+            | slots::SlotState::Ready
+            | slots::SlotState::Called
+            | slots::SlotState::Expired => {
+                slots::cancel(db, key, slot_no, Some(why), now)?;
+            }
+        }
+    }
+
     crate::store::asks::gone_ticket_handoffs(db, key, slug)?;
     for table in [
         "subject_notes",
@@ -949,7 +1005,8 @@ fn delete_ticket_rows(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
 
 /// Delete a ticket, taking it off its session first when an open one is held: its session cleared exactly as
 /// [`unassign`] clears it, then the row removed, in one transaction. The web's "Delete now" is the do-what-I-mean
-/// surface whose confirm warns first; `subject rm` keeps [`remove`]'s guard.
+/// surface whose confirm warns first; `subject rm` keeps [`remove`]'s open-ticket guard.
+/// A merged train still settling its carriages cannot be deleted yet.
 pub fn remove_deallocating(
     db: &Db,
     key: &str,
@@ -961,7 +1018,7 @@ pub fn remove_deallocating(
         if record.is_open() {
             leave_session(db, key, &record, now)?;
         }
-        delete_ticket_rows(db, key, slug)?;
+        delete_ticket_rows(db, key, slug, now)?;
         Ok(TicketRemoved {
             removed: slug.to_owned(),
         })

@@ -382,14 +382,15 @@ pub fn insert_pending(
     key: &str,
     slug: &str,
     repo: &str,
+    repo_id: Option<i64>,
     base: &str,
     branch: &str,
     slot_no: i64,
     now: f64,
 ) -> Result<(), Error> {
     db.conn().execute(
-        "INSERT INTO task_links (workspace, slug, repo, base, branch, pr, state, how, slot_no, seen_ts)
-         VALUES (?1, ?2, lower(?3), ?4, ?5, NULL, ?6, ?7, ?8, ?9)",
+        "INSERT INTO task_links (workspace, slug, repo, base, branch, pr, state, how, slot_no, seen_ts, repo_id)
+         VALUES (?1, ?2, lower(?3), ?4, ?5, NULL, ?6, ?7, ?8, ?9, ?10)",
         params![
             key,
             slug,
@@ -399,7 +400,8 @@ pub fn insert_pending(
             LinkState::Pending.as_str(),
             How::MergeSlot.as_str(),
             slot_no,
-            now
+            now,
+            repo_id
         ],
     )?;
     Ok(())

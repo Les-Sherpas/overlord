@@ -134,6 +134,91 @@ async fn a_held_slot_is_never_marked_ready() {
 }
 
 #[tokio::test]
+async fn a_train_with_a_held_ordered_carriage_only_auto_readies_after_release() {
+    use crate::merge::slots::{HoldEdit, Update, refresh};
+
+    let fx = Fx::new();
+    merge_slot(&fx, "preparing");
+    carry_ordered_slot(&fx);
+    let edit_hold = |hold, at| {
+        refresh(
+            &fx.db(),
+            KEY,
+            2,
+            &Update {
+                hold: Some(hold),
+                ..Update::default()
+            },
+            at,
+        )
+        .unwrap();
+    };
+    edit_hold(HoldEdit::Hold("wait for approval".to_owned()), T0);
+    self_reviewed(&fx, HEAD_A, 0, T0);
+    open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+    assert_eq!(auto_readies(&fx), 0);
+
+    edit_hold(HoldEdit::Release, T0 + 2.0);
+    round(&fx, T0 + 3.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    assert_eq!(auto_readies(&fx), 1);
+}
+
+#[tokio::test]
+async fn cancelling_a_held_carriage_ends_the_train_and_new_heads_stay_blocked() {
+    use crate::merge::slots::{HoldEdit, Update, cancel, refresh};
+
+    let fx = Fx::new();
+    merge_slot(&fx, "ready");
+    carry_ordered_slot(&fx);
+    refresh(
+        &fx.db(),
+        KEY,
+        2,
+        &Update {
+            hold: Some(HoldEdit::Hold("wait for approval".to_owned())),
+            ..Update::default()
+        },
+        T0,
+    )
+    .unwrap();
+    cancel(&fx.db(), KEY, 2, None, T0 + 1.0).unwrap();
+    open_for_gate(&fx, HEAD_B, "SUCCESS", "MERGEABLE");
+    self_reviewed(&fx, HEAD_B, 0, T0 + 2.0);
+    round(&fx, T0 + 3.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+    let err = refresh(
+        &fx.db(),
+        KEY,
+        1,
+        &Update {
+            ready: true,
+            ..Update::default()
+        },
+        T0 + 4.0,
+    )
+    .unwrap_err();
+    assert!(
+        err.message()
+            .contains("train ended after a held carriage left")
+    );
+
+    open_for_gate(&fx, HEAD_C, "SUCCESS", "MERGEABLE");
+    self_reviewed(&fx, HEAD_C, 0, T0 + 5.0);
+    round(&fx, T0 + 6.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+    assert_eq!(
+        crate::merge::train::train_of_id(&fx.db(), KEY, 1)
+            .unwrap()
+            .unwrap()
+            .state,
+        crate::merge::train::TrainState::Ended
+    );
+}
+
+#[tokio::test]
 async fn a_red_or_running_check_or_a_conflict_never_makes_a_slot_ready() {
     let fx = Fx::new();
     merge_slot(&fx, "preparing");

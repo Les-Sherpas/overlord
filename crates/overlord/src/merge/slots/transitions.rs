@@ -40,6 +40,7 @@ pub(crate) fn minutes_to_seconds(minutes: i64) -> Result<f64, Error> {
 #[derive(Debug, Clone, Copy)]
 pub struct NewOrder<'a> {
     pub repo: &'a str,
+    pub repo_id: Option<i64>,
     pub base: &'a str,
     /// The repository's default branch, read at the order.
     pub default_base: &'a str,
@@ -122,7 +123,7 @@ pub fn order(db: &Db, key: &str, o: &NewOrder<'_>, now: f64) -> Result<Slot, Err
             ],
         )?;
         event(db, key, next, now, event_kind::ORDERED, &o.head_detail())?;
-        crate::store::task_links::insert_pending(db, key, o.slug, o.repo, o.base, o.branch, next, now)?;
+        crate::store::task_links::insert_pending(db, key, o.slug, o.repo, o.repo_id, o.base, o.branch, next, now)?;
         slot_of_no(db, key, next)?.ok_or_else(|| {
             Error::internal(format!("slot #{next}: the row just written is gone"))
         })
@@ -465,6 +466,7 @@ pub fn auto_ready(
             || s.pr.is_none()
             || s.hold.is_some()
             || s.head_sha != head
+            || crate::merge::train::hold_blocker(db, &s)?.is_some()
         {
             return Ok(None);
         }
@@ -489,6 +491,7 @@ fn apply_hold(db: &Db, key: &str, s: &Slot, edit: &HoldEdit, now: f64) -> Result
                 let note = format!("held by its session: {reason}");
                 set_state(db, s, SlotState::Preparing, Some(&note), now)?;
             }
+            crate::merge::train::member_held_in(db, s, reason, now)?;
             event(db, key, s.slot_no, now, event_kind::HELD, reason)
         }
         HoldEdit::Release => {
@@ -552,6 +555,7 @@ fn refresh_in(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<
     let s = live_or_refused(db, key, slot_no)?;
     if s.state == SlotState::Called && u.head.as_deref().is_none_or(|h| h == s.head_sha) {
         if u.ready {
+            refuse_held_train_readiness(db, &s)?;
             return Ok(s);
         }
         return Err(Error::refused(format!(
@@ -620,6 +624,7 @@ fn refresh_in(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<
                 s.label()
             )));
         }
+        refuse_held_train_readiness(db, &s)?;
         if matches!(
             s.state,
             SlotState::Preparing | SlotState::Expired | SlotState::Ordered
@@ -649,6 +654,16 @@ fn refresh_in(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<
     Ok(s)
 }
 
+fn refuse_held_train_readiness(db: &Db, slot: &Slot) -> Result<(), Error> {
+    if let Some(reason) = crate::merge::train::hold_blocker(db, slot)? {
+        return Err(Error::refused(format!(
+            "train slot {} cannot be marked ready: {reason}",
+            slot.label()
+        )));
+    }
+    Ok(())
+}
+
 /// Cancel a live slot: it leaves the queue and the plan. Refused for a merged or already cancelled one. Joins the
 /// caller's transaction.
 pub fn cancel(
@@ -660,6 +675,7 @@ pub fn cancel(
 ) -> Result<Slot, Error> {
     db.atomically(|| {
         let s = live_or_refused(db, key, slot_no)?;
+        crate::merge::train::preserve_legacy_before_cancel_in(db, &s, now)?;
         let out = set_state(db, &s, SlotState::Cancelled, note, now)?;
         event(
             db,
@@ -669,9 +685,9 @@ pub fn cancel(
             event_kind::CANCELLED,
             s.head_sha.as_str(),
         )?;
-        crate::store::task_links::drop_pending(db, key, slot_no)?;
         crate::merge::train::leave_train_in(db, key, slot_no, now)?;
         crate::merge::train::dissolve_in(db, key, &out, "its slot was cancelled", now)?;
+        crate::store::task_links::drop_pending(db, key, slot_no)?;
         Ok(out)
     })
 }

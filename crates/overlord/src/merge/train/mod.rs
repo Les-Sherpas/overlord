@@ -17,12 +17,19 @@
 
 mod carried;
 mod carries;
+mod holds;
 mod lifecycle;
 mod rows;
 mod views;
 
 pub use carried::*;
 pub use carries::*;
+pub(crate) use holds::{
+    bind_attached_output_in, bind_train_source_in, declared_branch, dispatch_blocker, hold_blocker,
+    member_held_in, observe_train_input_in, pause_in, preserve_legacy_before_cancel_in,
+    preserve_legacy_output_in, record_land_dispatch_in, record_land_rejection_in, record_source_in,
+    refuse_replacing_reserved_pending,
+};
 pub use lifecycle::*;
 pub use rows::*;
 pub use views::*;

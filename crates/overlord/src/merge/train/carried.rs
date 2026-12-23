@@ -5,9 +5,10 @@ use overlord_core::Error;
 use overlord_db::Db;
 use rusqlite::params;
 
-use super::rows::{carries_any, row_of_train};
+use super::holds::{RETIRED, carriage_hold, retired_slot};
+use super::rows::row_of_train;
 use super::{
-    Member, Train, TrainState, carrying_slot, ensure_train_of_slot, members_of_train, train_of_id,
+    Member, Train, carrying_slot, ensure_train_of_slot, members_of_train, train_of_id,
     train_of_slot_no,
 };
 use crate::merge::slots::{
@@ -34,8 +35,8 @@ fn slots_of_prs(db: &Db, key: &str, repo: &str, named: &[i64]) -> Result<Vec<Slo
 /// Register the pull requests `named` as carried by the train of slot `train`: each one's slot rides it. A slot the
 /// train already carries is left as it is, and so is one it dropped (unless `explicit`, `merge_train_add`), so a
 /// re-attach never undoes a drop; one that left with a dissolved or finished train is carried afresh. Refused naming
-/// the first slot that cannot be carried: no attached pull request, another base, called, already on another train,
-/// or the train's own. Returns the slots newly carried. Runs inside the caller's transaction.
+/// the first slot that cannot be carried: held, no attached pull request, another base, called, already on another
+/// train, or the train's own. Returns the slots newly carried. Runs inside the caller's transaction.
 pub fn register_in(
     db: &Db,
     key: &str,
@@ -92,9 +93,15 @@ fn register_carried_in(
     explicit: bool,
     now: f64,
 ) -> Result<Vec<Slot>, Error> {
+    if let Some(slot_no) = train.slot_no {
+        refuse_carried_train(db, key, slot_no)?;
+    }
     let mut taken = Vec::new();
     for s in carried {
         refuse_own_slot(train.slot_no, s)?;
+        if explicit {
+            refuse_held_carriage(db, s)?;
+        }
         if let Some((active, outcome)) = row_of_train(db, key, train.id, s.slot_no)? {
             let left = matches!(
                 outcome.as_deref(),
@@ -110,6 +117,9 @@ fn register_carried_in(
             )?;
         }
         refuse_wrong_lane(&train.repo, &train.base, train.train_pr, s)?;
+        if !explicit {
+            refuse_held_carriage(db, s)?;
+        }
         refuse_uncarriable(db, key, s)?;
         let pos: i64 = db.conn().query_row(
             "SELECT COALESCE(MAX(pos), 0) + 1 FROM merge_train_member
@@ -149,6 +159,17 @@ fn register_carried_in(
     Ok(taken)
 }
 
+pub(super) fn refuse_carried_train(db: &Db, key: &str, slot_no: i64) -> Result<(), Error> {
+    if let Some(slot) = slot_of_no(db, key, slot_no)?
+        && super::holds::output_rides_train(db, &slot)?
+    {
+        return Err(Error::refused(format!(
+            "slot #{slot_no} or another slot for its pull request rides a train and cannot carry other slots: a train never carries a train",
+        )));
+    }
+    Ok(())
+}
+
 fn refuse_own_slot(slot_no: Option<i64>, s: &Slot) -> Result<(), Error> {
     if Some(s.slot_no) == slot_no {
         return Err(Error::refused(format!(
@@ -168,6 +189,7 @@ pub(crate) enum CarriageTarget<'a> {
 impl CarriageTarget<'_> {
     /// Check an explicit add without changing any row, even when the train does not exist yet.
     pub(crate) fn check_add(&self, db: &Db, key: &str, s: &Slot) -> Result<(), Error> {
+        refuse_held_carriage(db, s)?;
         match self {
             Self::Recorded(t, slot_no) => {
                 refuse_own_slot(slot_no.or(t.slot_no), s)?;
@@ -183,6 +205,24 @@ impl CarriageTarget<'_> {
         }
         refuse_uncarriable(db, key, s)
     }
+}
+
+pub(crate) fn refuse_held_carriage(db: &Db, slot: &Slot) -> Result<(), Error> {
+    if let Some(reason) = carriage_hold(db, slot)? {
+        return Err(Error::refused(format!(
+            "{reason}; its holder must release the hold before the slot can be added to a train"
+        )));
+    }
+    if retired_slot(db, slot)? {
+        return Err(Error::refused(RETIRED));
+    }
+    if super::holds::train_output(db, slot)? {
+        return Err(Error::refused(format!(
+            "slot {} is a train itself: a train never carries a train",
+            slot.label(),
+        )));
+    }
+    Ok(())
 }
 
 /// Refuse `s` as a carriage, naming why: carried by another train, no pull request yet unless only
@@ -223,7 +263,7 @@ fn refuse_uncarriable(db: &Db, key: &str, s: &Slot) -> Result<(), Error> {
             }
         }
     }
-    if carries_any(db, key, s.slot_no)? {
+    if super::holds::train_output(db, s)? {
         return Err(Error::refused(format!(
             "slot {} is a train itself: a train never carries a train",
             s.label()
@@ -266,51 +306,91 @@ fn current_slot(db: &Db, key: &str, train: &Slot) -> Result<Slot, Error> {
     }
 }
 
-/// End a member row with `outcome`.
+/// End a member row. Non-landing exits of held carriages retire their train before releasing its other members.
 pub fn end_member(db: &Db, key: &str, m: &Member, outcome: &str, now: f64) -> Result<(), Error> {
-    db.conn().execute(
-        "UPDATE merge_train_member SET ended_ts=?1, outcome=?2
-         WHERE workspace=?3 AND train_id=?4 AND slot_no=?5 AND ended_ts IS NULL",
-        params![now, outcome, key, m.train_id, m.slot_no],
-    )?;
-    Ok(())
+    end_member_in(db, key, m.train_id, m.slot_no, outcome, now)
+}
+
+fn end_member_in(
+    db: &Db,
+    key: &str,
+    train_id: i64,
+    slot_no: i64,
+    outcome: &str,
+    now: f64,
+) -> Result<(), Error> {
+    db.atomically(|| {
+        if outcome != "merged"
+            && train_of_id(db, key, train_id)?.is_some_and(|t| t.state.is_open())
+            && row_of_train(db, key, train_id, slot_no)?.is_some_and(|(active, _)| active)
+            && departure_requires_end(db, key, slot_no)?
+        {
+            super::end_train(db, key, train_id, RETIRED, now)?;
+            return Ok(());
+        }
+        db.conn().execute(
+            "UPDATE merge_train_member SET ended_ts=?1, outcome=?2
+             WHERE workspace=?3 AND train_id=?4 AND slot_no=?5 AND ended_ts IS NULL",
+            params![now, outcome, key, train_id, slot_no],
+        )?;
+        Ok(())
+    })
+}
+
+pub(super) fn departure_requires_end(db: &Db, key: &str, slot_no: i64) -> Result<bool, Error> {
+    let Some(slot) = slot_of_no(db, key, slot_no)? else {
+        return Ok(true); // Missing historical membership is not proof its commits were cleared.
+    };
+    Ok(carriage_hold(db, &slot)?.is_some()
+        || retired_slot(db, &slot)?
+        || super::holds::train_output(db, &slot)?)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CarriageExit<'a> {
+    pub outcome: &'a str,
+    pub kind: &'a str,
+    pub why: &'a str,
 }
 
 /// A carried slot back in the queue on its own, on the head it had and in the state it was (`ready` once its gate was
 /// green, `ordered` or `preparing` before): the row ended with `outcome`, its log says `kind` and `why`. Public because
 /// [`drop_carried`] is not its only caller.
-pub fn requeue_carried(
+pub(super) fn requeue_carried(
     db: &Db,
     key: &str,
     m: &Member,
-    outcome: &str,
-    kind: &str,
-    why: &str,
+    exit: CarriageExit<'_>,
     now: f64,
 ) -> Result<Option<Slot>, Error> {
-    end_member(db, key, m, outcome, now)?;
+    end_member_in(db, key, m.train_id, m.slot_no, exit.outcome, now)?;
     let Some(s) = slot_of_no(db, key, m.slot_no)? else {
         return Ok(None);
     };
-    let back = set_state(db, &s, s.state, Some(why), now)?;
-    event(db, key, s.slot_no, now, kind, why)?;
+    let back = set_state(db, &s, s.state, Some(exit.why), now)?;
+    event(db, key, s.slot_no, now, exit.kind, exit.why)?;
     Ok(Some(back))
 }
 
 /// A cancelled slot leaves the train that carries it: its carriage ends `cancelled`. Nothing for a slot no train
 /// carries. Runs inside the caller's transaction.
 pub fn leave_train_in(db: &Db, key: &str, slot_no: i64, now: f64) -> Result<(), Error> {
-    db.conn().execute(
-        "UPDATE merge_train_member SET ended_ts=?1, outcome='cancelled'
-         WHERE workspace=?2 AND slot_no=?3 AND ended_ts IS NULL",
-        params![now, key, slot_no],
-    )?;
+    if let Some(train) = carrying_slot(db, key, slot_no)? {
+        end_member_in(db, key, train.id, slot_no, "cancelled", now)?;
+    }
     Ok(())
 }
 
-/// Take slot `slot_no` out of `train`: it returns to its own head and readiness gate. A train with no pull
-/// request yet is dropped from the same way. Refused for a slot the train does not carry, and for its only one (end
-/// the train instead). Joins the caller's transaction.
+#[derive(Debug)]
+pub struct DroppedCarriage {
+    pub slot: Slot,
+    /// When a held departure ended this train, the other slots released with it.
+    pub ended: Option<Vec<Slot>>,
+}
+
+/// Take a slot out of the train; a held slot ends the train and retires its combined output instead.
+/// Applies before or after attachment. To remove the only unheld carriage, end the train directly.
+/// Joins the caller's transaction.
 pub fn drop_carried(
     db: &Db,
     key: &str,
@@ -318,7 +398,7 @@ pub fn drop_carried(
     slot_no: i64,
     note: &str,
     now: f64,
-) -> Result<Slot, Error> {
+) -> Result<DroppedCarriage, Error> {
     db.atomically(|| {
         if !train.state.is_open() {
             return Err(Error::refused(format!(
@@ -334,6 +414,20 @@ pub fn drop_carried(
                 train.name()
             )));
         };
+        if departure_requires_end(db, key, slot_no)? {
+            let (_, mut released) = super::end_train(db, key, train.id, RETIRED, now)?;
+            let index = released
+                .iter()
+                .position(|s| s.slot_no == slot_no)
+                .ok_or_else(|| {
+                    Error::internal(format!("carriage #{slot_no} disappeared during retirement"))
+                })?;
+            let slot = released.remove(index);
+            return Ok(DroppedCarriage {
+                slot,
+                ended: Some(released),
+            });
+        }
         if members.len() == 1 {
             return Err(Error::refused(format!(
                 "slot #{slot_no} is all {} carries: {} the train instead",
@@ -345,7 +439,17 @@ pub fn drop_carried(
                 }
             )));
         }
-        let back = requeue_carried(db, key, m, "dropped", "dropped-from-train", note, now)?;
+        let back = requeue_carried(
+            db,
+            key,
+            m,
+            CarriageExit {
+                outcome: "dropped",
+                kind: "dropped-from-train",
+                why: note,
+            },
+            now,
+        )?;
         if let Some(train_slot) = train.slot_no.filter(|_| train.train_pr.is_some()) {
             event(
                 db,
@@ -356,12 +460,13 @@ pub fn drop_carried(
                 &format!("#{slot_no}: {note}"),
             )?;
         }
-        back.ok_or_else(|| {
+        let slot = back.ok_or_else(|| {
             Error::internal(format!(
                 "slot #{slot_no} was carried by {} without a slot",
                 train.name()
             ))
-        })
+        })?;
+        Ok(DroppedCarriage { slot, ended: None })
     })
 }
 
@@ -372,25 +477,9 @@ pub fn dissolve_in(db: &Db, key: &str, slot: &Slot, why: &str, now: f64) -> Resu
     let Some(row) = train_of_slot_no(db, key, slot.slot_no)? else {
         return Ok(());
     };
-    for m in members_of_train(db, key, row.id)? {
-        requeue_carried(
-            db,
-            key,
-            &m,
-            "dissolved",
-            "train-dissolved",
-            &format!("{}: {why}", slot.label()),
-            now,
-        )?;
-    }
     if row.state.is_open() {
-        db.conn().execute(
-            &format!(
-                "UPDATE merge_train SET state='{ended}', ended_ts=?1, updated_ts=?1 WHERE id=?2",
-                ended = TrainState::Ended.as_str(),
-            ),
-            params![now, row.id],
-        )?;
+        let note = format!("{}: {why}", slot.label());
+        super::lifecycle::finish_train_in(db, key, &row, &note, "train-dissolved", now)?;
     }
     Ok(())
 }
@@ -451,19 +540,25 @@ fn update_member_slot_head(
     }
 }
 
-/// The train merged and `m`'s commits went with it: its slot is `merged` (`merged-in-train`, naming the train and the
-/// commit it merged as), and its row remembers what landed it (`landed_sha`). Nothing for a slot that is no longer
-/// riding it (an earlier pass did it); the landed mapping is written all the same, so a carriage closed later still
-/// says which commit carried its patch.
-pub fn carried_merged(db: &Db, key: &str, m: &Member, sha: &str, now: f64) -> Result<(), Error> {
+/// Record what landed `m`, settle its slot and task link, and end its membership in one transaction.
+/// False if the carriage changed or its landing was already recorded.
+pub fn carried_merged(db: &Db, key: &str, m: &Member, sha: &str, now: f64) -> Result<bool, Error> {
     db.tx(|_| {
-        db.conn().execute(
-            "UPDATE merge_train_member SET landed_sha=?1, landed_ts=?2 WHERE workspace=?3 AND train_id=?4 AND slot_no=?5",
+        if !super::rows::member_matches(db, key, m)? {
+            return Ok(false);
+        }
+        let Some(s) = slot_of_no(db, key, m.slot_no)? else {
+            return Ok(false);
+        };
+        let landed = db.conn().execute(
+            "UPDATE merge_train_member SET landed_sha=?1, landed_ts=?2
+             WHERE workspace=?3 AND train_id=?4 AND slot_no=?5 AND landed_sha IS NULL",
             params![sha, now, key, m.train_id, m.slot_no],
         )?;
-        let Some(s) = slot_of_no(db, key, m.slot_no)? else {
-            return Ok(());
-        };
+        end_member(db, key, m, "merged", now)?;
+        if landed == 0 {
+            return Ok(false);
+        }
         if s.state != SlotState::Merged {
             set_state(
                 db,
@@ -489,7 +584,8 @@ pub fn carried_merged(db: &Db, key: &str, m: &Member, sha: &str, now: f64) -> Re
             now,
             event_kind::MERGED_IN_TRAIN,
             &format!("{} {sha}", m.train_name()),
-        )
+        )?;
+        Ok(true)
     })
 }
 
@@ -503,6 +599,9 @@ pub fn carried_settled_outside(
     now: f64,
 ) -> Result<bool, Error> {
     db.tx(|_| {
+        if !super::rows::member_matches(db, key, m)? {
+            return Ok(false);
+        }
         end_member(
             db,
             key,
@@ -522,7 +621,7 @@ pub fn carried_settled_outside(
     })
 }
 
-/// A carried slot that gained commits the train does not contain: end the carriage and return it on its own head.
+/// End a carriage on a head the train did not carry, unless the membership or attachment changed since it was read.
 pub fn carried_left_behind(
     db: &Db,
     key: &str,
@@ -531,13 +630,26 @@ pub fn carried_left_behind(
     now: f64,
 ) -> Result<Option<Slot>, Error> {
     db.tx(|_| {
+        if !super::rows::member_matches(db, key, m)? {
+            return Ok(None);
+        }
         let why = format!("{} merged without its commits {head}", m.train_name());
         update_member_slot_head(db, key, m.slot_no, head, now)?;
-        requeue_carried(db, key, m, "head-moved", "left-behind", &why, now)
+        requeue_carried(
+            db,
+            key,
+            m,
+            CarriageExit {
+                outcome: "head-moved",
+                kind: "left-behind",
+                why: &why,
+            },
+            now,
+        )
     })
 }
 
-/// [`set_carried_head`] for the train whose slot `train` is: refused unless that slot is still a train to change.
+/// Follow a live train's existing member. A stale background observation never creates or reopens a train.
 pub fn refresh_head(
     db: &Db,
     key: &str,
@@ -546,7 +658,14 @@ pub fn refresh_head(
     head: &str,
     now: f64,
 ) -> Result<(), Error> {
-    current_slot(db, key, train)?;
-    let row = ensure_train_of_slot(db, key, train, now)?;
-    set_carried_head(db, key, &row, slot_no, head, now)
+    db.atomically(|| {
+        let current = current_slot(db, key, train)?;
+        let row = train_of_slot_no(db, key, current.slot_no)?
+            .filter(|t| t.state.is_open() && t.train_pr == current.pr)
+            .ok_or_else(|| Error::refused("the observed train is no longer live"))?;
+        if retired_slot(db, &current)? {
+            return Err(Error::refused(RETIRED));
+        }
+        set_carried_head(db, key, &row, slot_no, head, now)
+    })
 }

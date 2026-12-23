@@ -109,7 +109,16 @@ pub async fn read_repo_now(
 /// moves the links; then the orchestrator is told of each, as `merge cancel` tells it.
 pub async fn adopt_repo_name(c: &AttachCtx<'_>, repo: &str, repo_id: i64) -> Result<(), Error> {
     let (db, exec, github, notify, key, now) = (c.db, c.exec, c.github, c.notify, c.key, c.now);
-    let foreign = task_links::foreign_repo_ids(&lock(db), key, repo, repo_id)?;
+    let foreign = {
+        let db = lock(db);
+        let mut foreign = task_links::foreign_repo_ids(&db, key, repo, repo_id)?;
+        foreign.extend(super::repo_moves::foreign_train_repo_ids(
+            &db, key, repo, repo_id,
+        )?);
+        foreign.sort_unstable();
+        foreign.dedup();
+        foreign
+    };
     if foreign.is_empty() {
         return super::repo_moves::adopt_repo(&lock(db), key, repo, repo_id, &[]).map(|_| ());
     }
@@ -316,8 +325,16 @@ pub async fn attach_pr(c: &AttachCtx<'_>, slot: &Slot, pr: i64, by: &str) -> Res
     let (db, exec, key) = (c.db, c.exec, c.key);
     let repo = &slot.repo;
     merge_auth(db, exec, c.github, key, repo).await?;
+    let pending = task_links::pending_of_slot(&lock(db), key, slot.slot_no)?;
     let read = read_now(db, exec, c.github, key, repo, pr).await?;
     let facts = read_repo_now(db, exec, c.github, key, repo).await?;
+    if read.number.is_some_and(|number| number != pr)
+        || read.base_repo_id.is_some_and(|repo| repo != facts.id)
+    {
+        return Err(Error::refused(
+            "GitHub's pull request identity changed while attaching; try again",
+        ));
+    }
     // Links an earlier repository of this name left neither claim nor block this pull request. A failed adopt is told
     // and the attach goes on, judged by the links as they stand.
     if let Err(e) = adopt_repo_name(c, repo, facts.id).await {
@@ -346,7 +363,7 @@ pub async fn attach_pr(c: &AttachCtx<'_>, slot: &Slot, pr: i64, by: &str) -> Res
     {
         tracing::info!("merge attach: head facts: {}", e.message());
     }
-    let (slot, carried) = record_attached(c, slot, pr, &read, facts.id)?;
+    let (slot, carried) = record_attached(c, slot, pr, &read, facts.id, pending.as_ref())?;
     let body = attached_notice(c, &slot, pr, by)?;
     tell_attached(c, &slot, pr, &carried, &body).await;
     Ok(slot)
@@ -407,6 +424,7 @@ fn record_attached(
     pr: i64,
     read: &PrView,
     repo_id: i64,
+    pending: Option<&task_links::Pending>,
 ) -> Result<(Slot, Vec<Slot>), Error> {
     let (key, now, slot_no, repo) = (c.key, c.now, slot.slot_no, &slot.repo);
     let db = lock(c.db);
@@ -417,6 +435,34 @@ fn record_attached(
         sha: &read.head,
     };
     db.tx(|_| {
+        if super::slots::slot_of_no(&db, key, slot_no)?.as_ref() != Some(slot)
+            || task_links::pending_of_slot(&db, key, slot_no)?.as_ref() != pending
+        {
+            return Err(Error::refused(
+                "the slot or its pending branch changed while attaching; try again",
+            ));
+        }
+        let ordered_repo = super::repo_moves::fence_repo(&db, key, repo, Some(slot_no))?;
+        if ordered_repo.starts_with("id:") && ordered_repo != format!("id:{repo_id}") {
+            return Err(Error::refused(
+                "this slot was ordered for a different GitHub repository",
+            ));
+        }
+        let source = if read.number == Some(pr) && read.base_repo_id == Some(repo_id) {
+            read.head_repo_id
+        } else {
+            None
+        };
+        if let Some(pending) = pending {
+            super::train::refuse_replacing_reserved_pending(
+                &db,
+                repo_id,
+                &pending.branch,
+                source,
+                &read.branch,
+            )?;
+        }
+        super::train::preserve_legacy_output_in(&db, source, &read.branch, now)?;
         let attached = super::slots::attach(&db, key, slot_no, &head, now)?;
         task_links::attach_link(
             &db,
@@ -434,18 +480,17 @@ fn record_attached(
             },
             now,
         )?;
-        // A declared train adopts its driver's pull request, keeping its id and the carriages recorded under it.
-        if !read.carries.is_empty() {
-            super::train::attach_in(
-                &db,
-                key,
-                &attached.repo,
-                &attached.base,
-                &attached.session,
-                slot_no,
-                pr,
-                now,
-            )?;
+        super::train::record_source_in(&db, &attached, source, &read.branch, now)?;
+        super::train::bind_attached_output_in(
+            &db,
+            &attached,
+            source,
+            &read.branch,
+            !read.carries.is_empty(),
+            now,
+        )?;
+        if let Some(reason) = attached.hold.as_deref() {
+            super::train::member_held_in(&db, &attached, reason, now)?;
         }
         let taken = super::train::register_in(&db, key, &attached, &read.carries, false, now)?;
         Ok((attached, taken))

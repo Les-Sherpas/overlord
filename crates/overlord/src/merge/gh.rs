@@ -17,10 +17,15 @@ use crate::store::stored::stored_text;
 use super::policy::MergeMethod;
 use crate::github_app::daemon::GhAuth;
 
-/// A pull request as `gh pr view` reports it: its state, title, body, base and head and head branch, its merge commit
-/// once merged, the files it changes, and the checks on its head that gate a call.
+/// A pull request's identity, state, title, body, base and head, merge commit once merged, files, and head checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrView {
+    /// The PR number in GitHub's payload, not the number used to fetch it.
+    pub number: Option<i64>,
+    /// The destination repository's GitHub ID, when reported.
+    pub base_repo_id: Option<i64>,
+    /// The source repository's GitHub ID, when reported; never inferred from the destination.
+    pub head_repo_id: Option<i64>,
     pub state: PrState,
     /// Its title: the squash merge's subject (`overlord_core::conventional`).
     pub title: String,
@@ -124,7 +129,7 @@ pub fn read_pr(exec: &dyn Exec, repo: &str, pr: u64, auth: &GhAuth) -> Result<Pr
     let found = super::gh_rest::pull(exec, auth, repo, number, now)?.ok_or_else(|| {
         Error::internal(format!("{repo}#{pr}: GitHub knows no such pull request"))
     })?;
-    super::gh_rest::view(exec, auth, repo, found, now)
+    super::gh_rest::view(exec, auth, repo, number, found, now)
 }
 
 /// Close `repo#pr` with `comment`, as `account` (`None`: the active one): what a carried pull request gets once its
@@ -412,6 +417,9 @@ pub fn repo_name_of_id(exec: &dyn Exec, id: i64, auth: &GhAuth) -> Result<Option
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LandView {
     pub state: PrState,
+    pub number: Option<i64>,
+    pub base_repo_id: Option<i64>,
+    pub head_repo_id: Option<i64>,
     pub head: String,
     pub base: String,
     /// The pull request's head branch: the one branch a renumber may push to.
@@ -446,6 +454,9 @@ pub(crate) fn read_land_view(
     };
     Ok(LandView {
         state: found.pr_state(),
+        number: found.number,
+        base_repo_id: found.base.repository_id(),
+        head_repo_id: found.head.repository_id(),
         is_draft: found.draft,
         mergeable: mergeable.to_owned(),
         merge_state_status: found
@@ -728,7 +739,7 @@ pub(crate) fn update_branch(exec: &dyn Exec, env: &Env, repo: &str, pr: i64, hea
         ],
         env,
     ));
-    match written(&ran) {
+    match written(&ran, http_reply(&ran.out).as_ref()) {
         Ok(_) => Asked::Done(String::new()),
         Err(not) => not,
     }
@@ -781,11 +792,11 @@ pub(crate) fn http_reply(out: &str) -> Option<HttpReply<'_>> {
 /// when gh read them (gh then names the status, `… (HTTP 405)`); else the status and body gh could not read: for a
 /// JSON-typed error reply whose body is empty or no JSON, gh's only words are its parser's (`unexpected end of JSON
 /// input`), which name neither.
-fn written(ran: &Ran) -> Result<&str, Asked> {
-    match http_reply(&ran.out) {
+fn written<'a>(ran: &Ran, reply: Option<&HttpReply<'a>>) -> Result<&'a str, Asked> {
+    match reply {
         Some(reply) if ran.code == 0 && (200..300).contains(&reply.status) => Ok(reply.body),
         Some(reply) if !js_trim(&ran.err).contains(&format!("HTTP {}", reply.status)) => {
-            Err(Asked::Refused(unread_refusal(&reply, &ran.err)))
+            Err(Asked::Refused(unread_refusal(reply, &ran.err)))
         }
         _ => Err(not_done(&ran.err)),
     }
@@ -823,6 +834,35 @@ struct MergeReply {
     sha: String,
 }
 
+#[derive(Deserialize)]
+struct MergeRejection<'a> {
+    #[serde(borrow)]
+    message: std::borrow::Cow<'a, str>,
+}
+
+/// A native merge answer and whether it proves this request did not merge.
+pub(crate) struct MergeAnswer {
+    pub asked: Asked,
+    pub definitely_rejected: bool,
+}
+
+fn definite_merge_rejection(ran: &Ran, reply: Option<&HttpReply<'_>>) -> bool {
+    // These are the merge endpoint's documented non-merge statuses. gh prints headers before the body:
+    // require GitHub's request ID and a complete error response, not a proxy status or a transport diagnostic.
+    ran.code == 1
+        && !ran.timed_out
+        && !ran.aborted
+        && !ran.output_exceeded
+        && reply.is_some_and(|reply| {
+            matches!(reply.status, 403 | 404 | 405 | 409 | 422)
+                && reply
+                    .header("x-github-request-id")
+                    .is_some_and(|id| !id.is_empty())
+                && serde_json::from_str::<MergeRejection<'_>>(reply.body)
+                    .is_ok_and(|error| !error.message.trim().is_empty())
+        })
+}
+
 /// `PUT /repos/<repo>/pulls/<pr>/merge` by `method`, pinned to `head`, with `message` for a squash.
 pub(crate) fn merge_pr(
     exec: &dyn Exec,
@@ -832,7 +872,7 @@ pub(crate) fn merge_pr(
     head: &str,
     method: MergeMethod,
     message: Option<&SquashMessage>,
-) -> Asked {
+) -> MergeAnswer {
     let path = format!("repos/{repo}/pulls/{pr}/merge");
     let mut fields = vec![
         format!("merge_method={}", method.as_str()),
@@ -850,13 +890,23 @@ pub(crate) fn merge_pr(
         argv.push(f);
     }
     let ran = exec.run(&call_with(&argv, env));
-    let body = match written(&ran) {
+    let reply = http_reply(&ran.out);
+    let body = match written(&ran, reply.as_ref()) {
         Ok(body) => body,
-        Err(not) => return not,
+        Err(asked) => {
+            return MergeAnswer {
+                asked,
+                definitely_rejected: definite_merge_rejection(&ran, reply.as_ref()),
+            };
+        }
     };
-    match serde_json::from_str::<MergeReply>(body) {
+    let asked = match serde_json::from_str::<MergeReply>(body) {
         Ok(reply) => Asked::Done(reply.sha),
         Err(e) => Asked::Refused(format!("merged, but its reply is malformed: {e}")),
+    };
+    MergeAnswer {
+        asked,
+        definitely_rejected: false,
     }
 }
 
@@ -969,6 +1019,9 @@ mod tests {
             )
             .unwrap(),
             PrView {
+                number: Some(7),
+                base_repo_id: None,
+                head_repo_id: None,
                 state: PrState::Merged,
                 title: "fix(dock): one tab per item".to_owned(),
                 body: "Ticket: dock-tabs".to_owned(),
@@ -1194,8 +1247,8 @@ mod tests {
 
     fn merge(ran: Ran) -> (Asked, FakeExec) {
         let exec = FakeExec::new().on("pulls/7/merge", ran);
-        let asked = merge_pr(&exec, &[], "o/r", 7, "h1", MergeMethod::Squash, None);
-        (asked, exec)
+        let answer = merge_pr(&exec, &[], "o/r", 7, "h1", MergeMethod::Squash, None);
+        (answer.asked, exec)
     }
 
     #[test]

@@ -62,6 +62,87 @@ fn train_first_add_refusal_creates_no_train() {
 }
 
 #[test]
+fn a_held_carriage_cannot_be_added_to_a_prospective_or_declared_train() {
+    for attached in [false, true] {
+        let s = Suite::new();
+        let first = s.order("fix-one", &[]).slot();
+        let held = s.order("fix-one", &[]).slot();
+        if attached {
+            s.pr(REPO, 11, "OPEN", "main", HEAD2);
+            assert_eq!(s.attach(held, 11).code, 0);
+        }
+        assert_eq!(
+            s.update(held, &["--hold=true", "--reason", "wait for approval"])
+                .code,
+            0
+        );
+        let own = s.order("fix-two", &[]).slot();
+        s.pr(REPO, 20, "OPEN", "main", HEAD20);
+        assert_eq!(s.attach(own, 20).code, 0);
+
+        let refused = s.train(
+            Some(ANN),
+            "add",
+            &["--slot", &own.to_string(), "--carried", &held.to_string()],
+        );
+        assert!(refused.error().contains("wait for approval"));
+        assert!(train_of_pr(&s.db(), KEY, REPO, 20).unwrap().is_none());
+
+        let declared = s.train(
+            Some(ANN),
+            "declare",
+            &["--repo", REPO, "--slots", &first.to_string()],
+        );
+        let id = declared.json()["id"].to_string();
+        let add = ["--id", &id, "--carried", &held.to_string()];
+        let refused = s.train(Some(ANN), "add", &add);
+        assert!(refused.error().contains("wait for approval"));
+        assert_eq!(active_members(&s.db(), KEY).unwrap()[0].slot_no, first);
+        assert_eq!(count_events(&s.db(), KEY, held, "carried").unwrap(), 0);
+
+        assert_eq!(s.update(held, &["--hold=false"]).code, 0);
+        assert_eq!(s.train(Some(ANN), "add", &add).code, 0);
+    }
+}
+
+#[test]
+fn a_carriage_cannot_become_a_train_and_legacy_nesting_cannot_land() {
+    let s = Suite::new();
+    let inner = s.ready("fix-one", 10, SHA, &[]);
+    let leaf = s.ready("fix-one", 11, HEAD2, &[]);
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10\n");
+    let outer = s.order("fix-two", &[]).slot();
+    assert_eq!(s.attach(outer, 20).code, 0);
+    let refused = s.train(
+        Some(ANN),
+        "add",
+        &["--slot", &inner.to_string(), "--carried", &leaf.to_string()],
+    );
+    assert!(refused.error().contains("a train never carries a train"));
+    assert!(train_of_pr(&s.db(), KEY, REPO, 10).unwrap().is_none());
+
+    let db = s.db();
+    db.tx(|_| {
+        db.conn().execute(
+            "INSERT INTO merge_train (workspace, repo, base, driver, state, train_pr, slot_no, created_ts, updated_ts)
+             VALUES (?1,lower(?2),'main',?3,'live',10,?4,?5,?5)",
+            rusqlite::params![KEY, REPO, ANN, inner, T0],
+        )?;
+        let train_id = db.conn().last_insert_rowid();
+        db.conn().execute(
+            "INSERT INTO merge_train_member (workspace, repo, train_id, slot_no, pos, head_sha, added_ts)
+             VALUES (?1,lower(?2),?3,?4,1,?5,?6)",
+            rusqlite::params![KEY, REPO, train_id, leaf, HEAD2, T0],
+        )?;
+        Ok::<_, overlord_core::Error>(())
+    }).unwrap();
+    let refused = s.update(outer, &["--ready"]);
+    assert!(refused.error().contains("carries another train"));
+    let refused = s.update(leaf, &["--hold=true", "--reason", "wait for approval"]);
+    assert!(refused.error().contains("rides another train"));
+}
+
+#[test]
 fn train_add_wrong_repo_preserves_carried_slot() {
     let s = Suite::new();
     let db = s.db();

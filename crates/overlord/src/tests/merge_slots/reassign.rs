@@ -7,6 +7,7 @@ use crate::merge::slots::{HOLDER_MOVED, count_events};
 use crate::merge::train::{TrainState, carrying_slot, train_of_id};
 
 const BOB: &str = "Bob";
+const OUTPUT: &str = "train/fix-two";
 
 impl Suite {
     /// Bob, a second worker the ticket can go to, reachable by notice.
@@ -25,8 +26,8 @@ impl Suite {
     }
 
     /// `subject assign --slug <slug> --session <session>` as the main session.
-    fn assign_to(&self, slug: &str, session: &str) -> Ran {
-        let ran = self.run_as(
+    fn assign(&self, slug: &str, session: &str) -> Ran {
+        self.run_as(
             Some(MAIN),
             &[
                 "subject",
@@ -38,23 +39,29 @@ impl Suite {
                 "--session",
                 session,
             ],
-        );
+        )
+    }
+
+    fn assign_to(&self, slug: &str, session: &str) -> Ran {
+        let ran = self.assign(slug, session);
         assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
         ran
     }
 
-    /// Ann's slots #1 and #2 of `fix-one` ordered, her train slot #3 of `fix-two` ordered with `train_slot` flags, and
-    /// a train she declared on the base carrying #1 and #2: its id.
-    fn declared_train(&self, train_slot: &[&str]) -> i64 {
+    /// Ann's slots #1 and #2 of `fix-one` ordered, slot #3 of `fix-two` ordered on `pending`, and
+    /// a train she declared on `branch` carrying #1 and #2: its id.
+    fn declared_train(&self, branch: &str, pending: &str) -> i64 {
         let first = self.order("fix-one", &["--areas", "crates/a"]).slot();
         let second = self.order("fix-one", &["--areas", "crates/b"]).slot();
-        assert_eq!(self.order("fix-two", train_slot).slot(), 3);
+        assert_eq!(self.order("fix-two", &["--branch", pending]).slot(), 3);
         let declared = self.train(
             Some(ANN),
             "declare",
             &[
                 "--repo",
                 REPO,
+                "--branch",
+                branch,
                 "--slots",
                 &first.to_string(),
                 "--slots",
@@ -74,6 +81,9 @@ impl Suite {
             assert_eq!(self.update(slot, &["--ready"]).code, 0);
         }
         self.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10, #11\n");
+        lock(&self.gh.views)
+            .get_mut(&format!("{STORED}#20"))
+            .unwrap()["headRefName"] = json!(OUTPUT);
     }
 
     fn driver_of(&self, id: i64) -> (String, TrainState) {
@@ -225,7 +235,7 @@ fn a_reassigned_ticket_moves_its_live_slots_to_the_new_session_and_leaves_finish
 fn a_train_declared_for_a_moved_slot_follows_it_and_the_new_sessions_attach_adopts_it() {
     let s = Suite::new();
     s.with_bob();
-    let id = s.declared_train(&[]);
+    let id = s.declared_train(OUTPUT, OUTPUT);
 
     s.assign_to("fix-two", BOB);
 
@@ -249,7 +259,7 @@ fn a_train_declared_for_a_moved_slot_follows_it_and_the_new_sessions_attach_adop
 fn a_live_train_whose_own_slot_moved_is_driven_by_the_new_session() {
     let s = Suite::new();
     s.with_bob();
-    let id = s.declared_train(&[]);
+    let id = s.declared_train(OUTPUT, OUTPUT);
     s.carried_ready_and_train_opened();
     assert_eq!(s.attach(3, 20).code, 0);
     assert_eq!(s.driver_of(id), (ANN.to_owned(), TrainState::Live));
@@ -278,7 +288,7 @@ fn a_live_train_whose_own_slot_moved_is_driven_by_the_new_session() {
 fn of_several_moved_slots_the_one_on_the_train_branch_takes_the_declared_train() {
     let s = Suite::new();
     s.with_bob();
-    let id = s.declared_train(&["--branch", "train/fix-two"]);
+    let id = s.declared_train(OUTPUT, OUTPUT);
     assert_eq!(
         s.order("fix-two", &["--branch", "feat/fix-two-docs"])
             .slot(),
@@ -314,11 +324,54 @@ fn of_several_moved_slots_the_one_on_the_train_branch_takes_the_declared_train()
 }
 
 #[test]
+fn reassignment_follows_the_reserved_output_after_a_repository_rename() {
+    let s = Suite::new();
+    s.with_bob();
+    let id = s.declared_train(OUTPUT, OUTPUT);
+    s.db()
+        .conn()
+        .execute("UPDATE merge_train SET repo='older/repo' WHERE id=?1", [id])
+        .unwrap();
+    s.assign_to("fix-two", BOB);
+    assert_eq!(s.driver_of(id), (BOB.to_owned(), TrainState::Assembling));
+    let train = train_of_id(&s.db(), KEY, id).unwrap().unwrap();
+    assert_eq!(train.repo, STORED);
+}
+
+#[test]
+fn a_custom_train_output_moves_instead_of_the_conventional_branch_on_its_lane() {
+    let s = Suite::new();
+    s.with_bob();
+    let custom = "train/combined-fixes";
+    let id = s.declared_train(custom, OUTPUT);
+    let output = s.order("fix-two", &["--branch", custom]).slot();
+
+    s.assign_to("fix-two", BOB);
+
+    assert_eq!(s.driver_of(id), (BOB.to_owned(), TrainState::Assembling));
+    let told = s.told_to(ORCH);
+    let notice = format!("Bob now drives merge train {id} too.");
+    let driving = told
+        .iter()
+        .filter(|t| t.contains(&notice))
+        .collect::<Vec<_>>();
+    assert_eq!(driving.len(), 1, "{told:?}");
+    assert!(
+        driving[0].contains(&format!("Slot #{output} of `fix-two`")),
+        "{driving:?}"
+    );
+}
+
+#[test]
 fn of_several_moved_slots_none_on_the_train_branch_none_takes_the_declared_train() {
     let s = Suite::new();
     s.with_bob();
-    let id = s.declared_train(&[]);
-    assert_eq!(s.order("fix-two", &[]).slot(), 4);
+    let id = s.declared_train(OUTPUT, "feat/fix-two");
+    assert_eq!(
+        s.order("fix-two", &["--branch", "feat/fix-two-docs"])
+            .slot(),
+        4
+    );
 
     s.assign_to("fix-two", BOB);
 
@@ -354,7 +407,7 @@ fn a_declared_train_stays_with_its_driver_when_it_keeps_another_slot_that_could_
 fn a_declared_train_stays_with_its_driver_when_the_new_session_declares_one_on_the_base() {
     let s = Suite::new();
     s.with_bob();
-    let id = s.declared_train(&[]);
+    let id = s.declared_train(OUTPUT, "feat/fix-two");
     let bobs = s.order("fix-one", &[]).slot();
     let declared = s.train(
         Some(MAIN),
@@ -384,6 +437,42 @@ fn a_declared_train_stays_with_its_driver_when_the_new_session_declares_one_on_t
         !told.iter().any(|t| t.contains("now drives merge train")),
         "{told:?}"
     );
+}
+
+#[test]
+fn moving_a_bound_output_to_a_driver_with_a_declaration_rolls_back_the_assignment() {
+    let s = Suite::new();
+    s.with_bob();
+    let id = s.declared_train(OUTPUT, "feat/fix-two");
+    let output = s.order("fix-two", &["--branch", OUTPUT]).slot();
+    let bobs = s.order("fix-one", &[]).slot();
+    let declared = s.train(
+        Some(MAIN),
+        "declare",
+        &[
+            "--repo",
+            REPO,
+            "--driver",
+            BOB,
+            "--branch",
+            "train/bobs-output",
+            "--slots",
+            &bobs.to_string(),
+        ],
+    );
+    assert_eq!(declared.code, 0, "{}{}", declared.out, declared.err);
+
+    let refused = s.assign("fix-two", BOB);
+
+    assert!(
+        refused.error().contains("Bob already declares a train"),
+        "{}",
+        refused.out
+    );
+    assert_eq!(s.driver_of(id), (ANN.to_owned(), TrainState::Assembling));
+    assert_eq!(s.slot(3).session, ANN);
+    assert_eq!(s.slot(output).session, ANN);
+    assert_eq!(count_events(&s.db(), KEY, output, HOLDER_MOVED).unwrap(), 0);
 }
 
 #[test]
