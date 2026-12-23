@@ -2670,6 +2670,41 @@ fn stranded_slot(fx: &Fx) {
     ));
 }
 
+#[tokio::test]
+async fn an_attached_ci_wait_follows_its_pr_when_the_repository_name_is_reused() {
+    use crate::store::blockers::{self, BlockerKind, NewBlocker};
+
+    let fx = pr_fx();
+    stranded_slot(&fx);
+    fx.sql("UPDATE merge_slot SET state='cancelled' WHERE slot_no=6");
+    let (id, _) = blockers::raise(
+        &fx.db(),
+        KEY,
+        &NewBlocker {
+            slug: "old",
+            kind: BlockerKind::Wait,
+            name: "pr-checks-done",
+            target: Some("https://github.com/o/r/pull/7"),
+            prose: "checks run on the attached head",
+            detail: Some("5:h"),
+            owner: None,
+            raised_by: "overlord",
+            next_ts: None,
+            every_s: None,
+        },
+        T0,
+    )
+    .unwrap();
+
+    adopt_o_r(&fx).await.unwrap();
+    let moved = blockers::get(&fx.db(), KEY, id).unwrap().unwrap();
+    assert_eq!(
+        moved.target.as_deref(),
+        Some("https://github.com/o/r-old/pull/7")
+    );
+    assert!(moved.cleared_ts.is_none());
+}
+
 /// A live slot the adopt cannot move, because the destination already holds its pull request's live slot, is cancelled
 /// and moved there all the same: under the name it would put o/r#7 back in its task's set. The orchestrator hears it.
 #[tokio::test]

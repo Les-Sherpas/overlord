@@ -363,8 +363,9 @@ fn raise_checked(
             .optional()?;
         if let Some(id) = open {
             // An explicit PR wait follows the PR; don't silently reuse an automatic card pinned to its old head.
-            let promoted = b.kind == BlockerKind::Wait && b.name == "pr-checks-done"
-                && b.raised_by != crate::notice::OVERLORD
+            let promoted = b.kind == BlockerKind::Wait
+                && b.name == "pr-checks-done"
+                && b.detail.is_none()
                 && conn.execute(
                     "UPDATE blockers SET prose=?1, detail=?2, owner=?3, raised_by=?4
                       WHERE workspace=?5 AND id=?6 AND raised_by='overlord' AND detail IS NOT NULL",

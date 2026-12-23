@@ -2709,29 +2709,33 @@ mod tests {
     fn an_explicit_pr_wait_is_not_limited_to_the_automatically_selected_head() {
         let fx = Fixture::new();
         let url = "https://github.com/o/r/pull/10";
-        let (auto, _) = blockers::raise(
-            &fx.db(),
-            KEY,
-            &NewBlocker {
-                slug: "a",
-                kind: BlockerKind::Wait,
-                name: "pr-checks-done",
-                target: Some(url),
-                prose: "checks run on the attached head",
-                detail: Some("1:1111111111111111111111111111111111111111"),
-                owner: None,
-                raised_by: "overlord",
-                next_ts: None,
-                every_s: None,
-            },
-            T0,
-        )
-        .unwrap();
+        let derived = NewBlocker {
+            slug: "a",
+            kind: BlockerKind::Wait,
+            name: "pr-checks-done",
+            target: Some(url),
+            prose: "checks run on the attached head",
+            detail: Some("1:1111111111111111111111111111111111111111"),
+            owner: None,
+            raised_by: "overlord",
+            next_ts: None,
+            every_s: None,
+        };
+        let (auto, _) = blockers::raise(&fx.db(), KEY, &derived, T0).unwrap();
         let automatic = row(&fx, auto);
         assert!(attached_ci_wait_superseded(&fx.db(), KEY, &automatic).unwrap());
-        assert_eq!(card(&fx, "a", "pr-checks-done", Some(url)), auto);
+        // The declaring session can have the same display name as the daemon.
+        let pr_wait = NewBlocker {
+            detail: None,
+            prose: "follow the PR",
+            ..derived
+        };
+        assert_eq!(
+            blockers::raise(&fx.db(), KEY, &pr_wait, T0 + 1.0).unwrap(),
+            (auto, false)
+        );
         let explicit = row(&fx, auto);
-        assert_eq!(explicit.raised_by, "Ann");
+        assert_eq!(explicit.prose, "follow the PR");
         assert!(!attached_ci_wait_superseded(&fx.db(), KEY, &explicit).unwrap());
     }
 
