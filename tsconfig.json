@@ -32,5 +32,10 @@
 
     "verbatimModuleSyntax": true
   },
-  "include": ["scripts/**/*.ts", "extension/**/*.ts", "plugin-sdk/**/*.ts"]
+  "include": [
+    "scripts/**/*.ts",
+    "extension/**/*.ts",
+    "plugin-sdk/**/*.ts",
+    "docker/server/mac-node/vault-actions/**/*.ts"
+  ]
 }

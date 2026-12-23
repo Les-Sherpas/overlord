@@ -24,7 +24,7 @@ test:
     if [ "$status" -ne 0 ]; then exit "$status"; fi
     just --justfile "{{justfile()}}" coverage-rust-report
 
-[doc("The bun tests outside web/: extension/'s with its coverage floor (`coverage-extension`), scripts/' and plugin-sdk/'s; every suite runs, a non-zero exit when any failed")]
+[doc("The Bun tests outside web/: extension, scripts, plugin SDK and native vault actions; every suite runs, a non-zero exit when any failed")]
 test-scripts:
     #!/usr/bin/env bash
     set -uo pipefail
@@ -32,6 +32,7 @@ test-scripts:
     just --justfile "{{justfile()}}" coverage-extension || status=$?
     bun test "{{justfile_directory()}}/scripts" || status=$?
     bun test "{{justfile_directory()}}/plugin-sdk" || status=$?
+    bun test "{{justfile_directory()}}/docker/server/mac-node/vault-actions" || status=$?
     exit "$status"
 
 [doc("Print the Rust coverage table of the last `just test` or `just coverage` run (product code, test modules left out), save its total in target/coverage/rust.json and fail under the floor; ARGS go to each `cargo llvm-cov report`")]

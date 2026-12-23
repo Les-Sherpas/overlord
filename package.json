@@ -4,6 +4,7 @@
     "x64"
   ],
   "devDependencies": {
+    "@1password/sdk": "0.6.0",
     "@biomejs/biome": "2.6.8",
     "@overlord/plugin-sdk": "file:plugin-sdk",
     "@types/bun": "1.4.5",
