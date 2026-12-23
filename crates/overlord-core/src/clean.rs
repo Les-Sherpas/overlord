@@ -15,7 +15,9 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+
+use regex::Regex;
 
 use crate::guard::path::basename;
 use crate::guard::rules::context::assignment;
@@ -28,6 +30,13 @@ pub const MASK: &str = "[secret]";
 pub const FREE_TEXT_MIN_CHARS: usize = 8;
 /// A line of a multi-line value is matched on its own from this many characters.
 pub const LINE_MIN_CHARS: usize = 16;
+
+/// Issued session bearers encode 32 random bytes as 43 base64url characters without padding (`store/tokens.rs`).
+/// Keep the same shape as the extension's local mask.
+#[expect(clippy::expect_used, reason = "constant session bearer pattern")]
+static SESSION_BEARER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"ovl_a_[A-Za-z0-9_-]{43}").expect("session bearer pattern compiles")
+});
 
 #[derive(Default)]
 struct Held {
@@ -95,6 +104,46 @@ impl Cleaner {
                 cleaned = cleaned.replace(form.as_str(), MASK);
             }
         }
+        cleaned
+    }
+
+    /// Masks the union of registered forms and session bearer matches in the original text.
+    pub fn clean_with_session_bearers(&self, text: String) -> String {
+        let mut ranges: Vec<_> = SESSION_BEARER
+            .find_iter(&text)
+            .map(|hit| hit.range())
+            .collect();
+        for form in &self.held().forms {
+            // Search again after the first character, not the whole match: occurrences can overlap.
+            let step = form.ceil_char_boundary(1);
+            let mut remaining = text.as_str();
+            while let Some(start) = remaining.find(form.as_str()) {
+                let offset = text.len() - remaining.len() + start;
+                ranges.push(offset..offset + form.len());
+                remaining = remaining.split_at(start + step).1;
+            }
+        }
+        if ranges.is_empty() {
+            return text;
+        }
+
+        ranges.sort_unstable_by_key(|range| range.start);
+        let mut ranges = ranges.into_iter().peekable();
+        let mut cleaned = String::with_capacity(text.len());
+        let mut remaining = text.as_str();
+        let mut offset = 0;
+        while let Some(mut range) = ranges.next() {
+            while let Some(next) = ranges.next_if(|next| next.start < range.end) {
+                range.end = range.end.max(next.end);
+            }
+            // Both matchers report UTF-8 boundaries in the original text.
+            let (before, tail) = remaining.split_at(range.start - offset);
+            cleaned.push_str(before);
+            cleaned.push_str(MASK);
+            remaining = tail.split_at(range.len()).1;
+            offset = range.end;
+        }
+        cleaned.push_str(remaining);
         cleaned
     }
 
@@ -474,6 +523,35 @@ mod tests {
         assert_eq!(
             cleaner.clean(&format!("a {VALUE} b")),
             format!("a {MASK} b")
+        );
+    }
+
+    #[test]
+    fn session_bearers_and_registered_values_can_overlap_in_either_direction() {
+        let bearer = format!("ovl_a_{}synthetic00", "0123abcd".repeat(4));
+        for (value, combined) in [
+            (
+                "vault-prefix/ovl_a_0123abcd",
+                format!("vault-prefix/{bearer}"),
+            ),
+            ("synthetic00/vault-suffix", format!("{bearer}/vault-suffix")),
+            ("0123abcd", bearer),
+        ] {
+            let cleaner = cleaner_of(value);
+            let text = format!("métadata \"{combined}\"; done");
+            assert_eq!(
+                cleaner.clean_with_session_bearers(text),
+                "métadata \"[secret]\"; done"
+            );
+        }
+    }
+
+    #[test]
+    fn a_registered_form_can_overlap_another_occurrence_of_itself() {
+        let cleaner = cleaner_of("éabcdefgé");
+        assert_eq!(
+            cleaner.clean_with_session_bearers("quoted: «éabcdefgéabcdefgé»".to_owned()),
+            "quoted: «[secret]»"
         );
     }
 

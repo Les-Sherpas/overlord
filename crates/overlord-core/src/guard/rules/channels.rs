@@ -5,11 +5,13 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::guard::path::{basename, resolve};
+use crate::guard::path::{basename, resolve, tilde};
 use crate::guard::shell::Command;
-use crate::guard::{Probe, ProbeError, Rule, Who};
+use crate::guard::{Hit, Probe, ProbeError, Rule, Who};
 use crate::json::SPACE;
-use crate::state::{API_PORT, API_PORT_ENV, CLIENT_FILE_TAIL, SECRET_FILES, STATE_TAIL};
+use crate::state::{
+    API_PORT, API_PORT_ENV, CLIENT_FILE_TAIL, SECRET_FILES, SESSION_HOST_STORE, STATE_TAIL,
+};
 
 use super::context::{Check, Ctx, compile, guard_path, hit};
 use super::expand::stdin_text;
@@ -18,6 +20,37 @@ use super::programs::{HTTP, runs_code};
 /// A session other than the main session: overlordd's session host and API are no way for it to reach another.
 pub(crate) fn host_barred(who: &Who<'_>) -> bool {
     who.is_session() && !who.main()
+}
+
+/// Refuse paths to this host's private restore file or its atomic-write sibling, for every role.
+pub fn launch_store_paths<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+    cwd: &str,
+    probe: &dyn Probe,
+) -> Result<Option<Hit>, ProbeError> {
+    for path in paths {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if name != SESSION_HOST_STORE && name.strip_suffix(".tmp") != Some(SESSION_HOST_STORE) {
+            continue;
+        }
+        let Some(state) = probe.execution_state_dir()? else {
+            return Ok(None);
+        };
+        let home = if path.starts_with("~/") {
+            probe.env("HOME")?
+        } else {
+            None
+        };
+        let path = resolve(cwd, &tilde(path, home.as_deref()));
+        if path == resolve(&resolve(cwd, &state), name) {
+            return Ok(Some(Hit {
+                rule: Rule::SessionHostReach,
+                matched: SESSION_HOST_STORE.to_owned(),
+                in_text: false,
+            }));
+        }
+    }
+    Ok(None)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -126,6 +159,52 @@ pub(crate) fn code_reaches_host(code: &str, probe: &dyn Probe) -> Result<bool, P
         || calls_api(code, probe)?)
 }
 
+/// The supported shell diagnostic shape is `jq [switches] filter [file…]`. The filter is program text, never a path.
+/// Calls with value-taking flags and positional-data modes are not inferred to have this shape.
+fn jq_diagnostic_files(args: &[String]) -> &[String] {
+    let switch_count = args
+        .iter()
+        .take_while(|arg| arg.starts_with('-') && *arg != "-" && *arg != "--")
+        .count();
+    let (flags, rest) = args.split_at(switch_count);
+    let switches = flags.iter().all(|arg| match arg.as_str() {
+        "--raw-output"
+        | "--raw-output0"
+        | "--compact-output"
+        | "--slurp"
+        | "--raw-input"
+        | "--exit-status"
+        | "--sort-keys"
+        | "--monochrome-output"
+        | "--color-output"
+        | "--join-output"
+        | "--ascii-output"
+        | "--tab"
+        | "--unbuffered"
+        | "--stream"
+        | "--stream-errors"
+        | "--seq" => true,
+        short => short
+            .strip_prefix('-')
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|c| b"cRrseSaCMj".contains(&c))),
+    });
+    let rest = match rest {
+        [separator, rest @ ..] if separator == "--" => rest,
+        _ => rest,
+    };
+    match rest {
+        [_, files @ ..]
+            if switches
+                && files
+                    .iter()
+                    .all(|file| file == "-" || !file.starts_with('-')) =>
+        {
+            files
+        }
+        _ => &[],
+    }
+}
+
 /// `session-host-reach` on one program and its arguments: one that names the session host's socket or the API token,
 /// code fed to an interpreter that does, or an HTTP client carrying a bearer token to overlordd's API. `echo` and
 /// `printf` only print what they name.
@@ -139,12 +218,21 @@ pub(crate) fn host_reach(
     if name == "echo" || name == "printf" {
         return Ok(None);
     }
-    let files = host_files(ctx.probe)?;
+    if name == "jq"
+        && let Some(refused) = launch_store_paths(
+            jq_diagnostic_files(args).iter().map(String::as_str),
+            &ctx.cwd,
+            ctx.probe,
+        )?
+    {
+        return Ok(Some(refused));
+    }
     let fed = if runs_code(name) {
         stdin_text(cmd, ctx)?
     } else {
         None
     };
+    let files = host_files(ctx.probe)?;
     let reaches = args.iter().any(|a| names_host_file(a, &ctx.cwd, &files))
         || match &fed {
             Some(fed) => code_reaches_host(fed, ctx.probe)?,
@@ -155,4 +243,29 @@ pub(crate) fn host_reach(
         (reaches && host_barred(ctx.who) && ctx.applies(Rule::SessionHostReach))
             .then(|| hit(Rule::SessionHostReach, words)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::jq_diagnostic_files;
+
+    #[test]
+    fn jq_input_files_preserve_stdin_and_a_named_input_after_the_filter() {
+        let args = ["-r", "keys", "-", "source-notes.json"].map(str::to_owned);
+        assert_eq!(jq_diagnostic_files(&args), ["-", "source-notes.json"]);
+    }
+
+    #[test]
+    fn jq_formatting_and_streaming_switches_preserve_named_inputs() {
+        let args = [
+            "--tab",
+            "--unbuffered",
+            "--stream-errors",
+            "--seq",
+            ".",
+            "source-notes.json",
+        ]
+        .map(str::to_owned);
+        assert_eq!(jq_diagnostic_files(&args), ["source-notes.json"]);
+    }
 }

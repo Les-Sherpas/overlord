@@ -211,7 +211,11 @@ async fn clean_state(call: Call) -> Result<Reply, ApiError> {
 async fn clean(call: Call, Json(body): Json<schema::VaultTexts>) -> Result<Reply, ApiError> {
     let cleaner = &call.deps.nodes.vault.cleaner;
     ok(schema::VaultTexts {
-        texts: body.texts.iter().map(|text| cleaner.clean(text)).collect(),
+        texts: body
+            .texts
+            .into_iter()
+            .map(|text| cleaner.clean_with_session_bearers(text))
+            .collect(),
     })
 }
 

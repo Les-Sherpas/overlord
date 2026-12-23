@@ -180,6 +180,11 @@ impl Probe for NodeExecProbe<'_> {
         Ok(state_dir(self.env).to_string_lossy().into_owned())
     }
 
+    fn execution_state_dir(&self) -> Result<Option<String>, ProbeError> {
+        // This probe starts on the central, but argv paths point to the selected node.
+        Ok(None)
+    }
+
     fn protected_push(&self, repo: &str, branch: &str) -> Result<bool, ProbeError> {
         Ok(self.branch_facts(repo, branch)?.protected_push)
     }

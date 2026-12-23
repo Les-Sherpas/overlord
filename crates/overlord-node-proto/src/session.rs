@@ -59,7 +59,7 @@ pub struct OwnerReviewRequest {
 }
 
 /// What `RpcHost.start` asks the session host to run.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SpawnSpec {
     pub session: String,
     /// From `open_home`; `None` when the caller has no record of it (`overlord session set-model` runs in another
@@ -91,6 +91,16 @@ pub struct SpawnSpec {
     /// it out of its store, never hibernates it and never restarts it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fork: Option<Fork>,
+}
+
+impl std::fmt::Debug for SpawnSpec {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpawnSpec")
+            .field("session", &self.session)
+            .field("cwd", &self.cwd)
+            .field("model", &self.model)
+            .finish_non_exhaustive()
+    }
 }
 
 /// What a spin-off forks, and where its own session file lives.

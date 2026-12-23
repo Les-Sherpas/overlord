@@ -117,6 +117,36 @@ async fn is_refused_on_every_route_the_allowlist_leaves_out_writes_first() {
 }
 
 #[tokio::test]
+async fn session_status_exposes_runtime_metadata_not_launch_details() {
+    let a = api();
+    let mut running = api_support::running("/synthetic/session.jsonl");
+    let synthetic = "invented-launch-detail-not-for-diagnostics";
+    running.argv = vec![synthetic.to_owned()];
+    running.failed = Some(synthetic.to_owned());
+    a.f.rpc
+        .0
+        .lock()
+        .unwrap()
+        .children
+        .insert("Bob".to_owned(), Some(running));
+
+    let url = format!(
+        "/api/sessions/Bob/status?project={}",
+        KEY.replace('/', "%2F")
+    );
+    let reply = send(&a.app, Method::GET, &url, &a.session, None).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let status = reply.json();
+    assert_eq!(status["session"], "Bob");
+    assert_eq!(status["ready"], true);
+    assert_eq!(status["running"], true);
+    assert_eq!(status["session_file"], "/synthetic/session.jsonl");
+    assert!(!reply.text.contains(synthetic));
+    assert!(status.get("env").is_none());
+    assert!(status.get("spec").is_none());
+}
+
+#[tokio::test]
 async fn opens_every_allowlisted_read_and_another_sessions_conversation_stays_closed() {
     let a = api();
     let allowed: Vec<_> = routes()
@@ -308,4 +338,44 @@ async fn a_session_s_token_reaches_the_vault_cleaning_and_scan_but_not_the_pane(
         StatusCode::BAD_REQUEST
     );
     assert_eq!(a.as_session("GET", "/vault").await, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn vault_clean_masks_overlapping_registered_values_and_session_bearers() {
+    let f = Fixture::new();
+    let deps = f.deps();
+    let cleaner = &deps.nodes.vault.cleaner;
+    let bearer = format!("ovl_a_{}synthetic00", "0123abcd".repeat(4));
+    let wrapped = format!("vault-prefix/{bearer}/vault-suffix");
+    cleaner.add(&wrapped);
+    // This registered value starts inside the bearer and ends beyond it.
+    cleaner.add("synthetic00/continuation");
+    let app = app(deps);
+    let meta = "métadata ".repeat(50);
+    let body = serde_json::json!({
+        "texts": [
+            format!("{meta}wrapped=\"{wrapped}\""),
+            format!("authorization: Bearer {bearer}/continuation; done"),
+            format!("authorization: Bearer {bearer}ready"),
+        ]
+    });
+    let answer = send(
+        &app,
+        Method::POST,
+        "/api/vault/clean",
+        &As::Bearer,
+        Some(&body.to_string()),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        answer.json(),
+        serde_json::json!({
+            "texts": [
+                format!("{meta}wrapped=\"[secret]\""),
+                "authorization: Bearer [secret]; done",
+                "authorization: Bearer [secret]ready",
+            ]
+        })
+    );
 }

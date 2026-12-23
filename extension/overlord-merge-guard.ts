@@ -19,6 +19,8 @@
 //     or a terminal, `osascript`'s shell, `at`, `batch`, `crontab`, `screen -dm`, tmux);
 //   - for any session but the main session, naming the session host's socket or overlordd's API token, or a bearer call to overlordd's
 //     API (`session-host-reach`): how one session would prompt another, the main session included, in the user's place;
+//   - for every session, direct tool paths, shell input redirections and simple jq input operands pointing to the private
+//     restore file or its temporary sibling; use session status instead;
 //   - an `overlord` verb that is one of its role's MCP tools (`overlord-tool`): the tool is the one path;
 //   - a password manager read outside the vault tools (`vault-habit`: `op read`, `bw get`, a `--session` token, an
 //     expanded `$BW_SESSION`, ...): credentials come only from `unlock_vault`, `search_credential`, `get_credential`
@@ -46,6 +48,8 @@
 // every plain merge form (any `gh pr merge`, the merge API, a `git push` naming main or master) is refused here, and
 // for any session but the main one every command or code naming a guarded program (`guard-unavailable`): it fails
 // closed.
+import { homedir } from "node:os";
+import { basename, isAbsolute, resolve } from "node:path";
 import process from "node:process";
 import type {
   ExtensionAPI,
@@ -75,22 +79,47 @@ const PLAIN_MERGE =
 /** A word naming a program the guard reads (`guard/session.rs` `GUARDED_WORD`). */
 const GUARDED_WORD = /\b(?:git|gh|hub|curl|wget|http|https|xh|xhs|overlord)\b/u;
 
-/** The text the fallback reads: the call's command or code, or null for a tool without one. */
-function fallbackText(tool: string, input: unknown): string | null {
-  const name = FALLBACK_FIELD[tool];
-  const text =
-    name !== undefined && typeof input === "object" && input !== null
-      ? Reflect.get(input, name)
-      : null;
+/** Read a string field from the fallback's tool input. */
+function inputText(input: unknown, name: string): string | null {
+  const text = typeof input === "object" && input !== null ? Reflect.get(input, name) : null;
   return typeof text === "string" ? text : null;
 }
 
-/** The fallback's refusal for this call, or null: a plain merge form for every session; for any session but the main
- * one, also any line naming a guarded program, which waits for the checker. */
-function fallbackRefusal(tool: string, input: unknown, main: boolean): string | null {
-  const text = fallbackText(tool, input);
+/** Only structured paths carry known scope without the checker. */
+function mentionsLaunchStore(tool: string, text: string, cwd: string): boolean {
+  if (tool.startsWith("mcp__") || !text.includes("session-host.json")) {
+    return false;
+  }
+  const home = process.env["HOME"] || homedir();
+  const state = process.env["OVERLORD_STATE_DIR"] || resolve(home, ".local/state/overlord");
+  if (!isAbsolute(state)) {
+    return false;
+  }
+  return text.split(";").some((word) => {
+    const [path = ""] = word.trim().split(":", 1);
+    const name = basename(path);
+    if (name !== "session-host.json" && name !== "session-host.json.tmp") {
+      return false;
+    }
+    const expanded = path.startsWith("~/") && home !== "" ? resolve(home, path.slice(2)) : path;
+    return resolve(cwd, expanded) === resolve(cwd, state, name);
+  });
+}
+
+/** The fallback keeps structured private paths denied, and direct jq diagnostics wait for verified file operands. */
+function fallbackRefusal(tool: string, input: unknown, main: boolean, cwd: string): string | null {
+  const field = FALLBACK_FIELD[tool];
+  const text = inputText(input, field ?? "path");
   if (text === null) {
     return null;
+  }
+  if (field === undefined) {
+    return mentionsLaunchStore(tool, text, resolve(cwd, inputText(input, "cwd") ?? ""))
+      ? LAUNCH_STORE_REASON
+      : null;
+  }
+  if (field === "command" && basename(text.trimStart().split(/\s+/u, 1)[0] ?? "") === "jq") {
+    return LAUNCH_STORE_CHECKER_UNAVAILABLE;
   }
   const lines = text.split("\n");
   if (lines.some((l) => PLAIN_MERGE.test(l))) {
@@ -98,6 +127,17 @@ function fallbackRefusal(tool: string, input: unknown, main: boolean): string | 
   }
   return !main && lines.some((l) => GUARDED_WORD.test(l)) ? UNAVAILABLE_REASON : null;
 }
+
+/** The launch store fallback uses the same fixed advice as `guard/session.rs`. */
+const LAUNCH_STORE_REASON = [
+  "overlord guard: refused before it ran (rule `session-host-reach`)",
+  "The session host's restore store is private launch state. Use `overlord api get /sessions/<name>/status` for one session, or `overlord_status` for the workspace when your role has it. Neither exposes the launch environment.",
+].join("\n");
+
+const LAUNCH_STORE_CHECKER_UNAVAILABLE = [
+  "overlord guard: refused before it ran (rule `session-host-reach`)",
+  "The checker is unavailable and cannot verify this jq diagnostic's input paths. Retry once the checker answers. For host metadata, use `overlord api get /sessions/<name>/status`.",
+].join("\n");
 
 /** The refusal the fallback gives every session, worded as the binary's (`guard/session.rs` `MERGE_TOLD`); the line
  * is not quoted. */
@@ -160,7 +200,7 @@ export default function (
         );
       }
       failing = msg;
-      const refusal = fallbackRefusal(event.toolName, event.input, id.main);
+      const refusal = fallbackRefusal(event.toolName, event.input, id.main, ctx.cwd);
       return refusal === null ? undefined : { block: true, reason: refusal };
     }
     state = reply["state"] ?? null;
