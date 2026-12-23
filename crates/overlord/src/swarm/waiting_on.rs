@@ -585,6 +585,18 @@ fn merge_fact(
     if slot.state == SlotState::Ready
         && let Some(hold) = crate::merge::slots::depends_hold(db, key, slot, &facts.live, now)?
     {
+        // Waiting for our own older slot to merge cannot cover its owner's pending review.
+        if let Some(dep) = facts.live.iter().find(|dep| {
+            dep.slot_no == hold.slot
+                && dep.slug == slot.slug
+                && dep.session == slot.session
+                && dep.ordered_ts < slot.ordered_ts
+        }) && let Some(reason) = crate::merge::slots::review_missing(db, key, dep)?
+            && slot_ci(db, key, dep.slot_no)?.is_none_or(|ci| ci.red_on(&dep.head_sha).is_empty())
+        {
+            let dep_pr = dep.pr.map_or_else(|| dep.label(), |n| format!("#{n}"));
+            return Ok(review_fact(dep, &dep_pr, session, &reason));
+        }
         return Ok(WaitingOn {
             ticket: Some(hold.slug),
             ..fact(
@@ -595,16 +607,20 @@ fn merge_fact(
         });
     }
     if let Some(reason) = crate::merge::slots::review_missing(db, key, slot)? {
-        return Ok(fact(
-            WaitingKind::MergeNeedsReview,
-            format!("Needs review · {pr}"),
-            format!(
-                "{pr}, slot {}: {reason}. {session} acts on it.",
-                slot.label()
-            ),
-        ));
+        return Ok(review_fact(slot, &pr, session, &reason));
     }
     Ok(turn_fact(slot, &pr, facts))
+}
+
+fn review_fact(slot: &Slot, pr: &str, session: &str, reason: &str) -> WaitingOn {
+    fact(
+        WaitingKind::MergeNeedsReview,
+        format!("Needs review · {pr}"),
+        format!(
+            "{pr}, slot {}: {reason}. {session} acts on it.",
+            slot.label()
+        ),
+    )
 }
 
 /// `slot` (its pull request `pr` as named) on a merge train: landed with one, or carried by one, declared or live.
@@ -1371,6 +1387,50 @@ mod tests {
             "{}",
             missing.detail
         );
+    }
+
+    #[test]
+    fn a_later_slot_cannot_hide_its_own_tickets_required_review() {
+        let db = fresh();
+        let first = requested(&db, "i");
+        let later = ready_slot(
+            &db,
+            KEY,
+            &ReadySlot {
+                repo: REPO,
+                base: "main",
+                pr: 11,
+                slug: "i",
+                session: "Ann",
+                head: SHA,
+            },
+            T0 + 1.0,
+        );
+        db.conn()
+            .execute(
+                "UPDATE merge_slot SET state='preparing' WHERE workspace=?1 AND slot_no=?2",
+                params![KEY, first.slot_no],
+            )
+            .unwrap();
+        db.conn()
+            .execute(
+                "UPDATE merge_slot SET depends=?3 WHERE workspace=?1 AND slot_no=?2",
+                params![KEY, later.slot_no, format!("[{}]", first.slot_no)],
+            )
+            .unwrap();
+
+        let wait = of(&db, "i");
+        assert_eq!(wait.kind, WaitingKind::MergeNeedsReview);
+        assert_eq!(wait.text, "Needs review · #10");
+        assert_eq!(waiting_on_one(&db, KEY, "i", NOW).unwrap(), Some(wait));
+
+        db.conn()
+            .execute(
+                "UPDATE merge_slot SET hold_reason='explicit hold' WHERE workspace=?1 AND slot_no=?2",
+                params![KEY, first.slot_no],
+            )
+            .unwrap();
+        assert_eq!(of(&db, "i").kind, WaitingKind::BaseBusy);
     }
 
     #[test]

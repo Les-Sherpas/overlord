@@ -63,6 +63,12 @@ pub(crate) enum PlacementCall {
     MemberStop,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReviewPlacement {
+    Start,
+    Reply,
+}
+
 /// A CLI stop records status while awaiting its frame's ACK, but cannot forget the placement yet.
 #[derive(Debug, Clone, Copy)]
 enum StopAdmission {
@@ -365,18 +371,22 @@ impl PlacedSessions {
         self.sessions().get(session).map(|p| p.id) == expected
     }
 
+    /// Replies already owned by this claim can replay before the heartbeat resumes a silent park.
     pub(crate) fn with_owner_review<T>(
         &self,
         owner: &str,
         claim: PlacementId,
         node: &NodeId,
+        phase: ReviewPlacement,
         op: impl FnOnce() -> Result<T, Error>,
     ) -> Result<T, Error> {
         let sessions = self.sessions();
         if !sessions.get(owner).is_some_and(|placed| {
             placed.id == claim
                 && &placed.node == node
-                && placed.parked.is_none()
+                && placed.parked.is_none_or(|park| {
+                    phase == ReviewPlacement::Reply && park.reason == ParkReason::Silent
+                })
                 && placed.stopping.is_none()
                 && placed.stop_admission.is_none()
         }) {

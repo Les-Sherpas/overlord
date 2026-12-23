@@ -14,6 +14,7 @@ pub(crate) struct TestedTarget<'a> {
     pull_request: i64,
     head: &'a str,
     merge_base: &'a str,
+    base_ref: &'a str,
     base_tip: &'a str,
 }
 
@@ -23,16 +24,19 @@ impl<'a> TestedTarget<'a> {
         pull_request: i64,
         head: &'a str,
         merge_base: &'a str,
+        base_ref: &'a str,
         base_tip: &'a str,
     ) -> Option<Self> {
         (canonical_repo(repository)
             && pull_request > 0
+            && !base_ref.is_empty()
             && [head, merge_base, base_tip].into_iter().all(canonical_sha))
         .then_some(Self {
             repository,
             pull_request,
             head,
             merge_base,
+            base_ref,
             base_tip,
         })
     }
@@ -62,7 +66,11 @@ pub(crate) fn eligible(db: &Db, target: &TestedTarget<'_>) -> Result<bool, Error
     let Some(slot) = slot_of_no(db, &workspace, number)? else {
         return Ok(false);
     };
-    if slot.state != SlotState::Ready || slot.hold.is_some() || slot.head_sha != target.head {
+    if slot.state != SlotState::Ready
+        || slot.hold.is_some()
+        || slot.head_sha != target.head
+        || slot.base != target.base_ref
+    {
         return Ok(false);
     }
     if observed_merge_base(db, &slot, target.base_tip)?.as_deref() != Some(target.merge_base) {

@@ -8,10 +8,9 @@ use std::time::Duration;
 use overlord_core::{Clock, Error};
 use overlord_node_proto::session::{OwnerReviewReceipt, OwnerReviewRequest};
 use serde_json::{Map, Value, json};
+use tokio::sync::oneshot;
 
-use super::{
-    COMMAND_TIMEOUT, Entry, ReplyKind, ReviewStart, State, Supervisor, ready_entry, spawn,
-};
+use super::{COMMAND_TIMEOUT, Entry, Nap, ReplyKind, State, Supervisor, ready_entry, spawn};
 use crate::daemon::events::DaemonEvent;
 use crate::rpc::owner_review::{ReviewSink, matches_target, validate_review_method};
 
@@ -29,6 +28,13 @@ fn expired(owner: &str) -> Error {
     Error::refused(format!(
         "rpc {owner}: the owner review start expired before dispatch"
     ))
+}
+
+fn before_dispatch(error: Error) -> Error {
+    match error {
+        Error::Unanswered(detail) => Error::refused(detail),
+        error => error,
+    }
 }
 
 fn clear_admission(entry: &mut Entry, run_id: &str) {
@@ -51,7 +57,13 @@ pub(super) struct Admission {
     run_id: String,
     omp_session: String,
     request: OwnerReviewRequest,
-    reading: bool,
+    lookup: ReceiptLookup,
+}
+
+#[derive(Debug)]
+enum ReceiptLookup {
+    Idle,
+    Reading { wake_pending: bool },
 }
 
 fn current_child<'a>(
@@ -63,6 +75,7 @@ fn current_child<'a>(
     state.entries.get_mut(owner).filter(|entry| {
         entry.id == entry_id
             && !entry.stopping
+            && entry.nap != Nap::Stopping
             && entry.child.as_ref().is_some_and(|child| {
                 child.child_id == child_id && !child.reaped && !child.protocol_interrupted
             })
@@ -103,10 +116,12 @@ impl Supervisor {
         if let Some(expires_at_ms) = expires_at_ms {
             tokio::select! {
                 () = clock.sleep(remaining(expires_at_ms)?) => return Err(expired(owner)),
-                result = self.awake(owner, "an owner review") => result?,
+                result = self.awake(owner, "an owner review") => result.map_err(before_dispatch)?,
             }
         } else {
-            self.awake(owner, "an owner review").await?;
+            self.awake(owner, "an owner review")
+                .await
+                .map_err(before_dispatch)?;
         }
         let (entry_id, child_id, state_query, timeout) = {
             let mut state = self.lock();
@@ -158,15 +173,10 @@ impl Supervisor {
         let state_reply = self
             .finish(owner, state_query, timeout)
             .await
-            .map_err(|error| {
-                // The state query may have crossed the pipe, but the review definitely has not.
-                match error {
-                    Error::Unanswered(detail) => Error::refused(detail),
-                    error => error,
-                }
-            })?;
+            .map_err(before_dispatch)?;
         let omp_session = session_id(&state_reply)
             .ok_or_else(|| Error::refused(format!("rpc {owner}: no registered OMP session ID")))?;
+        let (dispatch, mut dispatched) = oneshot::channel();
         let pending = {
             let mut state = self.lock();
             let entry = current_child(&mut state, owner, entry_id, child_id)
@@ -178,9 +188,15 @@ impl Supervisor {
             if child.owner_review.is_some() {
                 return Err(overlapping(owner));
             }
-            if let Some(expires_at_ms) = expires_at_ms {
-                remaining(expires_at_ms)?;
-            }
+            // The envelope can cover a cold wake; the native command only gets one RPC
+            // window. Its writer and OMP check the same absolute dispatch deadline.
+            let native_limit =
+                Duration::try_from_secs_f64(clock.now() + COMMAND_TIMEOUT.as_secs_f64())
+                    .map_err(Error::internal)?;
+            let native_limit = u64::try_from(native_limit.as_millis()).map_err(Error::internal)?;
+            let expires_at_ms =
+                expires_at_ms.map_or(native_limit, |expires| expires.min(native_limit));
+            remaining(expires_at_ms)?;
             let pending = self.begin_queued(
                 entry,
                 owner,
@@ -188,21 +204,22 @@ impl Supervisor {
                     "type": "owner_review", "runId": run_id,
                     "repository": request.repository, "pullRequest": request.pull_request,
                     "head": request.head, "mergeBase": request.merge_base, "method": request.method,
+                    "expiresAtMs": expires_at_ms,
                 }),
                 ReplyKind::OwnerReview("owner_review"),
-                expires_at_ms.map(|expires| (run_id.as_str(), expires)),
+                Some((run_id.as_str(), expires_at_ms, dispatch)),
             )?;
             if let Some(child) = entry.child.as_mut() {
                 child.owner_review = Some(Admission {
                     run_id: run_id.clone(),
                     omp_session: omp_session.to_owned(),
                     request: request.clone(),
-                    reading: false,
+                    lookup: ReceiptLookup::Idle,
                 });
             }
             pending
         };
-        let result = self
+        let mut result = self
             .finish(owner, pending, COMMAND_TIMEOUT)
             .await
             .and_then(|data| {
@@ -214,6 +231,16 @@ impl Supervisor {
                     )))
                 }
             });
+        if matches!(result, Err(Error::Unanswered(_))) {
+            // Close before reading: either the writer already claimed dispatch or it never
+            // will. Only the latter is a definitive refusal, safe to release centrally.
+            dispatched.close();
+            if dispatched.try_recv().is_err() {
+                result = Err(Error::refused(format!(
+                    "rpc {owner}: the owner review was not dispatched"
+                )));
+            }
+        }
         if matches!(result, Err(Error::Refused { .. }))
             && let Some(entry) = current_child(&mut self.lock(), owner, entry_id, child_id)
         {
@@ -222,18 +249,19 @@ impl Supervisor {
         result.map(|()| run_id)
     }
 
-    pub(super) fn expired_review_start(
+    pub(super) fn discard_review_start(
         &self,
         owner: &str,
         entry_id: u64,
         child_id: u64,
-        start: &ReviewStart,
+        request_id: &str,
+        run_id: &str,
     ) {
         let reply = {
             let mut state = self.lock();
             current_child(&mut state, owner, entry_id, child_id).and_then(|entry| {
-                clear_admission(entry, &start.run_id);
-                entry.pending.remove(&start.request_id)
+                clear_admission(entry, run_id);
+                entry.pending.remove(request_id)
             })
         };
         if let Some(reply) = reply
@@ -258,58 +286,37 @@ impl Supervisor {
         let Some(run_id) = frame.get("runId").and_then(Value::as_str) else {
             return;
         };
-        let pending = {
+        {
             let mut state = self.lock();
-            let Some(entry) = current_child(&mut state, owner, entry_id, child_id) else {
+            let Some(admission) = current_child(&mut state, owner, entry_id, child_id)
+                .and_then(|entry| admitted(entry, run_id))
+            else {
                 return;
             };
-            if admitted(entry, run_id).is_none_or(|admission| admission.reading) {
-                return;
-            }
-            let pending = self.begin(
-                entry,
-                owner,
-                json!({"type": "take_owner_review_receipt", "runId": run_id}),
-                ReplyKind::OwnerReview("take_owner_review_receipt"),
-            );
-            match pending {
-                Ok(pending) => {
-                    if let Some(admission) = admitted(entry, run_id) {
-                        admission.reading = true;
-                    }
-                    pending
+            match &mut admission.lookup {
+                ReceiptLookup::Idle => {
+                    admission.lookup = ReceiptLookup::Reading {
+                        wake_pending: false,
+                    };
                 }
-                Err(error) => {
-                    drop(state);
-                    self.log(&format!("rpc {owner}: owner review lookup: {error}"));
+                ReceiptLookup::Reading { wake_pending } => {
+                    // The running lookup could have already read an empty cache.
+                    *wake_pending = true;
                     return;
                 }
             }
-        };
+        }
         let (sup, owner, run_id) = (self.clone(), owner.to_owned(), run_id.to_owned());
         spawn(async move {
-            let lookup = sup.finish(&owner, pending, COMMAND_TIMEOUT).await;
-            let receipt = match lookup {
-                Ok(mut reply) => reply
-                    .get_mut("receipt")
-                    .map(Value::take)
-                    .filter(|receipt| !receipt.is_null()),
-                Err(error) => {
-                    sup.log(&format!("rpc {owner}: owner review lookup: {error}"));
-                    None
-                }
-            };
-            let Some(receipt) = receipt else {
-                if let Some(admission) = current_child(&mut sup.lock(), &owner, entry_id, child_id)
-                    .and_then(|entry| admitted(entry, &run_id))
-                {
-                    admission.reading = false;
-                }
+            let Some(receipt) = sup
+                .lookup_receipt(&owner, entry_id, child_id, &run_id)
+                .await
+            else {
                 return;
             };
 
-            // The native lookup consumes its cache entry; retain that exact object until its
-            // delivery succeeds or the child, session or review target no longer matches.
+            // The native read is non-destructive. Keep the exact returned object across save
+            // retries instead of depending on how long OMP retains it in its runtime cache.
             let result = async {
                 if receipt.get("type").and_then(Value::as_str) != Some("owner_review_receipt") {
                     return Err(Error::refused("invalid native owner review receipt type"));
@@ -342,6 +349,66 @@ impl Supervisor {
                 )),
             }
         });
+    }
+
+    async fn lookup_receipt(
+        &self,
+        owner: &str,
+        entry_id: u64,
+        child_id: u64,
+        run_id: &str,
+    ) -> Option<Value> {
+        loop {
+            let pending = {
+                let mut state = self.lock();
+                let entry = current_child(&mut state, owner, entry_id, child_id)?;
+                admitted(entry, run_id)?;
+                self.begin(
+                    entry,
+                    owner,
+                    json!({"type": "take_owner_review_receipt", "runId": run_id}),
+                    ReplyKind::OwnerReview("take_owner_review_receipt"),
+                )
+            };
+            let reply = match pending {
+                Ok(pending) => self.finish(owner, pending, COMMAND_TIMEOUT).await,
+                Err(error) => Err(error),
+            };
+            match reply {
+                Ok(mut data) => {
+                    if let Some(receipt) = data
+                        .get_mut("receipt")
+                        .map(Value::take)
+                        .filter(|r| !r.is_null())
+                    {
+                        return Some(receipt);
+                    }
+                }
+                Err(error @ Error::Unanswered(_)) => {
+                    self.log(&format!(
+                        "rpc {owner}: retrying owner review lookup: {error}"
+                    ));
+                    continue;
+                }
+                Err(error) => self.log(&format!("rpc {owner}: owner review lookup: {error}")),
+            }
+            let mut state = self.lock();
+            let admission = admitted(
+                current_child(&mut state, owner, entry_id, child_id)?,
+                run_id,
+            )?;
+            if matches!(
+                admission.lookup,
+                ReceiptLookup::Reading { wake_pending: true }
+            ) {
+                admission.lookup = ReceiptLookup::Reading {
+                    wake_pending: false,
+                };
+            } else {
+                admission.lookup = ReceiptLookup::Idle;
+                return None;
+            }
+        }
     }
 
     async fn confirm_receipt(

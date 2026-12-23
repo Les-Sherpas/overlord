@@ -18,8 +18,8 @@ use tokio::sync::{OnceCell, mpsc, oneshot, watch};
 use super::process::{Exit, Launch, Spawned};
 use super::{
     BRIEF_PROMPT_TIMEOUT, COMMAND_TIMEOUT, CUT_TURN_PROMPT, ChildRef, Entry, LogFn, Mode, Nap,
-    QUIET_EVENTS, READY_TIMEOUT, ReassignTerm, ReplyKind, RestartFailure, State, StdinLine,
-    Supervisor, TermAdmission, exited_mid_turn, str_of,
+    QUIET_EVENTS, READY_TIMEOUT, ReassignTerm, ReplyKind, RestartFailure, ReviewStart, State,
+    StdinLine, Supervisor, TermAdmission, exited_mid_turn, str_of,
 };
 use crate::daemon::events::DaemonEvent;
 use crate::locks::lock;
@@ -1518,14 +1518,26 @@ async fn pump_stdin(
     mut queued: mpsc::UnboundedReceiver<StdinLine>,
 ) {
     while let Some(line) = queued.recv().await {
-        if let Some(start) = line.review_start
-            && super::owner_review::remaining_before(
+        if let Some(ReviewStart {
+            request_id,
+            run_id,
+            expires_at_ms,
+            dispatch,
+        }) = line.review_start
+            && (super::owner_review::remaining_before(
                 supervisor.0.opts.clock.as_ref(),
-                start.expires_at_ms,
+                expires_at_ms,
             )
             .is_none()
+                || dispatch.send(()).is_err())
         {
-            supervisor.expired_review_start(&name, ids.entry_id, ids.child_id, &start);
+            supervisor.discard_review_start(
+                &name,
+                ids.entry_id,
+                ids.child_id,
+                &request_id,
+                &run_id,
+            );
             continue;
         }
         let written = async {
@@ -1683,30 +1695,44 @@ fn spinoff_argv(prefix: &[String], spec: &SpawnSpec, fork: &Fork) -> Vec<String>
 
 #[cfg(test)]
 mod tests {
-    use super::{ChildIds, StdinLine, child_argv, pump_stdin};
-    use crate::rpc::supervisor::ReviewStart;
+    use super::{ChildIds, ReviewStart, StdinLine, child_argv, pump_stdin};
     use crate::tests::rpc_support::{Fake, SESSION, T0, supervisor};
     use overlord_core::FakeClock;
     use overlord_node_proto::session::{Fork, SpawnSpec};
     use tokio::io::AsyncReadExt as _;
 
     #[tokio::test]
-    async fn a_remote_owner_review_that_expires_in_the_stdin_queue_is_not_written()
-    -> std::io::Result<()> {
+    async fn an_expired_or_cancelled_owner_review_is_not_written() -> std::io::Result<()> {
         let clock = FakeClock::new(T0);
         let fake = Fake::new();
         let (supervisor, _, _) = supervisor(&fake, &clock, |_| {});
         let (writer, mut reader) = tokio::io::duplex(128);
         let (tx, queue) = tokio::sync::mpsc::unbounded_channel();
+        let (dispatch, dispatched) = tokio::sync::oneshot::channel();
         let line = StdinLine {
             text: "{\"type\":\"owner_review\"}\n".to_owned(),
             review_start: Some(ReviewStart {
                 request_id: "request".to_owned(),
                 run_id: "run".to_owned(),
                 expires_at_ms: 1_800_000_001_000,
+                dispatch,
             }),
         };
         assert!(tx.send(line).is_ok());
+        let (dispatch, cancelled) = tokio::sync::oneshot::channel();
+        drop(cancelled);
+        assert!(
+            tx.send(StdinLine {
+                text: "{\"type\":\"owner_review\"}\n".to_owned(),
+                review_start: Some(ReviewStart {
+                    request_id: "cancelled-request".to_owned(),
+                    run_id: "cancelled-run".to_owned(),
+                    expires_at_ms: 1_800_000_002_000,
+                    dispatch,
+                }),
+            })
+            .is_ok()
+        );
         assert!(
             tx.send(StdinLine {
                 text: "{\"type\":\"get_state\"}\n".to_owned(),
@@ -1725,6 +1751,7 @@ mod tests {
         let mut written = String::new();
         reader.read_to_string(&mut written).await?;
         assert_eq!(written, "{\"type\":\"get_state\"}\n");
+        assert!(dispatched.await.is_err());
         Ok(())
     }
 

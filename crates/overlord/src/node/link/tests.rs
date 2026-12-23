@@ -24,7 +24,7 @@ use overlord_node_proto::{
 };
 
 use super::{
-    ANSWER_MAX_BYTES, CALL_WITHIN, HANDSHAKES_MAX, LIVE_CHECK, LOAD_STALE, Links,
+    ANSWER_MAX_BYTES, CALL_WITHIN, HANDSHAKES_MAX, LIVE_CHECK, LOAD_STALE, Links, ParkReason,
     REVIEW_START_WITHIN, TAKEN_AHEAD_MAX,
 };
 use crate::node::channel::{Ephemeral, Side, sealed};
@@ -192,6 +192,32 @@ async fn owner_review_replays_its_original_completion_when_the_ack_wait_and_firs
 
     central.clock.advance(REVIEW_START_WITHIN);
     assert!(matches!(waiting.await.unwrap(), Err(Error::Unanswered(_))));
+    assert_eq!(
+        central
+            .links
+            .placed
+            .park_node(identity.node(), ParkReason::Silent, 1_330.0),
+        ["A"]
+    );
+    let parked = central
+        .links
+        .owner_review(identity.node(), "A", claim, &request)
+        .await
+        .unwrap_err();
+    assert!(
+        parked.message().contains("placement changed"),
+        "new starts must remain parked"
+    );
+
+    node.send(
+        "started",
+        2,
+        Body::OwnerReview(OwnerReviewBody::Started {
+            owner: "A".to_owned(),
+            run_id: run_id.clone(),
+        }),
+    );
+    assert_eq!(node.ack().await, 2);
 
     let completion = Body::OwnerReview(OwnerReviewBody::Completed {
         owner: "A".to_owned(),
@@ -211,7 +237,7 @@ async fn owner_review_replays_its_original_completion_when_the_ack_wait_and_firs
             summary: "Native review found a regression".to_owned(),
         },
     });
-    node.send("review", 2, completion.clone());
+    node.send("review", 3, completion.clone());
     assert_eq!(
         node.wire.rx.recv().await,
         None,
@@ -229,11 +255,11 @@ async fn owner_review_replays_its_original_completion_when_the_ack_wait_and_firs
     let mut node = NodeEnd::answer_sealed(central.connect(), &identity).await;
     assert_eq!(
         node.ack().await,
-        1,
+        2,
         "the native completion was not consumed"
     );
-    node.send("review", 2, completion);
-    assert_eq!(node.ack().await, 2, "the saved completion is acknowledged");
+    node.send("review", 3, completion);
+    assert_eq!(node.ack().await, 3, "the saved completion is acknowledged");
     let stored: String = central
         .links
         .db
@@ -254,8 +280,8 @@ async fn owner_review_replays_its_original_completion_when_the_ack_wait_and_firs
         if let Some(cap) = capabilities {
             let mut heartbeat = load();
             heartbeat.capabilities.push(cap.to_owned());
-            node.send("old-capability", 3, Body::Load(heartbeat));
-            assert_eq!(node.ack().await, 3);
+            node.send("old-capability", 4, Body::Load(heartbeat));
+            assert_eq!(node.ack().await, 4);
         }
         let unsupported = tokio::time::timeout(
             Duration::from_secs(2),

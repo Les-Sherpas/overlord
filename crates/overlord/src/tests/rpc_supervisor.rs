@@ -35,7 +35,7 @@ use crate::store::sessions::{NewSession, NoRecord, add_worker, no_record, retire
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::tests::fake_agent::FakeProcesses;
 use crate::tests::fake_agent::script::{Assistant, Block, BlockKind, On, Script, Tool, Turn};
-use overlord_core::{Error, FakeClock};
+use overlord_core::{Clock, Error, FakeClock};
 use overlord_db::{Db, testdb};
 use overlord_node_proto::session::{
     AskReply, OwnerReviewMethod, OwnerReviewRequest, OwnerReviewVerdict, SpawnSpec,
@@ -2084,12 +2084,16 @@ async fn moves_a_settled_child_into_a_directory_confirmed_by_its_cwd_and_refuses
 // the quiet point (new)
 
 #[tokio::test]
-async fn owner_review_delivers_the_native_completion_after_overlap_and_transient_save_failure() {
+async fn owner_review_delivers_one_native_completion_after_lookup_and_save_failures() {
     let fake = Fake::new();
     let cache = fake.root().join("review.json");
-    let fake = fake.with("FAKE_AGENT_OWNER_REVIEW_CACHE", cache.to_string_lossy());
+    let fake = fake
+        .with("FAKE_AGENT_OWNER_REVIEW_CACHE", cache.to_string_lossy())
+        .with("FAKE_AGENT_DROP_REVIEW_LOOKUP", "1");
     let clock = clock();
-    let (sup, logs, _) = supervisor(&fake, &clock, |_| {});
+    let (sup, logs, _) = supervisor(&fake, &clock, |opts| {
+        opts.hibernate_after = Some(Duration::from_secs(60));
+    });
     let (tx, mut receipts) = tokio::sync::mpsc::unbounded_channel();
     let fail_save = AtomicBool::new(true);
     sup.set_review_sink(ReviewSink::new(move |_, _, receipt, _| {
@@ -2138,6 +2142,11 @@ async fn owner_review_delivers_the_native_completion_after_overlap_and_transient
     let overlap = sup.owner_review(SESSION, &request).await.unwrap_err();
     assert!(matches!(overlap, Error::Refused { .. }));
     assert!(overlap.message().contains("already admitted"));
+    clock.advance(Duration::from_secs(60));
+    assert!(
+        sup.hibernate_idle().await.is_empty(),
+        "the native admission must keep its child awake"
+    );
     let mut cached = json!({
         "type": "owner_review_receipt",
         "version": 1,
@@ -2160,10 +2169,19 @@ async fn owner_review_delivers_the_native_completion_after_overlap_and_transient
     std::fs::write(&cache, cached.to_string()).unwrap();
 
     fake.processes.emit(pid, &forged);
+    until_logged(&sup, SESSION, &fake, |command| {
+        command["type"] == "take_owner_review_receipt"
+    })
+    .await;
+    clock.advance(Duration::from_secs(30));
     logs.until(&format!(
         "rpc {SESSION}: retrying owner review receipt delivery: test store temporarily busy"
     ))
     .await;
+    assert!(
+        sup.hibernate_idle().await.is_empty(),
+        "the retained receipt must keep its child awake"
+    );
     std::fs::remove_file(&cache).unwrap();
     clock.advance(ms(1_000));
     let received = tokio::time::timeout(ms(2_000), receipts.recv())
@@ -2173,15 +2191,36 @@ async fn owner_review_delivers_the_native_completion_after_overlap_and_transient
     assert_eq!(received.run_id, run_id);
     assert_eq!(received.verdict, OwnerReviewVerdict::Findings);
     assert_eq!(received.open_findings, 1);
-    let native: Vec<_> = recorded(&fake)
-        .into_iter()
+    let commands = recorded(&fake);
+    let native: Vec<_> = commands
+        .iter()
         .filter(|command| command["type"] == "owner_review")
-        .map(|command| command["runId"].clone())
+        .map(|command| (&command["runId"], &command["expiresAtMs"]))
         .collect();
-    assert_eq!(native, [json!(run_id)]);
+    assert_eq!(native, [(&json!(run_id), &json!(1_800_000_030_000_u64))]);
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| command["type"] == "take_owner_review_receipt")
+            .count(),
+        2,
+        "retry the native lookup, never the review"
+    );
+
+    // A tighter remote envelope is passed unchanged to OMP.
+    let deadline = Duration::try_from_secs_f64(clock.now()).unwrap() + Duration::from_secs(1);
+    let deadline = u64::try_from(deadline.as_millis()).unwrap();
+    let next = sup
+        .node_owner_review(SESSION, &request, "next", deadline)
+        .await
+        .unwrap();
+    let remote = until_logged(&sup, SESSION, &fake, |command| {
+        command["type"] == "owner_review" && command["runId"] == next
+    })
+    .await;
+    assert_eq!(remote["expiresAtMs"], deadline);
 
     // A genuine cached object from a different OMP conversation is not an owner review here.
-    let next = sup.owner_review(SESSION, &request).await.unwrap();
     cached["runId"] = json!(next);
     cached["sessionId"] = json!("other-conversation");
     std::fs::write(&cache, cached.to_string()).unwrap();
@@ -2194,6 +2233,12 @@ async fn owner_review_delivers_the_native_completion_after_overlap_and_transient
         receipts.try_recv(),
         Err(tokio::sync::mpsc::error::TryRecvError::Empty)
     ));
+    clock.advance(Duration::from_secs(60));
+    assert_eq!(
+        sup.hibernate_idle().await,
+        [SESSION],
+        "settled review reads no longer keep the child awake"
+    );
     sup.stop(SESSION).await.unwrap();
 }
 

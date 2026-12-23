@@ -41,7 +41,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -347,6 +347,7 @@ impl State {
 #[derive(Debug)]
 struct Fake {
     config: Config,
+    drop_review_lookup: AtomicBool,
     pid: u32,
     out: Mutex<Option<UnixStream>>,
     err: Mutex<Option<UnixStream>>,
@@ -455,6 +456,9 @@ impl Fake {
     ) -> Fake {
         Fake {
             config: Config::from_env(env),
+            drop_review_lookup: AtomicBool::new(
+                env.raw("FAKE_AGENT_DROP_REVIEW_LOOKUP") == Some("1"),
+            ),
             pid,
             out: Mutex::new(Some(out)),
             err: Mutex::new(Some(err)),
@@ -898,9 +902,21 @@ fn handle(fake: &Arc<Fake>, prompted: Option<&Arc<Script>>, command: &Value) {
             fake.set_protocol(2);
         }
         "owner_review" if config.owner_review_cache.is_some() => {
-            fake.reply(id, &kind, Some(json!({ "runId": command["runId"] })), None);
+            if command.get("expiresAtMs").and_then(Value::as_u64).is_some() {
+                fake.reply(id, &kind, Some(json!({ "runId": command["runId"] })), None);
+            } else {
+                fake.reply(
+                    id,
+                    &kind,
+                    None,
+                    Some("missing native owner review expiry".to_owned()),
+                );
+            }
         }
         "take_owner_review_receipt" if config.owner_review_cache.is_some() => {
+            if fake.drop_review_lookup.swap(false, Ordering::Relaxed) {
+                return;
+            }
             let receipt = config
                 .owner_review_cache
                 .as_ref()

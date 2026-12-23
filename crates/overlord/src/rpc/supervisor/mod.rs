@@ -259,7 +259,7 @@ struct ChildRef {
 #[derive(Debug)]
 struct StdinLine {
     text: String,
-    /// Only a remote review start expires while queued on the stdin writer.
+    /// Only a review start expires while queued on the stdin writer.
     review_start: Option<ReviewStart>,
 }
 
@@ -268,6 +268,8 @@ struct ReviewStart {
     request_id: String,
     run_id: String,
     expires_at_ms: u64,
+    /// Claims the right to write; a caller whose wait ends can still cancel a queued start.
+    dispatch: oneshot::Sender<()>,
 }
 
 /// A request whose ownership, cancellation and OS signal result belong to one child's task.
@@ -537,12 +539,14 @@ impl Entry {
         self.settled = None;
     }
 
-    /// Its child runs ready and does nothing the host can see: no form, no tool call, no compaction, no request in
-    /// flight, nobody watching nor a lingering tail; not the main session, and resumable. Whether a turn runs is the
+    /// Its child runs ready with no form, tool call, compaction, request in flight or pending owner review;
+    /// nobody watching nor a lingering tail; not the main session, and resumable. Whether a turn runs is the
     /// agent's to say. A compacting child is not idle: stopping it would cut the pass (and, for `remote`, leave the
     /// provider's own compaction half-applied).
     fn idle(&self) -> bool {
-        self.child.is_some()
+        self.child
+            .as_ref()
+            .is_some_and(|child| child.owner_review.is_none())
             && self.ready
             && !self.stopping
             && self.start_error.is_none()
@@ -2347,7 +2351,7 @@ impl Supervisor {
         session: &str,
         command: Value,
         kind: ReplyKind,
-        deadline: Option<(&str, u64)>,
+        review_start: Option<(&str, u64, oneshot::Sender<()>)>,
     ) -> Result<Pending, Error> {
         let what = command
             .get("type")
@@ -2378,10 +2382,11 @@ impl Supervisor {
         let (tx, rx) = oneshot::channel();
         let line = StdinLine {
             text: format!("{}\n", Value::Object(line)),
-            review_start: deadline.map(|(run_id, expires_at_ms)| ReviewStart {
+            review_start: review_start.map(|(run_id, expires_at_ms, dispatch)| ReviewStart {
                 request_id: id.clone(),
                 run_id: run_id.to_owned(),
                 expires_at_ms,
+                dispatch,
             }),
         };
         if child.stdin.send(line).is_err() {

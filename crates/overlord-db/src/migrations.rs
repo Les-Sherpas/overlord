@@ -1772,6 +1772,8 @@ fn retire_daemon_reviews(c: &Connection) -> rusqlite::Result<()> {
              OR OLD.head_sha IS NOT NEW.head_sha OR OLD.base IS NOT NEW.base
            BEGIN
              DELETE FROM merge_review_targets WHERE workspace=NEW.workspace AND slot_no=NEW.slot_no;
+             UPDATE merge_slot SET review_observation=review_observation+1
+               WHERE workspace=NEW.workspace AND slot_no=NEW.slot_no;
            END;
          CREATE TABLE merge_owner_review_receipts (
             run_id TEXT NOT NULL PRIMARY KEY, version INTEGER NOT NULL CHECK (version=1),
@@ -1809,7 +1811,17 @@ fn retire_daemon_reviews(c: &Connection) -> rusqlite::Result<()> {
            LEFT JOIN merge_self_reviews sr ON sr.receipt_run_id=r.run_id
           WHERE q.repo=t.repo AND q.pr=t.pr AND q.head_sha=t.head AND q.base=t.base
             AND s.session=q.session AND s.closed_ts IS NULL;",
-    )
+    )?;
+    // The epoch invalidates every old receipt, even if the slot still names the same session.
+    c.execute_batch(&format!(
+        "CREATE TRIGGER merge_review_assignment_changed
+           AFTER UPDATE OF epoch ON ticket_assignments
+           WHEN OLD.epoch IS NOT NEW.epoch BEGIN
+             UPDATE merge_slot SET state='preparing', called_ts=NULL, expires_ts=NULL,
+                    call_ttl_minutes=NULL, note=NULL, phase_ts={NOW_SQL}, updated_ts={NOW_SQL}
+               WHERE workspace=NEW.workspace AND slug=NEW.slug AND state IN ('ready','called');
+           END;",
+    ))
 }
 
 fn task_link_wakes(c: &Connection) -> rusqlite::Result<()> {

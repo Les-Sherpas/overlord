@@ -21,9 +21,9 @@
 //!    [`UNCHECKED_WAIT_SECONDS`], or a scheduled/runnable-probe wait with `next_ts = NULL`) opens a broken-infra
 //!    [`UNCHECKED_WAIT_CAUSE`] card on the ticket and notifies the main session once per card so a broken wait never
 //!    silently holds a ticket forever.
-//! 5. Missing review ([`check_reviews`]): a preparing slot on an idle owner's head ticket gets one actionable nudge
-//!    for the exact review target unless a declared wait holds it. If it is still missing after the stuck threshold,
-//!    the supervisor reports it once without waking that owner again.
+//! 5. Missing review ([`check_reviews`], after other due pushes): a preparing slot on an idle owner's head ticket
+//!    gets one actionable nudge for the exact review target unless a declared wait holds it. If it is still missing
+//!    after the stuck threshold, the supervisor reports it once without waking that owner again.
 //!
 //! Each act is a `supervisor_pushes` row ([`RELAUNCH_KIND`], [`WAIT_AUDIT_KIND`], [`UNDELIVERED_KIND`],
 //! [`UNCHECKED_WAIT_KIND`]): what bounds the relaunches and makes the others said once.
@@ -295,7 +295,6 @@ pub async fn check_stalls(d: &StallDeps<'_>) -> Result<Vec<Push>, Error> {
         ("timeout audit", audit_timeouts(d, &tickets).await),
         ("undelivered", tell_undelivered(d, &tickets).await),
         ("unchecked waits", audit_unchecked_waits(d).await),
-        ("missing review", check_reviews(&d.push, &tickets).await),
     ] {
         match out {
             Ok(p) => pushed.extend(p),
@@ -314,59 +313,118 @@ enum ReviewAction {
 }
 
 struct ReviewDue {
+    id: Option<String>,
+    main: bool,
+    pull: String,
     action: ReviewAction,
     mark: String,
     reason: String,
 }
 
-/// Review nudges are remembered for the lifetime of the target, not the general nudge throttle window.
+/// The engine can open a merge wait for a later ready slot whose `depends` names this preparing slot.
+/// That wait is a consequence of this review still being needed, not an instruction to leave the review alone.
+fn waits_on_this_review(db: &Db, slot: &Slot, card: &BlockerRow) -> Result<bool, Error> {
+    if card.raised_by != OVERLORD || !matches!(Case::parse(&card.name), Ok(Case::PrMerged)) {
+        return Ok(false);
+    }
+    // Unlike a declared `pr-merged` wait, the engine targets the dependent slot's exact GitHub PR.
+    let Some((repo, pr)) = card
+        .target
+        .as_deref()
+        .and_then(|url| url.strip_prefix("https://github.com/"))
+        .and_then(|path| path.rsplit_once("/pull/"))
+    else {
+        return Ok(false);
+    };
+    let Ok(pr) = pr.parse() else {
+        return Ok(false);
+    };
+    Ok(
+        slots::slot_of_pr(db, &slot.workspace, repo, pr)?.is_some_and(|dependent| {
+            dependent.state == SlotState::Ready
+                && dependent.slug == slot.slug
+                && dependent.session == slot.session
+                && dependent.ordered_ts > slot.ordered_ts
+                && dependent.depends.contains(&slot.slot_no)
+        }),
+    )
+}
+
+fn declared_review_hold(db: &Db, slot: &Slot) -> Result<bool, Error> {
+    let (key, slug) = (slot.workspace.as_str(), slot.slug.as_str());
+    if !pending_asks(db, std::slice::from_ref(&slot.session))?.is_empty()
+        || pending_handoff(db, key, slug)?
+        || !task_deps::open_of(db, key, slug)?.is_empty()
+    {
+        return Ok(true);
+    }
+    for card in blockers::open_of(db, key, slug)? {
+        match card.kind {
+            BlockerKind::Parked => return Ok(true),
+            BlockerKind::Wait if !waits_on_this_review(db, slot, &card)? => return Ok(true),
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+/// Review nudges are remembered for the lifetime of the slot's target, not the general nudge throttle window.
 fn review_action(
     db: &Db,
     d: &PushDeps<'_>,
-    t: &Held,
-    slot: &Slot,
+    candidate: &Slot,
     after: f64,
 ) -> Result<Option<ReviewDue>, Error> {
+    // Previous deliveries may have changed the slot. The snapshot only selects candidates, never a notice's target.
+    let Some(slot) = slots::slot_of_no(db, d.key, candidate.slot_no)?.filter(|s| {
+        s.state == SlotState::Preparing
+            && s.hold.is_none()
+            && s.slug == candidate.slug
+            && s.session == candidate.session
+    }) else {
+        return Ok(None);
+    };
     let Some(pr) = slot.pr else {
         return Ok(None);
     };
-    // Recheck the live assignment and head: the held-ticket snapshot predates the other audits and their awaits.
     let assignment = db
         .conn()
         .query_row(
             &format!(
-                "SELECT a.incarnation, a.epoch
+                "SELECT s.id, h.main = 1, a.incarnation, a.epoch
                    FROM ticket_assignments a JOIN subjects s USING (workspace, slug)
+                   JOIN sessions h ON h.workspace=s.workspace AND h.name=s.session
                   WHERE s.workspace=?1 AND s.slug=?2 AND s.session=?3 AND s.closed_ts IS NULL
-                    AND {HEAD_TICKET_SQL}"
+                    AND (h.main=1 OR h.retired_ts IS NULL) AND {HEAD_TICKET_SQL}"
             ),
-            params![d.key, t.slug, t.session],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+            params![d.key, slot.slug, slot.session],
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
         )
         .optional()?;
-    let Some((incarnation, epoch)) = assignment else {
+    let Some((id, main, incarnation, epoch)) = assignment else {
         return Ok(None);
     };
-    // A failing check takes precedence so that one idle owner does not receive both CI and review nudges.
+    // A failing check on this head takes precedence over review even before its CI nudge is due.
     if slot_ci(db, d.key, slot.slot_no)?.is_some_and(|ci| !ci.red_on(&slot.head_sha).is_empty()) {
         return Ok(None);
     }
-    let Some(reason) = slots::review_missing(db, d.key, slot)? else {
+    let Some(reason) = slots::review_missing(db, d.key, &slot)? else {
         return Ok(None);
     };
-    // A real declared hold wins. Derived waits on another slot must not hide this slot's actionable review.
-    if !pending_asks(db, std::slice::from_ref(&t.session))?.is_empty()
-        || pending_handoff(db, d.key, &t.slug)?
-        || !task_deps::open_of(db, d.key, &t.slug)?.is_empty()
-        || blockers::open_of(db, d.key, &t.slug)?
-            .iter()
-            .any(|c| matches!(c.kind, BlockerKind::Wait | BlockerKind::Parked))
-    {
+    if declared_review_hold(db, &slot)? {
         return Ok(None);
     }
-    let base = slots::review_merge_base(db, slot)?;
+    let base = slots::review_merge_base(db, &slot)?;
     let mark = format!(
-        "review:{incarnation}:{epoch}:{}#{pr}:{}:{}",
+        "review:{incarnation}:{epoch}:{}:{}#{pr}:{}:{}",
+        slot.slot_no,
         slot.repo.to_ascii_lowercase(),
         slot.head_sha,
         base.as_deref().unwrap_or("?")
@@ -374,11 +432,11 @@ fn review_action(
     let nudged = db.conn().query_row(
         "SELECT MIN(ts) FROM supervisor_pushes
           WHERE workspace=?1 AND kind=?2 AND slug=?3 AND mark=?4",
-        params![d.key, NUDGE_KIND, t.slug, mark],
+        params![d.key, NUDGE_KIND, slot.slug, mark],
         |r| r.get::<_, Option<f64>>(0),
     )?;
     let action = if let Some(at) = nudged {
-        if d.now - at < after || pushed_before(db, d.key, REVIEW_STALLED_KIND, &t.slug, &mark)? {
+        if d.now - at < after || pushed_before(db, d.key, REVIEW_STALLED_KIND, &slot.slug, &mark)? {
             return Ok(None);
         }
         ReviewAction::Stall
@@ -386,21 +444,20 @@ fn review_action(
         ReviewAction::Nudge
     };
     Ok(Some(ReviewDue {
+        id,
+        main,
+        pull: slot.name(),
         action,
         mark,
         reason,
     }))
 }
 
-async fn check_reviews(d: &PushDeps<'_>, tickets: &[Held]) -> Result<Vec<Push>, Error> {
-    let idle: BTreeMap<_, _> = tickets
-        .iter()
-        .filter(|t| {
-            (!t.exempt || t.main) && d.observed.states.get(&t.session) == Some(&LiveState::Idle)
-        })
-        .map(|t| (t.slug.as_str(), t))
-        .collect();
-    if idle.is_empty() {
+pub(super) async fn check_reviews(
+    d: &PushDeps<'_>,
+    earlier_pushes: &[Push],
+) -> Result<Vec<Push>, Error> {
+    if !d.observed.states.values().any(|s| *s == LiveState::Idle) {
         return Ok(Vec::new());
     }
     let (after, slots) = {
@@ -413,14 +470,21 @@ async fn check_reviews(d: &PushDeps<'_>, tickets: &[Held]) -> Result<Vec<Push>, 
             slots::live_slots(&db, d.key)?,
         )
     };
-    let mut nudged = BTreeSet::new();
+    let mut nudged: BTreeSet<&str> = earlier_pushes
+        .iter()
+        .filter(|p| p.kind == NUDGE_KIND)
+        .map(|p| p.to.as_str())
+        .collect();
     let mut pushed = Vec::new();
     for slot in slots.iter().filter(|s| s.state == SlotState::Preparing) {
-        let Some(t) = idle.get(slot.slug.as_str()) else {
+        if d.observed.states.get(&slot.session) != Some(&LiveState::Idle) {
             continue;
-        };
-        let due = review_action(&lock(d.db), d, t, slot, after)?;
+        }
+        let due = review_action(&lock(d.db), d, slot, after)?;
         let Some(ReviewDue {
+            id,
+            main,
+            pull,
             action,
             mark,
             reason,
@@ -428,30 +492,29 @@ async fn check_reviews(d: &PushDeps<'_>, tickets: &[Held]) -> Result<Vec<Push>, 
         else {
             continue;
         };
-        let pull = slot.name();
-        let main;
+        let lead;
         let (kind, tag, subject, text, to, notify) = match action {
-            ReviewAction::Nudge if nudged.insert(t.session.as_str()) => (
+            ReviewAction::Nudge if nudged.insert(slot.session.as_str()) => (
                 NUDGE_KIND,
-                t.slug.as_str(),
+                slot.slug.as_str(),
                 format!("needs review: {pull}"),
                 format!("{pull}: {reason}."),
-                t.session.as_str(),
+                slot.session.as_str(),
                 true,
             ),
             ReviewAction::Nudge => continue,
             ReviewAction::Stall => {
-                main = main_name(&lock(d.db), d.key)?;
+                lead = main_name(&lock(d.db), d.key)?;
                 (
                     REVIEW_STALLED_KIND,
                     "supervisor",
                     format!("stalled review: {pull}"),
                     format!(
                         "{pull} still needs review after nudging {}: {reason}.",
-                        t.session
+                        slot.session
                     ),
-                    main.as_str(),
-                    !t.main,
+                    lead.as_str(),
+                    !main,
                 )
             }
         };
@@ -469,10 +532,10 @@ async fn check_reviews(d: &PushDeps<'_>, tickets: &[Held]) -> Result<Vec<Push>, 
         pushed.push(record(
             d,
             Record {
-                id: t.id.as_deref(),
+                id: id.as_deref(),
                 kind,
-                slug: &t.slug,
-                session: Some(&t.session),
+                slug: &slot.slug,
+                session: Some(&slot.session),
                 mark: &mark,
                 text,
             },
@@ -1193,9 +1256,10 @@ fn unchecked_wait_notices(db: &Db, key: &str, now: f64) -> Result<Vec<UncheckedW
 #[cfg(test)]
 mod review_tests {
     use super::*;
-    use crate::notice::RecordingNotify;
+    use crate::notice::{Notify, RecordingNotify};
     use crate::store::tickets::{NewTicket, add};
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
+    use crate::supervisor::push::send_due;
     use crate::supervisor::tickets::Observed;
     use overlord_db::testdb;
 
@@ -1322,7 +1386,6 @@ mod review_tests {
                 states: BTreeMap::from([(session.to_owned(), state)]),
                 ..Observed::default()
             };
-            let tickets = held(&lock(&self.db), KEY).unwrap();
             check_reviews(
                 &PushDeps {
                     db: &self.db,
@@ -1331,7 +1394,7 @@ mod review_tests {
                     notify: &self.notify,
                     observed: &observed,
                 },
-                &tickets,
+                &[],
             )
             .await
             .unwrap()
@@ -1416,6 +1479,170 @@ mod review_tests {
         let stall = fx.one_idle_push(STUCK + 30.0, "Owner").await;
         assert_eq!(stall.kind, "stalled");
         assert_eq!(stall.to, "Lead");
+    }
+
+    #[tokio::test]
+    async fn replacement_slot_with_identical_review_target_gets_its_own_nudge() {
+        let fx = Fixture::new();
+        fx.set_target(HEAD, BASE);
+        assert_eq!(fx.one_idle_push(10.0, "Owner").await.kind, "nudge");
+        fx.exec(
+            "UPDATE merge_slot SET state=?2 WHERE workspace=?1 AND slot_no=1",
+            "cancelled",
+        );
+        fx.exec(
+            "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha,
+                                     state, ordered_ts, updated_ts)
+             VALUES (?1, 2, 'o/r', 'main', 9, 'ticket', 'Owner', ?2, 'preparing', 2, 2)",
+            HEAD,
+        );
+        fx.exec(
+            "INSERT INTO merge_review_targets (workspace, slot_no, repo, pr, head, base, base_tip, merge_base)
+             SELECT workspace, 2, repo, pr, head, base, base_tip, merge_base
+               FROM merge_review_targets WHERE workspace=?1 AND slot_no=1 AND head=?2",
+            HEAD,
+        );
+        assert_eq!(fx.one_idle_push(STUCK + 10.0, "Owner").await.kind, "nudge");
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invalid review fixtures must fail the test"
+    )]
+    async fn earlier_delivery_cannot_leave_later_review_candidates_stale() {
+        #[derive(Debug)]
+        struct AdvanceSlots<'a>(&'a Mutex<Db>);
+
+        impl Notify for AdvanceSlots<'_> {
+            fn notify<'a>(&'a self, session: &'a str, _: &'a str) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    assert_eq!(session, "Lead", "must not nudge either stale slot");
+                    let db = lock(self.0);
+                    db.conn().execute(
+                        "UPDATE merge_slot SET state='ready' WHERE workspace=?1 AND slot_no=2",
+                        [KEY],
+                    )?;
+                    db.conn().execute(
+                        "UPDATE merge_slot SET hold_reason='do not review yet' WHERE workspace=?1 AND slot_no=3",
+                        [KEY],
+                    )?;
+                    Ok(())
+                })
+            }
+        }
+
+        let fx = Fixture::new();
+        fx.set_target(HEAD, BASE);
+        assert_eq!(fx.one_idle_push(10.0, "Owner").await.kind, "nudge");
+        fx.exec(
+            "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha,
+                                     state, ordered_ts, updated_ts)
+             VALUES (?1, 2, 'o/r', 'main', 10, 'ticket', 'Owner', ?2, 'preparing', 2, 2),
+                    (?1, 3, 'o/r', 'main', 11, 'ticket', 'Owner', ?2, 'preparing', 3, 3)",
+            HEAD,
+        );
+        let pushes = check_reviews(
+            &PushDeps {
+                db: &fx.db,
+                key: KEY,
+                now: STUCK + 10.0,
+                notify: &AdvanceSlots(&fx.db),
+                observed: &Observed {
+                    states: BTreeMap::from([("Owner".to_owned(), LiveState::Idle)]),
+                    ..Observed::default()
+                },
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+        let [stall] = <[Push; 1]>::try_from(pushes).unwrap();
+        assert_eq!(stall.kind, "stalled");
+    }
+
+    #[tokio::test]
+    async fn a_dependent_merge_watch_does_not_hide_review_but_an_explicit_stop_does() {
+        let fx = Fixture::new();
+        fx.set_target(HEAD, BASE);
+        fx.exec(
+            "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha,
+                                     state, ordered_ts, updated_ts, depends)
+             VALUES (?1, 2, 'o/r', 'main', 10, 'ticket', 'Owner', ?2, 'ready', 2, 2, '[1]')",
+            HEAD,
+        );
+        fx.exec(
+            "INSERT INTO blockers (workspace, slug, kind, name, target, prose, raised_by, raised_ts)
+             VALUES (?1, 'ticket', 'wait', ?2, 'https://github.com/o/r/pull/10',
+                     'must land after slot #1', 'overlord', 3)",
+            &Case::PrMerged.name(),
+        );
+        assert_eq!(fx.one_idle_push(10.0, "Owner").await.kind, "nudge");
+
+        fx.exec(
+            "INSERT INTO blockers (workspace, slug, kind, name, prose, raised_by, raised_ts)
+             VALUES (?1, 'ticket', 'wait', ?2, 'deliberate wait', 'Owner', 11)",
+            &Case::PrMerged.name(),
+        );
+        assert_eq!(
+            fx.pass(STUCK + 10.0, "Owner", LiveState::Idle).await,
+            NO_PUSHES
+        );
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invalid review fixtures must fail the test"
+    )]
+    async fn a_distinct_red_slot_and_review_give_the_owner_only_the_ci_nudge_this_pass() {
+        let fx = Fixture::new();
+        fx.set_target(HEAD, BASE);
+        fx.exec(
+            "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha,
+                                     state, ordered_ts, updated_ts)
+             VALUES (?1, 2, 'o/r', 'main', 10, 'ticket', 'Owner', ?2, 'preparing', 2, 2)",
+            NEW_HEAD,
+        );
+        fx.exec(
+            "INSERT INTO task_links (workspace, slug, repo, base, pr, state, how, slot_no, seen_ts)
+             VALUES (?1, ?2, 'o/r', 'main', 10, 'open', 'merge-slot', 2, 2)",
+            "ticket",
+        );
+        crate::merge::ci::record_ci(
+            &lock(&fx.db),
+            KEY,
+            2,
+            NEW_HEAD,
+            &[overlord_core::github::RollupItem {
+                name: Some("linux-rust".to_owned()),
+                status: Some("COMPLETED".to_owned()),
+                conclusion: Some("FAILURE".to_owned()),
+                ..overlord_core::github::RollupItem::default()
+            }],
+            2.0,
+        )
+        .unwrap();
+        let d = PushDeps {
+            db: &fx.db,
+            key: KEY,
+            now: STUCK,
+            notify: &fx.notify,
+            observed: &Observed {
+                states: BTreeMap::from([("Owner".to_owned(), LiveState::Idle)]),
+                ..Observed::default()
+            },
+        };
+        let [ci] = <[Push; 1]>::try_from(send_due(&d).await.unwrap()).unwrap();
+        assert!(ci.mark.starts_with("ci-red:"));
+        assert_eq!(ci.to, "Owner");
+        assert_eq!(check_reviews(&d, &[ci]).await.unwrap(), NO_PUSHES);
+        assert_eq!(fx.one_idle_push(STUCK + 60.0, "Owner").await.kind, "nudge");
+        let sent = lock(&fx.notify.sent);
+        assert_eq!(
+            sent.iter().map(|(to, _)| to.as_str()).collect::<Vec<_>>(),
+            ["Owner", "Owner"]
+        );
     }
 
     #[tokio::test]

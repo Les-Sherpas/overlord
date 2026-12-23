@@ -708,7 +708,7 @@ async fn review(mut ctx: Ctx) -> Result<Output, Error> {
     if current.pr != slot.pr
         || current.repo != slot.repo
         || current.head_sha != slot.head_sha
-        || crate::merge::slots::review_merge_base(&db, &current)?.as_deref() != Some(&merge_base)
+        || current.base != slot.base
     {
         return Err(Error::refused(format!(
             "slot {} changed its review target while verifying the result: read `merge_status`",
@@ -719,6 +719,7 @@ async fn review(mut ctx: Ctx) -> Result<Output, Error> {
         &db,
         &k.key,
         &current,
+        &merge_base,
         &NewSelfReview {
             sha: &current.head_sha,
             tool,

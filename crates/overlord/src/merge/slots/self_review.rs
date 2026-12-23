@@ -62,11 +62,12 @@ pub struct NewSelfReview<'a> {
     pub session: &'a str,
 }
 
-/// Associate the latest authenticated receipt with the current slot, without allowing the recorder to change it.
+/// Associate the latest authenticated receipt with the slot's independently verified head and merge base.
 pub fn record_self_review(
     db: &Db,
     key: &str,
     slot: &Slot,
+    merge_base: &str,
     r: &NewSelfReview<'_>,
     now: f64,
 ) -> Result<SelfReview, Error> {
@@ -92,8 +93,8 @@ pub fn record_self_review(
     }
     db.atomically(|| {
         let target = owner_review_target(db, key, r.session, &slot.repo, pr)?;
-        if target.slot_no != slot.slot_no || target.head != r.sha {
-            return Err(Error::refused("the attached review target changed; review its current head"));
+        if target.slot_no != slot.slot_no || target.head != r.sha || target.merge_base != merge_base {
+            return Err(Error::refused("the attached review target changed; verify its current head and merge base"));
         }
         let Some(latest) = latest_receipt(db, key, slot)? else {
             return Err(Error::refused(format!(
@@ -653,7 +654,7 @@ pub(crate) fn test_record_review(
     now: f64,
 ) -> Result<SelfReview, Error> {
     test_seed_review_receipt(db, key, slot, r, now)?;
-    record_self_review(db, key, slot, r, now)
+    record_self_review(db, key, slot, TEST_REVIEW_BASE, r, now)
 }
 
 #[cfg(test)]
@@ -804,6 +805,52 @@ mod tests {
     }
 
     #[test]
+    fn a_head_that_moves_away_and_back_rejects_the_original_comparison() -> Result<(), Error> {
+        let (db, slot) = attached()?;
+        let original = ReviewObservation::begin(&db, &slot)?.unwrap();
+        assert!(prepare_review_base(&db, &slot, original, TEST_REVIEW_BASE_TIP)?.is_none());
+        for head in [OTHER_TIP, HEAD] {
+            db.conn().execute(
+                "UPDATE merge_slot SET head_sha=?1 WHERE workspace=?2 AND slot_no=?3",
+                params![head, KEY, slot.slot_no],
+            )?;
+        }
+        assert!(
+            observe_review_base(
+                &db,
+                &slot,
+                original,
+                TEST_REVIEW_BASE_TIP,
+                TEST_REVIEW_BASE,
+                11.0
+            )
+            .is_err()
+        );
+        assert!(owner_review_target(&db, KEY, "Ann", "o/r", 2).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn recording_a_review_rechecks_its_verified_merge_base() -> Result<(), Error> {
+        let (db, slot) = attached()?;
+        test_observe_review_base(&db, &slot, TEST_REVIEW_BASE, 10.0)?;
+        let verified = review_merge_base(&db, &slot)?.unwrap();
+
+        // A different base is observed and reviewed after the recorder's check.
+        let observation = ReviewObservation::begin(&db, &slot)?.unwrap();
+        observe_review_base(&db, &slot, observation, OTHER_TIP, OTHER_BASE, 11.0)?;
+        let mut receipt = test_receipt(&slot, &claim(), 1, "1970-01-01T00:00:12.000Z".into());
+        receipt.merge_base = OTHER_BASE.to_owned();
+        accept_review_receipt(&db, KEY, "Ann", &receipt, 12.0)?;
+
+        assert!(record_self_review(&db, KEY, &slot, &verified, &claim(), 13.0).is_err());
+        assert!(!self_review_passes(&db, KEY, &slot)?);
+        record_self_review(&db, KEY, &slot, OTHER_BASE, &claim(), 14.0)?;
+        assert!(self_review_passes(&db, KEY, &slot)?);
+        Ok(())
+    }
+
+    #[test]
     fn exact_agent_claims_and_legacy_rows_cannot_supply_a_review() -> Result<(), Error> {
         let (db, slot) = attached()?;
         test_observe_review_base(&db, &slot, TEST_REVIEW_BASE, 10.0)?;
@@ -812,7 +859,7 @@ mod tests {
              VALUES ('/w', 'o/r', 2, ?1, 'omp-review', 0, 'old claim', 'Ann', 1)",
             [HEAD],
         )?;
-        assert!(record_self_review(&db, KEY, &slot, &claim(), 11.0).is_err());
+        assert!(record_self_review(&db, KEY, &slot, TEST_REVIEW_BASE, &claim(), 11.0).is_err());
         assert!(!self_review_passes(&db, KEY, &slot)?);
         assert!(
             review_missing(&db, KEY, &slot)?
@@ -835,8 +882,10 @@ mod tests {
             tool: ReviewTool::Ocr,
             ..claim()
         };
-        assert!(record_self_review(&db, KEY, &slot, &mismatched_tool, 13.0).is_err());
-        let review = record_self_review(&db, KEY, &slot, &claim(), 14.0)?;
+        assert!(
+            record_self_review(&db, KEY, &slot, TEST_REVIEW_BASE, &mismatched_tool, 13.0).is_err()
+        );
+        let review = record_self_review(&db, KEY, &slot, TEST_REVIEW_BASE, &claim(), 14.0)?;
         assert_eq!(review.summary, "trusted summary");
         assert!(self_review_passes(&db, KEY, &slot)?);
         Ok(())
@@ -863,7 +912,7 @@ mod tests {
             SlotState::Preparing
         );
         test_seed_review_receipt(&db, KEY, &slot, &claim(), 12.0)?;
-        assert!(record_self_review(&db, KEY, &slot, &claim(), 14.0).is_err());
+        assert!(record_self_review(&db, KEY, &slot, TEST_REVIEW_BASE, &claim(), 14.0).is_err());
         assert_eq!(self_review_on(&db, KEY, &slot)?.unwrap().findings, 2);
         Ok(())
     }
@@ -903,7 +952,7 @@ mod tests {
         test_record_review(&db, KEY, &slot, &claim(), 10.0)?;
         test_observe_review_base(&db, &slot, OTHER_BASE, 11.0)?;
         assert!(!self_review_passes(&db, KEY, &slot)?);
-        assert!(record_self_review(&db, KEY, &slot, &claim(), 12.0).is_err());
+        assert!(record_self_review(&db, KEY, &slot, OTHER_BASE, &claim(), 12.0).is_err());
 
         test_record_review(&db, KEY, &slot, &claim(), 13.0)?;
         let prior = owner_review_target(&db, KEY, "Ann", "o/r", 2)?;
@@ -913,8 +962,59 @@ mod tests {
         )?;
         let current = owner_review_target(&db, KEY, "Ann", "o/r", 2)?;
         assert_ne!(prior, current);
-        assert!(record_self_review(&db, KEY, &slot, &claim(), 14.0).is_err());
+        assert!(record_self_review(&db, KEY, &slot, TEST_REVIEW_BASE, &claim(), 14.0).is_err());
         assert!(!self_review_passes(&db, KEY, &slot)?);
+        Ok(())
+    }
+
+    #[test]
+    fn returning_to_the_same_session_cannot_keep_its_old_call() -> Result<(), Error> {
+        let (db, slot) = attached()?;
+        test_record_review(&db, KEY, &slot, &claim(), 10.0)?;
+        db.conn().execute(
+            "UPDATE merge_slot SET state='called', called_ts=11, expires_ts=100, call_ttl_minutes=2",
+            [],
+        )?;
+
+        crate::store::tickets::unassign(&db, KEY, "fix", 12.0)?;
+        let unassigned = slot_of_no(&db, KEY, 1)?.unwrap();
+        assert_eq!(unassigned.state, SlotState::Preparing);
+        assert!(unassigned.called_ts.is_none());
+        assert!(unassigned.expires_ts.is_none());
+        assert!(unassigned.call_ttl_minutes.is_none());
+        crate::store::tickets::assign(&db, KEY, "fix", "Ann", 13.0)?;
+
+        let current = slot_of_no(&db, KEY, 1)?.unwrap();
+        assert_eq!(current.state, SlotState::Preparing);
+        let observation = ReviewObservation::begin(&db, &current)?.unwrap();
+        assert_eq!(
+            prepare_review_base(&db, &current, observation, TEST_REVIEW_BASE_TIP)?.as_deref(),
+            Some(TEST_REVIEW_BASE)
+        );
+        assert!(!self_review_passes(&db, KEY, &current)?);
+        Ok(())
+    }
+
+    #[test]
+    fn renaming_the_assignee_demotes_its_ready_slot() -> Result<(), Error> {
+        let (db, slot) = attached()?;
+        test_record_review(&db, KEY, &slot, &claim(), 10.0)?;
+        db.conn()
+            .execute("UPDATE merge_slot SET state='ready'", [])?;
+
+        db.tx(|conn| {
+            crate::store::sessions::rename_session(conn, KEY, "Ann", "Anne", 11.0)?;
+            conn.execute(
+                "UPDATE sessions SET name='Anne' WHERE workspace=?1 AND name='Ann'",
+                [KEY],
+            )?;
+            Ok::<_, Error>(())
+        })?;
+
+        let current = slot_of_no(&db, KEY, 1)?.unwrap();
+        assert_eq!(current.session, "Anne");
+        assert_eq!(current.state, SlotState::Preparing);
+        assert!(!self_review_passes(&db, KEY, &current)?);
         Ok(())
     }
 }

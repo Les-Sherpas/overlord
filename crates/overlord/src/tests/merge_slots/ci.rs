@@ -587,7 +587,13 @@ fn manual_ready_rechecks_the_local_head_after_github_read() {
     });
 
     let ready = s.ready_unreviewed(slot);
-    assert!(ready.error().contains("changed while"), "{}", ready.out);
+    assert!(
+        ready
+            .error()
+            .contains("changed before reading its review target"),
+        "{}",
+        ready.out
+    );
     let current = s.slot(slot);
     assert_eq!(current.head_sha, HEAD2);
     assert_eq!(current.state.as_str(), "preparing");

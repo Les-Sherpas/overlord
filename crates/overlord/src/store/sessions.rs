@@ -800,10 +800,8 @@ pub fn write_main(
 ) -> Result<Vec<(Train, Vec<Slot>)>, Error> {
     let had = recorded_main_name(db, key)?;
     let conn = db.conn();
-    // Tickets follow the name, not the row: those of the old main session, and of a worker giving the name up, become
-    // the main row's. The same agent goes on under the new name, so a call it was given stands, and their constraint
-    // settles once that row is renamed or inserted: it waits for the commit, as does the `DELETE` below of a worker
-    // holding the new name while its own tickets still name it.
+    // Tickets follow the name, not the row. The assignment change invalidates the old owner's review.
+    // Foreign keys are deferred until the main row is renamed or inserted and the worker giving up its name is deleted.
     conn.pragma_update(None, "defer_foreign_keys", true)?;
     let mut ended = Vec::new();
     if let Some(old) = had.as_deref()

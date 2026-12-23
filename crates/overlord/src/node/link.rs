@@ -58,7 +58,7 @@ use super::mesh_relay::CentralMeshRelay;
 use super::mirror::{TranscriptMirrors, Why};
 use super::node_exec::{Answers, EXEC_ANSWER_GRACE, exec_problem};
 use super::offline::ParkReason;
-use super::placed::{EventTaken, PlacedSessions, PlacementCall, PlacementId};
+use super::placed::{EventTaken, PlacedSessions, PlacementCall, PlacementId, ReviewPlacement};
 use super::wire::Wire;
 use super::{enroll, registry};
 use crate::rpc::owner_review;
@@ -757,38 +757,39 @@ impl Links {
                     link.name
                 )));
             }
-            self.placed.with_owner_review(owner, claim, node, || {
-                if link
-                    .owner_reviews
-                    .get(owner)
-                    .is_some_and(|pending| pending.claim == claim)
-                {
-                    return Err(Error::refused(format!(
-                        "rpc {owner}: an owner review is already admitted or awaiting an answer"
-                    )));
-                }
-                self.send_on(
-                    link,
-                    node,
-                    Body::OwnerReview(OwnerReviewBody::Start {
-                        owner: owner.to_owned(),
-                        run_id: run_id.clone(),
-                        request: request.clone(),
-                        expires_at_ms,
-                    }),
-                )
-                .ok_or_else(|| Error::Unavailable(format!("node {} disconnected", node.0)))?;
-                link.owner_reviews.insert(
-                    owner.to_owned(),
-                    PendingOwnerReview {
-                        claim,
-                        run_id: run_id.clone(),
-                        request: request.clone(),
-                        started: Some(started),
-                    },
-                );
-                Ok(())
-            })?;
+            self.placed
+                .with_owner_review(owner, claim, node, ReviewPlacement::Start, || {
+                    if link
+                        .owner_reviews
+                        .get(owner)
+                        .is_some_and(|pending| pending.claim == claim)
+                    {
+                        return Err(Error::refused(format!(
+                            "rpc {owner}: an owner review is already admitted or awaiting an answer"
+                        )));
+                    }
+                    self.send_on(
+                        link,
+                        node,
+                        Body::OwnerReview(OwnerReviewBody::Start {
+                            owner: owner.to_owned(),
+                            run_id: run_id.clone(),
+                            request: request.clone(),
+                            expires_at_ms,
+                        }),
+                    )
+                    .ok_or_else(|| Error::Unavailable(format!("node {} disconnected", node.0)))?;
+                    link.owner_reviews.insert(
+                        owner.to_owned(),
+                        PendingOwnerReview {
+                            claim,
+                            run_id: run_id.clone(),
+                            request: request.clone(),
+                            started: Some(started),
+                        },
+                    );
+                    Ok(())
+                })?;
         }
         // Expiry ends this call, not the admission. A node may have dispatched before expiry
         // and be disconnected while it holds the acknowledgment or its native completion.
@@ -824,26 +825,23 @@ impl Links {
         else {
             return Ok(false);
         };
-        let result = match body {
-            OwnerReviewBody::Started { .. } => {
-                self.placed
-                    .with_owner_review(owner, pending.claim, node, || Ok(()))
-            }
-            OwnerReviewBody::Refused { detail, .. } => Err(Error::refused(detail.clone())),
-            OwnerReviewBody::Completed { receipt, .. } => {
-                self.placed
-                    .with_owner_review(owner, pending.claim, node, || {
-                        owner_review::save(
-                            &crate::locks::lock(&self.db),
-                            owner,
-                            &pending.request,
-                            receipt,
-                            self.clock.now(),
-                        )
-                    })
-            }
-            OwnerReviewBody::Start { .. } => return Ok(false),
-        };
+        let result = self.placed.with_owner_review(
+            owner,
+            pending.claim,
+            node,
+            ReviewPlacement::Reply,
+            || match body {
+                OwnerReviewBody::Started { .. } | OwnerReviewBody::Start { .. } => Ok(()),
+                OwnerReviewBody::Refused { detail, .. } => Err(Error::refused(detail.clone())),
+                OwnerReviewBody::Completed { receipt, .. } => owner_review::save(
+                    &crate::locks::lock(&self.db),
+                    owner,
+                    &pending.request,
+                    receipt,
+                    self.clock.now(),
+                ),
+            },
+        );
         if let Err(error @ Error::Internal(_)) = result {
             return Err(error);
         }

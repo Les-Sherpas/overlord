@@ -357,7 +357,7 @@ Cases: `pr-checks-done` checks on your pull request (`target` its URL); `trunk-c
                 Opt::int("slot").required().help(SLOT),
                 Opt::int("pr").required().help(PR_NUMBER),
             ])),
-            ("update", keyed_verb("Hold or release your slot, update its exact head, or mark it ready. Overlord marks it ready automatically once its current recorded review is clean, required CI is green and it can merge.\n\nA hold or new head sends a ready slot back to `preparing`. Start the new review with `merge_review_start`. `ci_override` covers only checks on this head and never overrides review.\n\n`areas` and `depends` replace their lists. Only the owner or main may update; a called slot accepts only `ready` or `head`.", vec![
+            ("update", keyed_verb("Hold or release your slot, update its exact head, or mark it ready. Overlord marks it ready automatically once its current recorded review is clean, required CI is green and it can merge.\n\nA hold sends a ready slot back to `preparing` without invalidating its review. After a target or owner change, the owner starts a new review with `merge_review_start`. `ci_override` covers only checks on this head and never overrides review.\n\n`areas` and `depends` replace their lists. Only the owner or main may update; a called slot accepts only `ready` or `head`.", vec![
                 Opt::int("slot").required().help(SLOT),
                 Opt::bool("hold").help("true holds the slot back with `reason`: overlordd never marks it ready and a ready one goes back to preparing; false releases it"),
                 Opt::string("reason").help("with `hold: true`, why the slot is held, e.g. \"the release waits for #331\"; shown on the board"),

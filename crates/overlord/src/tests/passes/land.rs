@@ -635,6 +635,61 @@ async fn an_adopted_branch_update_warns_its_owner_when_required_ci_never_starts(
     );
 }
 
+#[tokio::test]
+async fn a_renumbered_fixup_warns_its_owner_about_missing_ci_even_in_an_ecluse_repository() {
+    use crate::merge::renumber::{RENUMBER_ASKED, RENUMBERED};
+    use crate::merge::slots::event;
+
+    let fx = Fx::new();
+    called(&fx);
+    event(
+        &fx.db(),
+        KEY,
+        1,
+        T0 + 1.0,
+        RENUMBER_ASKED,
+        &format!("{HEAD_A} fix migrations.rs"),
+    )
+    .unwrap();
+    fx.exec.on(
+        "contents/.github/ecluse.toml?ref=main",
+        Ran::ok("label = \"queue\"\n"),
+    );
+    fx.exec.on(
+        &format!("repos/{MERGE_REPO}/rules/branches/main"),
+        Ran::ok("ci/woodpecker/pr/unit\n"),
+    );
+    open(&fx, HEAD_B, "MERGEABLE", "BLOCKED", &[]);
+
+    let mut pass = SlotsPass::new(fx.exec());
+    let adopted_at = T0 + 60.0;
+    round(&fx, &mut pass, adopted_at).await;
+    assert_eq!(count_events(&fx.db(), KEY, 1, RENUMBERED).unwrap(), 1);
+    assert_eq!(count_events(&fx.db(), KEY, 1, ADOPTED).unwrap(), 0);
+
+    let deadline = adopted_at + REQUIRED_CHECKS_MISSING_SECONDS;
+    round(&fx, &mut pass, deadline - 1.0).await;
+    let notices = || {
+        told(&fx, "Ann")
+            .into_iter()
+            .filter(|notice| notice.contains("ci/woodpecker/pr/unit"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(notices(), Vec::<String>::new());
+    round(&fx, &mut pass, deadline).await;
+    round(&fx, &mut pass, deadline + 1.0).await;
+    let notices = notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("still preparing on its new head"));
+    let slot = merge_slot_now(&fx);
+    assert_eq!(
+        (slot.state, slot.head_sha.as_str()),
+        (SlotState::Preparing, HEAD_B)
+    );
+    assert_eq!((slot.called_ts, slot.expires_ts), (None, None));
+    assert_eq!(merges(&fx), Vec::<String>::new());
+}
+
 /// A check the base requires holds the land until it reports. If it never does, the slot returns to its owner
 /// instead of treating the missing check as a policy block.
 #[tokio::test]

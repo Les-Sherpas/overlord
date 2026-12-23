@@ -115,7 +115,7 @@ fn an_assignment_ends_the_old_owners_landing_call_and_tells_both_sessions() {
     assert!(
         new.iter().any(|t| t.ends_with(
             "Slot #1 of `fix-one` is yours now: it came from Ann with its ticket. You update it and fix what comes \
-             back. Use `merge_review_start` for OMP's `/review` or `ocr delegate`, then record the verified result with `merge_review`; \
+             back. Use `merge_review_start` with `omp-review`, then record the verified result with `merge_review`; \
              overlord marks it ready once the review is clean and the head is green, then lands it once called."
         )),
         "{new:?}"

@@ -34,6 +34,8 @@ struct EligibilityQuery {
     pull_request: i64,
     head: String,
     merge_base: String,
+    /// The tested short GitHub base branch name, for example `main`.
+    base_ref: String,
     base_tip: String,
 }
 
@@ -137,6 +139,7 @@ async fn review_eligibility(
             query.pull_request,
             &query.head,
             &query.merge_base,
+            &query.base_ref,
             &query.base_tip,
         )
         .ok_or_else(malformed)?;
@@ -180,7 +183,7 @@ mod tests {
 
     fn path(repo: &str, pr: i64, head: &str, merge_base: &str, base_tip: &str) -> String {
         format!(
-            "{FULL_PATH}?repository={repo}&pull_request={pr}&head={head}&merge_base={merge_base}&base_tip={base_tip}"
+            "{FULL_PATH}?repository={repo}&pull_request={pr}&head={head}&merge_base={merge_base}&base_ref=main&base_tip={base_tip}"
         )
     }
 
@@ -345,10 +348,11 @@ mod tests {
         test_seed_review_receipt(&db, KEY, &slot, &clean, T0 + 1.0)?;
         ready()?;
         assert_eligible(&api, &exact, false).await; // Unrecorded clean receipt.
-        record_self_review(&db, KEY, &slot, &clean, T0 + 2.0)?;
+        record_self_review(&db, KEY, &slot, TEST_REVIEW_BASE, &clean, T0 + 2.0)?;
         assert_eligible(&api, &exact, true).await;
 
         for stale in [
+            exact.replace("base_ref=main", "base_ref=release"),
             path("o%2Fs", 2, HEAD, TEST_REVIEW_BASE, TEST_REVIEW_BASE_TIP),
             path("o%2Fr", 3, HEAD, TEST_REVIEW_BASE, TEST_REVIEW_BASE_TIP),
             path("o%2Fr", 2, OTHER, TEST_REVIEW_BASE, TEST_REVIEW_BASE_TIP),

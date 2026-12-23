@@ -427,6 +427,110 @@ async fn under_ask_reassignment_reopens_only_the_withdrawn_approval_prompt_on_th
 }
 
 #[tokio::test]
+async fn under_ask_a_requeued_same_head_needs_fresh_approval_after_a_consumed_go() {
+    use crate::merge::slots::{CalledChange, Update, approve, change_called, refresh, revoke};
+    use crate::store::asks::{AskState, latest_question, settle_ask};
+
+    let fx = Fx::new();
+    set_auto_merge(&fx, "ask");
+    merge_slot(&fx, "ready");
+    orchestrator(&fx);
+    super::auto_ready::open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
+    round(&fx, T0 + 1.0).await;
+
+    let first = latest_question(&fx.db(), "Lead", "merge-call-1")
+        .unwrap()
+        .unwrap();
+    let go = |id, at| {
+        settle_ask(
+            &fx.db(),
+            id,
+            AskState::Answered,
+            Some(r#"{"action":"go"}"#),
+            Some("user"),
+            at,
+        )
+        .unwrap()
+    };
+    assert!(go(first.id, T0 + 2.0));
+    round(&fx, T0 + 3.0).await;
+    assert!(
+        approval_questions(&fx).is_empty(),
+        "Main still has to record Go"
+    );
+
+    approve(&fx.db(), KEY, 1, T0 + 4.0).unwrap();
+    round(&fx, T0 + 5.0).await;
+    super::land::call_reviewed_slot(&fx, HEAD_A, T0 + 6.0);
+    revoke(&fx.db(), KEY, 1, "interrupted", T0 + 7.0).unwrap();
+    round(&fx, T0 + 8.0).await;
+    assert!(
+        approval_questions(&fx).is_empty(),
+        "revocation alone must not ask"
+    );
+
+    refresh(
+        &fx.db(),
+        KEY,
+        1,
+        &Update {
+            ready: true,
+            ..Update::default()
+        },
+        T0 + 9.0,
+    )
+    .unwrap();
+    round(&fx, T0 + 10.0).await;
+    let second = latest_question(&fx.db(), "Lead", "merge-call-1")
+        .unwrap()
+        .unwrap();
+    assert_ne!(first.id, second.id, "requeueing needs a new card");
+    assert!(!go(first.id, T0 + 11.0), "the old answer id stays retired");
+    round(&fx, T0 + 12.0).await;
+    assert_eq!(approval_questions(&fx).len(), 1);
+    assert_eq!(
+        latest_question(&fx.db(), "Lead", "merge-call-1")
+            .unwrap()
+            .map(|question| question.id),
+        Some(second.id)
+    );
+
+    assert!(go(second.id, T0 + 13.0));
+    approve(&fx.db(), KEY, 1, T0 + 14.0).unwrap();
+    round(&fx, T0 + 15.0).await;
+    round(&fx, T0 + 16.0).await;
+    let notice = ready_to_call(HEAD_A);
+    assert_eq!(
+        told_orch(&fx)
+            .iter()
+            .filter(|body| body.as_str() == notice)
+            .count(),
+        2
+    );
+    assert_eq!(approval_questions(&fx), Vec::<Question>::new());
+
+    super::land::call_reviewed_slot(&fx, HEAD_A, T0 + 17.0);
+    let slot = merge_slot_now(&fx);
+    assert!(
+        change_called(
+            &fx.db(),
+            &slot,
+            CalledChange::Blocked {
+                note: "blocked by main's branch policy",
+            },
+            T0 + 18.0,
+        )
+        .unwrap()
+    );
+    round(&fx, T0 + 19.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    assert!(
+        approval_questions(&fx).is_empty(),
+        "a policy block is not a new ready transition"
+    );
+}
+
+#[tokio::test]
 async fn under_deploys_ask_a_slot_of_a_repo_that_deploys_raises_the_question_like_under_ask() {
     let fx = Fx::new();
     set_auto_merge(&fx, "deploys-ask");

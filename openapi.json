@@ -5259,6 +5259,15 @@
             }
           },
           {
+            "name": "base_ref",
+            "in": "query",
+            "description": "The tested short GitHub base branch name, for example `main`.",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "base_tip",
             "in": "query",
             "required": true,
