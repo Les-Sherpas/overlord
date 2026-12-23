@@ -1435,21 +1435,46 @@ mod tests {
 
     #[test]
     fn a_called_slot_waits_on_overlords_land_and_the_slots_of_its_base_wait_behind_it() {
+        use crate::merge::slots::{NewSelfReview, ReviewTool, Update, refresh, test_record_review};
+
         let db = fresh();
         let slot = requested(&db, "i");
-        call(
+        let request = Call {
+            slot_no: slot.slot_no,
+            caller: "Orch",
+            current_head: SHA,
+            depends: false,
+            ttl_minutes: 45,
+        };
+        let refused = call(&db, KEY, &request, T0).unwrap_err();
+        assert!(refused.message().contains("no authenticated review"));
+
+        test_record_review(
             &db,
             KEY,
-            &Call {
-                slot_no: slot.slot_no,
-                caller: "Orch",
-                current_head: SHA,
-                depends: false,
-                ttl_minutes: 45,
+            &slot,
+            &NewSelfReview {
+                sha: SHA,
+                tool: ReviewTool::OmpReview,
+                findings: 0,
+                summary: "clean",
+                session: "Ann",
             },
             T0,
         )
         .unwrap();
+        refresh(
+            &db,
+            KEY,
+            slot.slot_no,
+            &Update {
+                ready: true,
+                ..Update::default()
+            },
+            T0,
+        )
+        .unwrap();
+        call(&db, KEY, &request, T0).unwrap();
         let i = of(&db, "i");
         assert_eq!(i.kind, WaitingKind::MergeCalled);
         assert!(
