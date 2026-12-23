@@ -457,6 +457,7 @@ impl DispatchPool {
         let ids = stmt
             .query_map(params![clock.now(), REAP_LIMIT], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<i64>>>()?;
+        let scan_full = i64::try_from(ids.len()).map_err(Error::internal)? == REAP_LIMIT;
         drop(stmt);
         for id in ids {
             if self.0.len() == PARALLEL {
@@ -472,6 +473,18 @@ impl DispatchPool {
             );
             self.0.spawn(async move {
                 dispatch(&db, clock.as_ref(), notify.as_ref(), item, true).await?;
+                Ok(())
+            });
+        }
+        if scan_full && self.0.len() < PARALLEL {
+            // A full scan with spare slots terminalized skipped rows. Notify outside the current round's
+            // task-local suppression so the next bounded batch does not have to wait for the full-round timer.
+            let db = Arc::clone(&swarm.db);
+            self.0.spawn(async move {
+                crate::daemon::events::publish(
+                    &lock(&db),
+                    crate::daemon::events::DaemonEvent::BlockerMoved,
+                );
                 Ok(())
             });
         }
@@ -780,6 +793,33 @@ mod tests {
         assert_eq!(state(&fx.db(), stalled).as_deref(), Some("unconfirmed"));
         assert!(reboot.0.is_empty());
         assert!(received.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_bounded_scan_of_ineligible_rows_requests_another_pass() {
+        use crate::daemon::events::{DaemonEvent, drain, in_round};
+        use crate::store::sessions::record_pane_read;
+
+        let fx = Fixture::new();
+        for _ in 0..REAP_LIMIT {
+            panel_clear(&fx.db(), KEY);
+        }
+        seed(&fx.db(), "/eligible", "Ira");
+        let eligible = panel_clear(&fx.db(), "/eligible");
+        record_pane_read(&fx.db(), KEY, "Ann", true, T0).unwrap();
+        drain(&fx.db()).unwrap();
+
+        let mut pool = DispatchPool::default();
+        in_round(async { pool.tick_and_join(&fx.swarm).await }).await;
+        assert!(fx.sent().is_empty());
+        assert_eq!(state(&fx.db(), eligible).as_deref(), Some("pending"));
+        assert_eq!(drain(&fx.db()).unwrap(), [DaemonEvent::BlockerMoved]);
+
+        in_round(async { pool.tick_and_join(&fx.swarm).await }).await;
+        assert_eq!(state(&fx.db(), eligible).as_deref(), Some("accepted"));
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1);
+        assert_eq!(sent[0].0, "Ira");
     }
 
     #[tokio::test]
