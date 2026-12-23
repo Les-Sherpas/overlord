@@ -132,6 +132,23 @@ pub(super) fn operation_ids(db: &Db, lane: &LaneKey) -> Result<Vec<OperationId>,
     Ok(ids)
 }
 
+pub(super) fn group_ids(db: &Db, lane: &LaneKey) -> Result<Vec<GroupId>, Error> {
+    let mut statement = db.conn().prepare(
+        "SELECT group_id FROM merge_execution_groups
+         WHERE forge = ?1 AND repo = ?2 AND target = ?3 ORDER BY group_id",
+    )?;
+    let mut rows = statement.query(params![
+        lane.forge.key(),
+        lane.repo.get(),
+        lane.target.as_str()
+    ])?;
+    let mut ids = Vec::new();
+    while let Some(row) = rows.next()? {
+        ids.push(GroupId::parse(text(row, 0)?)?);
+    }
+    Ok(ids)
+}
+
 // Like operation IDs, group IDs retain their binding when requested on a different target.
 pub(super) fn group<T: DeserializeOwned>(
     db: &Db,

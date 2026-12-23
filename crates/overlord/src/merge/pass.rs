@@ -688,9 +688,8 @@ impl Pass for SlotsPass {
                 .collect();
             for key in keys {
                 let slots = live_slots(&s.db(), &key)?;
-                // The old provider history does not prove which slot/attempt caused a Queue build.
-                let queue_builds = self.lanes.compares_legacy()
-                    && super::ecluse::queue_builds_watched(&s.db(), &key, now)?;
+                // Legacy telemetry is projected only for the pinned compatibility lane; never a strict receipt.
+                let queue_builds = super::ecluse::queue_builds_watched(&s.db(), &key, now)?;
                 let round = RoundReads {
                     repos: read_slots(s, &self.exec, &key, &slots).await?,
                     ignored: ignored_checks(&s.db(), &key)?,
@@ -703,7 +702,7 @@ impl Pass for SlotsPass {
                 }
                 settle_trains(s, &self.exec, &key, now, &mut self.lanes).await;
                 if queue_builds {
-                    super::ecluse::record_queue_builds(s, &self.exec, &key, now).await;
+                    super::ecluse::record_queue_builds(s, &self.exec, &key, now, &self.lanes).await;
                 }
                 if let Err(e) = super::link_notice::tell_settled(s, &key, now).await {
                     tracing::info!("overlordd: slots {key}: task links: {}", e.message());

@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used)]
 
 use std::cell::{Cell, RefCell};
-use std::num::NonZeroU32;
 
 use overlord_core::Env;
 use overlord_db::testdb;
@@ -9,13 +8,43 @@ use serde_json::Value;
 
 use super::*;
 use crate::merge::execution::contract::{
-    CheckPublisher, ObjectId, PolicyRevision, PrId, ProtectionRevision, ProviderInstance,
+    CheckPublisher, Inspect, ObjectId, PolicyRevision, PrId, ProtectionRevision, ProviderInstance,
     RefIncarnation, ReviewReceipt, SlotId, SlotRevision, V1,
 };
 
 // Synthetic pair shared with the separately owned Écluse V1 adapter. No real repository, users or receipts.
 const OFFER: &str = r#"{"version":1,"lane":{"forge":"github.com","repo_id":101,"target_ref":"refs/heads/main","ref_incarnation":"ref-inc-1"},"grant":{"instance":"ecluse-office","epoch":1,"protection_revision":"rules-1"},"store_generation":"store-1","operation_id":"offer-41","attempt":1,"policy_revision":"policy-1","intent":{"kind":"offer","subject":{"kind":"single","slot_id":"slot-41","slot_revision":"slot-r2","pr_id":"PR_demo_7","pr_number":7,"source_repo_id":101,"source_ref":"refs/heads/topic","head":"1111111111111111111111111111111111111111","base_tip":"2222222222222222222222222222222222222222","merge_base":"3333333333333333333333333333333333333333","owner_review_receipt":"omp-run-demo"}}}"#;
 const ACK: &str = r#"{"version":1,"lane":{"forge":"github.com","repo_id":101,"target_ref":"refs/heads/main","ref_incarnation":"ref-inc-1"},"grant":{"instance":"ecluse-office","epoch":1,"protection_revision":"rules-1"},"operation_id":"offer-41","attempt":1,"store_generation":"store-1","result":{"kind":"admitted","entry_generation":1}}"#;
+
+#[derive(Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct OutcomeFixture {
+    offer: Command,
+    admitted: Reply,
+    #[serde(rename = "attempt")]
+    build_inspect: Inspect,
+    authority: Inspect,
+    qualified: InspectAuthorityReply,
+    github_unqualified: InspectAuthorityReply,
+    candidate_changed: Reply,
+    checks_observed: Reply,
+    landed: Reply,
+    rejected: Reply,
+    cancelled: Reply,
+    ejected: Reply,
+    unknown: Reply,
+    unsent: Reply,
+}
+
+fn outcomes() -> OutcomeFixture {
+    let source = include_str!("fixtures/ecluse-v1-outcomes.json");
+    let fixture: OutcomeFixture = serde_json::from_str(source).unwrap();
+    assert_eq!(
+        serde_json::to_value(&fixture).unwrap(),
+        serde_json::from_str::<Value>(source).unwrap()
+    );
+    fixture
+}
 
 fn nz(value: u64) -> NonZeroU64 {
     NonZeroU64::new(value).unwrap()
@@ -212,6 +241,216 @@ fn v1_fixture_round_trips_and_proven_unassigned_uses_native_only() {
 }
 
 #[test]
+fn provider_v1_candidate_inspection_and_terminal_disposition_project_exactly_once() {
+    let db = testdb();
+    let adapter = Adapter::new(Owner::Ecluse);
+    let command = cmd();
+    clean(&db, &command, &adapter, false);
+    let wire = outcomes();
+    assert_eq!(command, wire.offer);
+    adapter.response.replace(Some(wire.admitted.result));
+    assert!(matches!(
+        run(&db, &adapter, &command),
+        Decision::Recorded(Outcome::Reply { .. })
+    ));
+    let EffectResult::CandidateChanged { candidate } = &wire.candidate_changed.result else {
+        unreachable!()
+    };
+    let mut build = command.clone();
+    build.operation_id = wire.candidate_changed.operation_id.clone();
+    build.intent = Intent::Build {
+        entry: candidate.entry.clone(),
+    };
+    adapter
+        .response
+        .replace(Some(wire.candidate_changed.result.clone()));
+    let initial = run(&db, &adapter, &build);
+    assert_eq!(
+        initial,
+        Decision::Recorded(Outcome::Reply {
+            reply: Box::new(wire.candidate_changed.clone())
+        })
+    );
+    let mut dispatch = command.clone();
+    dispatch.operation_id = wire.landed.operation_id.clone();
+    dispatch.intent = Intent::Dispatch {
+        entry: candidate.entry.clone(),
+        candidate_generation: candidate.generation,
+    };
+    assert_eq!(
+        run(&db, &adapter, &dispatch),
+        Decision::Blocked(Blocked::Candidate)
+    );
+    assert_eq!(adapter.writes.get(), 2);
+
+    assert_eq!(
+        attempt_inspection(&db, &command.lane.key, &build.operation_id, None).unwrap(),
+        Some((Owner::Ecluse, wire.build_inspect)),
+    );
+    let checked = observe(
+        &db,
+        &command.lane.key,
+        Owner::Ecluse,
+        Observation::Bound(Box::new(wire.checks_observed)),
+        101,
+    )
+    .unwrap();
+    assert!(matches!(checked, Decision::Recorded(Outcome::Reply { .. })));
+    assert_eq!(
+        run(&db, &adapter, &build),
+        initial,
+        "replay returns the original build ack"
+    );
+    adapter.response.replace(Some(wire.landed.result.clone()));
+    let landed = run(&db, &adapter, &dispatch);
+    assert_eq!(
+        landed,
+        Decision::Recorded(Outcome::Reply {
+            reply: Box::new(wire.landed)
+        })
+    );
+    assert_eq!(run(&db, &adapter, &dispatch), landed);
+    assert_eq!(adapter.writes.get(), 3);
+    assert_eq!(
+        pending_operations(&db, &command.lane.key)
+            .unwrap()
+            .as_slice(),
+        []
+    );
+}
+
+#[test]
+fn ambiguous_old_offer_stays_claimed_until_exact_fenced_rejection_arrives() {
+    let db = testdb();
+    let old = cmd();
+    let key = &old.lane.key;
+    let ecluse = Adapter::new(Owner::Ecluse);
+    let native = Adapter::new(Owner::Native);
+    clean(&db, &old, &ecluse, false);
+    assert_eq!(
+        run(&db, &ecluse, &old),
+        Decision::Recorded(Outcome::Unknown)
+    );
+    select(&db, key, Selection::Default, 101).unwrap();
+    let mut new = old.clone();
+    new.grant.epoch = nz(2);
+    new.operation_id = OperationId::parse("offer-native-after-fence").unwrap();
+    native.inspection(AuthorityInspection::PriorAuthorityFenced {
+        previous: Some(Box::new(bound(&old, Owner::Ecluse, false).binding)),
+        successor: Box::new(bound(&new, Owner::Native, false)),
+    });
+    recover_due(&db, 101, &[&native]).unwrap();
+    assert_eq!(run(&db, &native, &new), Decision::Blocked(Blocked::Claim));
+    let unavailable = reply(&old, EffectResult::Unavailable);
+    assert_eq!(
+        observe(
+            &db,
+            key,
+            Owner::Ecluse,
+            Observation::Bound(Box::new(unavailable)),
+            102
+        )
+        .unwrap(),
+        Decision::Recorded(Outcome::FencedUnknown)
+    );
+    assert_eq!(run(&db, &native, &new), Decision::Blocked(Blocked::Claim));
+    let exact = reply(&old, outcomes().rejected.result);
+    let mut other = exact.clone();
+    other.store_generation = StoreGeneration::parse("other-store").unwrap();
+    assert_eq!(
+        observe(
+            &db,
+            key,
+            Owner::Ecluse,
+            Observation::Bound(Box::new(other)),
+            103
+        )
+        .unwrap(),
+        Decision::Stale
+    );
+    assert_eq!(run(&db, &native, &new), Decision::Blocked(Blocked::Claim));
+    observe(
+        &db,
+        key,
+        Owner::Ecluse,
+        Observation::Bound(Box::new(exact)),
+        104,
+    )
+    .unwrap();
+    assert_eq!(
+        run(&db, &native, &new),
+        Decision::Recorded(Outcome::Unknown)
+    );
+    assert_eq!((ecluse.writes.get(), native.writes.get()), (1, 1));
+}
+
+#[test]
+fn a_fence_reply_must_bind_the_exact_provider_grants_and_transition() {
+    use crate::merge::execution::contract::FenceReceipt;
+
+    let old = cmd();
+    let previous = bound(&old, Owner::Ecluse, false);
+    let mut next = old.clone();
+    next.grant.epoch = nz(2);
+    let successor = bound(&next, Owner::Native, false);
+    let mut row = LaneRow::recovering(Owner::Native, 100);
+    let Phase::Recovering { recovery } = &mut row.status.phase else {
+        unreachable!()
+    };
+    recovery.outgoing = Some(Box::new(previous.clone()));
+    let scope = RecoveryScope {
+        lane: &old.lane.key,
+        desired: Owner::Native,
+        transition_revision: 7,
+        epoch_floor: 1,
+        recovery,
+    };
+    let requested = scope.query(&successor.binding).unwrap();
+    assert!(
+        matches!(requested.intent, InspectIntent::Authority { previous_grant: Some(ref address), .. }
+        if **address == previous.binding)
+    );
+    let mut proof = FenceReceipt {
+        kind: FenceKind::PriorAuthorityFenced,
+        previous_grant: Some(previous.binding.clone()),
+        successor_grant: successor.binding.grant.clone(),
+        transition_revision: TransitionRevision::parse("transition-6").unwrap(),
+        evidence_id: successor.evidence_id.clone(),
+    };
+    let wire = |proof| InspectAuthorityReply::Qualified {
+        lane: successor.binding.lane.clone(),
+        store_generation: successor.store_generation.clone(),
+        capabilities: successor.capabilities.clone(),
+        proof: Box::new(proof),
+    };
+    assert!(matches!(
+        scope.correlate_authenticated(&successor.binding, wire(proof.clone())),
+        AuthorityInspection::Missing(MissingEvidence::GrantChanged)
+    ));
+    proof.transition_revision = TransitionRevision::parse("transition-7").unwrap();
+    assert!(
+        matches!(scope.correlate_authenticated(&successor.binding, wire(proof)),
+        AuthorityInspection::PriorAuthorityFenced { previous: Some(address), successor: found }
+        if *address == previous.binding && *found == successor)
+    );
+}
+
+#[test]
+fn an_unclassified_legacy_lane_is_not_assigned_native_from_file_absence() {
+    let db = testdb();
+    let command = cmd();
+    let status = compatibility(&db, &command.lane.key, Ok(LegacyRoute::Native), 100).unwrap();
+    assert_eq!(status.desired, Owner::Native);
+    assert!(matches!(status.phase, Phase::Recovering { .. }));
+    let native = Adapter::new(Owner::Native);
+    assert_eq!(
+        run(&db, &native, &command),
+        Decision::Blocked(Blocked::Inactive)
+    );
+    assert_eq!(native.writes.get(), 0);
+}
+
+#[test]
 fn uncertainty_restart_and_lost_ack_wait_for_positive_fence() {
     let home = tempfile::tempdir().unwrap();
     let path = home.path().join("authority.db");
@@ -386,13 +625,22 @@ fn exact_recovery_can_resume_an_unchanged_grant_but_not_after_external_enrollmen
         status(&db, key).unwrap().unwrap().phase,
         Phase::Active { .. }
     ));
+    freeze(&db, key, MissingEvidence::ProviderUnavailable, 132).unwrap();
+    native.inspection(AuthorityInspection::Missing(
+        MissingEvidence::ExternalEnrollment,
+    ));
+    recover_due(&db, 132, &[&native]).unwrap();
     let event = Observation::ExternalObserved {
         pr: single(&command).pr_id,
         commit: None,
     };
-    observe(&db, key, Owner::GitHub, event, 132).unwrap();
+    observe(&db, key, Owner::GitHub, event, 133).unwrap();
+    native.inspection(AuthorityInspection::Missing(
+        MissingEvidence::Authentication,
+    ));
+    recover_due(&db, 162, &[&native]).unwrap();
     native.inspection(AuthorityInspection::CurrentGrant(grant));
-    recover_due(&db, 132, &[&native]).unwrap();
+    recover_due(&db, 222, &[&native]).unwrap();
     assert_eq!(
         run(&db, &native, &command),
         Decision::Blocked(Blocked::Inactive)
@@ -563,6 +811,55 @@ fn held_group_members_cannot_be_substituted_and_retired_output_is_not_reused() {
 }
 
 #[test]
+fn replacing_a_grant_releases_unoffered_group_members_but_never_reuses_its_output() {
+    let db = testdb();
+    let command = cmd();
+    let old = Adapter::new(Owner::Ecluse);
+    let native = Adapter::new(Owner::Native);
+    clean(&db, &command, &old, true);
+    let binding = bound(&command, Owner::Ecluse, true).binding;
+    let member = single(&command);
+    let mut output = member.clone();
+    output.source.source_ref = BranchRef::from_branch("train/fenced").unwrap();
+    output.pr_id = PrId::parse("PR_retired_output").unwrap();
+    let draft = Draft {
+        group_id: GroupId::parse("fenced-group").unwrap(),
+        revision: GroupRevision::parse("draft-1").unwrap(),
+        output: output.source.clone(),
+        members: vec![DraftMember {
+            lane: binding.lane.clone(),
+            pull: member,
+        }],
+    };
+    assert_eq!(
+        edit_group(&db, &binding, &GroupEdit::Declare(draft), |_, _| Ok(true)).unwrap(),
+        GroupResult::Applied
+    );
+    assert_eq!(run(&db, &old, &command), Decision::Blocked(Blocked::Claim));
+    select(&db, &command.lane.key, Selection::Default, 101).unwrap();
+    let mut successor = command.clone();
+    successor.grant.epoch = nz(2);
+    native.inspection(AuthorityInspection::PriorAuthorityFenced {
+        previous: Some(Box::new(binding)),
+        successor: Box::new(bound(&successor, Owner::Native, false)),
+    });
+    recover_due(&db, 101, &[&native]).unwrap();
+    successor.intent = Intent::Offer {
+        subject: Subject::Single(Box::new(output)),
+    };
+    assert_eq!(
+        run(&db, &native, &successor),
+        Decision::Blocked(Blocked::Retired)
+    );
+    successor.intent = command.intent.clone();
+    assert_eq!(
+        run(&db, &native, &successor),
+        Decision::Recorded(Outcome::Unknown)
+    );
+    assert_eq!((old.writes.get(), native.writes.get()), (0, 1));
+}
+
+#[test]
 fn unsupported_trains_stale_policy_order_and_release_gate_do_not_send() {
     let db = testdb();
     let command = cmd();
@@ -570,6 +867,7 @@ fn unsupported_trains_stale_policy_order_and_release_gate_do_not_send() {
     let native = Adapter::new(Owner::Native);
     clean(&db, &command, &ecluse, false);
     let mut train = command.clone();
+    train.operation_id = OperationId::parse("offer-train-not-supported").unwrap();
     train.intent = Intent::Offer {
         subject: Subject::Train {
             group_id: GroupId::parse("group-demo").unwrap(),
@@ -582,10 +880,7 @@ fn unsupported_trains_stale_policy_order_and_release_gate_do_not_send() {
         run(&db, &ecluse, &train),
         Decision::Unsupported(Capability::Train)
     );
-    assert_eq!(
-        run(&db, &native, &train),
-        Decision::Blocked(Blocked::Inactive)
-    );
+    assert_eq!(run(&db, &native, &train), Decision::Conflict);
     let p = principal("policy-caller");
     let release_pending = Cell::new(true);
     let manual_hold = Cell::new(true);
@@ -756,7 +1051,6 @@ fn provider_generation_and_noncanonical_wire_are_refused() {
         BranchRef::from_branch("main").unwrap(),
         BranchRef::from_branch("Main").unwrap()
     );
-    assert!(NonZeroU32::new(0).is_none());
     assert_eq!(
         ProtectionRevision::parse("rules-1").unwrap(),
         command.grant.protection_revision

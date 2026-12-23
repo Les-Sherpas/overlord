@@ -15,7 +15,8 @@ pub(crate) enum CalledChange<'a> {
     Note(&'a str),
     /// The call's deadline restarts; `updated_ts` stays.
     Deadline { expires: f64, note: &'a str },
-    /// The land brought the branch up to date: the deadline restarts.
+    /// Old-wire comparison: the land brought the branch up to date and restarted the deadline.
+    #[cfg(test)]
     Updated { expires: f64, note: &'a str },
     /// The merge commit the land's update made becomes the head; an override of red checks on the old head carries over.
     AdoptUpdate {
@@ -59,6 +60,7 @@ pub(crate) fn change_called(
               WHERE workspace=?3 AND slot_no=?4 AND state='called' AND head_sha=?5 AND called_ts IS ?6",
             params![expires, note, ws, no, head, call],
         )?,
+        #[cfg(test)]
         CalledChange::Updated { expires, note } => db.conn().execute(
             "UPDATE merge_slot SET expires_ts=?1, updated_ts=?2, note=?3
               WHERE workspace=?4 AND slot_no=?5 AND state='called' AND head_sha=?6 AND called_ts IS ?7",

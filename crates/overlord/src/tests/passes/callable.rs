@@ -512,8 +512,13 @@ fn queue_of(entries: &serde_json::Value) -> serde_json::Value {
 
 #[tokio::test]
 async fn a_queued_entrys_candidate_checks_are_recorded_as_its_links_queue_build() {
+    use crate::merge::execution::{
+        authority,
+        contract::{BranchRef, Forge, LaneKey, RepoId, Selection},
+    };
+
     let mut fx = Fx::new();
-    let _app = labelled_lane_slot(&mut fx);
+    let _app = immutable_label_lane(&mut fx);
     let candidate = "c".repeat(40);
     let url = fake_ecluse(
         &fx,
@@ -545,8 +550,8 @@ async fn a_queued_entrys_candidate_checks_are_recorded_as_its_links_queue_build(
     );
     crate::store::stored::store_value(&fx.db(), KEY, crate::merge::ecluse::URL, &url, T0).unwrap();
     std::fs::write(fx.state().join("ecluse-token"), "tok\n").unwrap();
-    round(&fx, T0 + 1.0).await;
-    round(&fx, T0 + 2.0).await;
+    production_round(&fx, T0 + 1.0).await;
+    production_round(&fx, T0 + 2.0).await;
     let links = crate::swarm::links::task_links(&fx.db(), KEY, &["fix".to_owned()]).unwrap();
     let trunk = &links["fix"].links[0].trunk;
     assert_eq!(trunk.len(), 1, "{trunk:?}");
@@ -574,6 +579,35 @@ async fn a_queued_entrys_candidate_checks_are_recorded_as_its_links_queue_build(
         "every job GitHub shows on the candidate, and écluse's required check GitHub does not show yet, named as \
          GitHub's reads name them"
     );
+
+    let candidate_checks = format!("--include repos/{MERGE_REPO}/commits/{candidate}/check-runs");
+    fx.exec.on(
+        &candidate_checks,
+        crate::tests::rest_fake::printed(
+            200,
+            &json!({"check_runs": [
+                {"name": "main / rust", "status": "completed", "conclusion": "success"},
+                {"name": "rust-gates / lint", "status": "completed", "conclusion": "success"},
+                {"name": "rust-gates / test 1", "status": "completed", "conclusion": "success"},
+                {"name": "main / web", "status": "completed", "conclusion": "success"},
+            ]})
+            .to_string(),
+        ),
+    );
+    production_round(&fx, T0 + 3.0).await;
+    let finished = crate::swarm::links::task_links(&fx.db(), KEY, &["fix".to_owned()]).unwrap();
+    let verdict = &finished["fix"].links[0].trunk[0].checks;
+    assert_eq!((verdict.pass, verdict.pending), (4, 0));
+
+    let lane = LaneKey {
+        forge: Forge::GitHub,
+        repo: RepoId::parse(1).unwrap(),
+        target: BranchRef::from_branch("main").unwrap(),
+    };
+    authority::select(&fx.db(), &lane, Selection::Default, 1_800_000_004).unwrap();
+    let reads = fx.exec.calls(&candidate_checks).len();
+    production_round(&fx, T0 + 4.0).await;
+    assert_eq!(fx.exec.calls(&candidate_checks).len(), reads);
 }
 
 /// `#5`'s repository is in écluse's label lane: `.github/ecluse.toml` on `main` names the label `queue`. Its head keeps
@@ -631,6 +665,137 @@ pub(super) fn added_labels(fx: &Fx) -> Vec<String> {
 
 fn removed_labels(fx: &Fx) -> Vec<String> {
     fx.exec.calls("-X DELETE")
+}
+
+fn immutable_label_lane(fx: &mut Fx) -> crate::github_app::daemon::tests::Rig {
+    let app = labelled_lane_slot(fx);
+    fx.sql("UPDATE task_links SET repo_id=1 WHERE slot_no=1");
+    super::land::immutable_pr(fx, 1, "PR_verified");
+    fx.exec.on(
+        "repository { label(name:",
+        Ran::ok(r#"{"data":{"node":{"repository":{"label":{"id":"L_queue"}}}}}"#),
+    );
+    fx.exec.on(
+        "addLabelsToLabelable(input:",
+        Ran::ok(r#"{"data":{"addLabelsToLabelable":{"labelable":{"id":"PR_verified"}}}}"#),
+    );
+    fx.exec.on(
+        "removeLabelsFromLabelable(input:",
+        Ran::ok(r#"{"data":{"removeLabelsFromLabelable":{"labelable":{"id":"PR_verified"}}}}"#),
+    );
+    app
+}
+
+async fn production_round(fx: &Fx, at: f64) {
+    fx.at(at);
+    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+}
+
+#[tokio::test]
+async fn compatibility_label_is_not_resent_after_a_lost_reply_and_restart() {
+    let mut fx = Fx::new();
+    let _app = immutable_label_lane(&mut fx);
+    fx.exec.on(
+        "addLabelsToLabelable(input:",
+        Ran::code(1).with_err("connection closed before reply"),
+    );
+
+    production_round(&fx, T0 + 1.0).await;
+    assert_eq!(
+        count_events(&fx.db(), KEY, 1, crate::merge::ecluse::LABELLED).unwrap(),
+        0
+    );
+    production_round(&fx, T0 + 2.0).await;
+    fx.sql("UPDATE merge_slot SET state='cancelled' WHERE slot_no=1");
+    production_round(&fx, T0 + 3.0).await;
+
+    assert_eq!(fx.exec.calls("addLabelsToLabelable(input:").len(), 1);
+    none(&fx.exec.calls("removeLabelsFromLabelable(input:"));
+    none(&added_labels(&fx));
+    none(&removed_labels(&fx));
+}
+
+#[tokio::test]
+async fn compatibility_label_acknowledgement_projects_after_restart_with_no_second_send() {
+    use crate::merge::ecluse::{LABELLED, UNLABELLED};
+
+    let mut fx = Fx::new();
+    let _app = immutable_label_lane(&mut fx);
+    // Fail precisely the local projection after GitHub has acknowledged the offer.
+    fx.sql(
+        "CREATE TRIGGER stop_label_event BEFORE INSERT ON merge_event WHEN NEW.kind='ecluse-labelled'
+          BEGIN SELECT RAISE(ABORT, 'simulated restart before projection'); END;",
+    );
+    production_round(&fx, T0 + 1.0).await;
+    assert_eq!(fx.exec.calls("addLabelsToLabelable(input:").len(), 1);
+    assert_eq!(count_events(&fx.db(), KEY, 1, LABELLED).unwrap(), 0);
+    fx.sql(
+        "DROP TRIGGER stop_label_event; UPDATE merge_slot SET state='cancelled' WHERE slot_no=1",
+    );
+    production_round(&fx, T0 + 2.0).await;
+    production_round(&fx, T0 + 3.0).await;
+
+    assert_eq!(fx.exec.calls("addLabelsToLabelable(input:").len(), 1);
+    assert_eq!(fx.exec.calls("removeLabelsFromLabelable(input:").len(), 1);
+    assert_eq!(count_events(&fx.db(), KEY, 1, LABELLED).unwrap(), 1);
+    assert_eq!(count_events(&fx.db(), KEY, 1, UNLABELLED).unwrap(), 1);
+}
+
+#[tokio::test]
+async fn compatibility_label_is_owned_by_only_one_workspace_and_current_attempt() {
+    use crate::merge::ecluse::{LABELLED, UNLABELLED};
+
+    const ALIAS: &str = "/test/second";
+    let mut fx = Fx::new();
+    let _app = immutable_label_lane(&mut fx);
+    // Both workspaces must pass all checks, without depending on the first workspace's ignored-checks setting.
+    open_with_rollup(&fx, HEAD_A, &[("pr / rust", "SUCCESS")]);
+    production_round(&fx, T0 + 1.0).await;
+    assert_eq!(count_events(&fx.db(), KEY, 1, LABELLED).unwrap(), 1);
+
+    {
+        let db = fx.db();
+        init_workspace(&db, ALIAS, "Lead", T0 + 1.0, &WorkspaceFields::default()).unwrap();
+        crate::store::stored::store_value(&db, ALIAS, "merge.auto-merge", "yes", T0).unwrap();
+    }
+    fx.sql(&format!(
+        "INSERT INTO subjects (workspace,slug,title,session,created_ts)
+           VALUES ('{ALIAS}','fix','','Lead',{T0});
+         INSERT INTO merge_slot (workspace,slot_no,repo,base,pr,slug,session,head_sha,state,ordered_ts,updated_ts)
+           VALUES ('{ALIAS}',1,'{MERGE_REPO}','main',5,'fix','Lead','{HEAD_A}','ready',{T0},{T0});
+         INSERT INTO task_links (workspace,slug,repo,base,branch,pr,state,how,slot_no,seen_ts,repo_id)
+           VALUES ('{ALIAS}','fix','{MERGE_REPO}','main','fix',5,'open','merge-slot',1,{T0},1);"
+    ));
+    production_round(&fx, T0 + 2.0).await;
+    assert_eq!(count_events(&fx.db(), ALIAS, 1, LABELLED).unwrap(), 0);
+    assert_eq!(fx.exec.calls("repository { label(name:").len(), 2);
+    assert_eq!(fx.exec.calls("addLabelsToLabelable(input:").len(), 1);
+    fx.sql(&format!(
+        "UPDATE merge_slot SET state='cancelled' WHERE workspace='{ALIAS}'"
+    ));
+    production_round(&fx, T0 + 3.0).await;
+    none(&fx.exec.calls("removeLabelsFromLabelable(input:"));
+
+    fx.sql(&format!(
+        "UPDATE merge_slot SET state='ready' WHERE workspace='{ALIAS}';
+         UPDATE merge_slot SET state='cancelled' WHERE workspace='{KEY}';"
+    ));
+    production_round(&fx, T0 + 4.0).await;
+    production_round(&fx, T0 + 5.0).await;
+    let removes = fx.exec.calls("removeLabelsFromLabelable(input:");
+    let adds = fx.exec.calls("addLabelsToLabelable(input:");
+    assert_eq!(removes.len(), 1);
+    assert_eq!(adds.len(), 2);
+    for write in adds.iter().chain(&removes) {
+        assert!(
+            write.ends_with(" -f pr=PR_verified -f label=L_queue"),
+            "{write}"
+        );
+        assert!(!write.contains(MERGE_REPO), "{write}");
+    }
+    assert_eq!(count_events(&fx.db(), KEY, 1, UNLABELLED).unwrap(), 1);
+    assert_eq!(count_events(&fx.db(), ALIAS, 1, LABELLED).unwrap(), 1);
+    assert_eq!(count_events(&fx.db(), ALIAS, 1, UNLABELLED).unwrap(), 0);
 }
 
 #[tokio::test]

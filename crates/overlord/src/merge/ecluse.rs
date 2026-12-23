@@ -39,7 +39,7 @@ use utoipa::ToSchema;
 
 use super::attach::repo_auth;
 use super::ci::slot_ci;
-use super::execution::legacy::{LegacyPermit, LegacyWrite};
+use super::execution::legacy::{LegacyPermit, LegacyWrite, replay_local_events};
 use super::gh::{file_at, ignored_checks};
 use super::ready_gate::{Checkless, NotReady, ReadyFacts, ReadyRead, not_ready, read_ready};
 use super::renumber::{ask_renumber, renumber_asked_on};
@@ -397,6 +397,7 @@ async fn gates(
     slot: &Slot,
     pr: i64,
     admission: &[String],
+    permit: &LegacyPermit,
     now: f64,
 ) -> Result<Option<ReadyRead>, Error> {
     let key = slot.workspace.as_str();
@@ -419,6 +420,7 @@ async fn gates(
     if read.view.head != head || read.view.base != slot.base {
         return Ok(None);
     }
+    permit.verify_read(read.view.identity.as_ref())?;
     let ignored = ignored_checks(&s.db(), key)?;
     let slot_ci = slot_ci(&s.db(), key, slot.slot_no)?;
     let covered = slot_ci
@@ -525,12 +527,9 @@ pub(super) async fn label(
         );
         return Ok(());
     }
-    if gates(s, exec, slot, pr, &lane.admission_checks, now)
-        .await?
-        .is_none()
-    {
+    let Some(read) = gates(s, exec, slot, pr, &lane.admission_checks, permit, now).await? else {
         return Ok(());
-    }
+    };
     let auth = match label_auth(&s.github, &slot.repo).await? {
         Ok(auth) => auth,
         Err(why) => return refuse(s, slot, &why, now).await,
@@ -540,6 +539,8 @@ pub(super) async fn label(
         pr,
         label,
     };
+    let prepared = write.prepare_async(permit, slot, exec, &auth).await?;
+    prepared.verify_read(read.view.identity.as_ref())?;
     let reservation = {
         let db = s.db();
         db.atomically(|| -> Result<_, Error> {
@@ -547,16 +548,19 @@ pub(super) async fn label(
             if !still_ready(&db, slot)? {
                 return Ok(None);
             }
-            Ok(Some(permit.reserve(&db, slot, write.kind(), now)?))
+            Ok(Some(prepared.reserve(&db, slot, now)?))
         })?
     };
     let Some(reservation) = reservation else {
         return Ok(());
     };
-    let response = write.dispatch_async(exec.as_ref(), &auth).await;
-    reservation.replied(&s.db(), &response)?;
-    response?;
-    event(&s.db(), key, slot.slot_no, now, LABELLED, &detail)?;
+    let outcome = prepared
+        .dispatch_async(reservation, exec.as_ref(), &auth)
+        .await;
+    outcome.record(&s.db())??;
+    if permit.comparison() {
+        event(&s.db(), key, slot.slot_no, now, LABELLED, &detail)?;
+    }
     tracing::info!(
         "overlordd: slots {key}: {} labelled `{label}` for écluse on {}",
         slot.label(),
@@ -587,7 +591,7 @@ fn labelled_claim(db: &Db, slot: &Slot) -> Result<Option<Claim>, Error> {
 /// or its head moved. A slot still ready on the head it was labelled on keeps its label, whatever the plan makes of it
 /// meanwhile: the pull request is in écluse's queue, and the plan deferring it behind another slot that shares a file
 /// would only dequeue it (and cost its build). A merged slot's label went with the merge (écluse takes it off). A slot whose lane cannot be read this pass keeps its label until it can; a
-/// failure is logged and the next round tries again.
+/// failure is logged. An unacknowledged compatibility send is never retried.
 pub async fn withdraw_labels(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -595,15 +599,27 @@ pub async fn withdraw_labels(
     key: &str,
     now: f64,
 ) {
-    let labels = match labels_on(&s.db(), key) {
+    let labels = {
+        let db = s.db();
+        if lanes.compares_legacy() {
+            labels_on(&db, key).map(|rows| {
+                rows.into_iter()
+                    .map(|(slot, detail)| (slot, detail, None))
+                    .collect()
+            })
+        } else {
+            replay_local_events(&db, key).and_then(|()| owned_labels(&db, key))
+        }
+    };
+    let labels = match labels {
         Ok(labels) => labels,
         Err(e) => {
             tracing::info!("overlordd: slots {key}: écluse labels: {}", e.message());
             return;
         }
     };
-    for (slot_no, detail) in labels {
-        if let Err(e) = withdraw(s, exec, lanes, key, slot_no, &detail, now).await {
+    for (slot_no, detail, offer) in labels {
+        if let Err(e) = withdraw(s, exec, lanes, key, (slot_no, &detail, offer), now).await {
             tracing::info!(
                 "overlordd: slots {key}: #{slot_no}: écluse label: {}",
                 e.message()
@@ -612,17 +628,23 @@ pub async fn withdraw_labels(
     }
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "one label of the pass's loop, with the pass's state"
-)]
+fn owned_labels(db: &Db, key: &str) -> Result<Vec<(i64, String, Option<i64>)>, Error> {
+    let mut statement = db.conn().prepare_cached(
+        "SELECT slot,head || ' ' || label,id FROM merge_execution_legacy_effects
+           WHERE workspace=?1 AND label_id IS NOT NULL AND offer_id IS NULL
+             AND retired=0 AND legacy_reply=1 ORDER BY id",
+    )?;
+    Ok(statement
+        .query_map([key], |r| Ok((r.get(0)?, r.get(1)?, Some(r.get(2)?))))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
 async fn withdraw(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
     lanes: &mut Lanes,
     key: &str,
-    slot_no: i64,
-    detail: &str,
+    (slot_no, detail, offer): (i64, &str, Option<i64>),
     now: f64,
 ) -> Result<(), Error> {
     let Some((head, label)) = detail.split_once(' ') else {
@@ -633,7 +655,7 @@ async fn withdraw(
         let Some(slot) = slot_of_no(&db, key, slot_no)? else {
             return Ok(());
         };
-        if slot.state == SlotState::Merged {
+        if slot.state == SlotState::Merged && lanes.compares_legacy() {
             return event(&db, key, slot_no, now, UNLABELLED, detail);
         }
         if slot.head_sha == head && independently_ready(&db, &slot)? {
@@ -653,12 +675,31 @@ async fn withdraw(
         repo: &slot.repo,
         pr,
         label,
+        offer,
     };
-    let reservation = permit.reserve(&s.db(), &slot, write.kind(), now)?;
-    let response = write.dispatch_async(exec.as_ref(), &auth).await;
-    reservation.replied(&s.db(), &response)?;
-    response?;
-    event(&s.db(), key, slot_no, now, UNLABELLED, detail)?;
+    let prepared = write.prepare_async(&permit, &slot, exec, &auth).await?;
+    let reservation = {
+        let db = s.db();
+        db.atomically(|| -> Result<_, Error> {
+            if let Some(current) = slot_of_no(&db, key, slot_no)?
+                && current.head_sha == head
+                && independently_ready(&db, &current)?
+            {
+                return Ok(None);
+            }
+            Ok(Some(prepared.reserve(&db, &slot, now)?))
+        })?
+    };
+    let Some(reservation) = reservation else {
+        return Ok(());
+    };
+    let outcome = prepared
+        .dispatch_async(reservation, exec.as_ref(), &auth)
+        .await;
+    outcome.record(&s.db())??;
+    if permit.comparison() {
+        event(&s.db(), key, slot_no, now, UNLABELLED, detail)?;
+    }
     tracing::info!(
         "overlordd: slots {key}: {} unlabelled `{label}` ({}, head {})",
         slot.label(),
@@ -1059,7 +1100,13 @@ pub fn queue_builds_watched(db: &Db, key: &str, now: f64) -> Result<bool, Error>
 /// newer finished one over an older. The checks are every check run GitHub shows on the candidate (the `mq/**` build's
 /// jobs, the unit the branch CI counts too), plus each of écluse's required checks GitHub does not show yet
 /// ([`candidate_reads`]). A queue écluse could not be read leaves every row as it was, and is logged.
-pub async fn record_queue_builds(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now: f64) {
+pub async fn record_queue_builds(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    key: &str,
+    now: f64,
+    lanes: &Lanes,
+) {
     let queues = match workspace_queues(&s.db, &s.env, key).await {
         Ok(WorkspaceQueues::Read(queues)) => queues,
         Ok(WorkspaceQueues::NotConfigured) => return,
@@ -1076,7 +1123,7 @@ pub async fn record_queue_builds(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now
         }
     };
     let mut auths: HashMap<String, Option<GhAuth>> = HashMap::new();
-    for ((repo, pr), build) in queue_builds(&queues) {
+    for ((repo, base, pr), build) in queue_builds(&queues) {
         let link = i64::try_from(pr)
             .map_err(Error::internal)
             .and_then(|pr| crate::store::task_links::link_of_pr(&s.db(), key, &repo, pr, None));
@@ -1091,6 +1138,15 @@ pub async fn record_queue_builds(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now
                 continue;
             }
         };
+        if !queue_build_compatible(lanes, &s.db(), key, link_id, base).unwrap_or_else(|e| {
+            tracing::warn!(
+                "overlordd: slots {key}: écluse queue build of {repo}#{pr}: {}",
+                e.message()
+            );
+            false
+        }) {
+            continue;
+        }
         if !auths.contains_key(&repo) {
             let auth = match repo_auth(&s.db, exec, &s.github, key, &repo).await {
                 Ok(auth) => Some(auth),
@@ -1129,15 +1185,20 @@ pub async fn record_queue_builds(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now
         };
         let reads = candidate_reads(on_github, &build);
         let db = s.db();
-        let recorded = crate::store::task_link_checks::record_trunk(
-            &db,
-            key,
-            link_id,
-            TrunkCiKind::Queue,
-            build.candidate,
-            &reads,
-            now,
-        );
+        let recorded = db.atomically(|| -> Result<(), Error> {
+            if queue_build_compatible(lanes, &db, key, link_id, base)? {
+                crate::store::task_link_checks::record_trunk(
+                    &db,
+                    key,
+                    link_id,
+                    TrunkCiKind::Queue,
+                    build.candidate,
+                    &reads,
+                    now,
+                )?;
+            }
+            Ok(())
+        });
         if let Err(e) = recorded {
             tracing::warn!(
                 "overlordd: slots {key}: écluse queue build of {repo}#{pr}: {}",
@@ -1145,6 +1206,42 @@ pub async fn record_queue_builds(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now
             );
         }
     }
+}
+
+fn queue_build_compatible(
+    lanes: &Lanes,
+    db: &Db,
+    key: &str,
+    link_id: i64,
+    base: &str,
+) -> Result<bool, Error> {
+    use super::execution::authority::{self, LegacyRoute, Phase};
+    use rusqlite::OptionalExtension as _;
+
+    if lanes.compares_legacy() {
+        return Ok(true);
+    }
+    let slot = db
+        .conn()
+        .query_row(
+            "SELECT s.slot_no FROM task_links l JOIN merge_slot s USING(workspace,slot_no)
+          WHERE l.workspace=?1 AND l.link_id=?2 AND l.repo_id IS NOT NULL AND s.base=?3",
+            rusqlite::params![key, link_id, base],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(slot) = slot else { return Ok(false) };
+    let Some(lane) = authority::legacy_key(db, key, slot, base)? else {
+        return Ok(false);
+    };
+    Ok(authority::status(db, &lane)?.is_some_and(|status| {
+        matches!(
+            status.phase,
+            Phase::Compatibility {
+                route: LegacyRoute::Ecluse { .. }
+            }
+        )
+    }))
 }
 
 /// The checks of `build`'s candidate as its queue build line counts them: `on_github`, every check GitHub shows on the
@@ -1184,7 +1281,7 @@ struct QueueBuild<'a> {
 /// carried by the build in flight (it takes that build when it is); outside stack mode (batch, or a mode this
 /// overlordd does not know) a `passed`, `landed` or `ejected`
 /// one whose own candidate was never pushed (no checks: the batch build behind it decided it); an `unknown` one.
-fn queue_builds(queues: &[EcluseQueue]) -> BTreeMap<(String, u64), QueueBuild<'_>> {
+fn queue_builds(queues: &[EcluseQueue]) -> BTreeMap<(String, &str, u64), QueueBuild<'_>> {
     let mut latest = BTreeMap::new();
     for q in queues {
         let carrying = q.batch.as_ref().and_then(|b| {
@@ -1212,7 +1309,7 @@ fn queue_builds(queues: &[EcluseQueue]) -> BTreeMap<(String, u64), QueueBuild<'_
                 | EcluseEntryState::Ejected => own_build(entry),
             };
             if let Some(build) = build {
-                latest.insert((q.repo.to_lowercase(), entry.pr), build);
+                latest.insert((q.repo.to_lowercase(), q.base.as_str(), entry.pr), build);
             }
         }
     }
@@ -1309,7 +1406,7 @@ mod tests {
         let builds = queue_builds(std::slice::from_ref(&q));
         let build = |pr: u64| {
             builds
-                .get(&("les-sherpas/overlord".to_owned(), pr))
+                .get(&("les-sherpas/overlord".to_owned(), "main", pr))
                 .copied()
         };
         assert_eq!(
@@ -1341,7 +1438,7 @@ mod tests {
         .unwrap();
         let builds = queue_builds(std::slice::from_ref(&q));
         assert_eq!(
-            builds.keys().map(|(_, pr)| *pr).collect::<Vec<_>>(),
+            builds.keys().map(|(_, _, pr)| *pr).collect::<Vec<_>>(),
             [2],
             "entries whose own candidate was never pushed record nothing: {builds:?}"
         );

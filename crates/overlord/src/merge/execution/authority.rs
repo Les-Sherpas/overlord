@@ -10,17 +10,13 @@ use serde::{Deserialize, Serialize};
 
 use super::contract::{
     BranchRef, Candidate, Capabilities, Capability, ClaimKey, Command, EffectKind, EffectResult,
-    Entry, EvidenceId, Forge, Grant, GroupId, GroupRevision, Intent, Lane, LaneKey, Observation,
-    OperationId, Owner, Principal, PullRevision, Reply, RepoId, Selection, SourceRef,
-    StoreGeneration, Subject,
+    Entry, EvidenceId, FenceKind, Forge, GroupId, GroupRevision, Inspect, InspectAuthorityReply,
+    InspectIntent, Intent, Lane, LaneKey, Observation, OperationId, Owner, Principal, PullRevision,
+    Reply, RepoId, Selection, SourceRef, StoreGeneration, Subject, TransitionRevision, V1,
 };
 use super::store;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Binding {
-    pub lane: Lane,
-    pub grant: Grant,
-}
+pub use super::contract::GrantAddress as Binding;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Active {
@@ -68,8 +64,17 @@ pub struct Recovery {
     pub next_check: u64,
 }
 
+impl MissingEvidence {
+    fn requires_fence(self) -> bool {
+        matches!(self, Self::ExternalEnrollment | Self::UnexpectedEffect)
+    }
+}
+
 impl Recovery {
     fn retry(&mut self, now: u64, missing: MissingEvidence) {
+        if missing.requires_fence() {
+            self.mode = RecoveryMode::FenceRequired;
+        }
         self.missing = missing;
         self.checks = self.checks.saturating_add(1);
         self.next_check = now.saturating_add(30 << self.checks.saturating_sub(1).min(5));
@@ -187,11 +192,7 @@ impl LaneRow {
             ),
             Phase::Active { grant } => (Some(grant.clone()), None, RecoveryMode::ResumeOrFence),
         };
-        let mode = if desired != self.status.desired
-            || matches!(
-                why,
-                MissingEvidence::ExternalEnrollment | MissingEvidence::UnexpectedEffect
-            ) {
+        let mode = if desired != self.status.desired || why.requires_fence() {
             RecoveryMode::FenceRequired
         } else {
             previous_mode
@@ -232,6 +233,95 @@ pub struct RecoveryScope<'a> {
     pub transition_revision: u64,
     pub epoch_floor: u64,
     pub recovery: &'a Recovery,
+}
+
+impl RecoveryScope<'_> {
+    /// Build the exact read-only V1 query; the successor grant is configured at the provider/forge, not elected by
+    /// looking for an empty queue. Probe revisions are stable across restarts of the same transition.
+    pub fn query(&self, successor: &Binding) -> Result<Inspect, Error> {
+        if &successor.lane.key != self.lane {
+            return Err(Error::refused("provider grant is for a different lane"));
+        }
+        Ok(Inspect {
+            version: V1,
+            lane: successor.lane.clone(),
+            intent: InspectIntent::Authority {
+                previous_grant: self
+                    .recovery
+                    .outgoing
+                    .as_ref()
+                    .map(|old| Box::new(old.binding.clone())),
+                successor_grant: successor.grant.clone(),
+                transition_revision: TransitionRevision::parse(&format!(
+                    "transition-{}",
+                    self.transition_revision
+                ))?,
+            },
+        })
+    }
+
+    /// Check the exact response binding after the adapter authenticates the provider and verifies the effective
+    /// provider/forge fence. This method checks correlation, not authenticity or the truth of a JSON assertion.
+    pub fn correlate_authenticated(
+        &self,
+        requested: &Binding,
+        reply: InspectAuthorityReply,
+    ) -> AuthorityInspection {
+        let missing = |why| AuthorityInspection::Missing(why);
+        let Ok(request) = self.query(requested) else {
+            return missing(MissingEvidence::GrantChanged);
+        };
+        let InspectIntent::Authority {
+            previous_grant,
+            successor_grant,
+            transition_revision,
+        } = request.intent
+        else {
+            return missing(MissingEvidence::GrantChanged);
+        };
+        match reply {
+            InspectAuthorityReply::Qualified {
+                lane,
+                store_generation,
+                capabilities,
+                proof,
+            } if lane == request.lane
+                && proof.previous_grant.as_ref() == previous_grant.as_deref()
+                && proof.successor_grant == successor_grant
+                && proof.transition_revision == transition_revision =>
+            {
+                let active = Box::new(Active {
+                    owner: self.desired,
+                    binding: Binding {
+                        lane,
+                        grant: successor_grant,
+                    },
+                    store_generation,
+                    capabilities,
+                    evidence_id: proof.evidence_id,
+                });
+                match proof.kind {
+                    FenceKind::CleanUnassigned => AuthorityInspection::CleanUnassigned(active),
+                    FenceKind::CurrentGrant => AuthorityInspection::CurrentGrant(active),
+                    FenceKind::PriorAuthorityFenced => AuthorityInspection::PriorAuthorityFenced {
+                        previous: previous_grant,
+                        successor: active,
+                    },
+                }
+            }
+            InspectAuthorityReply::Qualified { .. } => missing(MissingEvidence::GrantChanged),
+            InspectAuthorityReply::Unqualified {
+                missing: capabilities,
+            } => missing(capabilities.first().copied().map_or(
+                MissingEvidence::InventoryAndFence,
+                MissingEvidence::Unqualified,
+            )),
+            InspectAuthorityReply::Unavailable { .. } => {
+                missing(MissingEvidence::ProviderUnavailable)
+            }
+            InspectAuthorityReply::Blocked { .. } => missing(MissingEvidence::InventoryAndFence),
+        }
+    }
 }
 
 /// Trusted adapter code only. `send` is called once, after durable reservation. At the final effect the adapter must
@@ -357,6 +447,19 @@ pub(in crate::merge) fn compatibility(
                 }
                 row
             }
+            (None, Ok(LegacyRoute::Native)) if !legacy_native_history(db, lane)? => {
+                // A missing file and a missing local label record are not an assignment.
+                LaneRow::recovering(Owner::Native, now)
+            }
+            (None, Ok(LegacyRoute::Ecluse { .. })) if legacy_native_history(db, lane)?
+                && !legacy_ecluse_history(db, lane)? => {
+                let mut row = LaneRow::recovering(Owner::Ecluse, now);
+                if let Phase::Recovering { recovery } = &mut row.status.phase {
+                    recovery.legacy_owner = Some(Owner::Native);
+                    recovery.mode = RecoveryMode::FenceRequired;
+                }
+                row
+            }
             (None, Ok(route)) => {
                 let mut row = LaneRow::recovering(desired, now);
                 row.status.phase = Phase::Compatibility { route };
@@ -383,11 +486,24 @@ fn legacy_ecluse_history(db: &Db, lane: &LaneKey) -> Result<bool, Error> {
     )?)
 }
 
+fn legacy_native_history(db: &Db, lane: &LaneKey) -> Result<bool, Error> {
+    Ok(db.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM merge_event e JOIN merge_slot s USING(workspace,slot_no)
+            JOIN task_links l USING(workspace,slot_no)
+            WHERE e.kind='land-merged' AND l.repo_id=?1 AND 'refs/heads/' || s.base=?2
+              AND l.pr=s.pr AND l.merge_sha=e.detail AND l.state='merged')",
+        rusqlite::params![lane.repo.get(), lane.target.as_str()],
+        |row| row.get(0),
+    )?)
+}
+
 pub fn freeze(db: &Db, lane: &LaneKey, why: MissingEvidence, now: u64) -> Result<(), Error> {
     db.atomically(|| {
         let mut row = store::lane::<LaneRow>(db, lane)?
             .unwrap_or_else(|| LaneRow::recovering(Owner::Native, now));
-        if matches!(&row.status.phase, Phase::Recovering { recovery } if recovery.missing == why) {
+        if matches!(&row.status.phase, Phase::Recovering { recovery } if recovery.missing == why
+            && (!why.requires_fence() || recovery.mode == RecoveryMode::FenceRequired))
+        {
             return Ok(());
         }
         row.freeze(row.status.desired, why, now)?;
@@ -481,6 +597,7 @@ fn finish_recovery(
     }
     if grant.binding.grant.epoch.get() > inspected_row.epoch_floor {
         fence_operations(db, lane, grant.binding.grant.epoch)?;
+        retire_unoffered_groups(db, lane, grant.binding.grant.epoch)?;
     }
     inspected_row.epoch_floor = grant.binding.grant.epoch.get();
     inspected_row.advance_revision()?;
@@ -493,6 +610,7 @@ fn finish_recovery(
 pub enum Outcome {
     Unknown,
     FencedUnknown,
+    Unsupported { capability: Capability },
     Reply { reply: Box<Reply> },
 }
 
@@ -503,7 +621,16 @@ struct Recorded {
     provider: Owner,
     store_generation: StoreGeneration,
     outcome: Outcome,
+    /// The first acknowledgement, retained independently of subsequent candidate/check/terminal observations.
+    acknowledgement: Option<Box<Reply>>,
     progress: Option<Progress>,
+    lineage: Lineage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum Lineage {
+    Current,
+    Fenced,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -522,7 +649,6 @@ enum Progress {
         closed: HashSet<super::contract::PrId>,
     },
     Terminal,
-    Fenced,
 }
 
 fn fence_operations(db: &Db, lane: &LaneKey, epoch: NonZeroU64) -> Result<(), Error> {
@@ -530,18 +656,13 @@ fn fence_operations(db: &Db, lane: &LaneKey, epoch: NonZeroU64) -> Result<(), Er
         let Some(mut record) = store::operation::<Recorded>(db, lane, &id)? else {
             continue;
         };
-        if record.command.grant.epoch >= epoch {
+        if record.command.grant.epoch >= epoch || record.lineage == Lineage::Fenced {
             continue;
         }
         if record.outcome == Outcome::Unknown {
             record.outcome = Outcome::FencedUnknown;
-        } else if matches!(
-            record.progress,
-            None | Some(Progress::Landed { .. } | Progress::Terminal | Progress::Fenced)
-        ) {
-            continue;
         }
-        record.progress = Some(Progress::Fenced);
+        record.lineage = Lineage::Fenced;
         store::put_operation(db, lane, &id, &record)?;
     }
     Ok(())
@@ -661,6 +782,40 @@ fn group_claims(
         }
     }
     Some(keys)
+}
+
+fn retire_group(db: &Db, lane: &LaneKey, group: &mut Group) -> Result<(), Error> {
+    let id = &group.draft.group_id;
+    let claims = group_claims(lane.repo, &group.draft, group.output.as_ref())
+        .ok_or_else(|| Error::internal("group has incompatible execution claims"))?;
+    let holder = Holder::Group(id.clone());
+    if claims_blocker(db, &group.binding, &holder, &claims)?.is_some() {
+        return Err(Error::internal(
+            "refusing to retire a group whose claims changed",
+        ));
+    }
+    for claim in claims {
+        store::delete_claim(db, lane.forge, &claim)?;
+    }
+    store::put_claim(db, lane.forge, &group.draft.output.claim(), &Claim::Retired)?;
+    if let Some(output) = &group.output {
+        store::put_claim(db, lane.forge, &output.claim(lane.repo), &Claim::Retired)?;
+    }
+    group.retired = true;
+    store::put_group(db, lane, id, group)
+}
+
+fn retire_unoffered_groups(db: &Db, lane: &LaneKey, next: NonZeroU64) -> Result<(), Error> {
+    for id in store::group_ids(db, lane)? {
+        if let Some(mut group) = store::group::<Group>(db, lane, &id)?
+            && group.binding.grant.epoch < next
+            && !group.retired
+            && group.offer.is_none()
+        {
+            retire_group(db, lane, &mut group)?;
+        }
+    }
+    Ok(())
 }
 
 fn claims_blocker(
@@ -791,15 +946,7 @@ pub fn edit_group(
                 if group.draft.revision != *revision {
                     return Ok(GroupResult::Stale);
                 }
-                for claim in old_claims.into_iter().flatten() {
-                    store::delete_claim(db, key.forge, &claim)?;
-                }
-                store::put_claim(db, key.forge, &group.draft.output.claim(), &Claim::Retired)?;
-                if let Some(output) = &group.output {
-                    store::put_claim(db, key.forge, &output.claim(key.repo), &Claim::Retired)?;
-                }
-                group.retired = true;
-                store::put_group(db, key, group_id, &group)?;
+                retire_group(db, key, &mut group)?;
                 return Ok(GroupResult::Applied);
             }
         }
@@ -884,7 +1031,14 @@ pub fn execute(
 
 fn replay(prior: Recorded, owner: Owner, principal: &Principal, command: &Command) -> Decision {
     if prior.command == *command && prior.principal == *principal && prior.provider == owner {
-        Decision::Recorded(prior.outcome)
+        match prior.outcome {
+            Outcome::Unsupported { capability } => Decision::Unsupported(capability),
+            other => Decision::Recorded(
+                prior
+                    .acknowledgement
+                    .map_or(other, |reply| Outcome::Reply { reply }),
+            ),
+        }
     } else {
         Decision::Conflict
     }
@@ -927,14 +1081,32 @@ fn prepare(
     if active.owner != owner || active.store_generation != command.store_generation {
         return stop(Decision::Blocked(Blocked::Inactive));
     }
+    let unsupported = |capability| -> Result<Prepared, Error> {
+        store::insert_operation(
+            db,
+            key,
+            &command.operation_id,
+            &Recorded {
+                principal: principal.clone(),
+                command: command.clone(),
+                provider: owner,
+                store_generation: active.store_generation.clone(),
+                outcome: Outcome::Unsupported { capability },
+                acknowledgement: None,
+                progress: None,
+                lineage: Lineage::Current,
+            },
+        )?;
+        stop(Decision::Unsupported(capability))
+    };
     if let Some(missing) = active.capabilities.required_missing() {
-        return stop(Decision::Unsupported(missing));
+        return unsupported(missing);
     }
     if command.intent.kind() == EffectKind::Cancel && !active.capabilities.generation_cancel {
-        return stop(Decision::Unsupported(Capability::GenerationCancel));
+        return unsupported(Capability::GenerationCancel);
     }
     if command.intent.kind() == EffectKind::CloseMember && !active.capabilities.exact_member_close {
-        return stop(Decision::Unsupported(Capability::ExactMemberClose));
+        return unsupported(Capability::ExactMemberClose);
     }
     let mut entry = None;
     let subject = match &command.intent {
@@ -963,7 +1135,7 @@ fn prepare(
         }
     };
     if matches!(subject, Subject::Train { .. }) && !active.capabilities.train {
-        return stop(Decision::Unsupported(Capability::Train));
+        return unsupported(Capability::Train);
     }
     match policy(db, subject)? {
         Policy::Blocked => return stop(Decision::Blocked(Blocked::Policy)),
@@ -1018,7 +1190,7 @@ fn prepare(
             store::put_group(db, key, group_id, &group)?;
         }
         (Intent::UpdateBranch { .. }, Subject::Train { .. }) => {
-            return stop(Decision::Unsupported(Capability::Train));
+            return unsupported(Capability::Train);
         }
         _ => {}
     }
@@ -1084,7 +1256,9 @@ fn prepare(
             provider: owner,
             store_generation: active.store_generation,
             outcome: Outcome::Unknown,
+            acknowledgement: None,
             progress: None,
+            lineage: Lineage::Current,
         },
     )?;
     Ok(Prepared::Send)
@@ -1107,6 +1281,36 @@ fn bound_entry(
             EffectResult::Admitted { entry_generation } if entry_generation == entry.generation))
         }),
     )
+}
+
+/// Build a read-only query from the original durable reservation, never from the lane's current owner. This remains
+/// valid for historical attempts after an ownership transition and can only be used to settle the exact operation.
+pub fn attempt_inspection(
+    db: &Db,
+    lane: &LaneKey,
+    operation: &OperationId,
+    cursor: Option<u64>,
+) -> Result<Option<(Owner, Inspect)>, Error> {
+    let Some(record) = store::operation::<Recorded>(db, lane, operation)? else {
+        return Ok(None);
+    };
+    if record.command.lane.key != *lane || matches!(record.outcome, Outcome::Unsupported { .. }) {
+        return Ok(None);
+    }
+    Ok(Some((
+        record.provider,
+        Inspect {
+            version: V1,
+            lane: record.command.lane,
+            intent: InspectIntent::Attempt {
+                grant: record.command.grant,
+                operation_id: record.command.operation_id,
+                attempt: record.command.attempt,
+                store_generation: record.store_generation,
+                cursor,
+            },
+        },
+    )))
 }
 
 /// A read arriving after a deadline, restart or ownership change can only settle its original operation. An
@@ -1133,21 +1337,30 @@ fn correlate(db: &Db, owner: Owner, reply: Reply, now: u64) -> Result<Decision, 
     db.atomically(|| {
         let key = &reply.lane.key;
         let Some(mut record) = store::operation::<Recorded>(db, key, &reply.operation_id)? else { return Ok(Decision::Stale) };
+        if matches!(record.outcome, Outcome::Unsupported { .. }) { return Ok(Decision::Stale); }
         if record.provider != owner || record.command.lane != reply.lane || record.command.grant != reply.grant
             || record.command.attempt != reply.attempt || record.store_generation != reply.store_generation {
             return Ok(Decision::Stale);
         }
+        if matches!(reply.result, EffectResult::Unknown | EffectResult::Unavailable | EffectResult::TooLate
+            | EffectResult::Blocked { .. } | EffectResult::Stale { .. } | EffectResult::Conflict { .. }
+            | EffectResult::Unsupported { .. }) { return Ok(Decision::Recorded(record.outcome)); }
         if let Outcome::Reply { reply: prior } = &record.outcome {
             if **prior == reply { return Ok(Decision::Recorded(record.outcome)); }
             // Candidate check evidence is a later observation on a completed build, not a new build receipt.
-            let checks = matches!((&prior.result, &reply.result), (EffectResult::CandidateChanged { candidate: before }, EffectResult::ChecksObserved { candidate: after, .. }) if before == after);
+            let checks = matches!((&prior.result, &reply.result),
+                (EffectResult::CandidateChanged { candidate: before }, EffectResult::ChecksObserved { candidate: after, .. })
+                | (EffectResult::ChecksObserved { candidate: before, passed: true }, EffectResult::ChecksObserved { candidate: after, passed: false })
+                if before == after);
             let final_effect = matches!((&prior.result, &reply.result),
-                (EffectResult::DispatchRecorded, EffectResult::Landed { .. } | EffectResult::Ejected { .. }));
-            if !checks && !final_effect {
+                (EffectResult::DispatchRecorded, EffectResult::Landed { .. } | EffectResult::Ejected { .. } | EffectResult::Rejected { .. })
+                | (EffectResult::CandidateChanged { .. } | EffectResult::ChecksObserved { .. }, EffectResult::Ejected { .. }));
+            let cancelled_or_ejected = matches!((&prior.result, &reply.result),
+                (EffectResult::Admitted { .. }, EffectResult::Cancelled { .. } | EffectResult::Ejected { .. }));
+            if !checks && !final_effect && !cancelled_or_ejected {
                 return Ok(Decision::Conflict);
             }
         }
-        if matches!(reply.result, EffectResult::Unknown | EffectResult::TooLate) { return Ok(Decision::Recorded(record.outcome)); }
         if !result_matches(&record.command.intent, &reply.result) {
             let desired = store::lane::<LaneRow>(db, key)?.map_or(Owner::Native, |row| row.status.desired);
             if desired == owner && active_for(db, &Binding { lane: reply.lane.clone(), grant: reply.grant.clone() })?.is_some() {
@@ -1155,43 +1368,59 @@ fn correlate(db: &Db, owner: Owner, reply: Reply, now: u64) -> Result<Decision, 
             }
             return Ok(Decision::Recorded(record.outcome));
         }
-        if record.outcome != Outcome::FencedUnknown && record.progress != Some(Progress::Fenced)
-            && !project(db, &mut record, &reply)? {
+        if record.lineage == Lineage::Fenced {
+            if !settle_fenced_claim(db, &record, &reply)? { return Ok(Decision::Stale); }
+            match reply.result {
+                EffectResult::Admitted { .. } if record.progress.is_none() => {
+                    // History still has a live entry to reconcile, but fenced progress never feeds the scheduler.
+                    record.progress = Some(Progress::Queued);
+                }
+                EffectResult::Rejected { .. } | EffectResult::Cancelled { .. } | EffectResult::Ejected { .. }
+                | EffectResult::Landed { .. } | EffectResult::Updated { .. } | EffectResult::MemberClosed => {
+                    record.progress = Some(Progress::Terminal);
+                }
+                _ => {}
+            }
+        } else if !project(db, &mut record, &reply)? {
             if matches!(reply.result, EffectResult::Landed { .. }) &&
                 active_for(db, &Binding { lane: reply.lane.clone(), grant: reply.grant.clone() })?.is_some() {
                 freeze(db, key, MissingEvidence::UnexpectedEffect, now)?;
             }
             return Ok(Decision::Stale);
         }
-        record.outcome = Outcome::Reply { reply: Box::new(reply) };
+        let previous = std::mem::replace(&mut record.outcome, Outcome::Reply { reply: Box::new(reply) });
+        if record.acknowledgement.is_none()
+            && let Outcome::Reply { reply } = previous {
+            record.acknowledgement = Some(reply);
+        }
         store::put_operation(db, &record.command.lane.key, &record.command.operation_id, &record)?;
         Ok(Decision::Recorded(record.outcome))
     })
 }
 
 fn result_matches(intent: &Intent, result: &EffectResult) -> bool {
-    matches!(
-        result,
-        EffectResult::Unavailable | EffectResult::Rejected { .. }
-    ) || matches!(
-        (intent.kind(), result),
-        (EffectKind::Offer, EffectResult::Admitted { .. })
-            | (
+    matches!(result, EffectResult::Rejected { .. })
+        || matches!(
+            (intent.kind(), result),
+            (
+                EffectKind::Offer,
+                EffectResult::Admitted { .. }
+                    | EffectResult::Cancelled { .. }
+                    | EffectResult::Ejected { .. }
+            ) | (
                 EffectKind::Build,
                 EffectResult::CandidateChanged { .. }
                     | EffectResult::ChecksObserved { .. }
                     | EffectResult::Ejected { .. }
-            )
-            | (
+            ) | (
                 EffectKind::Dispatch | EffectKind::Land,
                 EffectResult::DispatchRecorded
                     | EffectResult::Landed { .. }
                     | EffectResult::Ejected { .. }
-            )
-            | (EffectKind::UpdateBranch, EffectResult::Updated { .. })
-            | (EffectKind::Cancel, EffectResult::Cancelled { .. })
-            | (EffectKind::CloseMember, EffectResult::MemberClosed)
-    )
+            ) | (EffectKind::UpdateBranch, EffectResult::Updated { .. })
+                | (EffectKind::Cancel, EffectResult::Cancelled { .. })
+                | (EffectKind::CloseMember, EffectResult::MemberClosed)
+        )
 }
 
 fn project(db: &Db, record: &mut Recorded, reply: &Reply) -> Result<bool, Error> {
@@ -1216,8 +1445,8 @@ fn project(db: &Db, record: &mut Recorded, reply: &Reply) -> Result<bool, Error>
             let Some(mut offer) = bound_entry(db, &record.command, entry, record.provider)? else {
                 return Ok(false);
             };
-            if matches!(offer.progress, Some(Progress::Fenced)) {
-                return Ok(true);
+            if offer.lineage == Lineage::Fenced {
+                return Ok(false);
             }
             let Intent::Offer { subject } = &offer.command.intent else {
                 return Ok(false);
@@ -1236,7 +1465,8 @@ fn project(db: &Db, record: &mut Recorded, reply: &Reply) -> Result<bool, Error>
                     built_by,
                     ..
                 }) if built_by == &reply.operation_id
-                    && matches!(result, EffectResult::ChecksObserved { candidate: check, .. } if check == candidate) =>
+                    && (matches!(result, EffectResult::ChecksObserved { candidate: check, .. } if check == candidate)
+                        || matches!(result, EffectResult::Ejected { .. })) =>
                 {
                     Some(candidate)
                 }
@@ -1286,13 +1516,84 @@ fn project(db: &Db, record: &mut Recorded, reply: &Reply) -> Result<bool, Error>
                     Progress::Terminal
                 }
                 EffectResult::DispatchRecorded => return Ok(true),
-                EffectResult::Rejected { .. } | EffectResult::Unavailable => Progress::Queued,
+                EffectResult::Rejected { .. } => Progress::Queued,
                 _ => return Ok(false),
             });
             store::put_operation(db, key, &entry.operation_id, &offer)?;
         }
     }
     Ok(true)
+}
+
+/// Definitive old-epoch evidence releases only the original holder. The old progress remains historical and
+/// cannot run the current scheduler or satisfy a candidate gate. A lost result by itself keeps the claim.
+fn settle_fenced_claim(db: &Db, record: &Recorded, reply: &Reply) -> Result<bool, Error> {
+    match (&record.command.intent, &reply.result) {
+        (
+            Intent::Offer { subject },
+            EffectResult::Rejected { .. }
+            | EffectResult::Cancelled { .. }
+            | EffectResult::Ejected { .. },
+        )
+        | (
+            Intent::UpdateBranch { subject },
+            EffectResult::Rejected { .. } | EffectResult::Updated { .. },
+        ) => {
+            release_fenced_subject(db, &record.command, subject)?;
+        }
+        (
+            Intent::Build { entry }
+            | Intent::Dispatch { entry, .. }
+            | Intent::Land { entry, .. }
+            | Intent::Cancel { entry },
+            EffectResult::Cancelled { .. }
+            | EffectResult::Ejected { .. }
+            | EffectResult::Landed { .. },
+        ) => {
+            if let Some(mut offer) = bound_entry(db, &record.command, entry, record.provider)?
+                && offer.lineage == Lineage::Fenced
+                && let Intent::Offer { subject } = &offer.command.intent
+            {
+                if let EffectResult::Landed {
+                    included,
+                    tested_tree,
+                    ..
+                } = &reply.result
+                    && (included
+                        .iter()
+                        .ne(subject_members(subject).map(|p| &p.pr_id))
+                        || !matches!(&offer.progress, Some(Progress::Working { operation, before: Some(candidate) })
+                            if operation == &reply.operation_id && &candidate.tested_tree == tested_tree))
+                {
+                    return Ok(false);
+                }
+                release_fenced_subject(db, &offer.command, subject)?;
+                offer.progress = Some(Progress::Terminal);
+                store::put_operation(db, &record.command.lane.key, &entry.operation_id, &offer)?;
+            } else {
+                return Ok(false);
+            }
+        }
+        _ => {}
+    }
+    Ok(true)
+}
+
+fn release_fenced_subject(db: &Db, command: &Command, subject: &Subject) -> Result<(), Error> {
+    if let Subject::Train { group_id, .. } = subject {
+        let lane = &command.lane.key;
+        if let Some(mut group) = store::group::<Group>(db, lane, group_id)?
+            && !group.retired
+            && group.binding.lane == command.lane
+            && group.binding.grant == command.grant
+            && group.offer.as_ref() == Some(&command.operation_id)
+        {
+            retire_group(db, lane, &mut group)?;
+        }
+        Ok(())
+    } else {
+        release_subject(db, command, subject)
+    }
 }
 
 fn release_subject(db: &Db, command: &Command, subject: &Subject) -> Result<(), Error> {

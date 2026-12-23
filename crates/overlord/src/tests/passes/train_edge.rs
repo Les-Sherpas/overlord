@@ -168,6 +168,57 @@ async fn a_repo_with_no_github_accounts_entry_closes_nothing_and_leaves_its_carr
 }
 
 #[tokio::test]
+async fn compatibility_train_closes_the_proven_new_head_without_carrying_old_readiness() {
+    let fx = Fx::new();
+    train_of_two(&fx, "called");
+    fx.sql(&format!(
+        "INSERT INTO task_links (workspace, slug, repo, repo_id, base, branch, pr, state, how, slot_no, seen_ts)
+         VALUES ('{KEY}', 'one', '{MERGE_REPO}', 101, 'main', 'pr-5', 5, 'open', 'merge-slot', 2, {T0})"
+    ));
+    callable::in_label_lane(&fx);
+    on_pr(&fx, 6, "CLOSED", HEAD_B, None);
+    fx.exec.on("compare/", Ran::ok("ahead"));
+    for (pr, head, merged) in [(5, HEAD_C, false), (30, HEAD_A, true)] {
+        let path = format!("--include repos/{MERGE_REPO}/pulls/{pr}");
+        fx.exec.on(
+            &path,
+            crate::tests::rest_fake::printed(
+                200,
+                &json!({
+                    "number": pr, "state": if merged { "closed" } else { "open" },
+                    "title": "fix: synthetic train", "node_id": format!("PR_train_member_{pr}"),
+                    "head": {"ref": format!("pr-{pr}"), "sha": head},
+                    "base": {"ref": "main", "sha": "base", "repo": {"id": 101}},
+                    "merged_at": merged.then_some("2025-01-01T10:00:00Z"),
+                    "merge_commit_sha": merged.then_some("train-landed"),
+                })
+                .to_string(),
+            ),
+        );
+        fx.exec.on(
+            &format!("{path}/files"),
+            crate::tests::rest_fake::printed(200, "[]"),
+        );
+    }
+    fx.exec.on(
+        "addComment(input:",
+        Ran::ok(r#"{"data":{"addComment":{"subject":{"id":"PR_train_member_5"}}}}"#),
+    );
+    fx.exec.on("closePullRequest(input:", Ran::ok(r#"{"data":{"closePullRequest":{"pullRequest":{"id":"PR_train_member_5","closed":true}}}}"#));
+    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    let closes = fx.exec.calls("closePullRequest(input:");
+    assert_eq!(closes.len(), 1, "{closes:?}");
+    assert!(closes[0].contains("pr=PR_train_member_5"));
+    assert_eq!(fx.exec.calls("addComment(input:").len(), 1);
+    none(&fx.exec.calls("gh pr close"));
+    none(&fx.exec.calls("/pulls/5/merge"));
+    let member = slot_with_pr(&fx, 5);
+    assert_eq!(member.state, SlotState::Merged);
+    assert_eq!(member.head_sha, HEAD_C);
+    assert!(events_of(&fx, 5).iter().all(|(kind, _)| kind != "ready"));
+}
+
+#[tokio::test]
 async fn a_close_that_keeps_failing_is_told_to_the_orchestrator_on_its_third_failure_only() {
     let fx = Fx::new();
     train_of_two(&fx, "called");

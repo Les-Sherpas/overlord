@@ -302,6 +302,7 @@ pub struct RestRef {
     #[serde(rename = "ref")]
     pub name: String,
     pub sha: String,
+    repo: Option<RepoIdJson>,
 }
 
 /// A pull request as `GET repos/{repo}/pulls/{n}` gives it; a list's entries lack the counts and the mergeability.
@@ -330,6 +331,7 @@ pub struct RestPr {
     pub mergeable_state: Option<String>,
     #[serde(default)]
     pub node_id: String,
+    labels: Option<Vec<PullLabel>>,
     #[serde(default)]
     pub additions: i64,
     #[serde(default)]
@@ -338,7 +340,39 @@ pub struct RestPr {
     pub changed_files: i64,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct PullLabel {
+    name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PullIdentity {
+    pub repo: i64,
+    pub node: String,
+}
+
 impl RestPr {
+    pub(super) fn take_identity(&mut self) -> Option<PullIdentity> {
+        let repo = self.base_repo_id()?;
+        (!self.node_id.trim().is_empty()).then(|| PullIdentity {
+            repo,
+            node: std::mem::take(&mut self.node_id),
+        })
+    }
+
+    pub(super) fn has_label(&self, name: &str) -> Option<bool> {
+        self.labels.as_ref().map(|labels| {
+            labels
+                .iter()
+                .any(|label| label.name.eq_ignore_ascii_case(name))
+        })
+    }
+
+    /// The immutable base repository ID from the PR itself, not a second lookup by name.
+    pub(super) fn base_repo_id(&self) -> Option<i64> {
+        self.base.repo.as_ref().map(|repo| repo.id)
+    }
+
     pub fn pr_state(&self) -> PrState {
         if self.merged_at.is_some() {
             PrState::Merged
@@ -480,7 +514,7 @@ pub fn view(
     exec: &dyn Exec,
     auth: &GhAuth,
     repo: &str,
-    pr: RestPr,
+    mut pr: RestPr,
     now: f64,
 ) -> Result<PrView, Error> {
     let files = files(exec, auth, repo, pr.number, &pr.head.sha, now)?;
@@ -494,6 +528,7 @@ pub fn view(
     .to_owned();
     Ok(PrView {
         mergeable,
+        identity: pr.take_identity(),
         state: pr.pr_state(),
         merge_sha: pr.merge_sha(),
         title: pr.title,
@@ -581,7 +616,7 @@ pub fn open_list(
         .collect())
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct RepoIdJson {
     id: i64,
 }

@@ -20,6 +20,7 @@ use crate::github_app::daemon::GhAuth;
 /// once merged, the files it changes, and the checks on its head that gate a call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrView {
+    pub(super) identity: Option<super::gh_rest::PullIdentity>,
     pub state: PrState,
     /// Its title: the squash merge's subject (`overlord_core::conventional`).
     pub title: String,
@@ -377,6 +378,7 @@ pub fn repo_name_of_id(exec: &dyn Exec, id: i64, auth: &GhAuth) -> Result<Option
 /// A pull request as the land reads it: what the merge depends on, over REST.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LandView {
+    pub(super) identity: Option<super::gh_rest::PullIdentity>,
     pub state: PrState,
     pub head: String,
     pub base: String,
@@ -401,7 +403,7 @@ pub(crate) fn read_land_view(
     pr: i64,
 ) -> Result<LandView, Error> {
     let now = crate::github_quota::wall_now();
-    let found = super::gh_rest::pull(exec, auth, repo, pr, now)?.ok_or_else(|| {
+    let mut found = super::gh_rest::pull(exec, auth, repo, pr, now)?.ok_or_else(|| {
         Error::internal(format!("{repo}#{pr}: GitHub knows no such pull request"))
     })?;
     let rollup = super::gh_rest::checks(exec, auth, repo, &found.head.sha, now)?;
@@ -411,6 +413,7 @@ pub(crate) fn read_land_view(
         None => "UNKNOWN",
     };
     Ok(LandView {
+        identity: found.take_identity(),
         state: found.pr_state(),
         is_draft: found.draft,
         mergeable: mergeable.to_owned(),
@@ -810,6 +813,7 @@ mod tests {
             )
             .unwrap(),
             PrView {
+                identity: None,
                 state: PrState::Merged,
                 title: "fix(dock): one tab per item".to_owned(),
                 body: "Ticket: dock-tabs".to_owned(),
@@ -1035,14 +1039,14 @@ mod tests {
 
     fn merge(ran: Ran) -> (Result<String, LegacyRefusal>, FakeExec) {
         let exec = FakeExec::new().on("pulls/7/merge", ran);
-        let asked = LegacyWrite::Land {
+        let write = LegacyWrite::Land {
             repo: "o/r",
             pr: 7,
             head: "h1",
             method: MergeMethod::Squash,
             message: None,
-        }
-        .dispatch(&exec, &GhAuth::active());
+        };
+        let asked = write.fixture_reply(&exec.run(&write.fixture_command(&GhAuth::active())));
         (asked, exec)
     }
 
@@ -1238,12 +1242,12 @@ mod tests {
     fn an_update_branch_accepted_is_done_and_one_refused_bare_names_its_status() {
         let update = |ran: Ran| {
             let exec = FakeExec::new().on("update-branch", ran);
-            LegacyWrite::UpdateBranch {
+            let write = LegacyWrite::UpdateBranch {
                 repo: "o/r",
                 pr: 7,
                 head: "h1",
-            }
-            .dispatch(&exec, &GhAuth::active())
+            };
+            write.fixture_reply(&exec.run(&write.fixture_command(&GhAuth::active())))
         };
         let accepted = json!({ "message": "Updating pull request branch." }).to_string();
         assert_eq!(

@@ -1,7 +1,7 @@
 //! V1 merge execution identities, intents and observations. A wire reply is data, never a capability or a grant.
 
 use std::fmt;
-use std::num::{NonZeroI64, NonZeroU32, NonZeroU64};
+use std::num::{NonZeroI64, NonZeroU64};
 
 use overlord_core::Error;
 use serde::{Deserialize, Serialize};
@@ -150,7 +150,7 @@ identities!(
     EvidenceId,
     StoreGeneration,
     CheckPublisher,
-    Cursor,
+    TransitionRevision,
 );
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -388,7 +388,7 @@ pub struct Command {
     pub grant: Grant,
     pub store_generation: StoreGeneration,
     pub operation_id: OperationId,
-    pub attempt: NonZeroU32,
+    pub attempt: NonZeroU64,
     pub policy_revision: PolicyRevision,
     pub intent: Intent,
 }
@@ -493,6 +493,18 @@ pub enum EffectResult {
         evidence_id: EvidenceId,
     },
     TooLate,
+    Blocked {
+        reason: String,
+    },
+    Stale {
+        reason: String,
+    },
+    Conflict {
+        reason: String,
+    },
+    Unsupported {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -502,9 +514,90 @@ pub struct Reply {
     pub lane: Lane,
     pub grant: Grant,
     pub operation_id: OperationId,
-    pub attempt: NonZeroU32,
+    pub attempt: NonZeroU64,
     pub store_generation: StoreGeneration,
     pub result: EffectResult,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrantAddress {
+    pub lane: Lane,
+    pub grant: Grant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Inspect {
+    pub version: V1,
+    pub lane: Lane,
+    pub intent: InspectIntent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum InspectIntent {
+    Authority {
+        #[serde(deserialize_with = "required_nullable")]
+        previous_grant: Option<Box<GrantAddress>>,
+        successor_grant: Grant,
+        transition_revision: TransitionRevision,
+    },
+    Attempt {
+        grant: Grant,
+        operation_id: OperationId,
+        attempt: NonZeroU64,
+        store_generation: StoreGeneration,
+        #[serde(deserialize_with = "required_nullable")]
+        cursor: Option<u64>,
+    },
+}
+
+fn required_nullable<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    input: D,
+) -> Result<Option<T>, D::Error> {
+    Option::deserialize(input)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FenceKind {
+    CleanUnassigned,
+    PriorAuthorityFenced,
+    CurrentGrant,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FenceReceipt {
+    pub kind: FenceKind,
+    #[serde(deserialize_with = "required_nullable")]
+    pub previous_grant: Option<GrantAddress>,
+    pub successor_grant: Grant,
+    pub transition_revision: TransitionRevision,
+    pub evidence_id: EvidenceId,
+}
+
+/// Provider wire data. Only an authenticated inspector that validates the proof and its effective forge enforcement
+/// can turn this into an authority inspection; it is not itself a grant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum InspectAuthorityReply {
+    Qualified {
+        lane: Lane,
+        store_generation: StoreGeneration,
+        capabilities: Capabilities,
+        proof: Box<FenceReceipt>,
+    },
+    Unqualified {
+        missing: Vec<Capability>,
+    },
+    Unavailable {
+        reason: String,
+    },
+    Blocked {
+        reason: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

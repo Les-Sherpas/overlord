@@ -148,6 +148,44 @@ fn told(fx: &Fx, who: &str) -> Vec<String> {
         .collect()
 }
 
+/// An independent prior direct merge, used as the production upgrade's positive legacy-route evidence.
+fn prior_native_merge(fx: &Fx) {
+    // Successful complete tree read, separate from the synthetic prior settlement and the contents 404.
+    fx.exec.on(
+        "git/trees/main",
+        Ran::ok(r#"{"truncated":false,"tree":[]}"#),
+    );
+    fx.sql(&format!(
+        "UPDATE task_links SET repo_id=1 WHERE slot_no=1;
+         INSERT INTO merge_slot (workspace,slot_no,repo,base,pr,slug,session,head_sha,state,ordered_ts,updated_ts)
+           VALUES ('{KEY}',2,'{MERGE_REPO}','main',4,'fix','Ann','{HEAD_B}','merged',{T0},{T0});
+         INSERT INTO task_links (workspace,slug,repo,base,branch,pr,state,how,slot_no,seen_ts,repo_id,merge_sha)
+           VALUES ('{KEY}','fix','{MERGE_REPO}','main','old',4,'merged','merge-slot',2,{T0},1,'{BASE_TIP}');
+         INSERT INTO merge_event (workspace,slot_no,ts,kind,detail)
+           VALUES ('{KEY}',2,{T0},'land-merged','{BASE_TIP}');"
+    ));
+}
+
+pub(super) fn immutable_pr(fx: &Fx, repo_id: i64, node: &str) {
+    fx.exec.on(
+        &format!("--include repos/{MERGE_REPO}/pulls/5"),
+        crate::tests::rest_fake::printed(
+            200,
+            &json!({
+                "number": 5, "node_id": node, "state": "open", "title": "fix: x", "labels": [],
+                "head": {"ref": "fix", "sha": HEAD_A},
+                "base": {"ref": "main", "sha": BASE_TIP, "repo": {"id": repo_id}},
+                "mergeable": true, "mergeable_state": "clean", "changed_files": 1, "additions": 1
+            })
+            .to_string(),
+        ),
+    );
+    fx.exec.on(
+        &format!("--include repos/{MERGE_REPO}/pulls/5/files"),
+        crate::tests::rest_fake::printed(200, r#"[{"filename":"src/a.rs"}]"#),
+    );
+}
+
 #[tokio::test]
 async fn upgrade_keeps_legacy_route_but_registered_strict_lane_never_falls_back_to_it() {
     use crate::merge::execution::{
@@ -157,12 +195,7 @@ async fn upgrade_keeps_legacy_route_but_registered_strict_lane_never_falls_back_
 
     let fx = Fx::new();
     called(&fx);
-    fx.sql("UPDATE task_links SET repo_id=1 WHERE slot_no=1");
-    // Authenticated, complete tree listing: the absence of the legacy route file is not a forge fence.
-    fx.exec.on(
-        "git/trees/main",
-        Ran::ok(r#"{"truncated":false,"tree":[]}"#),
-    );
+    prior_native_merge(&fx);
     open(
         &fx,
         HEAD_A,
@@ -170,9 +203,28 @@ async fn upgrade_keeps_legacy_route_but_registered_strict_lane_never_falls_back_
         "CLEAN",
         &[("pr / rust", Some("SUCCESS"))],
     );
+    immutable_pr(&fx, 1, "PR_verified");
+    fx.exec.on(
+        "mergePullRequest(input:",
+        Ran::ok(
+            json!({
+                "data": {"mergePullRequest": {"pullRequest": {
+                    "id": "PR_verified", "merged": true, "mergeCommit": {"oid": MERGE_SHA}
+                }}}
+            })
+            .to_string(),
+        ),
+    );
     let mut pass = SlotsPass::new(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
-    assert_eq!(merges(&fx).len(), 1);
+    let writes = fx.exec.calls("mergePullRequest(input:");
+    assert_eq!(writes.len(), 1);
+    assert!(writes[0].ends_with(&format!(
+        " -f pr=PR_verified -f head={HEAD_A} -f method=SQUASH"
+    )));
+    assert!(!writes[0].contains(MERGE_REPO));
+    assert_eq!(count_events(&fx.db(), KEY, 1, MERGED).unwrap(), 1);
+    none(&merges(&fx));
     let key = LaneKey {
         forge: Forge::GitHub,
         repo: RepoId::parse(1).unwrap(),
@@ -186,13 +238,76 @@ async fn upgrade_keeps_legacy_route_but_registered_strict_lane_never_falls_back_
     // A restart and the same authenticated legacy config cannot turn the explicit strict lane back into legacy.
     let mut pass = SlotsPass::new(fx.exec());
     round(&fx, &mut pass, T0 + 2.0).await;
-    assert_eq!(merges(&fx).len(), 1);
+    assert_eq!(fx.exec.calls("mergePullRequest(input:"), writes);
+    none(&merges(&fx));
     none(&fx.exec.calls("update-branch"));
     none(&fx.exec.calls("/labels"));
     let status = authority::status(&fx.db(), &key).unwrap().unwrap();
     assert_eq!(
         status.description(),
         "Overlord selected as default; waiting to fence old owner Overlord"
+    );
+}
+
+#[tokio::test]
+async fn native_compatibility_refuses_a_name_reused_by_another_repo() {
+    let fx = Fx::new();
+    called(&fx);
+    prior_native_merge(&fx);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    immutable_pr(&fx, 2, "PR_other_repo");
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    none(&fx.exec.calls("mergePullRequest(input:"));
+    none(&merges(&fx));
+    assert_eq!(count_events(&fx.db(), KEY, 1, MERGED).unwrap(), 0);
+    assert!(
+        merge_slot_now(&fx)
+            .note
+            .as_deref()
+            .is_some_and(|note| note.contains("did not prove repository 1"))
+    );
+}
+
+#[tokio::test]
+async fn native_compatibility_refuses_an_update_without_an_immutable_pr_head_guard() {
+    let fx = Fx::new();
+    called(&fx);
+    prior_native_merge(&fx);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "BEHIND",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    immutable_pr(&fx, 1, "PR_verified");
+    behind(&fx, 1);
+    let original_deadline = merge_slot_now(&fx).expires_ts;
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+    round(&fx, &mut pass, T0 + 2.0).await;
+
+    none(&fx.exec.calls("update-branch"));
+    none(&fx.exec.calls("updatePullRequestBranch"));
+    let notices = told(&fx, "Ann");
+    assert_eq!(notices.len(), 1);
+    assert!(
+        notices[0].contains("rerun required CI, and record owner review on the new exact head")
+    );
+    let slot = merge_slot_now(&fx);
+    assert_eq!(slot.expires_ts, original_deadline);
+    assert!(
+        slot.note
+            .as_deref()
+            .is_some_and(|note| note.contains("expected PR-head guard"))
     );
 }
 

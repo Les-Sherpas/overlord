@@ -1743,6 +1743,30 @@ END;",
              ) WITHOUT ROWID;",
         )
     },
+    // 155: immutable compatibility effects reserve a single send; a PR has at most one label owner.
+    &|c: &Connection| {
+        c.execute_batch(
+            "ALTER TABLE merge_execution_legacy_effects ADD COLUMN pr_node TEXT;
+             ALTER TABLE merge_execution_legacy_effects ADD COLUMN label TEXT;
+             ALTER TABLE merge_execution_legacy_effects ADD COLUMN label_id TEXT;
+             ALTER TABLE merge_execution_legacy_effects ADD COLUMN offer_id INTEGER;
+             ALTER TABLE merge_execution_legacy_effects ADD COLUMN retired INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE merge_execution_legacy_effects ADD COLUMN reply_value TEXT;
+             ALTER TABLE merge_execution_legacy_effects ADD COLUMN projected INTEGER NOT NULL DEFAULT 0;
+             CREATE UNIQUE INDEX merge_execution_legacy_label_owner
+                ON merge_execution_legacy_effects(forge, repo, pr)
+                WHERE label_id IS NOT NULL AND offer_id IS NULL AND retired=0;
+             CREATE UNIQUE INDEX merge_execution_legacy_withdrawal
+                ON merge_execution_legacy_effects(offer_id) WHERE offer_id IS NOT NULL;
+             CREATE UNIQUE INDEX merge_execution_legacy_direct
+                ON merge_execution_legacy_effects(forge, repo, pr, effect,
+                   CASE WHEN effect='\"close_member\"' THEN '' ELSE head END)
+                WHERE pr_node IS NOT NULL AND label_id IS NULL;
+             CREATE INDEX merge_execution_legacy_projection
+                ON merge_execution_legacy_effects(workspace, id)
+                WHERE reply_value IS NOT NULL AND projected=0;",
+        )
+    },
 ];
 
 fn wait_wake_observations(c: &Connection) -> rusqlite::Result<()> {

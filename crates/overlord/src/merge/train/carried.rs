@@ -430,6 +430,45 @@ pub fn set_carried_head(
     })
 }
 
+/// Record a member revision proven included in an already merged train. Both the exact observed membership and
+/// slot revision must still match. The caller reserves the compatibility close in the same writer transaction.
+pub(in crate::merge) fn observe_landed_member_head(
+    db: &Db,
+    slot: &Slot,
+    member: &Member,
+    head: &str,
+    now: f64,
+) -> Result<Slot, Error> {
+    let key = slot.workspace.as_str();
+    if slot_of_no(db, key, slot.slot_no)?.as_ref() != Some(slot) {
+        return Err(Error::refused(
+            "train member slot changed before settlement",
+        ));
+    }
+    let updated = db.conn().execute(
+        "UPDATE merge_train_member SET head_sha=?1
+         WHERE workspace=?2 AND train_id=?3 AND slot_no=?4 AND ended_ts IS NULL AND head_sha=?5
+           AND repo=?6 AND pos=?7
+           AND EXISTS(SELECT 1 FROM merge_train t WHERE t.workspace=?2 AND t.id=?3
+                        AND t.state='merged' AND t.train_pr IS ?8)",
+        params![
+            head,
+            key,
+            member.train_id,
+            slot.slot_no,
+            member.head_sha,
+            member.repo,
+            member.pos,
+            member.train_pr
+        ],
+    )?;
+    if updated != 1 {
+        return Err(Error::refused("train membership changed before settlement"));
+    }
+    update_member_slot_head(db, key, slot.slot_no, head, now)?;
+    slot_of_no(db, key, slot.slot_no)?.ok_or_else(|| Error::refused("train member slot is missing"))
+}
+
 /// The train still needs its own review. The member cannot keep its old readiness if it later comes off the train.
 fn update_member_slot_head(
     db: &Db,

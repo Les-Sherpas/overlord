@@ -96,13 +96,14 @@ async fn train_holds(
     }
 }
 
-/// Close the carried pull request `m` names with "Merged in #<train>". True once GitHub shows it closed or merged; a
-/// failure is recorded on its log and told to the orchestrator the third time, then tried again next round.
+/// Close a legacy member after proving inclusion. A lost acknowledgement is not replayed; repeated unresolved
+/// observations produce one escalation. Fenced or strict lanes never take this compatibility path.
 async fn close_carried(
     context: &Carriage<'_>,
     carried: &Slot,
     permit: LegacyPermit,
     view: &PrView,
+    train_view: &PrView,
     auth: &GhAuth,
 ) -> bool {
     let Carriage {
@@ -116,7 +117,7 @@ async fn close_carried(
     if view.state != PrState::Open {
         return true;
     }
-    let (Some(_), Ok(number)) = (m.pr, u64::try_from(m.pr.unwrap_or(0))) else {
+    let Some(number) = m.pr.and_then(|pr| u64::try_from(pr).ok()) else {
         tracing::warn!("overlordd: trains: {}: no pull request to close", m.name());
         return false;
     };
@@ -128,44 +129,51 @@ async fn close_carried(
         );
         return false;
     }
+    if permit.verify_read(train_view.identity.as_ref()).is_err() {
+        tracing::warn!(
+            "overlordd: trains: {}: merged train repository is not bound to the member's lane",
+            m.name()
+        );
+        return false;
+    }
     let (reader, repo, auth) = (Arc::clone(exec), m.repo.clone(), auth.clone());
     let comment = format!("Merged in #{}", m.train_pr.unwrap_or_default());
     let closed = tokio::task::spawn_blocking({
         let db = Arc::clone(&s.db);
         let carried = carried.clone();
-        let train_id = m.train_id;
+        let member = m.clone();
         let current_head = view.head.clone();
+        let identity = view.identity.clone();
         move || -> Result<_, Error> {
             let write = LegacyWrite::CloseMember {
                 repo: &repo,
                 pr: number,
                 comment: &comment,
             };
+            let mut observed = carried.clone();
+            observed.head_sha.clone_from(&current_head);
+            let prepared = write.prepare(&permit, &observed, reader.as_ref(), &auth)?;
+            prepared.verify_read(identity.as_ref())?;
             let reservation = {
                 let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 db.atomically(|| -> Result<_, Error> {
-                    if !permit.comparison()
-                        && (carried.head_sha != current_head
-                            || super::train::carrying_slot(
-                                &db,
-                                &carried.workspace,
-                                carried.slot_no,
-                            )?
-                            .is_none_or(|active| active.id != train_id))
-                    {
-                        return Err(Error::refused(
-                            "train member head or membership changed before legacy close",
-                        ));
+                    if permit.comparison() {
+                        return prepared.reserve(&db, &carried, now);
                     }
-                    permit.reserve(&db, &carried, write.kind(), now)
+                    let observed = super::train::observe_landed_member_head(
+                        &db,
+                        &carried,
+                        &member,
+                        &current_head,
+                        now,
+                    )?;
+                    prepared.reserve(&db, &observed, now)
                 })?
             };
-            let reply = write.dispatch(reader.as_ref(), &auth);
-            reservation.replied(
-                &db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
-                &reply,
-            )?;
-            reply.map_err(Error::from)
+            prepared
+                .dispatch(reservation, reader.as_ref(), &auth)
+                .record(&db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?
+                .map_err(Error::from)
         }
     })
     .await
@@ -175,7 +183,7 @@ async fn close_carried(
         return true;
     };
     tracing::warn!(
-        "overlordd: trains: {}: not closed, tried again next round: {}",
+        "overlordd: trains: {}: close not confirmed: {}",
         m.name(),
         e.message()
     );
@@ -198,7 +206,7 @@ async fn close_carried(
             "close failed",
             &format!(
                 "`{}` merged without GitHub letting overlord close `{}` ({}): close it by hand with the comment \
-                 \"Merged in #{}\"; overlord keeps trying.",
+                 \"Merged in #{}\"; Overlord will not replay an uncertain write.",
                 m.train_name(),
                 m.name(),
                 e.message(),
@@ -348,12 +356,15 @@ impl Carriage<'_> {
         let key = self.key;
         let name = self.m.name();
         let train_name = self.m.train_name();
-        let Some((train_head, sha)) = train_view
-            .filter(|v| v.state == PrState::Merged)
-            .and_then(|v| Some((v.head.as_str(), v.merge_sha.as_deref()?)))
+        let Some(train_view) =
+            train_view.filter(|v| v.state == PrState::Merged && v.base == self.train.base)
         else {
             return;
         };
+        let Some(sha) = train_view.merge_sha.as_deref() else {
+            return;
+        };
+        let train_head = train_view.head.as_str();
         // The train's row is `merged` once its pull request is: what a carriage's `landed_sha` hangs off, and what makes
         // the panel draw one whose own pull request stays open as landed.
         if let Err(e) = merged_in(&self.s.db(), self.key, self.train, self.now) {
@@ -362,19 +373,21 @@ impl Carriage<'_> {
         }
         // Whatever the slot's state and however many rounds the close took: a carried pull request is closed or counted
         // merged only while the merged train's commit holds its changes.
-        if view.state != PrState::Merged {
-            match train_holds(self.exec, self.m, sha, &view.head, train_head, auth, pr).await {
-                Some(true) => {}
-                Some(false) if view.state == PrState::Open => {
-                    leave_behind(self.s, self.key, self.train, self.m, &view.head, self.now).await;
-                    return;
-                }
-                Some(false) => {
-                    settle_outside(self.s, self.key, self.train, self.m, false, self.now).await;
-                    return;
-                }
-                None => return,
+        if view.state == PrState::Merged {
+            settle_outside(self.s, self.key, self.train, self.m, true, self.now).await;
+            return;
+        }
+        match train_holds(self.exec, self.m, sha, &view.head, train_head, auth, pr).await {
+            Some(true) => {}
+            Some(false) if view.state == PrState::Open => {
+                leave_behind(self.s, self.key, self.train, self.m, &view.head, self.now).await;
+                return;
             }
+            Some(false) => {
+                settle_outside(self.s, self.key, self.train, self.m, false, self.now).await;
+                return;
+            }
+            None => return,
         }
         // Historical inclusion can be settled read-only. Only the unchanged compatibility route may close.
         if view.state == PrState::Open
@@ -389,7 +402,7 @@ impl Carriage<'_> {
                     self.now,
                 )
                 .await
-            && !close_carried(self, carried, permit, view, auth).await
+            && !close_carried(self, carried, permit, view, train_view, auth).await
         {
             return;
         }

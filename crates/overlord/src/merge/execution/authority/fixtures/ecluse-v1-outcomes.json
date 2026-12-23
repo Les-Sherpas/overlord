@@ -1,0 +1,328 @@
+{
+  "offer": {
+    "version": 1,
+    "lane": {
+      "forge": "github.com",
+      "repo_id": 101,
+      "target_ref": "refs/heads/main",
+      "ref_incarnation": "ref-inc-1"
+    },
+    "grant": {
+      "instance": "ecluse-office",
+      "epoch": 1,
+      "protection_revision": "rules-1"
+    },
+    "operation_id": "offer-41",
+    "attempt": 1,
+    "policy_revision": "policy-1",
+    "store_generation": "store-1",
+    "intent": {
+      "kind": "offer",
+      "subject": {
+        "kind": "single",
+        "slot_id": "slot-41",
+        "slot_revision": "slot-r2",
+        "pr_id": "PR_demo_7",
+        "pr_number": 7,
+        "source_repo_id": 101,
+        "source_ref": "refs/heads/topic",
+        "head": "1111111111111111111111111111111111111111",
+        "base_tip": "2222222222222222222222222222222222222222",
+        "merge_base": "3333333333333333333333333333333333333333",
+        "owner_review_receipt": "omp-run-demo"
+      }
+    }
+  },
+  "admitted": {
+    "version": 1,
+    "lane": {
+      "forge": "github.com",
+      "repo_id": 101,
+      "target_ref": "refs/heads/main",
+      "ref_incarnation": "ref-inc-1"
+    },
+    "grant": {
+      "instance": "ecluse-office",
+      "epoch": 1,
+      "protection_revision": "rules-1"
+    },
+    "operation_id": "offer-41",
+    "attempt": 1,
+    "store_generation": "store-1",
+    "result": {
+      "kind": "admitted",
+      "entry_generation": 1
+    }
+  },
+  "candidate_changed": {
+    "version": 1,
+    "lane": {
+      "forge": "github.com",
+      "repo_id": 101,
+      "target_ref": "refs/heads/main",
+      "ref_incarnation": "ref-inc-1"
+    },
+    "grant": {
+      "instance": "ecluse-office",
+      "epoch": 1,
+      "protection_revision": "rules-1"
+    },
+    "operation_id": "build-41",
+    "attempt": 1,
+    "store_generation": "store-1",
+    "result": {
+      "kind": "candidate_changed",
+      "candidate": {
+        "entry": {
+          "operation_id": "offer-41",
+          "generation": 1
+        },
+        "generation": 1,
+        "integration_head": "4444444444444444444444444444444444444444",
+        "base_tip": "2222222222222222222222222222222222222222",
+        "tested_tree": "5555555555555555555555555555555555555555",
+        "member_heads": ["1111111111111111111111111111111111111111"],
+        "publisher": "ecluse-office-checks"
+      }
+    }
+  },
+  "checks_observed": {
+    "version": 1,
+    "lane": {
+      "forge": "github.com",
+      "repo_id": 101,
+      "target_ref": "refs/heads/main",
+      "ref_incarnation": "ref-inc-1"
+    },
+    "grant": {
+      "instance": "ecluse-office",
+      "epoch": 1,
+      "protection_revision": "rules-1"
+    },
+    "operation_id": "build-41",
+    "attempt": 1,
+    "store_generation": "store-1",
+    "result": {
+      "kind": "checks_observed",
+      "candidate": {
+        "entry": {
+          "operation_id": "offer-41",
+          "generation": 1
+        },
+        "generation": 1,
+        "integration_head": "4444444444444444444444444444444444444444",
+        "base_tip": "2222222222222222222222222222222222222222",
+        "tested_tree": "5555555555555555555555555555555555555555",
+        "member_heads": ["1111111111111111111111111111111111111111"],
+        "publisher": "ecluse-office-checks"
+      },
+      "passed": true
+    }
+  },
+  "landed": {
+    "version": 1,
+    "lane": {
+      "forge": "github.com",
+      "repo_id": 101,
+      "target_ref": "refs/heads/main",
+      "ref_incarnation": "ref-inc-1"
+    },
+    "grant": {
+      "instance": "ecluse-office",
+      "epoch": 1,
+      "protection_revision": "rules-1"
+    },
+    "operation_id": "dispatch-41",
+    "attempt": 1,
+    "store_generation": "store-1",
+    "result": {
+      "kind": "landed",
+      "commit": "6666666666666666666666666666666666666666",
+      "tested_tree": "5555555555555555555555555555555555555555",
+      "included": ["PR_demo_7"]
+    }
+  },
+  "rejected": {
+    "version": 1,
+    "lane": {
+      "forge": "github.com",
+      "repo_id": 101,
+      "target_ref": "refs/heads/main",
+      "ref_incarnation": "ref-inc-1"
+    },
+    "grant": {
+      "instance": "ecluse-office",
+      "epoch": 1,
+      "protection_revision": "rules-1"
+    },
+    "operation_id": "reject-41",
+    "attempt": 1,
+    "store_generation": "store-1",
+    "result": {
+      "kind": "rejected",
+      "evidence_id": "reject-event-41"
+    }
+  },
+  "ejected": {
+    "version": 1,
+    "lane": {
+      "forge": "github.com",
+      "repo_id": 101,
+      "target_ref": "refs/heads/main",
+      "ref_incarnation": "ref-inc-1"
+    },
+    "grant": {
+      "instance": "ecluse-office",
+      "epoch": 1,
+      "protection_revision": "rules-1"
+    },
+    "operation_id": "eject-41",
+    "attempt": 1,
+    "store_generation": "store-1",
+    "result": {
+      "kind": "ejected",
+      "evidence_id": "eject-event-41"
+    }
+  },
+  "cancelled": {
+    "version": 1,
+    "lane": {
+      "forge": "github.com",
+      "repo_id": 101,
+      "target_ref": "refs/heads/main",
+      "ref_incarnation": "ref-inc-1"
+    },
+    "grant": {
+      "instance": "ecluse-office",
+      "epoch": 1,
+      "protection_revision": "rules-1"
+    },
+    "operation_id": "cancel-41",
+    "attempt": 1,
+    "store_generation": "store-1",
+    "result": {
+      "kind": "cancelled",
+      "evidence_id": "cancel-event-41"
+    }
+  },
+  "unknown": {
+    "version": 1,
+    "lane": {
+      "forge": "github.com",
+      "repo_id": 101,
+      "target_ref": "refs/heads/main",
+      "ref_incarnation": "ref-inc-1"
+    },
+    "grant": {
+      "instance": "ecluse-office",
+      "epoch": 1,
+      "protection_revision": "rules-1"
+    },
+    "operation_id": "unknown-41",
+    "attempt": 1,
+    "store_generation": "store-1",
+    "result": {
+      "kind": "unknown"
+    }
+  },
+  "unsent": {
+    "version": 1,
+    "lane": {
+      "forge": "github.com",
+      "repo_id": 101,
+      "target_ref": "refs/heads/main",
+      "ref_incarnation": "ref-inc-1"
+    },
+    "grant": {
+      "instance": "ecluse-office",
+      "epoch": 1,
+      "protection_revision": "rules-1"
+    },
+    "operation_id": "unsent-41",
+    "attempt": 1,
+    "store_generation": "store-1",
+    "result": {
+      "kind": "unavailable"
+    }
+  },
+  "attempt": {
+    "version": 1,
+    "lane": {
+      "forge": "github.com",
+      "repo_id": 101,
+      "target_ref": "refs/heads/main",
+      "ref_incarnation": "ref-inc-1"
+    },
+    "intent": {
+      "kind": "attempt",
+      "grant": {
+        "instance": "ecluse-office",
+        "epoch": 1,
+        "protection_revision": "rules-1"
+      },
+      "operation_id": "build-41",
+      "attempt": 1,
+      "store_generation": "store-1",
+      "cursor": null
+    }
+  },
+  "authority": {
+    "version": 1,
+    "lane": {
+      "forge": "github.com",
+      "repo_id": 101,
+      "target_ref": "refs/heads/main",
+      "ref_incarnation": "ref-inc-1"
+    },
+    "intent": {
+      "kind": "authority",
+      "previous_grant": null,
+      "successor_grant": {
+        "instance": "ecluse-office",
+        "epoch": 1,
+        "protection_revision": "rules-1"
+      },
+      "transition_revision": "transition-1"
+    }
+  },
+  "qualified": {
+    "kind": "qualified",
+    "lane": {
+      "forge": "github.com",
+      "repo_id": 101,
+      "target_ref": "refs/heads/main",
+      "ref_incarnation": "ref-inc-1"
+    },
+    "store_generation": "store-1",
+    "capabilities": {
+      "single": true,
+      "train": false,
+      "exact_admission": true,
+      "protected_exact_effect": true,
+      "epoch_fence": true,
+      "shared_policy_fence": true,
+      "generation_read": true,
+      "generation_cancel": true,
+      "exact_member_close": false
+    },
+    "proof": {
+      "kind": "clean_unassigned",
+      "previous_grant": null,
+      "successor_grant": {
+        "instance": "ecluse-office",
+        "epoch": 1,
+        "protection_revision": "rules-1"
+      },
+      "transition_revision": "transition-1",
+      "evidence_id": "fence-1"
+    }
+  },
+  "github_unqualified": {
+    "kind": "unqualified",
+    "missing": [
+      "protected_exact_effect",
+      "epoch_fence",
+      "shared_policy_fence"
+    ]
+  }
+}
