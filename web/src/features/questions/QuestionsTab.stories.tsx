@@ -1,13 +1,19 @@
 import type { Snapshot } from "@overlord/api/client/types.gen";
 import { snapshotQuery } from "@overlord/api/snapshot";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { askEntryId, userApprovalEntryId } from "@overlord/core/dock/readers";
 import type { Decorator, Meta, StoryObj } from "@storybook/react-vite";
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
+import { Button } from "@/components/atoms/Button";
+import { Sidebar } from "@/components/organisms/Sidebar";
 import { useDockReaders } from "@/features/dock/DockProvider";
+import { FloatingWork } from "@/features/notify/WorkSlot";
+import { ShellLayout } from "@/features/shell/ShellLayout";
 import { DOCK_API, STORY_PROJECT, withDock } from "../../../.storybook/dock";
-import { BREW, MERGE, manyAsks, TAB_ASKS } from "./fixtures";
+import { BREW, DONE_Q, MERGE, manyAsks, questionAsk, TAB_ASKS, VALUE_Q } from "./fixtures";
+import { QuestionsButton } from "./QuestionsButton";
 import { QuestionsTab } from "./QuestionsTab";
 
 /** The tab opened at `item`'s reader, or at the list: what the head's ? button and a row's link do. */
@@ -39,15 +45,18 @@ const BOXES = {
   small: "h-[768px] w-[576px]",
 } as const;
 
-const withBox: Decorator = (Story, { parameters }) => (
-  <div
-    className={`flex flex-col border bg-sidebar ${BOXES[(parameters.box as keyof typeof BOXES | undefined) ?? "desk"]}`}
-  >
-    <OpenAt item={(parameters.item as string | null | undefined) ?? null} />
-    {typeof parameters.resolve === "number" ? <ResolveElsewhere id={parameters.resolve} /> : null}
+const withBox: Decorator = (Story, { parameters }) =>
+  parameters.host === "dock" ? (
     <Story />
-  </div>
-);
+  ) : (
+    <div
+      className={`flex flex-col border bg-sidebar ${BOXES[(parameters.box as keyof typeof BOXES | undefined) ?? "desk"]}`}
+    >
+      <OpenAt item={(parameters.item as string | null | undefined) ?? null} />
+      {typeof parameters.resolve === "number" ? <ResolveElsewhere id={parameters.resolve} /> : null}
+      <Story />
+    </div>
+  );
 
 const world = (asks: readonly unknown[], approvals: readonly unknown[] = [MERGE, BREW]) => ({
   ...DOCK_API,
@@ -65,6 +74,47 @@ const meta = {
 
 export default meta;
 type Story = StoryObj<typeof meta>;
+
+function readerHost(direct: boolean): Story {
+  const value = questionAsk(VALUE_Q, 41);
+  const asks = direct
+    ? [value]
+    : [value, questionAsk(DONE_Q, 42, { created: new Date().toISOString() })];
+  const snapshot = snapshotOf({ ...fixture, asks });
+  return {
+    parameters: {
+      api: world(asks, []),
+      dock: { folded: direct },
+      host: "dock",
+      layout: "fullscreen",
+      seed: (client: QueryClient) =>
+        client.setQueryData(snapshotQuery(STORY_PROJECT).queryKey, snapshot),
+    },
+    render: function ValueReaderHost() {
+      const readers = useDockReaders();
+      return (
+        <>
+          <ShellLayout rail={<Sidebar collapsible="icon" />}>
+            {direct ? (
+              <Button onClick={() => readers.open("questions", askEntryId(value.id))}>
+                Open value question
+              </Button>
+            ) : (
+              <QuestionsButton />
+            )}
+          </ShellLayout>
+          <FloatingWork />
+        </>
+      );
+    },
+  };
+}
+
+/** The production shell opening straight to a loaded value question from outside a folded dock. */
+export const OpenValueReader: Story = readerHost(true);
+
+/** Switches the open Dashboard dock to Questions, then opens and answers two loaded questions in order. */
+export const OpenReaderFromList: Story = readerHost(false);
 
 /** Asks, the main session's first, then approvals: a fresh go or short choice is answered in its row, the rest opens. */
 export const List: Story = {};

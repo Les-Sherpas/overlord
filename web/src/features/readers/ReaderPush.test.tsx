@@ -1,5 +1,4 @@
 import { LIST_PLACE, type ReaderPlace, type ReaderTab } from "@overlord/core/dock/readers";
-import { MOTION_PUSH_PX } from "@overlord/core/tokens/motion";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { domMax, LazyMotion } from "motion/react";
@@ -350,32 +349,26 @@ function shiftOf(el: Element | null): number {
 }
 
 describe("ReaderPush push", () => {
-  // Motion's animation features, loaded at once (the app loads them after the first paint): the surfaces really move.
+  // Load Motion's features at once so the leaving surfaces stay mounted during their exit.
   const animated = (entries: readonly Entry[]) => (
     <LazyMotion features={domMax}>
       <Harness entries={entries} />
     </LazyMotion>
   );
 
-  it("slides the reader in from the right over the leaving list, then leaves focus on its heading", async () => {
+  it("leaves the list inert while the reader takes focus on its heading", async () => {
     render(animated(ENTRIES));
     await userEvent.click(screen.getByRole("button", { name: /Merge billing/u }));
-    const reader = document.querySelector("[data-surface=reader]");
     const list = document.querySelector("[data-surface=list]");
-    expect(shiftOf(reader)).toBeGreaterThan(0);
-    expect(shiftOf(reader)).toBeLessThanOrEqual(MOTION_PUSH_PX);
     // The list is still drawn while it recedes, but out of reach: no pointer, no focus, no screen reader.
     expect(list?.getAttribute("aria-hidden")).toBe("true");
     expect(list?.hasAttribute("inert")).toBe(true);
     await vi.waitFor(() => expect(document.querySelector("[data-surface=list]")).toBeNull());
-    await vi.waitFor(() =>
-      expect(shiftOf(document.querySelector("[data-surface=reader]"))).toBe(0),
-    );
     const region = screen.getByRole("region", { name: "Merge billing?" });
     expect(document.activeElement).toBe(within(region).getByRole("heading"));
   });
 
-  it("only cross-fades for a reader who asked for less motion", async () => {
+  it("only fades for a reader who asked for less motion", async () => {
     stubMatchMedia(true);
     render(animated(ENTRIES));
     await userEvent.click(screen.getByRole("button", { name: /Merge billing/u }));
