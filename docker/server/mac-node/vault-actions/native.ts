@@ -134,6 +134,8 @@ export interface NativeLease extends LocalAuthorization {
 
 export interface PendingNativeApproval {
   readonly challenge: ApprovalChallenge;
+  readonly signal: AbortSignal;
+  failure(): Refusal | undefined;
   approve(): Promise<NativeLease | Refusal>;
   close(): void;
 }
@@ -153,7 +155,7 @@ function callerFields(caller: NativeCaller): readonly string[] {
   return [caller.owner, caller.role, caller.workspace, caller.session, caller.ticket];
 }
 
-async function untilAborted<T>(
+export async function untilAborted<T>(
   signal: AbortSignal,
   work: () => Promise<T>,
 ): Promise<T | undefined> {
@@ -171,6 +173,7 @@ async function untilAborted<T>(
 }
 
 export class NativeApprovals {
+  readonly #enrollmentId: string;
   readonly #pinned: string;
   readonly #owner: string;
   readonly #boundary: NativeTrustBoundary | undefined;
@@ -185,10 +188,15 @@ export class NativeApprovals {
     if (fields.some((value) => !value)) {
       throw new TypeError("missing native enrollment identity");
     }
+    this.#enrollmentId = pinned.enrollmentId;
     this.#pinned = hash(fields);
     this.#owner = pinned.owner;
     this.#boundary = boundary;
     this.#now = now;
+  }
+
+  get enrollmentId(): string {
+    return this.#enrollmentId;
   }
 
   #callerIdentity(caller: NativeCaller): string | undefined {
@@ -407,6 +415,8 @@ export class NativeApprovals {
     const close = () => stop("scope_revoked");
     return Object.freeze({
       challenge,
+      signal: aborted.signal,
+      failure: check,
       close,
       approve: async (): Promise<NativeLease | Refusal> => {
         if (redeemed) {

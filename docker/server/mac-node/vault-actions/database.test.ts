@@ -8,12 +8,18 @@ import type {
   CredentialFreeDatabaseConnection,
   DatabaseAccountInspection,
   DatabaseClientPort,
+  DatabaseGrant,
   DatabasePrincipal,
   DatabaseProfile,
   DatabaseRecovery,
   DatabaseSecretSource,
 } from "./database.ts";
-import { DatabaseWorkflow, databaseAccountFingerprint, databaseTarget } from "./database.ts";
+import {
+  DatabaseWorkflow,
+  databaseAccountFingerprint,
+  databaseTarget,
+  recoveryDatabaseKey,
+} from "./database.ts";
 import type { JournalOperation } from "./journal.ts";
 import { databaseMutationKey, saveMutationKey, VaultJournal } from "./journal.ts";
 import { ItemRef, SecretHandle } from "./local.ts";
@@ -55,6 +61,7 @@ const profile: DatabaseProfile = {
   dba,
   target,
   privateRecoveryVault: privateVault,
+  applicationSchemas: ["synthetic"],
   dbaCredential: {
     snapshot: { ref: ItemRef.onePassword(vault, "d".repeat(26))!, revision: 1 },
     fieldId: "password",
@@ -125,6 +132,8 @@ function newFixture() {
     staleScope: false,
     handoffReady: true,
     revokeDuringChange: false,
+    driftDuringSelect: false,
+    handleFieldId: recovery.fieldId,
   };
   let policyRevision = "current-policy";
   let revisionWatch: (() => void) | undefined;
@@ -155,7 +164,8 @@ function newFixture() {
               const row = rows.get(key);
               if (
                 !row ||
-                databaseAccountFingerprint(row.inspection, account) !== approvedFingerprint
+                databaseAccountFingerprint(row.inspection, account, profile.applicationSchemas) !==
+                  approvedFingerprint
               ) {
                 return "unconfirmed";
               }
@@ -182,7 +192,16 @@ function newFixture() {
           }
           return {
             currentUser: async () => scenario.newLoginAs,
-            selectOne: async () => 1,
+            selectOne: async () => {
+              const row = rows.get(accountKey(account));
+              if (row && scenario.driftDuringSelect) {
+                row.inspection = {
+                  ...row.inspection,
+                  restrictions: { ...row.inspection.restrictions, maxUserConnections: 3 },
+                };
+              }
+              return 1;
+            },
             close() {},
           };
         },
@@ -200,10 +219,11 @@ function newFixture() {
       );
     },
     resolveStaged: async (credential, lease) => {
-      const handle = SecretHandle.create(
+      const handle = SecretHandle.createRecovery(
         new TextEncoder().encode("rotator-test-canary"),
         lease,
-        "rotate_and_verify",
+        credential.snapshot,
+        scenario.handleFieldId,
       );
       if (scenario.staleScope) {
         policyRevision = "revoked-policy";
@@ -311,7 +331,7 @@ function newFixture() {
     changed,
     bytesSeen,
     checkpoints,
-    stage() {
+    stage(binding: string | null = recoveryDatabaseKey(profile)) {
       const title = "synthetic recovery";
       const selection = nativeTarget("save_new", "1password", [["private recovery", title]]);
       const result = journal.reserve(request(2, "save_new"), caller, {
@@ -322,7 +342,7 @@ function newFixture() {
         throw new Error(result.outcome.state);
       }
       expect(result.dispatch()).toBeUndefined();
-      result.confirmSave(recovery.snapshot);
+      result.confirmSave(recovery.snapshot, binding ?? undefined);
     },
     status: (n: number) => journal.status(request(n, "rotate_database"), caller),
     restart() {
@@ -428,6 +448,88 @@ it("role/policy drift, unavailable handoff and changed prior restrictions each s
       code: "database_preflight_failed",
     });
     expect(f.changed).toEqual([]);
+  } finally {
+    f.close();
+  }
+});
+
+it("only accepts effective reads scoped to explicitly approved application schemas", () => {
+  const grant = (
+    privilege: DatabaseGrant["privilege"],
+    scope: DatabaseGrant["scope"],
+  ): DatabaseGrant => ({ privilege, scope, grantOption: false });
+  const fingerprintWith = (extra: DatabaseGrant, applicationSchemas = profile.applicationSchemas) =>
+    databaseAccountFingerprint(
+      { ...baseline, effectiveGrants: [...baseline.effectiveGrants, extra] },
+      target,
+      applicationSchemas,
+    );
+
+  expect(fingerprintWith(grant("USAGE", { kind: "global" }))).toBeDefined();
+  expect(
+    fingerprintWith(grant("SHOW VIEW", { kind: "schema", schema: "synthetic" })),
+  ).toBeDefined();
+  expect(fingerprintWith(grant("SELECT", { kind: "global" }))).toBeUndefined();
+  expect(fingerprintWith(grant("SHOW VIEW", { kind: "global" }))).toBeUndefined();
+  expect(fingerprintWith(grant("SELECT", { kind: "schema", schema: "other_app" }))).toBeUndefined();
+  expect(
+    fingerprintWith(
+      grant("SELECT", { kind: "table", schema: "MySQL", table: "user", columns: [] }),
+      ["synthetic", "MySQL"],
+    ),
+  ).toBeUndefined();
+  expect(
+    databaseTarget("inspect_database", { ...profile, applicationSchemas: [] }),
+  ).toBeUndefined();
+  expect(
+    databaseTarget("inspect_database", { ...profile, applicationSchemas: ["synthetic", "sys"] }),
+  ).toBeUndefined();
+});
+
+it("refuses an ordinary save or a recovery save scoped to a different DB endpoint", async () => {
+  const differentEndpoint = { ...profile, endpoint: { ...profile.endpoint, port: 3307 } };
+  for (const binding of [null, recoveryDatabaseKey(differentEndpoint)]) {
+    const f = newFixture();
+    try {
+      expect((await f.run(1, "inspect_database")).outcome).toEqual({ state: "inspected" });
+      f.stage(binding);
+      f.checkpoints.length = 0;
+      expect((await f.run(3, "rotate_database")).outcome).toEqual({
+        state: "refused",
+        code: "recovery_not_confirmed",
+      });
+      expect(f.checkpoints).toEqual([]);
+      expect(f.changed).toEqual([]);
+    } finally {
+      f.close();
+    }
+  }
+});
+
+it("rejects a recovery handle minted for a different field even when metadata matches", async () => {
+  const f = await prepared();
+  try {
+    f.scenario.handleFieldId = "different-password-field";
+    expect((await f.run(3, "rotate_database")).outcome).toEqual({
+      state: "refused",
+      code: "recovery_not_confirmed",
+    });
+    expect(f.changed).toEqual([]);
+  } finally {
+    f.close();
+  }
+});
+
+it("does not confirm rotation if account restrictions drift during SELECT 1 on the fresh login", async () => {
+  const f = await prepared();
+  try {
+    f.scenario.driftDuringSelect = true;
+    expect((await f.run(3, "rotate_database")).outcome).toEqual({
+      state: "rotation_validation_failed",
+    });
+    expect(f.changed).toEqual([accountKey(target)]);
+    f.restart();
+    expect(f.status(3)?.outcome).toEqual({ state: "rotation_validation_failed" });
   } finally {
     f.close();
   }

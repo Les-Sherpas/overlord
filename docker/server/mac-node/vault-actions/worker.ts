@@ -6,12 +6,13 @@ import {
   receipt,
 } from "./contract.ts";
 import type { JournalOperation, MutationKey, VaultJournal } from "./journal.ts";
-import type {
-  NativeApprovals,
-  NativeCaller,
-  NativeLease,
-  NativeTarget,
-  PendingNativeApproval,
+import {
+  type NativeApprovals,
+  type NativeCaller,
+  type NativeLease,
+  type NativeTarget,
+  type PendingNativeApproval,
+  untilAborted,
 } from "./native.ts";
 
 export type ActionReply = Receipt | { readonly state: "invalid_envelope" };
@@ -21,9 +22,9 @@ export type ActionReply = Receipt | { readonly state: "invalid_envelope" };
 export interface NativeActionPlan {
   readonly target: NativeTarget;
   readonly mutationKey?: MutationKey;
-  prepare?(): Promise<Refusal | undefined>;
-  execute(lease: NativeLease, operation: JournalOperation): Promise<void>;
-  reconcileSave?(lease: NativeLease, journal: VaultJournal): Promise<Receipt>;
+  prepare?(caller: NativeCaller, journal: VaultJournal): Promise<Refusal | undefined>;
+  execute(lease: NativeLease, operation: JournalOperation, journal: VaultJournal): Promise<void>;
+  reconcileSave?(lease: NativeLease, journal: VaultJournal): Promise<Refusal | undefined>;
 }
 
 export interface NativeActionProfiles {
@@ -38,6 +39,9 @@ export class NativeActionWorker {
   readonly #profiles: NativeActionProfiles;
 
   constructor(approvals: NativeApprovals, journal: VaultJournal, profiles: NativeActionProfiles) {
+    if (approvals.enrollmentId !== journal.enrollmentId) {
+      throw new Error("native journal belongs to another enrollment");
+    }
     this.#approvals = approvals;
     this.#journal = journal;
     this.#profiles = profiles;
@@ -79,9 +83,12 @@ export class NativeActionWorker {
         return operation;
       }
       reserved = true;
-      const unready = await plan.prepare?.();
-      if (unready) {
-        return operation.finish({ state: "refused", code: unready });
+      const prepare = plan.prepare?.bind(plan);
+      const unready =
+        prepare && (await untilAborted(pending.signal, () => prepare(caller, this.#journal)));
+      const preflightDenied = pending.failure() ?? unready;
+      if (preflightDenied) {
+        return operation.finish({ state: "refused", code: preflightDenied });
       }
       const approved = await pending.approve();
       if (typeof approved === "string") {
@@ -100,7 +107,7 @@ export class NativeActionWorker {
       if (failed) {
         return operation.finish({ state: "refused", code: failed });
       }
-      await plan.execute(lease, operation);
+      await untilAborted(approved.signal, () => plan.execute(approved, operation, this.#journal));
       // Only the journal can vouch for a mutation receipt; never forward a
       // return value, child stream, exception, or object from a provider port.
       const ended = this.#journal.status(request, caller);
@@ -170,7 +177,15 @@ export class NativeActionWorker {
       ) {
         return refusal(request, "scope_changed");
       }
-      return await plan.reconcileSave(lease, this.#journal);
+      const reconcile = plan.reconcileSave.bind(plan);
+      const denied = await untilAborted(lease.signal, () => reconcile(lease, this.#journal));
+      if (denied) {
+        return refusal(request, denied);
+      }
+      const observed = this.#journal.status(request, caller);
+      return observed?.outcome.state === "saved"
+        ? observed
+        : refusal(request, lease.failure() ?? "reconciliation_required");
     } catch {
       return refusal(request, "reconciliation_required");
     } finally {

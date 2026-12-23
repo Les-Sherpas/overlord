@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import type { OperationId, Receipt, Refusal } from "./contract.ts";
 import type { JournalOperation, VaultJournal } from "./journal.ts";
 import { databaseMutationKey } from "./journal.ts";
-import type { ItemSnapshot, OnePasswordVault, SecretHandle, SecretPurpose } from "./local.ts";
+import type { ItemSnapshot, OnePasswordVault, SecretHandle } from "./local.ts";
 import type { NativeLease, NativeTarget } from "./native.ts";
 import { nativeTarget } from "./native.ts";
 
@@ -34,6 +34,7 @@ export interface DatabaseProfile {
   readonly target: DatabasePrincipal;
   readonly dbaCredential: DatabaseCredential;
   readonly privateRecoveryVault: OnePasswordVault;
+  readonly applicationSchemas: readonly string[];
 }
 
 export interface DatabaseRecovery extends DatabaseCredential {
@@ -53,7 +54,8 @@ export interface DatabaseRouteEvidence {
 
 export interface DatabaseGrant {
   // The trusted client normalizes raw grants (including PUBLIC and role expansion).
-  // Unknown/unmodeled privileges are not dropped: they make the account ineligible.
+  // Schema names must denote exact, concrete schemas. Wildcards and unmodeled
+  // privileges are not dropped: they make the account ineligible.
   readonly privilege: "SELECT" | "SHOW VIEW" | "USAGE" | "other";
   readonly scope:
     | { readonly kind: "global" }
@@ -198,6 +200,38 @@ function endpointFields(endpoint: DatabaseEndpoint): readonly (string | number)[
   ];
 }
 
+export function recoveryDatabaseKey(profile: DatabaseProfile): string {
+  const { endpoint, target, privateRecoveryVault } = profile;
+  return createHash("sha256")
+    .update(
+      JSON.stringify([
+        "database_recovery",
+        ...endpointFields(endpoint),
+        target.user,
+        target.host,
+        privateRecoveryVault.accountId,
+        privateRecoveryVault.vaultId,
+      ]),
+    )
+    .digest("hex");
+}
+
+const systemSchemas = {
+  information_schema: true,
+  mysql: true,
+  performance_schema: true,
+  sys: true,
+};
+
+function applicationSchemaName(schema: string): boolean {
+  return (
+    !!schema &&
+    schema === schema.trim() &&
+    !/[%\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(schema) &&
+    !Object.hasOwn(systemSchemas, schema.toLowerCase())
+  );
+}
+
 function samePrincipal(
   actual: DatabasePrincipal | undefined,
   expected: DatabasePrincipal,
@@ -223,7 +257,8 @@ export function databaseTarget(
   profile: DatabaseProfile,
   recovery?: DatabaseRecovery,
 ): NativeTarget | undefined {
-  const { endpoint, dba, target, privateRecoveryVault, dbaCredential } = profile;
+  const { endpoint, dba, target, privateRecoveryVault, dbaCredential, applicationSchemas } =
+    profile;
   const dbaItem = dbaCredential.snapshot.ref.onePasswordIdentity();
   const recoveryItem = recovery?.snapshot.ref.onePasswordIdentity();
   if (
@@ -240,6 +275,9 @@ export function databaseTarget(
     samePrincipal(dba, target) ||
     !privateRecoveryVault.accountId ||
     !privateRecoveryVault.vaultId ||
+    !applicationSchemas?.length ||
+    !applicationSchemas.every(applicationSchemaName) ||
+    new Set(applicationSchemas).size !== applicationSchemas.length ||
     (action === "rotate_database" ? !(recovery && recoveryItem) : recovery !== undefined)
   ) {
     return;
@@ -259,6 +297,10 @@ export function databaseTarget(
   ) {
     return;
   }
+  const approvedSchemas = JSON.stringify([...applicationSchemas].sort());
+  if (approvedSchemas.length > 512) {
+    return;
+  }
   return nativeTarget(action, "1password", [
     ["DB DNS name", endpoint.dnsName],
     ["DB port", endpoint.port],
@@ -273,6 +315,7 @@ export function databaseTarget(
     ["Expected DBA host", dba.host],
     ["Target user", target.user],
     ["Target account host", target.host],
+    ["Allowed application schemas", approvedSchemas],
     ["DBA provider account", dbaItem.vault.accountId],
     ["DBA vault", dbaItem.vault.vaultId],
     ["DBA item", dbaItem.itemId],
@@ -312,6 +355,7 @@ function routeMatches(
 export function databaseAccountFingerprint(
   view: DatabaseAccountInspection | undefined,
   target: DatabasePrincipal,
+  applicationSchemas: readonly string[],
 ): string | undefined {
   if (
     !(view && samePrincipal(view.principal, target)) ||
@@ -342,7 +386,14 @@ export function databaseAccountFingerprint(
   const grants = [];
   let hasSelect = false;
   for (const grant of view.effectiveGrants) {
-    if (grant.grantOption) {
+    const scope = grant.scope;
+    if (
+      grant.grantOption ||
+      ((grant.privilege === "SELECT" || grant.privilege === "SHOW VIEW") &&
+        (scope.kind === "global" ||
+          !applicationSchemaName(scope.schema) ||
+          !applicationSchemas.includes(scope.schema)))
+    ) {
       return;
     }
     switch (grant.privilege) {
@@ -355,7 +406,6 @@ export function databaseAccountFingerprint(
       default:
         return;
     }
-    const scope = grant.scope;
     switch (scope.kind) {
       case "global":
         grants.push(JSON.stringify([grant.privilege, scope.kind]));
@@ -499,6 +549,9 @@ export class DatabaseWorkflow {
     }
     let inspected: string | undefined;
     if (kind === "rotate_database") {
+      if (action.journal.enrollmentId !== lease.enrollment.enrollmentId) {
+        return refuse("scope_changed");
+      }
       const inspection = databaseTarget("inspect_database", profile);
       if (!inspection) {
         return refuse("invalid_selection");
@@ -514,15 +567,13 @@ export class DatabaseWorkflow {
         return refuse("database_preflight_failed");
       }
       if (
-        !sameSnapshot(
-          persist(() =>
-            action.journal.confirmedSnapshot(
-              action.recovery.saveOperationId,
-              "saved",
-              lease.caller,
-            ),
+        !persist(() =>
+          action.journal.confirmedRecovery(
+            action.recovery.saveOperationId,
+            action.recovery.snapshot,
+            recoveryDatabaseKey(profile),
+            lease.caller,
           ),
-          action.recovery.snapshot,
         )
       ) {
         return refuse("recovery_not_confirmed");
@@ -536,19 +587,16 @@ export class DatabaseWorkflow {
     let dbaSecret: SecretHandle | undefined;
     let staged: PrivateStagedSecret | undefined;
     let inUse: Uint8Array | undefined;
-    const withSecret = <T>(
-      handle: SecretHandle,
-      purpose: SecretPurpose,
-      consume: (bytes: Uint8Array) => Promise<T>,
-    ): Promise<T | undefined> =>
-      handle.use(lease, purpose, async (bytes) => {
+    const trackSecret =
+      <T>(consume: (bytes: Uint8Array) => Promise<T>) =>
+      async (bytes: Uint8Array): Promise<T> => {
         inUse = bytes;
         try {
           return await consume(bytes);
         } finally {
           inUse = undefined;
         }
-      });
+      };
     const abort = () => {
       inUse?.fill(0);
       staged?.handle.discard();
@@ -594,11 +642,15 @@ export class DatabaseWorkflow {
       if (!routeMatches(approvedRoute, profile.endpoint, lease)) {
         return refuse("unsafe_database_route");
       }
-      dba = await withSecret(dbaSecret, "authenticate_dba", (bytes) =>
-        untilAborted(
-          signal,
-          () => approvedRoute.authenticateDba(profile.dba, bytes, signal),
-          closeConnection,
+      dba = await dbaSecret.use(
+        lease,
+        "authenticate_dba",
+        trackSecret((bytes) =>
+          untilAborted(
+            signal,
+            () => approvedRoute.authenticateDba(profile.dba, bytes, signal),
+            closeConnection,
+          ),
         ),
       );
       invalid = failure();
@@ -618,10 +670,13 @@ export class DatabaseWorkflow {
       if (invalid) {
         return refuse(invalid);
       }
-      const baseline = databaseAccountFingerprint(
-        await untilAborted(signal, () => session.inspectAccount(profile.target, signal)),
-        profile.target,
-      );
+      const inspectFingerprint = async () =>
+        databaseAccountFingerprint(
+          await untilAborted(signal, () => session.inspectAccount(profile.target, signal)),
+          profile.target,
+          profile.applicationSchemas,
+        );
+      const baseline = await inspectFingerprint();
       invalid = failure();
       if (invalid) {
         return refuse(invalid);
@@ -688,10 +743,7 @@ export class DatabaseWorkflow {
       if (invalid) {
         return refuse(invalid);
       }
-      const latest = databaseAccountFingerprint(
-        await untilAborted(signal, () => session.inspectAccount(profile.target, signal)),
-        profile.target,
-      );
+      const latest = await inspectFingerprint();
       invalid = failure();
       if (invalid) {
         return refuse(invalid);
@@ -700,64 +752,73 @@ export class DatabaseWorkflow {
         return refuse("database_preflight_failed");
       }
 
-      const result = await withSecret(staged.handle, "rotate_and_verify", async (bytes) => {
-        const revoked = failure();
-        if (revoked) {
-          return refuse(revoked);
-        }
-        if (!routeMatches(approvedVerifyRoute, profile.endpoint, lease)) {
-          return refuse("unsafe_database_route");
-        }
-        const blocked = persist(() => operation.dispatch(action.recovery.snapshot));
-        if (blocked) {
-          return refuse(blocked);
-        }
-        dispatched = true;
-        if (failure()) {
-          return unknown();
-        }
-        const changed = await untilAborted(signal, () =>
-          session.changePassword(profile.target, bytes, baseline, signal),
-        );
-        if (changed !== "confirmed") {
-          return unknown();
-        }
-        confirmed = true;
-        if (failure()) {
-          return validationFailed();
-        }
-        const after = databaseAccountFingerprint(
-          await untilAborted(signal, () => session.inspectAccount(profile.target, signal)),
-          profile.target,
-        );
-        if (
-          failure() ||
-          after !== baseline ||
-          !routeMatches(approvedVerifyRoute, profile.endpoint, lease)
-        ) {
-          return validationFailed();
-        }
-        login = await untilAborted(
-          signal,
-          () => approvedVerifyRoute.authenticateTarget(profile.target, bytes, signal),
-          closeConnection,
-        );
-        const verified = login;
-        if (
-          failure() ||
-          !verified ||
-          !samePrincipal(
-            await untilAborted(signal, () => verified.currentUser(signal)),
-            profile.target,
-          ) ||
-          failure() ||
-          (await untilAborted(signal, () => verified.selectOne(signal))) !== 1 ||
-          failure()
-        ) {
-          return validationFailed();
-        }
-        return persist(() => operation.confirmRotation(action.recovery.snapshot));
-      });
+      const result = await staged.handle.consumeRecovery(
+        lease,
+        action.recovery.snapshot,
+        action.recovery.fieldId,
+        trackSecret(async (bytes) => {
+          const revoked = failure();
+          if (revoked) {
+            return refuse(revoked);
+          }
+          if (!routeMatches(approvedVerifyRoute, profile.endpoint, lease)) {
+            return refuse("unsafe_database_route");
+          }
+          const blocked = persist(() => operation.dispatch(action.recovery.snapshot));
+          if (blocked) {
+            return refuse(blocked);
+          }
+          dispatched = true;
+          if (failure()) {
+            return unknown();
+          }
+          const changed = await untilAborted(signal, () =>
+            session.changePassword(profile.target, bytes, baseline, signal),
+          );
+          if (changed !== "confirmed") {
+            return unknown();
+          }
+          confirmed = true;
+          if (
+            failure() ||
+            (await inspectFingerprint()) !== baseline ||
+            failure() ||
+            !routeMatches(approvedVerifyRoute, profile.endpoint, lease)
+          ) {
+            return validationFailed();
+          }
+          login = await untilAborted(
+            signal,
+            () => approvedVerifyRoute.authenticateTarget(profile.target, bytes, signal),
+            closeConnection,
+          );
+          const verified = login;
+          if (
+            failure() ||
+            !verified ||
+            !samePrincipal(
+              await untilAborted(signal, () => verified.currentUser(signal)),
+              profile.target,
+            ) ||
+            failure() ||
+            (await untilAborted(signal, () => verified.selectOne(signal))) !== 1 ||
+            failure()
+          ) {
+            return validationFailed();
+          }
+          if (
+            (await inspectFingerprint()) !== baseline ||
+            failure() ||
+            !routeMatches(approvedRoute, profile.endpoint, lease) ||
+            !routeMatches(approvedVerifyRoute, profile.endpoint, lease)
+          ) {
+            return validationFailed();
+          }
+          return persist(() =>
+            operation.confirmRotation(action.recovery.snapshot, action.recovery.handoffPlanDigest),
+          );
+        }),
+      );
       return result ?? refuse(failure() ?? "recovery_not_confirmed");
     } catch {
       if (journalFailed) {

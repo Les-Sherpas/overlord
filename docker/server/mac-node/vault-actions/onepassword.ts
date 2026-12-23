@@ -75,6 +75,8 @@ export interface OnePasswordPrivateRoute {
   // Independently verified route: a single mailbox, no forwarding/copies, previews,
   // rewrites, body logging or telemetry. A syntactically valid address is not proof.
   readonly verifiedPrivateMailbox: true;
+  // Synchronously verifies that this exact local route permit is still live.
+  valid(): boolean;
   // The result, if any, must be correlated to this exact invocation, not a
   // generic status or a preview. The adapter receives only the in-memory URL.
   send(link: string, signal: AbortSignal): Promise<OnePasswordDeliveryEvidence | undefined>;
@@ -94,6 +96,8 @@ export interface OnePasswordShareSelection {
   readonly mailbox: string;
   readonly ttlSeconds: typeof SHARE_TTL_SECONDS;
   readonly viewLimit: 1;
+  // Set only by the native plan after verifying rotation for this snapshot.
+  readonly privateRecovery?: true;
 }
 
 class ShareApproval implements OnePasswordShareSelection {
@@ -102,11 +106,15 @@ class ShareApproval implements OnePasswordShareSelection {
   readonly snapshot: ItemSnapshot;
   readonly mailbox: string;
   readonly routeId: string;
+  readonly privateRecovery?: true;
 
-  constructor(snapshot: ItemSnapshot, mailbox: string, routeId: string) {
+  constructor(snapshot: ItemSnapshot, mailbox: string, routeId: string, privateRecovery?: true) {
     this.snapshot = snapshot;
     this.mailbox = mailbox;
     this.routeId = routeId;
+    if (privateRecovery === true) {
+      this.privateRecovery = true;
+    }
     Object.freeze(this);
   }
 
@@ -137,6 +145,8 @@ const unknownSave = { state: "unknown", stage: "save" } as const;
 const unknownShare = { state: "unknown", stage: "create_share" } as const;
 const itemIdPattern = /^[a-z0-9]{26}$/u;
 const operationTagPrefix = "overlord-vault-op-";
+const privateRecoveryTag = "overlord-private-recovery";
+const passwordFieldId = "password";
 const operationTag = (id: OperationId) => `${operationTagPrefix}${id}`;
 const titleKey = (title: string) => title.trim().toLowerCase();
 const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
@@ -157,6 +167,14 @@ function validDraft(draft: OnePasswordSaveDraft): boolean {
   );
 }
 
+function matchesSaveTags(tags: readonly string[], tag: string, privateRecovery: boolean): boolean {
+  return (
+    tags.length === (privateRecovery ? 2 : 1) &&
+    tags.includes(tag) &&
+    (!privateRecovery || tags.includes(privateRecoveryTag))
+  );
+}
+
 function validMailbox(mailbox: string): boolean {
   // Literal addr-spec, not a display name, quoted list, alias expansion or domain.
   return (
@@ -166,6 +184,29 @@ function validMailbox(mailbox: string): boolean {
       mailbox,
     )
   );
+}
+
+function routeRefusal(
+  route: OnePasswordPrivateRoute,
+  mailbox: string,
+  expectedId?: string,
+): Refusal | undefined {
+  try {
+    if (
+      route.verifiedPrivateMailbox !== true ||
+      !plain(route.id, 200) ||
+      (expectedId !== undefined && route.id !== expectedId) ||
+      typeof route.send !== "function"
+    ) {
+      return "transport_unavailable";
+    }
+    if (route.mailbox !== mailbox) {
+      return "recipient_mismatch";
+    }
+    return route.valid() === true ? undefined : "transport_unavailable";
+  } catch {
+    return "transport_unavailable";
+  }
 }
 
 function validProviderLink(link: string): boolean {
@@ -218,7 +259,10 @@ function simpleCredential(item: Item): { username?: string; password: string } |
   for (const field of item.fields) {
     if (username === undefined && exactField(field, "username", ItemFieldType.Text)) {
       username = field.value;
-    } else if (password === undefined && exactField(field, "password", ItemFieldType.Concealed)) {
+    } else if (
+      password === undefined &&
+      exactField(field, passwordFieldId, ItemFieldType.Concealed)
+    ) {
       password = field.value;
     } else {
       return;
@@ -412,7 +456,12 @@ export class OnePasswordAdapter {
       if (!live(authorization)) {
         return failure("scope_revoked");
       }
-      return result.ok ? success(result.value.snapshot) : result;
+      if (!result.ok) {
+        return result;
+      }
+      return result.value.item.tags.includes(privateRecoveryTag)
+        ? failure("recovery_not_confirmed")
+        : success(result.value.snapshot);
     } catch {
       return failure("provider_unavailable");
     }
@@ -435,24 +484,25 @@ export class OnePasswordAdapter {
       if (!got.ok) {
         return got;
       }
-      const { item, credential } = got.value;
-      const tag = item.tags[0];
+      const { item, credential, snapshot: fetchedSnapshot } = got.value;
+      const tag = item.tags.find((value) => value.startsWith(operationTagPrefix));
       if (
         item.category !== ItemCategory.Login ||
         item.websites.length !== 0 ||
-        item.tags.length !== 1 ||
-        !tag?.startsWith(operationTagPrefix) ||
-        !/^[0-9a-f]{32}$/u.test(tag.slice(operationTagPrefix.length))
+        !tag ||
+        !/^[0-9a-f]{32}$/u.test(tag.slice(operationTagPrefix.length)) ||
+        !matchesSaveTags(item.tags, tag, true)
       ) {
         return failure("recovery_not_confirmed");
       }
       if (!live(authorization)) {
         return failure("scope_revoked");
       }
-      const handle = SecretHandle.create(
+      const handle = SecretHandle.createRecovery(
         utf8Encoder.encode(credential.password),
         authorization,
-        "rotate_and_verify",
+        fetchedSnapshot,
+        passwordFieldId,
       );
       return handle ? success(handle) : failure("recovery_not_confirmed");
     } catch {
@@ -473,11 +523,13 @@ export class OnePasswordAdapter {
     draft,
     secret,
     checkpoint,
+    privateRecovery,
   }: {
     readonly authorization: LocalAuthorization;
     readonly draft: OnePasswordSaveDraft;
     readonly secret: SecretHandle;
     readonly checkpoint: OnePasswordCheckpoint;
+    readonly privateRecovery?: true;
   }): Promise<SaveResult> {
     let dispatched = false;
     try {
@@ -493,6 +545,7 @@ export class OnePasswordAdapter {
         return { outcome: refused(denied) };
       }
       const tag = operationTag(authorization.request.operationId);
+      const recovery = privateRecovery === true;
       const key = titleKey(title);
       let sameTitle = false;
       for (const item of await this.#list()) {
@@ -521,11 +574,11 @@ export class OnePasswordAdapter {
           vaultId: this.#vault.vaultId,
           category: ItemCategory.Login,
           title,
-          tags: [tag],
+          tags: recovery ? [tag, privateRecoveryTag] : [tag],
           fields: [
             { id: "username", title: "username", fieldType: ItemFieldType.Text, value: username },
             {
-              id: "password",
+              id: passwordFieldId,
               title: "password",
               fieldType: ItemFieldType.Concealed,
               value: password,
@@ -544,7 +597,7 @@ export class OnePasswordAdapter {
         dispatched = true;
         const item = await this.#sdk.items.create(params);
         const snapshot = this.#snapshot(item);
-        if (!(snapshot && this.#matchesSave(item, title, tag))) {
+        if (!(snapshot && this.#matchesSave(item, title, tag, recovery))) {
           return { outcome: unknownSave };
         }
         const credential = simpleCredential(item);
@@ -561,12 +614,11 @@ export class OnePasswordAdapter {
     }
   }
 
-  #matchesSave(item: Item, title: string, tag: string): boolean {
+  #matchesSave(item: Item, title: string, tag: string, privateRecovery: boolean): boolean {
     return (
       item.title === title &&
       item.category === ItemCategory.Login &&
-      item.tags.length === 1 &&
-      item.tags[0] === tag &&
+      matchesSaveTags(item.tags, tag, privateRecovery) &&
       item.websites.length === 0
     );
   }
@@ -577,10 +629,12 @@ export class OnePasswordAdapter {
     authorization,
     operationId,
     draft,
+    privateRecovery,
   }: {
     readonly authorization: LocalAuthorization;
     readonly operationId: OperationId;
     readonly draft: OnePasswordSaveDraft;
+    readonly privateRecovery?: true;
   }): Promise<SaveResult> {
     try {
       if (!authorized(authorization, "save_new")) {
@@ -629,7 +683,7 @@ export class OnePasswordAdapter {
         return { outcome: fetched.code === "blacklisted" ? refused(fetched.code) : unknownSave };
       }
       if (
-        !this.#matchesSave(fetched.value.item, title, tag) ||
+        !this.#matchesSave(fetched.value.item, title, tag, privateRecovery === true) ||
         fetched.value.credential.username !== username
       ) {
         return { outcome: unknownSave };
@@ -646,18 +700,11 @@ export class OnePasswordAdapter {
   async #privateRoute(mailbox: string): Promise<LocalResult<OnePasswordPrivateRoute>> {
     try {
       const route = await this.#shareCapability?.privateRoute(mailbox);
-      if (
-        !route ||
-        route.verifiedPrivateMailbox !== true ||
-        !plain(route.id, 200) ||
-        typeof route.send !== "function"
-      ) {
+      if (!route) {
         return failure("transport_unavailable");
       }
-      if (route.mailbox !== mailbox) {
-        return failure("recipient_mismatch");
-      }
-      return success(route);
+      const denied = routeRefusal(route, mailbox);
+      return denied ? failure(denied) : success(route);
     } catch {
       return failure("transport_unavailable");
     }
@@ -752,13 +799,17 @@ export class OnePasswordAdapter {
         ref: selection.snapshot.ref,
         revision: selection.snapshot.revision,
       });
-      const { mailbox, ttlSeconds, viewLimit } = selection;
+      const { mailbox, ttlSeconds, viewLimit, privateRecovery } = selection;
       const prepared = await this.#prepare({ snapshot, mailbox, ttlSeconds, viewLimit });
       if (!prepared.ok) {
         return prepared;
       }
       const { route, policyStamp, eligibilityRevision } = prepared.value;
-      const approval = new ShareApproval(snapshot, mailbox, route.id);
+      const denied = routeRefusal(route, mailbox);
+      if (denied) {
+        return failure(denied);
+      }
+      const approval = new ShareApproval(snapshot, mailbox, route.id, privateRecovery);
       this.#approvals.set(approval, { request: boundRequest, policyStamp, eligibilityRevision });
       return success(approval);
     } catch {
@@ -800,6 +851,9 @@ export class OnePasswordAdapter {
         return refused(read.code);
       }
       const { item } = read.value;
+      if (item.tags.includes(privateRecoveryTag) !== (approval.privateRecovery === true)) {
+        return refused("recovery_not_confirmed");
+      }
       const prepared = await this.#prepare(approval);
       if (!prepared.ok) {
         return refused(prepared.code);
@@ -811,15 +865,21 @@ export class OnePasswordAdapter {
       ) {
         return refused("provider_policy");
       }
-      if (route.id !== approval.routeId) {
-        return refused("transport_unavailable");
-      }
       const blocked = await this.#blacklist(item.id);
       if (blocked) {
         return refused(blocked);
       }
-      if (!(await this.#checkpoint(authorization, checkpoint, "create_share"))) {
-        return refused(live(authorization) ? "storage_unavailable" : "scope_revoked");
+      const routeBeforeDispatch = routeRefusal(route, approval.mailbox, approval.routeId);
+      if (routeBeforeDispatch) {
+        return refused(routeBeforeDispatch);
+      }
+      const dispatchRecorded = await this.#checkpoint(authorization, checkpoint, "create_share");
+      if (!live(authorization)) {
+        return refused("scope_revoked");
+      }
+      const routeAfterDispatch = routeRefusal(route, approval.mailbox, approval.routeId);
+      if (routeAfterDispatch || !dispatchRecorded) {
+        return refused(routeAfterDispatch ?? "storage_unavailable");
       }
       dispatched = true;
       const link = await this.#sdk.items.shares.create(item, policy, {
@@ -840,18 +900,17 @@ export class OnePasswordAdapter {
       ) {
         return shareCreated("not_attempted");
       }
-      const currentRoute = await this.#privateRoute(approval.mailbox);
       if (
-        !currentRoute.ok ||
-        currentRoute.value.id !== approval.routeId ||
         !live(authorization) ||
+        routeRefusal(route, approval.mailbox, approval.routeId) ||
         !(await checkpoint("deliver")) ||
-        !live(authorization)
+        !live(authorization) ||
+        routeRefusal(route, approval.mailbox, approval.routeId)
       ) {
         return shareCreated("not_attempted");
       }
       transportAttempted = true;
-      const evidence = await currentRoute.value.send(link, authorization.signal);
+      const evidence = await route.send(link, authorization.signal);
       return shareCreated(
         evidence?.mailbox === approval.mailbox &&
           (evidence.kind === "accepted" || evidence.kind === "delivered")

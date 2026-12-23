@@ -104,3 +104,92 @@ it("copied authority, a different purpose, and revocation do not resolve native 
   ctrl.abort();
   expect(await revoked?.use(authorization, "save", fail)).toBeUndefined();
 });
+
+it("recovery bytes are scoped to one provider, vault, item, revision and field", async () => {
+  const vault = { accountId: "a".repeat(26), vaultId: "b".repeat(26) };
+  const id = "c".repeat(26);
+  const otherId = "d".repeat(26);
+  const ref = ItemRef.onePassword(vault, id)!;
+  const snapshot = { ref, revision: 1 };
+  const authorization: LocalAuthorization = {
+    request: { ...localRequest(), action: "rotate_database" },
+    nodeId: "test-node",
+    workspace: "test-workspace",
+    session: "test-main",
+    signal: new AbortController().signal,
+    valid: () => true,
+  };
+  const encode = () => new TextEncoder().encode(canary);
+  const fail = async () => {
+    throw new Error("unauthorized recovery sink called");
+  };
+  const bytes = encode();
+  // @ts-expect-error Recovery cannot be minted through the generic API, even from JS.
+  expect(SecretHandle.create(bytes, authorization, "rotate_and_verify")).toBeUndefined();
+  expect(bytes.every((byte) => byte === 0)).toBe(true);
+
+  const recoveryBytes = encode();
+  const recovery = SecretHandle.createRecovery(recoveryBytes, authorization, snapshot, "password")!;
+  // @ts-expect-error Recovery cannot be read through the generic API, even from JS.
+  expect(await recovery.use(authorization, "rotate_and_verify", fail)).toBeUndefined();
+  expect(recoveryBytes.every((byte) => byte === 0)).toBe(true);
+
+  const uuid = "00000000-0000-0000-0000-000000000001";
+  const wrongProvider = ItemRef.bitwarden(
+    "https://example.invalid",
+    uuid,
+    { kind: "personal" },
+    uuid,
+  )!;
+  const wrongSnapshots = [
+    { ...snapshot, ref: wrongProvider },
+    { ...snapshot, ref: ItemRef.onePassword({ ...vault, accountId: otherId }, id)! },
+    { ...snapshot, ref: ItemRef.onePassword({ ...vault, vaultId: otherId }, id)! },
+    { ...snapshot, ref: ItemRef.onePassword(vault, otherId)! },
+    { ...snapshot, revision: 2 },
+  ];
+  for (const [claimed, field] of [
+    ...wrongSnapshots.map((candidate) => [candidate, "password"] as const),
+    [snapshot, "username"] as const,
+  ]) {
+    const input = encode();
+    const handle = SecretHandle.createRecovery(input, authorization, snapshot, "password")!;
+    expect(await handle.consumeRecovery(authorization, claimed, field, fail)).toBeUndefined();
+    expect(input.every((byte) => byte === 0)).toBe(true);
+    expect(await handle.consumeRecovery(authorization, snapshot, "password", fail)).toBeUndefined();
+  }
+
+  const mutable = { ...snapshot };
+  const staged = SecretHandle.createRecovery(encode(), authorization, mutable, "password")!;
+  mutable.revision++;
+  expect(await staged.consumeRecovery(authorization, mutable, "password", fail)).toBeUndefined();
+});
+
+it("local abort wipes recovery bytes while their one authorized consumer is in flight", async () => {
+  const ctrl = new AbortController();
+  const authorization: LocalAuthorization = {
+    request: { ...localRequest(), action: "rotate_database" },
+    nodeId: "test-node",
+    workspace: "test-workspace",
+    session: "test-main",
+    signal: ctrl.signal,
+    valid: () => true,
+  };
+  const snapshot = {
+    ref: ItemRef.onePassword(
+      { accountId: "a".repeat(26), vaultId: "b".repeat(26) },
+      "c".repeat(26),
+    )!,
+    revision: 1,
+  };
+  const bytes = new TextEncoder().encode(canary);
+  const handle = SecretHandle.createRecovery(bytes, authorization, snapshot, "password")!;
+  const consuming = handle.consumeRecovery(authorization, snapshot, "password", async (input) => {
+    expect(new TextDecoder().decode(input)).toBe(canary);
+    await Promise.resolve();
+    expect(input.every((byte) => byte === 0)).toBe(true);
+  });
+  ctrl.abort();
+  expect(bytes.every((byte) => byte === 0)).toBe(true);
+  await consuming;
+});

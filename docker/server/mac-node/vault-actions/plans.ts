@@ -1,10 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { type ActionRequest, type OperationId, type Refusal, receipt } from "./contract.ts";
+import type { ActionRequest, OperationId, Refusal } from "./contract.ts";
 import {
   type DatabaseProfile,
   type DatabaseRecovery,
   type DatabaseWorkflow,
   databaseTarget,
+  recoveryDatabaseKey,
 } from "./database.ts";
 import {
   databaseMutationKey,
@@ -28,14 +29,10 @@ export type NativeSaveInput =
   | { readonly kind: "owner_input"; readonly read: ReadLocalInput }
   | {
       readonly kind: "private_recovery";
+      readonly profile: DatabaseProfile;
+      readonly inspectOperationId: OperationId;
       readonly checkPrivateVault: (lease: NativeLease) => Promise<boolean>;
     };
-
-export interface NativeRecoveryProof {
-  readonly journal: VaultJournal;
-  readonly caller: NativeCaller;
-  readonly rotationOperation: OperationId;
-}
 
 function sameSnapshot(a: ItemSnapshot | undefined, b: ItemSnapshot): boolean {
   const left = a?.ref.onePasswordIdentity();
@@ -65,21 +62,53 @@ export function saveNewPlan(
   adapter: OnePasswordAdapter,
   draft: OnePasswordSaveDraft,
   source: NativeSaveInput,
-): NativeActionPlan {
+): NativeActionPlan | Refusal {
   const exact = Object.freeze({ title: draft.title, username: draft.username });
   const { vault } = adapter;
+  const recovery = source.kind === "private_recovery" ? source.profile : undefined;
+  if (
+    recovery &&
+    (vault.accountId !== recovery.privateRecoveryVault.accountId ||
+      vault.vaultId !== recovery.privateRecoveryVault.vaultId ||
+      exact.username !== recovery.target.user)
+  ) {
+    return "invalid_selection";
+  }
+  const recoveryBinding = recovery ? recoveryDatabaseKey(recovery) : undefined;
+  const recoveryOption = recovery ? { privateRecovery: true as const } : {};
+  const inspectionTarget = recovery ? databaseTarget("inspect_database", recovery) : undefined;
+  if (recovery && !inspectionTarget) {
+    return "invalid_selection";
+  }
+  const inspected = (caller: NativeCaller, journal: VaultJournal): boolean =>
+    source.kind === "owner_input" ||
+    !!(
+      inspectionTarget &&
+      journal.confirmedInspection(source.inspectOperationId, inspectionTarget.digest, caller)
+    );
   const target = nativeTarget("save_new", "1password", [
     ["Provider account", vault.accountId],
     ["Vault", vault.vaultId],
     ["New item", exact.title],
     ["Username (text)", exact.username],
     ["Password (concealed)", source.kind],
+    ...(source.kind === "private_recovery" && recovery && recoveryBinding
+      ? ([
+          ["Prior inspection", source.inspectOperationId],
+          ["Recovery DB endpoint", `${recovery.endpoint.dnsName}:${recovery.endpoint.port}`],
+          ["Recovery account host", recovery.target.host],
+          ["Recovery profile binding", recoveryBinding],
+        ] as const)
+      : []),
   ]);
   const mutationKey = saveMutationKey(vault, exact.title);
   return {
     target,
     mutationKey,
-    async execute(lease, operation): Promise<void> {
+    prepare(caller, journal): Promise<Refusal | undefined> {
+      return Promise.resolve(inspected(caller, journal) ? undefined : "database_preflight_failed");
+    },
+    async execute(lease, operation, journal): Promise<void> {
       if (
         lease.intent !== "execute" ||
         lease.targetDigest !== target.digest ||
@@ -87,6 +116,10 @@ export function saveNewPlan(
         operation.mutationKey !== mutationKey
       ) {
         operation.finish({ state: "refused", code: "scope_changed" });
+        return;
+      }
+      if (!inspected(lease.caller, journal)) {
+        operation.finish({ state: "refused", code: "database_preflight_failed" });
         return;
       }
       if (source.kind === "private_recovery" && !(await source.checkPrivateVault(lease))) {
@@ -110,8 +143,13 @@ export function saveNewPlan(
         authorization: lease,
         draft: exact,
         secret,
+        ...recoveryOption,
         checkpoint(stage): Promise<boolean> {
-          if (stage !== "save" || !lease.valid()) {
+          if (
+            stage !== "save" ||
+            !lease.valid() ||
+            (recovery && recoveryDatabaseKey(recovery) !== recoveryBinding)
+          ) {
             return Promise.resolve(false);
           }
           blocked = operation.dispatch();
@@ -120,7 +158,7 @@ export function saveNewPlan(
         },
       });
       if ("snapshot" in result) {
-        operation.confirmSave(result.snapshot);
+        operation.confirmSave(result.snapshot, recoveryBinding);
       } else if (dispatched) {
         operation.finish({ state: "unknown" });
       } else {
@@ -134,22 +172,25 @@ export function saveNewPlan(
     },
     async reconcileSave(lease, journal) {
       if (lease.intent !== "reconcile_save" || lease.targetDigest !== target.digest) {
-        return receipt(lease.request, { state: "refused", code: "scope_changed" });
+        return "scope_changed";
       }
       const operationId = lease.request.operationId;
       const found = await adapter.reconcileSave({
         authorization: lease,
         operationId,
         draft: exact,
+        ...recoveryOption,
       });
       if (!("snapshot" in found)) {
-        return receipt(lease.request, found.outcome);
+        return found.outcome.state === "refused" ? found.outcome.code : "reconciliation_required";
       }
-      return journal.reconcileSave(lease, {
+      const reconciled = journal.reconcileSave(lease, {
         snapshot: found.snapshot,
         title: exact.title,
         operationTag: `overlord-vault-op-${operationId}`,
+        ...(recoveryBinding ? { recoveryBinding } : {}),
       });
+      return reconciled.outcome.state === "refused" ? reconciled.outcome.code : undefined;
     },
   };
 }
@@ -174,7 +215,6 @@ export function rotateDatabasePlan(
   workflow: DatabaseWorkflow,
   profile: DatabaseProfile,
   recovery: DatabaseRecovery,
-  journal: VaultJournal,
 ): NativeActionPlan | Refusal {
   const target = databaseTarget("rotate_database", profile, recovery);
   if (!target) {
@@ -187,17 +227,17 @@ export function rotateDatabasePlan(
       profile.target.user,
       profile.target.host,
     ),
-    async execute(lease, operation): Promise<void> {
+    async execute(lease, operation, journal): Promise<void> {
       await workflow.run({ kind: "rotate_database", profile, recovery, journal, lease, operation });
     },
   };
 }
 
-export interface NativeShareSelection extends OnePasswordShareSelection {
+export interface NativeShareSelection extends Omit<OnePasswordShareSelection, "privateRecovery"> {
   readonly routeId: string;
   readonly origin:
     | { readonly kind: "existing" }
-    | { readonly kind: "private_recovery"; readonly proof: NativeRecoveryProof };
+    | { readonly kind: "private_recovery"; readonly rotationOperation: OperationId };
 }
 
 export async function checkRecoveryHandoff(
@@ -212,7 +252,7 @@ export async function checkRecoveryHandoff(
     lease.request.action !== "rotate_database" ||
     !lease.valid() ||
     selection.origin.kind !== "private_recovery" ||
-    selection.origin.proof.rotationOperation !== lease.request.operationId ||
+    selection.origin.rotationOperation !== lease.request.operationId ||
     !sameSnapshot(recovery.snapshot, selection.snapshot)
   ) {
     return;
@@ -223,7 +263,7 @@ export async function checkRecoveryHandoff(
   }
   // This is a metadata-only provider/recipient/transport check, not an
   // authorization to execute the future share or a replacement for Touch ID.
-  const allowed = await adapter.prepareShare(request, selection);
+  const allowed = await adapter.prepareShare(request, { ...selection, privateRecovery: true });
   return allowed.ok && allowed.value.routeId === selection.routeId && lease.valid()
     ? "confirmed_ready"
     : undefined;
@@ -257,26 +297,19 @@ export function shareRecipientPlan(
     ["Lifetime in seconds", ttlSeconds],
     ["Native private transport", routeId],
     ...(origin.kind === "private_recovery"
-      ? ([["Verified rotation operation", origin.proof.rotationOperation]] as const)
+      ? ([["Verified rotation operation", origin.rotationOperation]] as const)
       : []),
   ]);
   const mutationKey = shareMutationKey(snapshot, mailbox);
   let approval: OnePasswordShareApproval | undefined;
-  const verifiedRotation = (): boolean =>
+  const verifiedRotation = (caller: NativeCaller, journal: VaultJournal): boolean =>
     origin.kind === "existing" ||
-    sameSnapshot(
-      origin.proof.journal.confirmedSnapshot(
-        origin.proof.rotationOperation,
-        "rotated_and_verified",
-        origin.proof.caller,
-      ),
-      snapshot,
-    );
+    journal.confirmedRotation(origin.rotationOperation, snapshot, target.digest, caller);
   return {
     target,
     mutationKey,
-    async prepare(): Promise<Refusal | undefined> {
-      if (!verifiedRotation()) {
+    async prepare(caller, journal): Promise<Refusal | undefined> {
+      if (!verifiedRotation(caller, journal)) {
         return "recovery_not_confirmed";
       }
       const ready = await adapter.prepareShare(request, {
@@ -284,6 +317,7 @@ export function shareRecipientPlan(
         mailbox,
         ttlSeconds,
         viewLimit,
+        ...(origin.kind === "private_recovery" ? { privateRecovery: true } : {}),
       });
       if (!ready.ok) {
         return ready.code;
@@ -294,7 +328,7 @@ export function shareRecipientPlan(
       approval = ready.value;
       return undefined;
     },
-    async execute(lease, operation): Promise<void> {
+    async execute(lease, operation, journal): Promise<void> {
       if (
         !approval ||
         lease.intent !== "execute" ||
@@ -305,7 +339,7 @@ export function shareRecipientPlan(
         operation.finish({ state: "refused", code: "scope_changed" });
         return;
       }
-      if (!verifiedRotation()) {
+      if (!verifiedRotation(lease.caller, journal)) {
         operation.finish({ state: "refused", code: "recovery_not_confirmed" });
         return;
       }
@@ -319,7 +353,7 @@ export function shareRecipientPlan(
         checkpoint(stage): Promise<boolean> {
           switch (stage) {
             case "create_share": {
-              if (!(lease.valid() && verifiedRotation())) {
+              if (!(lease.valid() && verifiedRotation(lease.caller, journal))) {
                 return Promise.resolve(false);
               }
               blocked = operation.dispatch();
@@ -332,7 +366,7 @@ export function shareRecipientPlan(
               return Promise.resolve(true);
             }
             case "deliver": {
-              if (!(created && lease.valid() && verifiedRotation())) {
+              if (!(created && lease.valid() && verifiedRotation(lease.caller, journal))) {
                 return Promise.resolve(false);
               }
               operation.beginShareDelivery();

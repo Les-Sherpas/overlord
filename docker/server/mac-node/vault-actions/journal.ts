@@ -4,7 +4,7 @@ import { closeSync, constants, fstatSync, lstatSync, openSync } from "node:fs";
 import { dirname, isAbsolute } from "node:path";
 import process from "node:process";
 import type { ActionRequest, OperationId, Receipt, Refusal } from "./contract.ts";
-import { parseActionRequest, receipt, SHARE_TTL_SECONDS } from "./contract.ts";
+import { isRefusal, parseActionRequest, receipt, SHARE_TTL_SECONDS } from "./contract.ts";
 import type { ItemSnapshot, OnePasswordVault } from "./local.ts";
 import { ItemRef } from "./local.ts";
 import type { NativeCaller, NativeLease } from "./native.ts";
@@ -57,6 +57,7 @@ export interface SavedItemEvidence {
   readonly snapshot: ItemSnapshot;
   readonly title: string;
   readonly operationTag: string;
+  readonly recoveryBinding?: string;
 }
 
 type ShareTransport = "not_attempted" | "unknown" | "accepted" | "delivered";
@@ -72,8 +73,8 @@ export interface JournalOperation {
   dispatch(stagedSnapshot?: ItemSnapshot): Refusal | undefined;
   finish(outcome: JournalEnd): Receipt;
   confirmInspection(fingerprint: string): Receipt;
-  confirmSave(snapshot: ItemSnapshot): Receipt;
-  confirmRotation(snapshot: ItemSnapshot): Receipt;
+  confirmSave(snapshot: ItemSnapshot, recoveryBinding?: string): Receipt;
+  confirmRotation(snapshot: ItemSnapshot, handoffPlanDigest: string): Receipt;
   confirmShare(): Receipt;
   beginShareDelivery(): void;
   finishShare(transport: ShareTransport): Receipt;
@@ -94,6 +95,7 @@ interface JournalRow {
     | "share_created"
     | null;
   detail: string | null;
+  binding_digest: string | null;
   account_id: string | null;
   vault_id: string | null;
   item_id: string | null;
@@ -101,34 +103,6 @@ interface JournalRow {
 }
 
 const hexDigest = /^[0-9a-f]{64}$/u;
-const refusalCodes: Record<Refusal, true> = {
-  unauthorized: true,
-  wrong_node: true,
-  incompatible_version: true,
-  not_configured: true,
-  invalid_selection: true,
-  manual_only: true,
-  approval_denied: true,
-  approval_expired: true,
-  scope_revoked: true,
-  scope_changed: true,
-  operation_conflict: true,
-  reconciliation_required: true,
-  blacklisted: true,
-  item_exists: true,
-  provider_unavailable: true,
-  provider_policy: true,
-  unsupported_item: true,
-  stale_snapshot: true,
-  recipient_mismatch: true,
-  transport_unavailable: true,
-  database_unavailable: true,
-  unsafe_database_route: true,
-  incorrect_database_actor: true,
-  database_preflight_failed: true,
-  recovery_not_confirmed: true,
-  storage_unavailable: true,
-};
 
 function callerDigest(caller: NativeCaller): string {
   return digest([caller.owner, caller.role, caller.workspace, caller.session, caller.ticket]);
@@ -217,32 +191,56 @@ export class VaultJournal {
     try {
       db.exec(`
         PRAGMA busy_timeout = 1500;
-        PRAGMA journal_mode = DELETE;
-        PRAGMA synchronous = FULL;
+        PRAGMA synchronous = EXTRA;
         PRAGMA trusted_schema = OFF;
-        CREATE TABLE IF NOT EXISTS operations (
-          enrollment TEXT NOT NULL, operation TEXT NOT NULL, request_digest TEXT NOT NULL,
-          caller_digest TEXT NOT NULL, selection_digest TEXT NOT NULL, phase TEXT NOT NULL, outcome TEXT, detail TEXT,
-          account_id TEXT, vault_id TEXT, item_id TEXT, revision INTEGER, rotation_snapshot TEXT,
-          PRIMARY KEY (enrollment, operation)
-        ) STRICT, WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS mutation_locks (
-          enrollment TEXT NOT NULL, mutation_key TEXT NOT NULL, operation TEXT NOT NULL,
-          PRIMARY KEY (enrollment, mutation_key)
-        ) STRICT, WITHOUT ROWID;
-        CREATE TABLE IF NOT EXISTS rotation_attempts (
-          enrollment TEXT NOT NULL, staged_snapshot TEXT NOT NULL,
-          PRIMARY KEY (enrollment, staged_snapshot)
-        ) STRICT, WITHOUT ROWID;
       `);
-      if (db.query<{ synchronous: number }, []>("PRAGMA synchronous").get()?.synchronous !== 2) {
+      const macOs = process.platform === "darwin";
+      if (macOs) {
+        db.exec("PRAGMA fullfsync = ON");
+      }
+      db.exec("PRAGMA journal_mode = DELETE");
+      if (
+        db.query<{ journal_mode: string }, []>("PRAGMA journal_mode").get()?.journal_mode !==
+          "delete" ||
+        db.query<{ synchronous: number }, []>("PRAGMA synchronous").get()?.synchronous !== 3 ||
+        (macOs && db.query<{ fullfsync: number }, []>("PRAGMA fullfsync").get()?.fullfsync !== 1)
+      ) {
         throw new Error("durable journal unavailable");
       }
+      db.transaction(() => {
+        db.exec(`
+          CREATE TABLE IF NOT EXISTS operations (
+            enrollment TEXT NOT NULL, operation TEXT NOT NULL, request_digest TEXT NOT NULL,
+            caller_digest TEXT NOT NULL, selection_digest TEXT NOT NULL, phase TEXT NOT NULL, outcome TEXT, detail TEXT,
+            account_id TEXT, vault_id TEXT, item_id TEXT, revision INTEGER, rotation_snapshot TEXT, binding_digest TEXT,
+            PRIMARY KEY (enrollment, operation)
+          ) STRICT, WITHOUT ROWID;
+          CREATE TABLE IF NOT EXISTS mutation_locks (
+            enrollment TEXT NOT NULL, mutation_key TEXT NOT NULL, operation TEXT NOT NULL,
+            PRIMARY KEY (enrollment, mutation_key)
+          ) STRICT, WITHOUT ROWID;
+          CREATE TABLE IF NOT EXISTS rotation_attempts (
+            enrollment TEXT NOT NULL, staged_snapshot TEXT NOT NULL,
+            PRIMARY KEY (enrollment, staged_snapshot)
+          ) STRICT, WITHOUT ROWID;
+        `);
+        if (
+          !db
+            .query("SELECT name FROM pragma_table_info('operations') WHERE name = 'binding_digest'")
+            .get()
+        ) {
+          db.exec("ALTER TABLE operations ADD COLUMN binding_digest TEXT");
+        }
+      }).immediate();
     } catch (error) {
       db.close();
       throw error;
     }
     this.#db = db;
+  }
+
+  get enrollmentId(): string {
+    return this.#enrollmentId;
   }
 
   close(): void {
@@ -253,7 +251,7 @@ export class VaultJournal {
   #row(id: OperationId): JournalRow | null {
     return this.#db
       .query<JournalRow, [string, string]>(
-        `SELECT caller_digest, request_digest, selection_digest, phase, outcome, detail, account_id, vault_id, item_id, revision
+        `SELECT caller_digest, request_digest, selection_digest, phase, outcome, detail, binding_digest, account_id, vault_id, item_id, revision
        FROM operations WHERE enrollment = ? AND operation = ?`,
       )
       .get(this.#enrollment, id);
@@ -275,8 +273,8 @@ export class VaultJournal {
     }
     switch (row.outcome) {
       case "refused":
-        if (row.detail && Object.hasOwn(refusalCodes, row.detail)) {
-          return refused(request, row.detail as Refusal);
+        if (isRefusal(row.detail)) {
+          return refused(request, row.detail);
         }
         break;
       case "inspected":
@@ -363,6 +361,53 @@ export class VaultJournal {
     return ref ? { ref, revision: row.revision } : undefined;
   }
 
+  #confirmedBoundSnapshot(
+    id: OperationId,
+    state: "saved" | "rotated_and_verified",
+    snapshot: ItemSnapshot,
+    binding: string,
+    caller: NativeCaller,
+  ): boolean {
+    const row = this.#row(id);
+    const item = snapshot.ref.onePasswordIdentity();
+    return (
+      !!item &&
+      hexDigest.test(binding) &&
+      row?.phase === "finished" &&
+      row.outcome === state &&
+      row.caller_digest === callerDigest(caller) &&
+      row.binding_digest === binding &&
+      row.account_id === item.vault.accountId &&
+      row.vault_id === item.vault.vaultId &&
+      row.item_id === item.itemId &&
+      row.revision === snapshot.revision
+    );
+  }
+
+  confirmedRecovery(
+    id: OperationId,
+    snapshot: ItemSnapshot,
+    recoveryBinding: string,
+    caller: NativeCaller,
+  ): boolean {
+    return this.#confirmedBoundSnapshot(id, "saved", snapshot, recoveryBinding, caller);
+  }
+
+  confirmedRotation(
+    id: OperationId,
+    snapshot: ItemSnapshot,
+    handoffPlanDigest: string,
+    caller: NativeCaller,
+  ): boolean {
+    return this.#confirmedBoundSnapshot(
+      id,
+      "rotated_and_verified",
+      snapshot,
+      handoffPlanDigest,
+      caller,
+    );
+  }
+
   // Accept evidence only from the approved SDK's exact-tag reconciliation path
   // after fresh approval. Reconciliation never calls, or authorizes calling, a write.
   reconcileSave(lease: NativeLease, evidence: SavedItemEvidence): Receipt {
@@ -380,10 +425,12 @@ export class VaultJournal {
       return refused(request, "unauthorized");
     }
     const identity = evidence.snapshot.ref.onePasswordIdentity();
+    const binding = evidence.recoveryBinding;
     if (
       !identity ||
       evidence.snapshot.revision !== 1 ||
-      evidence.operationTag !== `overlord-vault-op-${request.operationId}`
+      evidence.operationTag !== `overlord-vault-op-${request.operationId}` ||
+      (binding !== undefined && !hexDigest.test(binding))
     ) {
       return refused(request, "reconciliation_required");
     }
@@ -400,27 +447,25 @@ export class VaultJournal {
         }
         const reconciled = this.#db
           .query(`UPDATE operations SET phase = 'finished', outcome = 'saved', detail = 'reconciled',
-        account_id = ?, vault_id = ?, item_id = ?, revision = ? WHERE enrollment = ? AND operation = ?
+        account_id = ?, vault_id = ?, item_id = ?, revision = ?, binding_digest = ?
+        WHERE enrollment = ? AND operation = ?
         AND request_digest = ? AND caller_digest = ? AND selection_digest = ?
-        AND (phase = 'dispatched' OR (phase = 'finished' AND outcome = 'unknown'))`)
+        AND (phase = 'dispatched' OR (phase = 'finished' AND outcome = 'unknown'))
+        AND EXISTS (SELECT 1 FROM mutation_locks AS lock
+          WHERE lock.enrollment = operations.enrollment AND lock.operation = operations.operation
+          AND lock.mutation_key = ?)`)
           .run(
             ...snapshotFields(evidence.snapshot),
+            binding ?? null,
             this.#enrollment,
             id,
             this.#requestDigest(request),
             callerDigest(lease.caller),
             digest([lease.targetDigest, key]),
+            key,
           );
         if (reconciled.changes !== 1) {
           return refused(request, "reconciliation_required");
-        }
-        const released = this.#db
-          .query(
-            "DELETE FROM mutation_locks WHERE enrollment = ? AND mutation_key = ? AND operation = ?",
-          )
-          .run(this.#enrollment, key, id);
-        if (released.changes !== 1) {
-          throw new Error("invalid save reconciliation");
         }
         return receipt(request, { state: "saved", evidence: "reconciled" });
       })
@@ -503,25 +548,36 @@ export class VaultJournal {
       this.#active.delete(id);
       return result;
     };
-    const confirmSnapshot = (snapshot: ItemSnapshot, state: "saved" | "rotated_and_verified") => {
+    const confirmSnapshot = (
+      snapshot: ItemSnapshot,
+      state: "saved" | "rotated_and_verified",
+      binding?: string,
+    ) => {
       const fields = snapshotFields(snapshot);
+      if (binding !== undefined && !hexDigest.test(binding)) {
+        throw new Error("invalid journal binding");
+      }
       return finalize(() => {
         const detail = state === "saved" ? "provider_receipt" : null;
         assertChanged(
           this.#db
             .query(`UPDATE operations SET phase = 'finished', outcome = ?, detail = ?,
-          account_id = ?, vault_id = ?, item_id = ?, revision = ?
+          account_id = ?, vault_id = ?, item_id = ?, revision = ?, binding_digest = ?
           WHERE enrollment = ? AND operation = ? AND phase = 'dispatched' AND rotation_snapshot IS ?`)
             .run(
               state,
               detail,
               ...fields,
+              binding ?? null,
               this.#enrollment,
               id,
               state === "saved" ? null : digest(fields),
             ).changes,
         );
-        release();
+        // A successful save still owns its title: another attempt may have already observed it absent.
+        if (state === "rotated_and_verified") {
+          release();
+        }
         return state === "saved"
           ? receipt(request, { state, evidence: "provider_receipt" })
           : receipt(request, { state });
@@ -551,7 +607,17 @@ export class VaultJournal {
             VALUES (?, ?, ?) ON CONFLICT DO NOTHING`)
               .run(this.#enrollment, mutationKey, id);
             if (locked.changes !== 1) {
-              return "reconciliation_required" as const;
+              const holder =
+                request.action === "save_new" &&
+                this.#db
+                  .query<{ outcome: JournalRow["outcome"] }, [string, string]>(`
+                    SELECT op.outcome FROM mutation_locks AS lock
+                    JOIN operations AS op ON op.enrollment = lock.enrollment AND op.operation = lock.operation
+                    WHERE lock.enrollment = ? AND lock.mutation_key = ?`)
+                  .get(this.#enrollment, mutationKey);
+              return holder && holder.outcome === "saved"
+                ? ("item_exists" as const)
+                : ("reconciliation_required" as const);
             }
             if (staged) {
               const claimed = this.#db
@@ -580,7 +646,7 @@ export class VaultJournal {
           let phase: "reserved" | "dispatched";
           switch (state) {
             case "refused":
-              if (!Object.hasOwn(refusalCodes, outcome.code)) {
+              if (!isRefusal(outcome.code)) {
                 throw new Error("invalid journal refusal");
               }
               phase = "reserved";
@@ -621,17 +687,21 @@ export class VaultJournal {
           );
           return receipt(request, { state: "inspected" });
         }),
-      confirmSave: (snapshot: ItemSnapshot) => {
+      confirmSave: (snapshot: ItemSnapshot, recoveryBinding?: string) => {
         if (request.action !== "save_new" || request.provider !== snapshot.ref.provider) {
           throw new Error("invalid journal save");
         }
-        return confirmSnapshot(snapshot, "saved");
+        return confirmSnapshot(snapshot, "saved", recoveryBinding);
       },
-      confirmRotation: (snapshot: ItemSnapshot) => {
-        if (request.action !== "rotate_database" || request.provider !== snapshot.ref.provider) {
+      confirmRotation: (snapshot: ItemSnapshot, handoffPlanDigest: string) => {
+        if (
+          request.action !== "rotate_database" ||
+          request.provider !== snapshot.ref.provider ||
+          !hexDigest.test(handoffPlanDigest)
+        ) {
           throw new Error("invalid journal rotation");
         }
-        return confirmSnapshot(snapshot, "rotated_and_verified");
+        return confirmSnapshot(snapshot, "rotated_and_verified", handoffPlanDigest);
       },
       confirmShare: () => {
         assertActive();

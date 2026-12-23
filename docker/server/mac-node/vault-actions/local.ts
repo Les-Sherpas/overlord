@@ -109,7 +109,14 @@ export interface ItemSnapshot {
   readonly revision: number;
 }
 
-export type SecretPurpose = "save" | "authenticate_dba" | "rotate_and_verify";
+export type SecretPurpose = "save" | "authenticate_dba";
+
+type RecoveryBinding = {
+  readonly vault: OnePasswordVault;
+  readonly itemId: string;
+  readonly revision: number;
+  readonly fieldId: string;
+};
 
 // Constructed by the action owner only, after validating native identity and
 // one-use approval. An operation's copyable wire correlation cannot redeem it.
@@ -124,22 +131,33 @@ export interface LocalAuthorization {
 
 const MAX_SECRET_BYTES = 64 * 1024;
 
-// Owns one bounded buffer, not a string or a bearer name. `use` consumes it
+function live(authorization: LocalAuthorization, scope: SecretPurpose | RecoveryBinding): boolean {
+  const { request, signal } = authorization;
+  return (
+    (typeof scope === "string" ||
+      (request.provider === "1password" && request.action === "rotate_database")) &&
+    !signal.aborted &&
+    authorization.valid() &&
+    !signal.aborted
+  );
+}
+
+// Owns one bounded buffer, not a string or a bearer name. Consumption claims it
 // before any callback and wipes this allocation even on cancellation/error.
 export class SecretHandle {
   #bytes: Uint8Array | undefined;
   readonly #authorization: LocalAuthorization;
-  readonly #purpose: SecretPurpose;
+  readonly #scope: SecretPurpose | RecoveryBinding;
   #wipe: (() => void) | undefined;
 
   private constructor(
     bytes: Uint8Array,
     authorization: LocalAuthorization,
-    purpose: SecretPurpose,
+    scope: SecretPurpose | RecoveryBinding,
   ) {
     this.#bytes = bytes;
     this.#authorization = authorization;
-    this.#purpose = purpose;
+    this.#scope = scope;
     const wipe = (): void => {
       bytes.fill(0);
       this.#bytes = undefined;
@@ -159,25 +177,96 @@ export class SecretHandle {
     const scoped =
       (purpose === "save" && action === "save_new") ||
       (purpose === "authenticate_dba" &&
-        (action === "inspect_database" || action === "rotate_database")) ||
-      (purpose === "rotate_and_verify" && action === "rotate_database");
-    if (
-      !scoped ||
-      authorization.signal.aborted ||
-      !authorization.valid() ||
-      bytes.byteLength === 0 ||
-      bytes.byteLength > MAX_SECRET_BYTES
-    ) {
-      bytes.fill(0);
-      return;
-    }
-    return new SecretHandle(bytes, authorization, purpose);
+        (action === "inspect_database" || action === "rotate_database"));
+    return SecretHandle.#create(bytes, authorization, scoped ? purpose : undefined);
   }
 
-  async use<T>(
+  static createRecovery(
+    bytes: Uint8Array,
+    authorization: LocalAuthorization,
+    snapshot: ItemSnapshot,
+    fieldId: string,
+  ): SecretHandle | undefined {
+    const { ref, revision } = snapshot;
+    const identity = ref.onePasswordIdentity();
+    const binding =
+      identity &&
+      Number.isSafeInteger(revision) &&
+      revision > 0 &&
+      typeof fieldId === "string" &&
+      fieldId.length > 0
+        ? { ...identity, revision, fieldId }
+        : undefined;
+    return SecretHandle.#create(bytes, authorization, binding);
+  }
+
+  static #create(
+    bytes: Uint8Array,
+    authorization: LocalAuthorization,
+    scope: SecretPurpose | RecoveryBinding | undefined,
+  ): SecretHandle | undefined {
+    let handle: SecretHandle | undefined;
+    try {
+      if (
+        scope &&
+        bytes.byteLength > 0 &&
+        bytes.byteLength <= MAX_SECRET_BYTES &&
+        live(authorization, scope)
+      ) {
+        handle = new SecretHandle(bytes, authorization, scope);
+      }
+      return handle;
+    } finally {
+      if (!handle) {
+        bytes.fill(0);
+      }
+    }
+  }
+
+  use<T>(
     authorization: LocalAuthorization,
     purpose: SecretPurpose,
     consume: (bytes: Uint8Array) => Promise<T>,
+  ): Promise<T | undefined> {
+    return this.#use(authorization, purpose, consume);
+  }
+
+  consumeRecovery<T>(
+    authorization: LocalAuthorization,
+    snapshot: ItemSnapshot,
+    fieldId: string,
+    consume: (bytes: Uint8Array) => Promise<T>,
+  ): Promise<T | undefined> {
+    return this.#use(authorization, undefined, consume, snapshot, fieldId);
+  }
+
+  #matches(
+    purpose: SecretPurpose | undefined,
+    snapshot: ItemSnapshot | undefined,
+    fieldId: string | undefined,
+  ): boolean {
+    const bound = this.#scope;
+    if (typeof bound === "string") {
+      return bound === purpose;
+    }
+    if (!snapshot || bound.revision !== snapshot.revision || bound.fieldId !== fieldId) {
+      return false;
+    }
+    const identity = snapshot.ref.onePasswordIdentity();
+    return (
+      identity !== undefined &&
+      bound.itemId === identity.itemId &&
+      bound.vault.accountId === identity.vault.accountId &&
+      bound.vault.vaultId === identity.vault.vaultId
+    );
+  }
+
+  async #use<T>(
+    authorization: LocalAuthorization,
+    purpose: SecretPurpose | undefined,
+    consume: (bytes: Uint8Array) => Promise<T>,
+    snapshot?: ItemSnapshot,
+    fieldId?: string,
   ): Promise<T | undefined> {
     const bytes = this.#bytes;
     this.#bytes = undefined;
@@ -187,9 +276,8 @@ export class SecretHandle {
     try {
       if (
         authorization !== this.#authorization ||
-        purpose !== this.#purpose ||
-        authorization.signal.aborted ||
-        !authorization.valid()
+        !this.#matches(purpose, snapshot, fieldId) ||
+        !live(authorization, this.#scope)
       ) {
         return;
       }

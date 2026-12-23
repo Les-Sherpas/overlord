@@ -132,6 +132,9 @@ it("inspect → private save → one verified host-row rotation → separately a
     const rotate = request("rotate_database", "3");
     const premature = request("share_recipient", "4");
     const share = request("share_recipient", "5");
+    const wrongHandoff = request("share_recipient", "6");
+    const relabeledRecovery = request("share_recipient", "7");
+    const uninspected = request("save_new", "8");
     const plans = new Map<string, NativeActionPlan>();
     const frames: unknown[] = [];
     const confirmations: string[] = [];
@@ -283,6 +286,7 @@ it("inspect → private save → one verified host-row rotation → separately a
             id: routeId,
             mailbox,
             verifiedPrivateMailbox: true,
+            valid: () => true,
             send(link) {
               expect(link).toBe(url);
               events.push("private_transport_accepted");
@@ -356,6 +360,7 @@ it("inspect → private save → one verified host-row rotation → separately a
       dba,
       target,
       privateRecoveryVault: vault,
+      applicationSchemas: ["fixture"],
       dbaCredential: { snapshot: { ref: dbaItem, revision: 1 }, fieldId: "password" },
     };
     let plannedShare: NativeShareSelection | undefined;
@@ -368,7 +373,7 @@ it("inspect → private save → one verified host-row rotation → separately a
       async resolveStaged(credential, lease) {
         const resolved = await adapter.recoverySecret(credential.snapshot, lease);
         if (!resolved.ok) {
-          return undefined;
+          return;
         }
         return {
           snapshot: credential.snapshot,
@@ -386,16 +391,19 @@ it("inspect → private save → one verified host-row rotation → separately a
       },
     });
 
+    const savePlan = saveNewPlan(adapter, draft, {
+      kind: "private_recovery",
+      profile,
+      inspectOperationId: inspect.operationId,
+      checkPrivateVault: () => Promise.resolve(true),
+    });
+    expect(await run(uninspected, savePlan)).toMatchObject({
+      outcome: { code: "database_preflight_failed" },
+    });
     expect(await run(inspect, inspectDatabasePlan(workflow, profile))).toMatchObject({
       outcome: { state: "inspected" },
     });
-    const unacknowledged = await run(
-      save,
-      saveNewPlan(adapter, draft, {
-        kind: "private_recovery",
-        checkPrivateVault: () => Promise.resolve(true),
-      }),
-    );
+    const unacknowledged = await run(save, savePlan);
     expect(unacknowledged).toMatchObject({ outcome: { state: "unknown", stage: "save" } });
     expect(await worker.run(save, caller)).toEqual(unacknowledged);
     const recovered = await worker.reconcileSave(save, caller);
@@ -413,7 +421,7 @@ it("inspect → private save → one verified host-row rotation → separately a
       routeId,
       origin: {
         kind: "private_recovery",
-        proof: { journal, caller, rotationOperation: rotate.operationId },
+        rotationOperation: rotate.operationId,
       },
     } as const;
     expect(await run(premature, shareRecipientPlan(premature, adapter, destination))).toMatchObject(
@@ -431,11 +439,30 @@ it("inspect → private save → one verified host-row rotation → separately a
       inspectOperationId: inspect.operationId,
       handoffPlanDigest: sharePlan.target.digest,
     };
-    expect(
-      await run(rotate, rotateDatabasePlan(workflow, profile, recovery, journal)),
-    ).toMatchObject({ outcome: { state: "rotated_and_verified" } });
+    expect(await run(rotate, rotateDatabasePlan(workflow, profile, recovery))).toMatchObject({
+      outcome: { state: "rotated_and_verified" },
+    });
     expect(passwords.get(target.host)).not.toBe("synthetic-old-exact-row");
     expect(passwords.get(otherHost)).toBe("synthetic-other-row");
+    expect(
+      await run(
+        wrongHandoff,
+        shareRecipientPlan(wrongHandoff, adapter, {
+          ...destination,
+          routeId: "different-local-route",
+        }),
+      ),
+    ).toMatchObject({ outcome: { code: "recovery_not_confirmed" } });
+    expect(
+      await run(
+        relabeledRecovery,
+        shareRecipientPlan(relabeledRecovery, adapter, {
+          ...destination,
+          origin: { kind: "existing" },
+        }),
+      ),
+    ).toMatchObject({ outcome: { state: "refused" } });
+    expect(issuedShare).toBeUndefined();
     expect(await run(share, sharePlan)).toMatchObject({
       outcome: {
         state: "share_created",
@@ -449,6 +476,7 @@ it("inspect → private save → one verified host-row rotation → separately a
       "save_new:execute",
       "save_new:reconcile_save",
       "rotate_database:execute",
+      "share_recipient:execute", // The existing-item attempt is refused by the provider snapshot guard.
       "share_recipient:execute",
     ]);
     expect(events).toEqual([

@@ -93,6 +93,13 @@ it("same ID serializes, exact selection conflicts, lost response keeps provider 
     const journal = open();
     const original = request(1);
     const execution = operation(journal.reserve(original, caller, selection));
+    // Both attempts reserved a write while the provider still had no matching item.
+    const competing = operation(
+      open().reserve(request(2), caller, {
+        targetDigest: "2".repeat(64),
+        mutationKey: saveMutationKey(vault, `  ${title.toUpperCase()} `),
+      }),
+    );
     expect(journal.reserve(original, caller, selection)).toHaveProperty("outcome", {
       state: "running",
     });
@@ -102,8 +109,17 @@ it("same ID serializes, exact selection conflicts, lost response keeps provider 
     expect(execution.dispatch()).toBeUndefined();
     expect(execution.dispatch()).toBe("operation_conflict");
     execution.confirmSave(snapshot);
+    expect(competing.dispatch()).toBe("item_exists");
+    competing.finish({ state: "refused", code: "item_exists" });
     close(journal);
     const restarted = open();
+    expect(restarted.enrollmentId).toBe(enrollment.enrollmentId);
+    expect(operation(restarted.reserve(request(3), caller, selection)).dispatch()).toBe(
+      "item_exists",
+    );
+    expect(
+      restarted.confirmedRecovery(original.operationId, snapshot, "b".repeat(64), caller),
+    ).toBe(false);
     expect(restarted.status(original, caller)?.outcome).toEqual({
       state: "saved",
       evidence: "provider_receipt",
@@ -119,7 +135,7 @@ it("same ID serializes, exact selection conflicts, lost response keeps provider 
   });
 });
 
-it("a dispatched save recovered without a reply blocks fresh IDs until exact approved reconciliation", async () => {
+it("only exact approved reconciliation changes a save-title block from unknown to item_exists", async () => {
   await temporaryJournal(async (_path, open, close) => {
     const journal = open();
     const original = request(1);
@@ -159,7 +175,13 @@ it("a dispatched save recovered without a reply blocks fresh IDs until exact app
       onChange: () => () => {},
     };
     const approvals = new NativeApprovals(enrollment, approval, () => 10);
-    const evidence = { snapshot, title, operationTag: `overlord-vault-op-${original.operationId}` };
+    const recoveryBinding = "b".repeat(64);
+    const evidence = {
+      snapshot,
+      title,
+      operationTag: `overlord-vault-op-${original.operationId}`,
+      recoveryBinding,
+    };
     for (const intent of ["execute", "reconcile_save"] as const) {
       const pending = approvals.begin(original, target, caller, intent);
       if (typeof pending === "string") {
@@ -196,6 +218,16 @@ it("a dispatched save recovered without a reply blocks fresh IDs until exact app
       state: "saved",
       evidence: "reconciled",
     });
+    const checked = open();
+    expect(operation(checked.reserve(request(3), caller, selection)).dispatch()).toBe(
+      "item_exists",
+    );
+    expect(checked.confirmedRecovery(original.operationId, snapshot, recoveryBinding, caller)).toBe(
+      true,
+    );
+    expect(checked.confirmedRecovery(original.operationId, snapshot, "d".repeat(64), caller)).toBe(
+      false,
+    );
   });
 });
 
@@ -239,9 +271,19 @@ it("confirmed rotation spends a staged snapshot, not an entire account forever",
       mutationKey: databaseMutationKey("db-id", "reader", "host"),
     };
     const original = operation(journal.reserve(request(6, "rotate_database"), caller, chosen));
+    const handoff = "c".repeat(64);
     expect(original.dispatch(snapshot)).toBeUndefined();
-    original.confirmRotation(snapshot);
+    original.confirmRotation(snapshot, handoff);
     const restarted = open();
+    const id = original.request.operationId;
+    expect(restarted.confirmedRotation(id, snapshot, handoff, caller)).toBe(true);
+    expect(restarted.confirmedRotation(id, snapshot, "b".repeat(64), caller)).toBe(false);
+    expect(restarted.confirmedRotation(id, { ...snapshot, revision: 2 }, handoff, caller)).toBe(
+      false,
+    );
+    expect(restarted.confirmedRotation(id, snapshot, handoff, { ...caller, ticket: "other" })).toBe(
+      false,
+    );
     const repeat = operation(restarted.reserve(request(7, "rotate_database"), caller, chosen));
     expect(repeat.dispatch(snapshot)).toBe("reconciliation_required");
     const next = operation(restarted.reserve(request(8, "rotate_database"), caller, chosen));

@@ -54,7 +54,10 @@ it("wrong device or old envelope cannot dispatch; lost reply never duplicates a 
   const path = join(directory, "journal.sqlite");
   const initial = request("2");
   const other = request("3");
+  const hanging = request("4");
   let device = { ...enrolled, nodeId: "same-name-reenrolled-mac" };
+  let actionLive = true;
+  const watchers = new Set<() => void>();
   let confirms = 0;
   let writes = 0;
   const target = nativeTarget("save_new", "1password", [
@@ -75,6 +78,27 @@ it("wrong device or old envelope cannot dispatch; lost reply never duplicates a 
       return Promise.reject(new Error(canary));
     },
   };
+  const entered = Promise.withResolvers<void>();
+  const hangingPlan: NativeActionPlan = {
+    target: nativeTarget("save_new", "1password", [
+      ["Account", accountId],
+      ["Vault", vaultId],
+      ["New item", "hanging-fixture-title"],
+    ]),
+    mutationKey: saveMutationKey({ accountId, vaultId }, "hanging-fixture-title"),
+    execute(_lease, operation): Promise<void> {
+      const denied = operation.dispatch();
+      if (denied) {
+        return Promise.reject(new Error("fixture could not reserve its dispatch"));
+      }
+      entered.resolve();
+      return Promise.withResolvers<void>().promise;
+    },
+  };
+  const profiles = {
+    resolve: (input: ActionRequest): NativeActionPlan =>
+      input.operationId === hanging.operationId ? hangingPlan : plan,
+  };
   const used = new Set<string>();
   const statusScope = (input: ActionRequest): VerifiedNativeStatusScope => ({
     enrollment: device,
@@ -91,7 +115,9 @@ it("wrong device or old envelope cannot dispatch; lost reply never duplicates a 
   const boundary: NativeTrustBoundary = {
     currentStatusScope: statusScope,
     currentScope(input, intent) {
-      return { ...statusScope(input), targetDigest: target.digest, intent };
+      return actionLive
+        ? { ...statusScope(input), targetDigest: profiles.resolve(input).target.digest, intent }
+        : undefined;
     },
     takeOwnerGrant(challenge) {
       if (used.has(challenge.digest)) {
@@ -104,12 +130,22 @@ it("wrong device or old envelope cannot dispatch; lost reply never duplicates a 
       confirms += 1;
       return Promise.resolve("confirmed");
     },
-    onChange: () => () => undefined,
+    onChange(recheck) {
+      watchers.add(recheck);
+      return () => watchers.delete(recheck);
+    },
   };
   const approvals = new NativeApprovals(enrolled, boundary, () => 0);
-  const profiles = { resolve: () => plan };
   let journal = new VaultJournal(path, enrolled.enrollmentId);
   try {
+    const foreign = new VaultJournal(join(directory, "foreign.sqlite"), "another-enrollment");
+    try {
+      expect(() => new NativeActionWorker(approvals, foreign, profiles)).toThrow(
+        "another enrollment",
+      );
+    } finally {
+      foreign.close();
+    }
     const unpaired = new NativeActionWorker(new NativeApprovals(enrolled), journal, profiles);
     expect(await unpaired.run(initial, caller)).toMatchObject({
       outcome: { state: "refused", code: "not_configured" },
@@ -158,6 +194,15 @@ it("wrong device or old envelope cannot dispatch; lost reply never duplicates a 
       outcome: { code: "manual_only" },
     });
     expect(writes).toBe(1);
+    const inFlight = worker.run(hanging, caller);
+    await entered.promise;
+    actionLive = false;
+    for (const recheck of watchers) {
+      recheck();
+    }
+    const lost = await inFlight;
+    expect(lost).toMatchObject({ outcome: { state: "unknown", stage: "save" } });
+    expect(await worker.run(hanging, caller)).toEqual(lost);
   } finally {
     journal.close();
     rmSync(directory, { force: true, recursive: true });

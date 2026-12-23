@@ -36,33 +36,40 @@ export interface ActionRequest {
   readonly action: ActionKind;
 }
 
-export type Refusal =
-  | "unauthorized"
-  | "wrong_node"
-  | "incompatible_version"
-  | "not_configured"
-  | "invalid_selection"
-  | "manual_only"
-  | "approval_denied"
-  | "approval_expired"
-  | "scope_revoked"
-  | "scope_changed"
-  | "operation_conflict"
-  | "reconciliation_required"
-  | "blacklisted"
-  | "item_exists"
-  | "provider_unavailable"
-  | "provider_policy"
-  | "unsupported_item"
-  | "stale_snapshot"
-  | "recipient_mismatch"
-  | "transport_unavailable"
-  | "database_unavailable"
-  | "unsafe_database_route"
-  | "incorrect_database_actor"
-  | "database_preflight_failed"
-  | "recovery_not_confirmed"
-  | "storage_unavailable";
+const refusalCodes = {
+  unauthorized: true,
+  wrong_node: true,
+  incompatible_version: true,
+  not_configured: true,
+  invalid_selection: true,
+  manual_only: true,
+  approval_denied: true,
+  approval_expired: true,
+  scope_revoked: true,
+  scope_changed: true,
+  operation_conflict: true,
+  reconciliation_required: true,
+  blacklisted: true,
+  item_exists: true,
+  provider_unavailable: true,
+  provider_policy: true,
+  unsupported_item: true,
+  stale_snapshot: true,
+  recipient_mismatch: true,
+  transport_unavailable: true,
+  database_unavailable: true,
+  unsafe_database_route: true,
+  incorrect_database_actor: true,
+  database_preflight_failed: true,
+  recovery_not_confirmed: true,
+  storage_unavailable: true,
+} as const;
+
+export type Refusal = keyof typeof refusalCodes;
+
+export function isRefusal(value: unknown): value is Refusal {
+  return typeof value === "string" && Object.hasOwn(refusalCodes, value);
+}
 
 export type Outcome =
   | { readonly state: "refused"; readonly code: Refusal }
@@ -131,7 +138,10 @@ export function parseActionRequest(value: unknown): ActionRequest | undefined {
 function safeOutcome(outcome: Outcome): Outcome {
   switch (outcome.state) {
     case "refused":
-      return { state: outcome.state, code: outcome.code };
+      return {
+        state: outcome.state,
+        code: isRefusal(outcome.code) ? outcome.code : "storage_unavailable",
+      };
     case "saved":
       return { state: outcome.state, evidence: outcome.evidence };
     case "unknown":
