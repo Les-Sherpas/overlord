@@ -179,6 +179,9 @@ impl Drop for NodeStop<'_> {
         if !self.finished
             && let Some(placed) = self.placements.sessions().get_mut(self.session)
             && placed.id == self.claim
+            && placed
+                .pending_stop
+                .is_some_and(|stop| stop.attempt == self.attempt)
         {
             placed.pending_stop = None;
         }
@@ -405,11 +408,7 @@ impl PlacedSessions {
     fn check_replaceable(session: &str, placed: Option<&Placed>) -> Result<(), Error> {
         if let Some(placed) = placed {
             let on = &placed.node_name;
-            let why = match (
-                placed.parked,
-                placed.stopping.is_some() || placed.stop_admission.is_some(),
-                &placed.status,
-            ) {
+            let why = match (placed.parked, placed.stopping(), &placed.status) {
                 (Some(parked), _, _) => Some(format!(
                     "session {session} is parked: node {on} is {}; `overlord node choose {session} --choice fail` first",
                     asleep_or_revoked(parked.reason)
@@ -493,21 +492,31 @@ impl PlacedSessions {
         phase: ReviewPlacement,
         op: impl FnOnce() -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let sessions = self.sessions();
-        let changed = || Error::refused(format!("{owner}'s owner review placement changed"));
-        let placed = sessions
-            .get(owner)
-            .filter(|placed| {
-                placed.id == claim
-                    && &placed.node == node
-                    && placed.parked.is_none_or(|park| {
-                        phase == ReviewPlacement::Reply && park.reason == ParkReason::Silent
-                    })
-                    && placed.stopping.is_none()
-            })
-            .ok_or_else(changed)?;
-        if phase == ReviewPlacement::Start && placed.stop_admission.is_some() {
-            return Err(changed());
+        let sessions = if phase == ReviewPlacement::Receipt {
+            match self.sessions.try_lock() {
+                Ok(sessions) => sessions,
+                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => {
+                    return Err(Error::internal("owner review placement is busy"));
+                }
+            }
+        } else {
+            self.sessions()
+        };
+        let start = phase == ReviewPlacement::Start;
+        let allowed = sessions.get(owner).is_some_and(|placed| {
+            matches!(placed.review, ReviewIncarnation::Active(id) if id == incarnation)
+                && &placed.node == node
+                && placed
+                    .parked
+                    .is_none_or(|park| !start && park.reason == ParkReason::Silent)
+                && placed.stopping.is_none()
+                && (!start || placed.pending_stop.is_none())
+        });
+        if !allowed {
+            return Err(Error::refused(format!(
+                "{owner}'s owner review placement changed"
+            )));
         }
         op()
     }
@@ -858,6 +867,32 @@ impl PlacedSessions {
         claim: PlacementId,
         workspace: &'a str,
     ) -> Result<NodeStop<'a>, Error> {
+        self.begin_stop(session, claim, |placed| {
+            let db = crate::locks::lock(&self.db);
+            let generation = crate::store::sessions::node_member_generation(
+                &db,
+                workspace,
+                session,
+                &placed.node_name,
+            )?
+            .ok_or_else(|| {
+                Error::refused(format!(
+                    "{session}: node membership changed before the stop"
+                ))
+            })?;
+            Ok(StopDisposition::Member {
+                workspace,
+                generation,
+            })
+        })
+    }
+
+    fn begin_stop<'a>(
+        &'a self,
+        session: &'a str,
+        claim: PlacementId,
+        disposition: impl FnOnce(&Placed) -> Result<StopDisposition<'a>, Error>,
+    ) -> Result<NodeStop<'a>, Error> {
         let mut sessions = self.sessions();
         let placed = sessions
             .get_mut(session)
@@ -870,13 +905,12 @@ impl PlacedSessions {
                 "{session}: a node stop is already in progress"
             )));
         }
-        let db = crate::locks::lock(&self.db);
-        if !crate::store::sessions::is_node_member(&db, workspace, session, &placed.node_name)? {
-            return Err(Error::refused(format!(
-                "{session}: node membership changed before the stop"
-            )));
-        }
-        placed.stop_admission = Some(StopAdmission::Reserved);
+        let disposition = disposition(placed)?;
+        let attempt = StopAttempt(self.next_id.fetch_add(1, Ordering::Relaxed));
+        placed.pending_stop = Some(PendingStop {
+            attempt,
+            admission: StopAdmission::Reserved,
+        });
         Ok(NodeStop {
             placements: self,
             session,
@@ -897,29 +931,19 @@ impl PlacedSessions {
         let mut sessions = self.sessions();
         let stop = sessions
             .get_mut(session)
-            .filter(|p| p.id == claim && p.parked.is_none());
-        match placed {
-            Some(p)
-                if legacy.is_none()
-                    && matches!(p.stop_admission, Some(StopAdmission::Reserved)) =>
-            {
-                let frame = enqueue()?;
-                p.stop_admission = Some(StopAdmission::Sent { stopped: false });
-                p.legacy_stop = None;
-                if p.stopping.take().is_some() {
-                    self.persist_one(session, p);
-                }
-                Ok(frame)
-            }
-            Some(p)
-                if legacy.is_some() && p.stop_admission.is_none() && p.legacy_stop == legacy =>
-            {
-                enqueue()
-            }
-            _ => Err(Error::refused(format!(
-                "{session}: placement changed before the node stop was sent"
-            ))),
-        }
+            .filter(|p| p.id == claim && p.parked.is_none())
+            .and_then(|p| p.pending_stop.as_mut())
+            .filter(|stop| {
+                stop.attempt == attempt && matches!(stop.admission, StopAdmission::Reserved)
+            })
+            .ok_or_else(|| {
+                Error::refused(format!(
+                    "{session}: placement changed before the node stop was sent"
+                ))
+            })?;
+        let frame = enqueue()?;
+        stop.admission = StopAdmission::Sent(StopObservation::Awaiting);
+        Ok(frame)
     }
 
     /// Fence this review incarnation in receive order without touching the database.
@@ -929,14 +953,54 @@ impl PlacedSessions {
         claim: PlacementId,
         attempt: StopAttempt,
     ) -> Result<(), Error> {
+        let changed = || {
+            Error::refused(format!(
+                "{session}: placement or attempt changed before the node stop was acknowledged"
+            ))
+        };
         let mut sessions = self.sessions();
         let placed = sessions
             .get_mut(session)
-            .filter(|p| p.id == claim)
+            .filter(|p| {
+                p.id == claim
+                    && p.parked
+                        .is_none_or(|park| park.reason == ParkReason::Silent)
+            })
+            .ok_or_else(changed)?;
+        let stop = placed
+            .pending_stop
+            .as_mut()
+            .filter(|stop| stop.attempt == attempt)
+            .ok_or_else(changed)?;
+        let StopAdmission::Sent(observation) = stop.admission else {
+            return Err(changed());
+        };
+        stop.admission = StopAdmission::Acknowledged(observation);
+        placed.review = ReviewIncarnation::Fenced;
+        placed.stop_uncommitted = true;
+        placed.routing_observation = observation;
+        Ok(())
+    }
+
+    /// Commit only the acknowledged disposition; a transport ACK does not prove child exit.
+    fn finish_node_stop(&self, stop: &NodeStop<'_>, now: f64) -> Result<(), Error> {
+        let session = stop.session;
+        let mut sessions = self.sessions();
+        let placed = sessions
+            .get_mut(session)
+            .filter(|p| {
+                p.id == stop.claim
+                    && p.parked
+                        .is_none_or(|park| park.reason == ParkReason::Silent)
+            })
             .ok_or_else(|| {
                 Error::refused(format!("{session}: placement changed during the node stop"))
             })?;
-        let Some(StopAdmission::Sent { stopped }) = placed.stop_admission else {
+        let Some(PendingStop {
+            attempt,
+            admission: StopAdmission::Acknowledged(observation),
+        }) = placed.pending_stop
+        else {
             return Err(Error::refused(format!(
                 "{session}: the node stop was not acknowledged"
             )));
@@ -951,14 +1015,21 @@ impl PlacedSessions {
         let forget = stopped && after == AfterStop::Forget;
         let prior = std::mem::replace(&mut placed.stopping, (!stopped).then_some(after));
         let saved = self.write(|c| {
-            crate::store::sessions::retire_node_session_in(
-                c,
+            if let StopDisposition::Member {
                 workspace,
-                session,
-                &placed.node_name,
-                now,
-            )?;
-            if stopped {
+                generation,
+            } = &stop.disposition
+            {
+                crate::store::sessions::retire_node_session_in(
+                    c,
+                    workspace,
+                    session,
+                    &placed.node_name,
+                    *generation,
+                    now,
+                )?;
+            }
+            if forget {
                 store::delete(c, session)
             } else {
                 store::save(c, session, placed)
@@ -1038,12 +1109,37 @@ impl PlacedSessions {
         placed.events_through = body.seq;
         match body.event {
             SessionEvent::Status { status } => {
-                let before = placed.status.as_ref().and_then(|s| s.pid);
-                if before.is_some() && (!status.running || status.pid != before) {
-                    placed.reset("the session's child stopped or changed");
+                let mut complete_stop = false;
+                let mut same_child = true;
+                if placed
+                    .parked
+                    .is_none_or(|park| park.reason == ParkReason::Silent)
+                {
+                    match placed.pending_stop.as_mut().map(|stop| &mut stop.admission) {
+                        Some(StopAdmission::Sent(observation)) => {
+                            same_child = observation.observe(placed.status.as_ref(), &status);
+                        }
+                        Some(StopAdmission::Acknowledged(observation)) => {
+                            same_child = observation.observe(placed.status.as_ref(), &status);
+                            placed.routing_observation = *observation;
+                        }
+                        None if placed.stopping.is_some() || placed.stop_uncommitted => {
+                            same_child = placed
+                                .routing_observation
+                                .observe(placed.status.as_ref(), &status);
+                            complete_stop = !placed.stop_uncommitted
+                                && placed.routing_observation == StopObservation::Stopped;
+                        }
+                        Some(StopAdmission::Reserved) | None => {}
+                    }
                 }
-                if let Some(StopAdmission::Sent { stopped }) = &mut placed.stop_admission {
-                    *stopped = !status.running;
+                if !same_child {
+                    // A conflicting terminal report cannot erase the target's identity. A running
+                    // replacement does invalidate that identity, but cannot settle the stop.
+                    if !status.running || status.pid.is_none() {
+                        return EventTaken::Nothing;
+                    }
+                    placed.review = ReviewIncarnation::Fenced;
                 }
                 let before = placed.status.as_ref().and_then(|s| s.pid);
                 if before.is_some() && (!status.running || status.pid != before) {

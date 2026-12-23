@@ -162,22 +162,139 @@ async fn review_ready(
             epoch: target.epoch,
         }
     };
-    let waiting = {
-        let (links, id, request) = (
-            central.links.clone(),
-            identity.node().clone(),
-            request.clone(),
-        );
-        tokio::spawn(async move { links.owner_review(&id, "A", claim, &request).await })
-    };
+    (node, claim, request)
+}
+
+async fn start_review(
+    central: &Central,
+    node: &mut NodeEnd,
+    claim: PlacementId,
+    request: &OwnerReviewRequest,
+) -> (
+    FrameId,
+    String,
+    u64,
+    tokio::task::JoinHandle<Result<String, Error>>,
+) {
+    start_review_for(central, node, "A", claim, request).await
+}
+
+async fn start_review_for(
+    central: &Central,
+    node: &mut NodeEnd,
+    owner: &str,
+    claim: PlacementId,
+    request: &OwnerReviewRequest,
+) -> (
+    FrameId,
+    String,
+    u64,
+    tokio::task::JoinHandle<Result<String, Error>>,
+) {
+    let (links, id, owner, request) = (
+        central.links.clone(),
+        node.node.clone(),
+        owner.to_owned(),
+        request.clone(),
+    );
+    let waiting =
+        tokio::spawn(async move { links.owner_review(&id, &owner, claim, &request).await });
+    let frame = node.frame().await;
     let Body::OwnerReview(OwnerReviewBody::Start {
         run_id,
         expires_at_ms,
         ..
-    }) = node.frame().await.body
+    }) = frame.body
     else {
         panic!("no review start");
     };
+    (frame.id, run_id, expires_at_ms, waiting)
+}
+
+fn completion(request: &OwnerReviewRequest, run_id: &str) -> Body {
+    Body::OwnerReview(OwnerReviewBody::Completed {
+        owner: "A".to_owned(),
+        receipt: OwnerReviewReceipt {
+            version: 1,
+            run_id: run_id.to_owned(),
+            session_id: "abcd0000-0000-4000-8000-000000000001".to_owned(),
+            method: OwnerReviewMethod::OmpReview,
+            repository: request.repository.clone(),
+            pull_request: request.pull_request,
+            head: request.head.clone(),
+            merge_base: request.merge_base.clone(),
+            started_at: "1970-01-01T00:16:41Z".to_owned(),
+            completed_at: "1970-01-01T00:16:42Z".to_owned(),
+            verdict: OwnerReviewVerdict::Findings,
+            open_findings: 1,
+            summary: "Native review found a regression".to_owned(),
+        },
+    })
+}
+
+fn recover_review_storage(central: &Central) {
+    central
+        .links
+        .db
+        .lock()
+        .unwrap()
+        .conn()
+        .execute_batch("DROP TRIGGER fail_review_save;")
+        .unwrap();
+}
+
+fn receipts(central: &Central) -> Vec<(String, String)> {
+    let db = central.links.db.lock().unwrap();
+    let mut stmt = db
+        .conn()
+        .prepare("SELECT run_id, summary FROM merge_owner_review_receipts ORDER BY run_id")
+        .unwrap();
+    stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+fn stop_on_wire(
+    central: &Central,
+    node: &NodeEnd,
+    claim: PlacementId,
+    attempt: StopAttempt,
+) -> tokio::task::JoinHandle<Result<(), Error>> {
+    let (links, node) = (central.links.clone(), node.node.clone());
+    tokio::spawn(async move {
+        links
+            .call_placed(
+                &node,
+                "A",
+                claim,
+                PlacementCall::Stop(attempt),
+                Body::Stop(StopBody {
+                    session: "A".to_owned(),
+                    mode: StopMode::Kill,
+                    deadline_secs: 0,
+                }),
+            )
+            .await
+    })
+}
+
+async fn assert_ingestion_failed(node: &mut NodeEnd, id: &str, reason: &str) {
+    let frame = node.frame().await;
+    let Body::Error(error) = frame.body else {
+        panic!("no ingestion failure: {frame:?}");
+    };
+    assert_eq!(error.code, ErrorCode::OpFailed);
+    assert_eq!(error.of, Some(FrameId(id.to_owned())));
+    assert!(error.detail.contains(reason), "{error:?}");
+}
+
+#[tokio::test]
+async fn owner_review_replays_its_original_completion_after_disconnect_with_a_gap() {
+    let (central, identity) = central();
+    let (mut node, claim, request) = review_ready(&central, &identity).await;
+    let (_, run_id, expires_at_ms, waiting) =
+        start_review(&central, &mut node, claim, &request).await;
     assert!(
         expires_at_ms > 1_090_000,
         "a waking child gets longer than the old 90s"
@@ -251,19 +368,12 @@ async fn review_ready(
     );
     node.send("review", 3, completion.clone());
     assert_eq!(node.ack().await, 3, "the saved completion is acknowledged");
-    let stored: String = central
-        .links
-        .db
-        .lock()
-        .unwrap()
-        .conn()
-        .query_row(
-            "SELECT run_id FROM merge_owner_review_receipts",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(stored, run_id);
+    node.send("review", 3, completion);
+    assert_eq!(node.ack().await, 3);
+    assert_eq!(
+        receipts(&central),
+        [(run_id, "Native review found a regression".to_owned())]
+    );
 
     // Replayed completions do not need a fresh heartbeat, but new starts must not use the
     // old link's advertised capability after a restart or release rollback.
@@ -289,6 +399,381 @@ async fn review_ready(
                 .contains("does not support owner review receipts")
         );
     }
+}
+
+#[tokio::test]
+async fn stop_ack_fences_a_db_failed_completion_before_its_retry() {
+    for legacy in [None, Some(AfterStop::Keep), Some(AfterStop::Forget)] {
+        let (central, identity) = central();
+        let (mut node, claim, request) = review_ready(&central, &identity).await;
+        let (_, run_id, _, started) = start_review(&central, &mut node, claim, &request).await;
+        node.send(
+            "started",
+            2,
+            Body::OwnerReview(OwnerReviewBody::Started {
+                owner: "A".to_owned(),
+                run_id: run_id.clone(),
+            }),
+        );
+        assert_eq!(node.ack().await, 2);
+        assert_eq!(started.await.unwrap().unwrap(), run_id);
+
+        let placed = &central.links.placed;
+        let stop = match legacy {
+            None => placed.begin_node_stop("A", claim, "/w"),
+            Some(after) => placed.begin_legacy_stop("A", claim, after),
+        }
+        .unwrap();
+        let stopped = stop_on_wire(&central, &node, claim, stop.attempt());
+        let frame = node.frame().await;
+        assert!(matches!(frame.body, Body::Stop(_)));
+
+        let completion = completion(&request, &run_id);
+        node.send("review", 3, completion.clone());
+        assert_eq!(node.ack().await, 2);
+        node.send("stop-ack", 4, Body::Ack(AckBody { through: frame.seq }));
+        assert_eq!(
+            node.ack().await,
+            2,
+            "the stop ACK cannot advance the receipt cursor"
+        );
+        stopped.await.unwrap().unwrap();
+        // Never call admitted(): the ACK itself, not the caller's subsequent write, must fence.
+        drop(stop);
+        recover_review_storage(&central);
+        central.clock.advance(REVIEW_RETRY_DELAY);
+        assert_eq!(node.ack().await, 4);
+        node.send("late-review", 5, completion);
+        assert_eq!(node.ack().await, 5);
+        assert_eq!(receipts(&central), []);
+    }
+}
+
+#[tokio::test]
+async fn receipt_retry_uses_the_original_bytes_and_runs_without_more_input() {
+    let (central, identity) = central();
+    let (mut node, claim, request) = review_ready(&central, &identity).await;
+    let (_, run_id, _, started) = start_review(&central, &mut node, claim, &request).await;
+    let completion = completion(&request, &run_id);
+    node.send("review", 2, completion.clone());
+    assert_eq!(node.ack().await, 1);
+    central.clock.advance(REVIEW_RETRY_DELAY / 2);
+    let mut substitute = completion.clone();
+    if let Body::OwnerReview(OwnerReviewBody::Completed { receipt, .. }) = &mut substitute {
+        receipt.summary = "not the original receipt".to_owned();
+    }
+    node.send("review", 2, substitute.clone());
+    assert_eq!(node.ack().await, 1);
+    node.send("re-sequenced", 3, substitute);
+    assert_eq!(node.ack().await, 1);
+    recover_review_storage(&central);
+
+    central.clock.advance(REVIEW_RETRY_DELAY / 2);
+    assert_eq!(
+        node.ack().await,
+        3,
+        "duplicates do not extend the original retry"
+    );
+    assert_eq!(started.await.unwrap().unwrap(), run_id);
+    assert_eq!(
+        receipts(&central),
+        [(run_id, "Native review found a regression".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn a_failed_or_expired_retry_reports_loss_without_input_or_late_proof() {
+    for (advance, reason) in [
+        (REVIEW_RETRY_DELAY, "storage still unavailable"),
+        (REVIEW_RETRY_WITHIN, "retry deadline elapsed"),
+    ] {
+        let (central, identity) = central();
+        let (mut node, claim, request) = review_ready(&central, &identity).await;
+        let (_, run_id, _, started) = start_review(&central, &mut node, claim, &request).await;
+        let completion = completion(&request, &run_id);
+        node.send("review", 2, completion.clone());
+        assert_eq!(node.ack().await, 1);
+
+        central.clock.advance(advance);
+        assert_ingestion_failed(&mut node, "review", reason).await;
+        assert_eq!(node.ack().await, 2);
+        assert!(matches!(started.await.unwrap(), Err(Error::Internal(_))));
+
+        recover_review_storage(&central);
+        node.send("late-review", 3, completion);
+        assert_eq!(node.ack().await, 3);
+        assert_eq!(receipts(&central), []);
+    }
+}
+
+#[tokio::test]
+async fn only_the_oldest_receipt_within_the_global_and_frame_limits_can_wait() {
+    for (out_of_order, full, oversize, reason) in [
+        (true, false, false, "no retry gap available"),
+        (false, true, false, "no retry gap available"),
+        (false, false, true, "review frame too large"),
+    ] {
+        let (central, identity) = central();
+        let (mut node, claim, request) = review_ready(&central, &identity).await;
+        let (_, run_id, _, started) = start_review(&central, &mut node, claim, &request).await;
+        let _full = full.then(|| {
+            central
+                .links
+                .receipt_gaps
+                .try_acquire_many(u32::try_from(REVIEW_GAPS_MAX).unwrap())
+                .unwrap()
+        });
+        let mut reply = completion(&request, &run_id);
+        if oversize
+            && let Body::OwnerReview(OwnerReviewBody::Completed { receipt, .. }) = &mut reply
+        {
+            recover_review_storage(&central);
+            receipt.summary = "x".repeat(OWNER_REVIEW_FRAME_MAX_BYTES);
+        }
+        let seq = if out_of_order { 3 } else { 2 };
+        node.send("review", seq, reply);
+        assert_ingestion_failed(&mut node, "review", reason).await;
+        if out_of_order {
+            assert_eq!(
+                node.ack().await,
+                1,
+                "the unrelated missing sequence is not consumed"
+            );
+            node.send("missing", 2, Body::Ack(AckBody { through: 0 }));
+        }
+        assert_eq!(node.ack().await, seq);
+        assert!(matches!(started.await.unwrap(), Err(Error::Internal(_))));
+        assert_eq!(receipts(&central), []);
+    }
+}
+
+#[tokio::test]
+async fn a_second_failed_run_cannot_replace_the_receipt_waiting_in_this_links_gap() {
+    let (central, identity) = central();
+    let (mut node, claim, request) = review_ready(&central, &identity).await;
+    central
+        .links
+        .placed
+        .place("B", identity.node(), LAPTOP, "folders/B")
+        .unwrap();
+    let (other_claim, _) = central.links.placed.claimed("B").unwrap();
+    let other_request = {
+        let db = central.links.db.lock().unwrap();
+        db.conn().execute_batch(
+            "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/v', 0, 0);
+             INSERT INTO sessions (workspace, name, created_ts) VALUES ('/v', 'B', 0);
+             INSERT INTO subjects (workspace, slug, session, created_ts) VALUES ('/v', 'fix', 'B', 0);
+             INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha,
+                                     state, ordered_ts, updated_ts)
+             SELECT '/v', 1, 'o/s', base, slug, 'B', 3, head_sha, state, ordered_ts, updated_ts
+               FROM merge_slot WHERE workspace = '/w';
+             INSERT INTO merge_review_targets (workspace,slot_no,repo,pr,head,base,base_tip,merge_base)
+             SELECT workspace,slot_no,repo,pr,head_sha,base,head_sha,replace(head_sha,'a','b')
+               FROM merge_slot WHERE workspace = '/v';",
+        ).unwrap();
+        crate::store::sessions::set_session_node(&db, "/v", "B", Some(LAPTOP)).unwrap();
+        let target = crate::merge::slots::owner_review_target(&db, "/v", "B", "o/s", 3).unwrap();
+        OwnerReviewRequest {
+            workspace: "/v".to_owned(),
+            repository: "o/s".to_owned(),
+            pull_request: 3,
+            slot_no: target.slot_no,
+            head: target.head,
+            merge_base: target.merge_base,
+            incarnation: target.incarnation,
+            epoch: target.epoch,
+            method: request.method,
+        }
+    };
+    let (_, run, _, started) = start_review(&central, &mut node, claim, &request).await;
+    let (_, other_run, _, other_started) =
+        start_review_for(&central, &mut node, "B", other_claim, &other_request).await;
+    let mut other_reply = completion(&other_request, &other_run);
+    if let Body::OwnerReview(OwnerReviewBody::Completed { owner, .. }) = &mut other_reply {
+        "B".clone_into(owner);
+    }
+    node.send("oldest", 2, completion(&request, &run));
+    assert_eq!(node.ack().await, 1);
+    node.send("second", 3, other_reply);
+    assert_ingestion_failed(&mut node, "second", "no retry gap available").await;
+    assert_eq!(node.ack().await, 1);
+    assert!(matches!(
+        other_started.await.unwrap(),
+        Err(Error::Internal(_))
+    ));
+
+    recover_review_storage(&central);
+    central.clock.advance(REVIEW_RETRY_DELAY);
+    assert_eq!(node.ack().await, 3);
+    assert_eq!(started.await.unwrap().unwrap(), run);
+    assert_eq!(
+        receipts(&central),
+        [(run, "Native review found a regression".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn the_receipt_gap_settles_before_the_ahead_cap_can_drop_a_stop_ack() {
+    let (central, identity) = central();
+    let (mut node, claim, request) = review_ready(&central, &identity).await;
+    let (_, run_id, _, started) = start_review(&central, &mut node, claim, &request).await;
+    let stop = central
+        .links
+        .placed
+        .begin_node_stop("A", claim, "/w")
+        .unwrap();
+    let stopped = stop_on_wire(&central, &node, claim, stop.attempt());
+    let frame = node.frame().await;
+    assert!(matches!(frame.body, Body::Stop(_)));
+
+    node.send("review", 2, completion(&request, &run_id));
+    assert_eq!(node.ack().await, 1);
+    let last = 2 + u64::try_from(TAKEN_AHEAD_MAX).unwrap();
+    for seq in 3..=last {
+        node.send(
+            &format!("ahead-{seq}"),
+            seq,
+            Body::Ack(AckBody { through: 0 }),
+        );
+        assert_eq!(node.ack().await, 1);
+    }
+    node.send(
+        "stop-ack",
+        last + 1,
+        Body::Ack(AckBody { through: frame.seq }),
+    );
+    assert_ingestion_failed(&mut node, "review", "receive window exhausted").await;
+    assert_eq!(node.ack().await, last + 1);
+    stopped.await.unwrap().unwrap();
+    assert!(matches!(started.await.unwrap(), Err(Error::Internal(_))));
+    assert_eq!(receipts(&central), []);
+}
+
+#[tokio::test]
+async fn a_late_ack_cannot_fence_a_replacement_stop_after_timeout_cancel_or_reconnect() {
+    enum Exit {
+        Timeout,
+        Cancel,
+        Reconnect,
+    }
+    for exit in [Exit::Timeout, Exit::Cancel, Exit::Reconnect] {
+        let (central, identity) = central();
+        let (mut node, claim, _) = review_ready(&central, &identity).await;
+        let stop = central
+            .links
+            .placed
+            .begin_node_stop("A", claim, "/w")
+            .unwrap();
+        let stopped = stop_on_wire(&central, &node, claim, stop.attempt());
+        let old = node.frame().await;
+        let first = match exit {
+            Exit::Timeout => {
+                central.clock.advance(CALL_WITHIN);
+                assert!(matches!(stopped.await.unwrap(), Err(Error::Unanswered(_))));
+                2
+            }
+            Exit::Cancel => {
+                stopped.abort();
+                assert!(stopped.await.unwrap_err().is_cancelled());
+                2
+            }
+            Exit::Reconnect => {
+                node = NodeEnd::answer_sealed(central.connect(), &identity).await;
+                assert_eq!(node.ack().await, 1);
+                assert!(matches!(stopped.await.unwrap(), Err(Error::Unanswered(_))));
+                2
+            }
+        };
+        drop(stop);
+
+        let stop = central
+            .links
+            .placed
+            .begin_node_stop("A", claim, "/w")
+            .unwrap();
+        let stopped = stop_on_wire(&central, &node, claim, stop.attempt());
+        let current = node.frame().await;
+        node.send("late-ack", first, Body::Ack(AckBody { through: old.seq }));
+        assert_eq!(node.ack().await, first);
+        central
+            .links
+            .placed
+            .with_owner_review("A", claim, identity.node(), ReviewPlacement::Reply, || {
+                Ok(())
+            })
+            .unwrap();
+
+        node.send(
+            "current-ack",
+            first + 1,
+            Body::Ack(AckBody {
+                through: current.seq,
+            }),
+        );
+        assert_eq!(node.ack().await, first + 1);
+        stopped.await.unwrap().unwrap();
+        assert!(
+            central
+                .links
+                .placed
+                .with_owner_review("A", claim, identity.node(), ReviewPlacement::Reply, || Ok(
+                    ()
+                ),)
+                .is_err()
+        );
+    }
+}
+
+#[tokio::test]
+async fn only_a_frame_correlated_pre_dispatch_refusal_releases_the_pending_start() {
+    let (central, identity) = central();
+    let (mut node, claim, request) = review_ready(&central, &identity).await;
+    let (frame, _, _, started) = start_review(&central, &mut node, claim, &request).await;
+    let refuse = |code, of| {
+        Body::Error(ErrorBody {
+            code,
+            of: Some(of),
+            detail: "review reply budget unavailable".to_owned(),
+            majors: Vec::new(),
+        })
+    };
+    node.send(
+        "unknown",
+        2,
+        refuse(
+            ErrorCode::NodeUnavailable,
+            FrameId("another-start".to_owned()),
+        ),
+    );
+    assert_eq!(node.ack().await, 2);
+    node.send("not-proof", 3, refuse(ErrorCode::OpFailed, frame.clone()));
+    assert_eq!(node.ack().await, 3);
+    assert!(matches!(
+        central
+            .links
+            .owner_review(identity.node(), "A", claim, &request)
+            .await,
+        Err(Error::Refused { .. })
+    ));
+    node.send(
+        "not-dispatched",
+        4,
+        refuse(ErrorCode::NodeUnavailable, frame),
+    );
+    assert_eq!(node.ack().await, 4);
+    assert!(matches!(started.await.unwrap(), Err(Error::Refused { .. })));
+
+    let (_, new_run, _, started) = start_review(&central, &mut node, claim, &request).await;
+    node.send(
+        "started",
+        5,
+        Body::OwnerReview(OwnerReviewBody::Started {
+            owner: "A".to_owned(),
+            run_id: new_run.clone(),
+        }),
+    );
+    assert_eq!(node.ack().await, 5);
+    assert_eq!(started.await.unwrap().unwrap(), new_run);
 }
 
 /// `LAPTOP` enrolled with a fresh key: its identity, as `node join` writes it.

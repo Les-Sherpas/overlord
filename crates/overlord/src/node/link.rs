@@ -207,6 +207,42 @@ struct NodeLink {
 }
 
 #[derive(Debug)]
+struct CallWaiter {
+    id: FrameId,
+    frame_type: &'static str,
+    stop: Option<StopReceipt>,
+    answer: oneshot::Sender<Result<(), Error>>,
+}
+
+#[derive(Debug)]
+struct StopReceipt {
+    session: String,
+    claim: PlacementId,
+    attempt: StopAttempt,
+}
+
+/// Remove a call on cancellation, but never touch a replacement connection's waiter.
+struct WaitingCall<'a> {
+    links: &'a Links,
+    node: &'a NodeId,
+    generation: u64,
+    seq: u64,
+}
+
+impl Drop for WaitingCall<'_> {
+    fn drop(&mut self) {
+        if let Some(link) = self.links.nodes().get_mut(self.node)
+            && link
+                .conn
+                .as_ref()
+                .is_some_and(|c| c.generation == self.generation)
+        {
+            link.waiting.remove(&self.seq);
+        }
+    }
+}
+
+#[derive(Debug)]
 struct PendingOwnerReview {
     claim: PlacementId,
     start_frame: FrameId,
@@ -836,17 +872,20 @@ impl Links {
                         &run_id,
                         self.clock.now(),
                     )?;
-                    self.send_on(
-                        link,
-                        node,
-                        Body::OwnerReview(OwnerReviewBody::Start {
-                            owner: owner.to_owned(),
-                            run_id: run_id.clone(),
-                            request: request.clone(),
-                            expires_at_ms,
-                        }),
-                    )
-                    .ok_or_else(|| Error::Unavailable(format!("node {} disconnected", node.0)))?;
+                    let start = self
+                        .send_on(
+                            link,
+                            node,
+                            Body::OwnerReview(OwnerReviewBody::Start {
+                                owner: owner.to_owned(),
+                                run_id: run_id.clone(),
+                                request: request.clone(),
+                                expires_at_ms,
+                            }),
+                        )
+                        .ok_or_else(|| {
+                            Error::Unavailable(format!("node {} disconnected", node.0))
+                        })?;
                     link.owner_reviews.insert(
                         owner.to_owned(),
                         PendingOwnerReview {
@@ -937,23 +976,24 @@ impl Links {
         else {
             return Ok(());
         };
-        let result = self.placed.with_owner_review(
-            owner,
-            pending.claim,
-            node,
-            ReviewPlacement::Reply,
-            || match body {
-                OwnerReviewBody::Started { .. } | OwnerReviewBody::Start { .. } => Ok(()),
-                OwnerReviewBody::Refused { detail, .. } => Err(Error::refused(detail.clone())),
-                OwnerReviewBody::Completed { receipt, .. } => owner_review::save(
-                    &crate::locks::lock(&self.db),
-                    owner,
-                    &pending.request,
-                    receipt,
-                    self.clock.now(),
-                ),
-            },
-        );
+        let phase = if matches!(body, OwnerReviewBody::Completed { .. }) {
+            ReviewPlacement::Receipt
+        } else {
+            ReviewPlacement::Reply
+        };
+        let result =
+            self.placed
+                .with_owner_review(owner, pending.claim, node, phase, || match body {
+                    OwnerReviewBody::Started { .. } | OwnerReviewBody::Start { .. } => Ok(()),
+                    OwnerReviewBody::Refused { detail, .. } => Err(Error::refused(detail.clone())),
+                    OwnerReviewBody::Completed { receipt, .. } => owner_review::try_save_node(
+                        &self.db,
+                        owner,
+                        &pending.request,
+                        receipt,
+                        self.clock.now(),
+                    ),
+                });
         if let Err(error @ Error::Internal(_)) = result {
             return Err(error);
         }
@@ -970,6 +1010,68 @@ impl Links {
             link.owner_reviews.remove(owner);
         }
         Ok(())
+    }
+
+    fn fail_review_ingestion(
+        &self,
+        link: &mut NodeLink,
+        node: &NodeId,
+        reply: &ReviewReply,
+        reason: &str,
+        error: Option<&Error>,
+    ) {
+        if let Some((owner, run_id)) = reply.completion() {
+            tracing::warn!(
+                node = %node.0, %owner, %run_id, frame_id = %reply.id.0, %reason,
+                storage_error = ?error.map(Error::message),
+                "owner_review_ingestion_failed"
+            );
+            if let Some(pending) = link.owner_reviews.get_mut(owner)
+                && pending.run_id == run_id
+            {
+                pending.receipt_failed = true;
+                if let Some(started) = pending.started.take() {
+                    let _ = started.send(Err(Error::internal(format!(
+                        "owner review {run_id} receipt ingestion failed: {reason}"
+                    ))));
+                }
+            }
+        }
+        self.send_on(
+            link,
+            node,
+            Body::Error(refusal(
+                ErrorCode::OpFailed,
+                Some(reply.id.clone()),
+                format!("owner review receipt ingestion failed: {reason}"),
+            )),
+        );
+    }
+
+    fn retry_review(&self, node: &NodeId, generation: u64, gap: ReceiptGap<'_>) {
+        let mut nodes = self.nodes();
+        let Some(link) = nodes.get_mut(node).filter(|link| {
+            link.conn
+                .as_ref()
+                .is_some_and(|c| c.generation == generation)
+        }) else {
+            return;
+        };
+        if self.clock.monotonic() >= gap.expires {
+            self.fail_review_ingestion(link, node, &gap.reply, "retry deadline elapsed", None);
+        } else if let Err(error) = self.review_answer(node, link, &gap.reply.body) {
+            self.fail_review_ingestion(
+                link,
+                node,
+                &gap.reply,
+                "storage still unavailable",
+                Some(&error),
+            );
+        }
+        link.taken.consume(gap.reply.seq);
+        link.ids.insert(gap.reply.id, gap.reply.seq);
+        let through = link.taken.through;
+        self.send_on(link, node, Body::Ack(AckBody { through }));
     }
 
     /// Run `exec` on the node named `node` and wait for how it ended: its `exec_result`, the frame's `request` a fresh
@@ -1684,7 +1786,10 @@ impl Links {
                 Body::Error(refusal(
                     ErrorCode::Replay,
                     Some(frame.id),
-                    format!("frame id taken already with another seq than {}", frame.seq),
+                    format!(
+                        "frame id or seq {} conflicts with an earlier frame",
+                        frame.seq
+                    ),
                 )),
             );
             return Next::Go;
@@ -1826,9 +1931,23 @@ impl Links {
                 moved = true;
             }
             Body::Ack(AckBody { through }) => {
-                let kept = link.waiting.split_off(&through.saturating_add(1));
-                for (_, (_, answered)) in std::mem::replace(&mut link.waiting, kept) {
-                    let _ = answered.send(Ok(()));
+                if through <= link.sent {
+                    while link
+                        .waiting
+                        .first_key_value()
+                        .is_some_and(|(&seq, _)| seq <= through)
+                        && let Some((_, waiter)) = link.waiting.pop_first()
+                    {
+                        let outcome = match waiter.stop {
+                            Some(stop) => self.placed.acknowledge_stop(
+                                &stop.session,
+                                stop.claim,
+                                stop.attempt,
+                            ),
+                            None => Ok(()),
+                        };
+                        let _ = waiter.answer.send(outcome);
+                    }
                 }
             }
             Body::Error(error) => {
@@ -1854,8 +1973,14 @@ impl Links {
                     .iter()
                     .find(|(_, waiter)| Some(&waiter.id) == error.of.as_ref())
                     .map(|(seq, _)| *seq);
-                if let Some((_, answered)) = refused.and_then(|seq| link.waiting.remove(&seq)) {
-                    let _ = answered.send(Err(error));
+                if let Some(waiter) = refused.and_then(|seq| link.waiting.remove(&seq)) {
+                    let _ = waiter.answer.send(Err(Error::refused(format!(
+                        "node {} refused the {}: {}: {}",
+                        node.0,
+                        waiter.frame_type,
+                        error.code.as_str(),
+                        error.detail
+                    ))));
                 }
                 if error.code == ErrorCode::NodeUnavailable
                     && link.conn.as_ref().is_some_and(|c| c.sealed)

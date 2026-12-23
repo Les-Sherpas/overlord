@@ -267,8 +267,21 @@ async fn a_start_inside_the_stop_window_is_refused_until_the_node_reports_the_ch
     rig.routed.start(&layered("A")).await.unwrap();
     let links = Arc::clone(&rig.links);
     until(|| links.placed.get("A").and_then(|p| p.status).is_some()).await;
-    // The node took the stop and waits for the turn to end: its child still runs.
-    rig.links.placed.stopping("A", AfterStop::Keep);
+    // Hold an acknowledged stop open until the exact child reports it has ended.
+    let (claim, placed) = links.placed.claimed("A").unwrap();
+    let stop = links
+        .placed
+        .begin_legacy_stop("A", claim, AfterStop::Keep)
+        .unwrap();
+    links
+        .placed
+        .with_stop("A", claim, stop.attempt(), || Ok(()))
+        .unwrap();
+    links
+        .placed
+        .acknowledge_stop("A", claim, stop.attempt())
+        .unwrap();
+    stop.admitted(1_000.0).unwrap();
     let refused = rig.routed.start(&SpawnSpec::blank("A")).await.unwrap_err();
     assert!(refused.message().contains("is stopping"), "{refused:?}");
     let refused = rig

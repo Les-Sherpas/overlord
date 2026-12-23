@@ -732,8 +732,20 @@ impl Routed {
 
     /// Where `session`'s calls go. A local host that cannot say whether it knows a placed session fails the call.
     async fn of(&self, session: &str) -> Result<&dyn Backend, Error> {
-        let Some(placed) = self.remote.links.placed.get(session) else {
-            return Ok(self.local.as_ref());
+        Ok(if self.remote_route(session).await?.is_some() {
+            &self.remote
+        } else {
+            self.local.as_ref()
+        })
+    }
+
+    /// Capture the placement before consulting the local host; it may be replaced during that call.
+    async fn remote_route(
+        &self,
+        session: &str,
+    ) -> Result<Option<(PlacementId, PlacedView)>, Error> {
+        let Some((claim, placed)) = self.remote.links.placed.claimed(session) else {
+            return Ok(None);
         };
         if self.local.status(session).await?.known {
             self.drop_collision(session, claim, &placed.node_name);
