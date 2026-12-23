@@ -11,6 +11,7 @@ pub mod http;
 pub mod launchers;
 pub mod overlord;
 pub mod programs;
+mod search;
 pub mod tools;
 pub mod vault;
 pub mod writes;

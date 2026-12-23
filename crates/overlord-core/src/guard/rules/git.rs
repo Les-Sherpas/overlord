@@ -12,12 +12,15 @@ use crate::guard::path::{basename, resolve, tilde};
 use crate::guard::target::in_scratch_area;
 use crate::guard::{Forced, ProtectedPush, RepoForm, Rule, Run, ScanKind};
 
+use super::channels::launch_store_paths;
 use super::context::{
     Check, Ctx, DefKey, HEADS_PREFIX, OPAQUE, SHORT_FLAGS, Stop, current_branch, deeper,
     documentalist, hit, holds_git_config, is_protected, orchestrator, prefixed, record, scratch,
     shell_line,
 };
+use super::dispatch::launch_path_args;
 use super::expand::split_words;
+use super::search::Search;
 use super::writes::outside_main;
 
 /// git's own commands: an alias by one of these names is never used.
@@ -35,6 +38,7 @@ const GIT_BUILTINS: &[&str] = &[
     "status",
     "log",
     "diff",
+    "grep",
     "add",
     "reset",
     "branch",
@@ -418,6 +422,14 @@ fn git_handed(args: &[String], ctx: &mut Ctx<'_>, mut handed: HandedConfig) -> C
         let mut words = split_words(&alias, &git_ctx)?;
         words.extend_from_slice(rest);
         return git_handed(&words, &mut inner, handed);
+    }
+    let private = if sub == "grep" {
+        Search::GitGrep.launch_store(rest, &cwd, ctx.probe)?
+    } else {
+        launch_store_paths(launch_path_args(rest), &cwd, ctx.probe)?
+    };
+    if private.is_some() {
+        return Ok(private);
     }
     let refused_git = record(
         ctx,

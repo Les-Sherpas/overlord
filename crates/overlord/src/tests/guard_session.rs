@@ -901,6 +901,14 @@ fn session_host_diagnostics_refuse_the_restore_store_even_for_main() {
                 json!({"command": "grep Ready /state/session-host.json"}),
             ),
             (
+                "bash",
+                json!({"command": "rg -g '*.json' Ready /state/session-host.json"}),
+            ),
+            (
+                "bash",
+                json!({"command": "rg --ignore-file /state/session-host.json Ready crates"}),
+            ),
+            (
                 "run_process",
                 json!({"command": "cat < session-host.json.tmp", "cwd": "/state"}),
             ),
@@ -939,6 +947,22 @@ fn session_host_diagnostics_refuse_the_restore_store_even_for_main() {
             (
                 "bash",
                 json!({"command": "grep -F /state/session-host.json notes.txt"}),
+            ),
+            (
+                "bash",
+                json!({"command": "rg --glob '*.rs' -F /state/session-host.json crates"}),
+            ),
+            (
+                "bash",
+                json!({"command": "grep -iC 2 /state/session-host.json notes.txt"}),
+            ),
+            (
+                "bash",
+                json!({"command": "git -C /w grep -m 1 -F /state/session-host.json -- crates"}),
+            ),
+            (
+                "bash",
+                json!({"command": "grep notes.txt -e /state/session-host.json"}),
             ),
             ("read", json!({"path": "/w/session-host.json.example"})),
             ("read", json!({"path": "/w/session-host.json"})),

@@ -88,6 +88,9 @@ fn main_of(env: &Env, key: &str) -> Option<String> {
 /// The supported read for host diagnostics in every workspace role.
 pub(crate) const LAUNCH_STORE_TOLD: &str = "The session host's restore store is private launch state. Use `overlord api get /sessions/<name>/status` for one session, or `overlord_status` for the workspace when your role has it. Neither exposes the launch environment.";
 
+/// Raw command text is ambiguous: an apparent store path may only be a search pattern.
+pub(crate) const LAUNCH_STORE_CHECKER_UNAVAILABLE: &str = "overlord guard: refused before it ran (rule `session-host-reach`)\nThe checker is unavailable and cannot tell whether this command opens the private restore store or only mentions its path. Retry once the checker answers. For host metadata, use `overlord api get /sessions/<name>/status`.";
+
 /// The tool input field that holds the text the fallback reads.
 fn fallback_field(tool: &str) -> Option<&'static str> {
     match tool {

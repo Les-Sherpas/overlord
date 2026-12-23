@@ -305,7 +305,13 @@ describe("overlord-merge-guard when `overlord guard check` cannot answer", () =>
     const { handler } = failing(true, "synthetic checker outage");
     process.env["OVERLORD_STATE_DIR"] = "/state";
     const refusal = { block: true, reason: expect.stringContaining("/sessions/<name>/status") };
-    expect(await handler("bash", { command: "jq keys /state/session-host.json" })).toEqual(refusal);
+    const unavailable = { block: true, reason: expect.stringContaining("checker is unavailable") };
+    expect(await handler("bash", { command: "jq keys /state/session-host.json" })).toEqual(
+      unavailable,
+    );
+    expect(
+      await handler("bash", { command: "rg --glob '*.rs' -F /state/session-host.json crates" }),
+    ).toEqual(unavailable);
     expect(await handler("read", { path: "/state/session-host.json.tmp" })).toEqual(refusal);
     expect(await handler("read", { path: "/work/session_host.rs" })).toBeUndefined();
     expect(

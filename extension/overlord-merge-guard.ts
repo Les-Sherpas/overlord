@@ -117,7 +117,7 @@ function fallbackRefusal(tool: string, input: unknown, main: boolean, cwd: strin
       field !== undefined,
     )
   ) {
-    return LAUNCH_STORE_REASON;
+    return field === undefined ? LAUNCH_STORE_REASON : LAUNCH_STORE_CHECKER_UNAVAILABLE;
   }
   if (field === undefined || text === null) {
     return null;
@@ -133,6 +133,11 @@ function fallbackRefusal(tool: string, input: unknown, main: boolean, cwd: strin
 const LAUNCH_STORE_REASON = [
   "overlord guard: refused before it ran (rule `session-host-reach`)",
   "The session host's restore store is private launch state. Use `overlord api get /sessions/<name>/status` for one session, or `overlord_status` for the workspace when your role has it. Neither exposes the launch environment.",
+].join("\n");
+
+const LAUNCH_STORE_CHECKER_UNAVAILABLE = [
+  "overlord guard: refused before it ran (rule `session-host-reach`)",
+  "The checker is unavailable and cannot tell whether this command opens the private restore store or only mentions its path. Retry once the checker answers. For host metadata, use `overlord api get /sessions/<name>/status`.",
 ].join("\n");
 
 /** The refusal the fallback gives every session, worded as the binary's (`guard/session.rs` `MERGE_TOLD`); the line

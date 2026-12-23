@@ -158,6 +158,16 @@ pub fn check(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error
             });
             let state = cells.state(failing);
             let mut out = match hit {
+                Some(hit)
+                    if private_launch_store(&hit)
+                        && matches!(tool, "bash" | "run_process" | "eval") =>
+                {
+                    block_reply(
+                        &hit,
+                        super::session::LAUNCH_STORE_CHECKER_UNAVAILABLE,
+                        state,
+                    )
+                }
                 Some(hit) => block_reply(&hit, &reason(&hit, standing.as_ref()), state),
                 None => pass_reply(state),
             };
