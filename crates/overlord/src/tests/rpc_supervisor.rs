@@ -22,6 +22,7 @@ use crate::rpc::agent_commands::{AgentCommand, QueuedMessageQueue};
 use crate::rpc::backend::{ReassignChild, ReassignTarget};
 use crate::rpc::hosting::records_on;
 use crate::rpc::on_runtime::OnRuntime;
+use crate::rpc::owner_review::ReviewSink;
 use crate::rpc::supervisor::process::{Launch, Processes, Spawned};
 use crate::rpc::supervisor::store::{ProcessReader, StoredEntry, read_store, write_store};
 use crate::rpc::supervisor::tmpdir::{ORPHAN_AGE, ROOT_NAME as TMP_ROOT_NAME};
@@ -34,9 +35,12 @@ use crate::store::sessions::{NewSession, NoRecord, add_worker, no_record, retire
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::tests::fake_agent::FakeProcesses;
 use crate::tests::fake_agent::script::{Assistant, Block, BlockKind, On, Script, Tool, Turn};
-use overlord_core::{Error, FakeClock};
+use overlord_core::{Clock, Error, FakeClock};
 use overlord_db::{Db, testdb};
-use overlord_node_proto::session::{AskReply, SpawnSpec, StreamingBehavior};
+use overlord_node_proto::session::{
+    AskReply, OwnerReviewMethod, OwnerReviewRequest, OwnerReviewVerdict, SpawnSpec,
+    StreamingBehavior,
+};
 use rustix::process::Signal;
 use serde_json::{Value, json};
 use support::{
@@ -2078,6 +2082,200 @@ async fn moves_a_settled_child_into_a_directory_confirmed_by_its_cwd_and_refuses
 }
 
 // the quiet point (new)
+
+#[tokio::test]
+async fn owner_review_delivers_one_native_completion_after_lookup_and_save_failures() {
+    let fake = Fake::new();
+    let cache = fake.root().join("review.json");
+    let fake = fake
+        .with("FAKE_AGENT_OWNER_REVIEW_CACHE", cache.to_string_lossy())
+        .with("FAKE_AGENT_DROP_REVIEW_LOOKUP", "1");
+    let clock = clock();
+    let (sup, logs, _) = supervisor(&fake, &clock, |opts| {
+        opts.hibernate_after = Some(Duration::from_secs(60));
+    });
+    let (tx, mut receipts) = tokio::sync::mpsc::unbounded_channel();
+    let (admit_tx, mut admissions) = tokio::sync::mpsc::unbounded_channel();
+    let fail_save = AtomicBool::new(true);
+    let fail_admit = AtomicBool::new(true);
+    sup.set_review_sink(
+        ReviewSink::new(move |_, _, receipt, _| {
+            if fail_save.swap(false, Ordering::Relaxed) {
+                return Err(Error::internal("test store temporarily busy"));
+            }
+            tx.send(receipt.clone()).map_err(Error::internal)
+        })
+        .with_admission(move |_, _, run_id, _| {
+            admit_tx.send(run_id.to_owned()).map_err(Error::internal)?;
+            if fail_admit.swap(false, Ordering::Relaxed) {
+                return Err(Error::internal("test admission store temporarily busy"));
+            }
+            Ok(())
+        }),
+    )
+    .unwrap();
+    let mut launch = spec(&fake);
+    launch.env.insert("OVERLORD_SESSION".into(), SESSION.into());
+    launch.env.insert("OVERLORD_KEY".into(), "/project".into());
+    sup.start(&launch).await.unwrap();
+    let pid = pid_of(&sup).await;
+
+    let request = OwnerReviewRequest {
+        workspace: "/project".to_owned(),
+        repository: "owner/repo".to_owned(),
+        pull_request: 5,
+        method: OwnerReviewMethod::OmpReview,
+        slot_no: 1,
+        head: "a".repeat(40),
+        merge_base: "b".repeat(40),
+        incarnation: 2,
+        epoch: 3,
+    };
+    let expired = sup
+        .node_owner_review(SESSION, &request, "expired-run", 1_800_000_000_000)
+        .await
+        .unwrap_err();
+    assert!(matches!(expired, Error::Refused { .. }));
+    assert!(expired.message().contains("expired before dispatch"));
+
+    let unsupported = OwnerReviewRequest {
+        method: OwnerReviewMethod::OcrDelegate,
+        ..request.clone()
+    };
+    let refused = sup.owner_review(SESSION, &unsupported).await.unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("managed OCR delegate is unavailable")
+    );
+
+    let wrong_workspace = OwnerReviewRequest {
+        workspace: "/another-project".to_owned(),
+        ..request.clone()
+    };
+    let refused = sup
+        .owner_review(SESSION, &wrong_workspace)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, Error::Refused { .. }));
+    assert!(refused.message().contains("not the managed owner session"));
+
+    let refused = sup.owner_review(SESSION, &request).await.unwrap_err();
+    assert_eq!(refused.message(), "test admission store temporarily busy");
+    let failed_run = admissions.try_recv().unwrap();
+
+    let run_id = sup.owner_review(SESSION, &request).await.unwrap();
+    assert_ne!(failed_run, run_id);
+    assert_eq!(admissions.try_recv().unwrap(), run_id);
+    let overlap = sup.owner_review(SESSION, &request).await.unwrap_err();
+    assert!(matches!(overlap, Error::Refused { .. }));
+    assert!(overlap.message().contains("already admitted"));
+    clock.advance(Duration::from_secs(60));
+    assert!(
+        sup.hibernate_idle().await.is_empty(),
+        "the native admission must keep its child awake"
+    );
+    let mut cached = json!({
+        "type": "owner_review_receipt",
+        "version": 1,
+        "runId": run_id,
+        "sessionId": "fake",
+        "method": "omp-review",
+        "repository": request.repository,
+        "pullRequest": request.pull_request,
+        "head": request.head,
+        "mergeBase": request.merge_base,
+        "startedAt": "2026-12-23T09:00:00.000Z",
+        "completedAt": "2026-12-23T09:01:00.000Z",
+        "verdict": "findings",
+        "openFindings": 1,
+        "summary": "The native review found a regression.",
+    });
+    let mut forged = cached.clone();
+    forged["verdict"] = json!("clean");
+    forged["openFindings"] = json!(0);
+    std::fs::write(&cache, cached.to_string()).unwrap();
+
+    fake.processes.emit(pid, &forged);
+    until_logged(&sup, SESSION, &fake, |command| {
+        command["type"] == "take_owner_review_receipt"
+    })
+    .await;
+    clock.advance(Duration::from_secs(30));
+    logs.until(&format!(
+        "rpc {SESSION}: retrying owner review receipt delivery: test store temporarily busy"
+    ))
+    .await;
+    assert!(
+        sup.hibernate_idle().await.is_empty(),
+        "the retained receipt must keep its child awake"
+    );
+    std::fs::remove_file(&cache).unwrap();
+    clock.advance(ms(1_000));
+    let received = tokio::time::timeout(ms(2_000), receipts.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(received.run_id, run_id);
+    assert_eq!(received.verdict, OwnerReviewVerdict::Findings);
+    assert_eq!(received.open_findings, 1);
+    let commands = recorded(&fake);
+    let native: Vec<_> = commands
+        .iter()
+        .filter(|command| command["type"] == "owner_review")
+        .map(|command| (&command["runId"], &command["expiresAtMs"]))
+        .collect();
+    assert_eq!(native, [(&json!(run_id), &json!(1_800_000_030_000_u64))]);
+    assert_eq!(
+        commands
+            .iter()
+            .filter(|command| command["type"] == "take_owner_review_receipt")
+            .count(),
+        2,
+        "retry the native lookup, never the review"
+    );
+
+    // A tighter remote envelope is passed unchanged to OMP.
+    let deadline = Duration::try_from_secs_f64(clock.now()).unwrap() + Duration::from_secs(1);
+    let deadline = u64::try_from(deadline.as_millis()).unwrap();
+    let next = sup
+        .node_owner_review(SESSION, &request, "next", deadline)
+        .await
+        .unwrap();
+    let remote = until_logged(&sup, SESSION, &fake, |command| {
+        command["type"] == "owner_review" && command["runId"] == next
+    })
+    .await;
+    assert_eq!(remote["expiresAtMs"], deadline);
+    assert!(
+        matches!(
+            admissions.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ),
+        "an invalid, overlapping, or centrally admitted start must not register locally"
+    );
+
+    // A genuine cached object from a different OMP conversation is not an owner review here.
+    cached["runId"] = json!(next);
+    cached["sessionId"] = json!("other-conversation");
+    std::fs::write(&cache, cached.to_string()).unwrap();
+    fake.processes.emit(pid, &cached);
+    logs.until(&format!(
+        "rpc {SESSION}: owner review receipt not accepted: native owner review receipt does not match its admission"
+    ))
+    .await;
+    assert!(matches!(
+        receipts.try_recv(),
+        Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+    ));
+    clock.advance(Duration::from_secs(60));
+    assert_eq!(
+        sup.hibernate_idle().await,
+        [SESSION],
+        "settled review reads no longer keep the child awake"
+    );
+    sup.stop(SESSION).await.unwrap();
+}
 
 #[tokio::test]
 async fn the_handshake_filter_keeps_the_quiet_events() {

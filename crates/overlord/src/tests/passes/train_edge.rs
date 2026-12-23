@@ -36,7 +36,7 @@ async fn new_commits_the_train_already_holds_move_the_row_to_the_new_head_and_te
         vec![(5, HEAD_C.to_owned()), (6, HEAD_B.to_owned())]
     );
     assert_eq!(slot_with_pr(&fx, 5).head_sha, HEAD_C);
-    assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Ready);
+    assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Preparing);
     assert!(
         events_of(&fx, 5)
             .iter()

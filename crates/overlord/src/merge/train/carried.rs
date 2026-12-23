@@ -425,7 +425,9 @@ pub fn set_carried_head(
                 train.name()
             )));
         }
-        set_head(db, key, slot_no, head, now)?;
+        if let Some(slot) = slot_of_no(db, key, slot_no)? {
+            update_carried_slot_head(db, &slot, head, now)?;
+        }
         event(db, key, slot_no, now, event_kind::CARRIED_HEAD, head)
     })
 }
@@ -501,8 +503,8 @@ pub fn carried_settled_outside(
     })
 }
 
-/// A carried slot that gained commits the train does not contain, when its train merged: back to `ready` on its new
-/// head, its row ended.
+/// A carried slot whose head the merged train did not contain returns to the queue on that head, without carrying
+/// readiness across a head change.
 pub fn carried_left_behind(
     db: &Db,
     key: &str,
@@ -512,13 +514,23 @@ pub fn carried_left_behind(
 ) -> Result<Option<Slot>, Error> {
     db.tx(|_| {
         let why = format!("{} merged without its commits {head}", m.train_name());
-        let back = requeue_carried(db, key, m, "head-moved", "left-behind", &why, now)?;
-        // `requeue_carried` just set `updated_ts` to `now`: writing it again with the head changes nothing more.
-        if let Some(s) = &back {
-            set_head(db, key, s.slot_no, head, now)?;
-        }
-        Ok(back)
+        let Some(back) = requeue_carried(db, key, m, "head-moved", "left-behind", &why, now)?
+        else {
+            return Ok(None);
+        };
+        update_carried_slot_head(db, &back, head, now)?;
+        slot_of_no(db, key, back.slot_no)
     })
+}
+
+fn update_carried_slot_head(db: &Db, slot: &Slot, head: &str, now: f64) -> Result<(), Error> {
+    if head != slot.head_sha {
+        set_head(db, &slot.workspace, slot.slot_no, head, now)?;
+        if slot.state == SlotState::Ready {
+            set_state(db, slot, SlotState::Preparing, slot.note.as_deref(), now)?;
+        }
+    }
+    Ok(())
 }
 
 /// [`set_carried_head`] for the train whose slot `train` is: refused unless that slot is still a train to change.

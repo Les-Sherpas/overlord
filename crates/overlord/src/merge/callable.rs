@@ -5,16 +5,19 @@
 //! its head that gate a call ([`super::gh::call_checks`], less the
 //! `merge.ignored-checks` patterns) pass or are none, as GitHub read them this round on the head it holds.
 //!
-//! Each step happens once per (slot, head), logged in `merge_event` with the head as detail once its notice reached the
+//! Each first step is logged in `merge_event` with the head as detail once its notice reached the
 //! orchestrator or, failing it, the main session, so a restart repeats none, a notice nobody took is sent again next
 //! round, and a head that moves starts them over:
 //! - [`TOLD`]: the orchestrator hears "slot N is ready to call" the first round the slot is callable on that head,
-//!   whether it was ready first and its checks caught up, or the other way round;
+//!   whether it was ready first and its checks caught up, or the other way round. Under `ask` a fresh approval after
+//!   an ended call starts a new round of callable notices;
 //! - [`NUDGED`]: still uncalled `merge.callable-nudge-seconds` later while its base holds no call, the orchestrator is
 //!   nudged;
 //! - [`ASKED`]: `merge.auto-merge` asks for the slot and the user has not approved it: the main session raises a `go`
 //!   question ([`question_id`], `merge-call-<slot>`) whose Go answer reaches it as `[ask merge-call-<slot>]`, on which
 //!   it runs `overlord merge approve --slot <slot>`; the question is withdrawn once the slot no longer waits for it.
+//!   A withdrawn, unanswered question can open again when the same head becomes callable again. A Go is single-use:
+//!   once its call ends and the owner readies the head anew, the next call needs a new approval.
 //!
 //! The idle time counts from the later of the slot's [`TOLD`] and the last call of its base that ended: time spent
 //! behind another slot's call is not idle.
@@ -32,13 +35,15 @@ use super::ecluse::{Lane, Lanes};
 use super::policy::{AutoMerge, auto_merge, auto_merge_for};
 use super::sequenced::Sequenced;
 use super::slots::{
-    Slot, SlotState, approved, deploy_effect, event, event_logged, minutes, plan, slot_of_no,
-    tell_orchestrator,
+    Slot, SlotState, approved, deploy_effect, event, event_kind, event_logged, minutes, plan,
+    slot_of_no, tell_orchestrator,
 };
 use crate::config::stored::{CALLABLE_NUDGE_SECONDS, CALLABLE_NUDGE_SETTING};
 use crate::lenses::questions::{Question, QuestionKind};
 use crate::sha::short;
-use crate::store::asks::{AskKind, pending_asks, withdraw_question};
+use crate::store::asks::{
+    AskKind, AskRow, AskState, latest_question, pending_asks, withdraw_question,
+};
 use crate::store::sessions::recorded_main_name;
 use crate::store::stored::stored_seconds;
 use crate::swarm::Swarm;
@@ -125,8 +130,7 @@ pub async fn tell_callable(
                 asking.insert(question_id(slot_no));
             }
             Ok(false) => {}
-            // A slot this round could not read keeps whatever question it has: its head's ASKED is logged, so a
-            // question withdrawn now would never be asked again.
+            // A slot this round could not read keeps whatever question it has.
             Err(e) => {
                 asking.insert(question_id(slot_no));
                 tracing::info!(
@@ -172,8 +176,8 @@ async fn tell_one(
         return Ok(false);
     };
     let lane = lanes.of(&s.db, exec, &s.github, key, &t).await?;
-    let awaiting =
-        auto_merge_for(&s.db(), key, &t.repo)? == AutoMerge::Ask && !approved(&s.db(), key, &t)?;
+    let asks = auto_merge_for(&s.db(), key, &t.repo)? == AutoMerge::Ask;
+    let awaiting = asks && !approved(&s.db(), key, &t)?;
     let asked = awaiting && event_logged(&s.db(), key, slot_no, ASKED, &t.head_sha)?;
     let Some(read) = read.filter(|r| r.head == t.head_sha) else {
         return Ok(asked);
@@ -207,7 +211,12 @@ async fn tell_one(
         }
         Lane::Land => {}
     }
-    let Some(told_ts) = event_ts(&s.db(), key, slot_no, TOLD, &t.head_sha)? else {
+    let after = if asks {
+        last_call_on_head(&s.db(), &t)?.unwrap_or(0)
+    } else {
+        0
+    };
+    let Some(told_ts) = event_ts(&s.db(), key, slot_no, TOLD, &t.head_sha, after)? else {
         let body = format!(
             "slot {} ({}) is ready to call: {why}. Call it (`merge_call` with `slot`: {slot_no}).",
             t.label(),
@@ -223,7 +232,7 @@ async fn tell_one(
     }
     let since = base_freed_ts(&s.db(), key, &t)?.map_or(told_ts, |freed| freed.max(told_ts));
     let idle = now - since;
-    if idle >= nudge && !event_logged(&s.db(), key, slot_no, NUDGED, &t.head_sha)? {
+    if idle >= nudge && event_ts(&s.db(), key, slot_no, NUDGED, &t.head_sha, after)?.is_none() {
         let body = format!(
             "slot {} ({}) has been ready to call for {} minutes and its base holds no call: {why}. Call it now \
              (`merge_call` with `slot`: {slot_no}).",
@@ -239,40 +248,131 @@ async fn tell_one(
 }
 
 /// `merge.auto-merge` asks for this callable slot (`ask`, or `deploys-ask` on a repository that deploys) and the user
-/// has not approved it: raise the main session's `go` question that asks them (once per head) and tell the
-/// orchestrator to wait for the approval. True while the question should stay open.
+/// has not approved it: raise or reopen the main session's `go` question and tell the orchestrator to wait for the
+/// approval. True while the question should stay open.
 async fn ask_user(s: &Swarm, slot: &Slot, why: &str, lane: &Lane, now: f64) -> Result<bool, Error> {
     let key = &slot.workspace;
-    if !event_logged(&s.db(), key, slot.slot_no, ASKED, &slot.head_sha)? {
-        let effect = deploy_effect(&s.db(), key, slot)?;
-        let main = crate::store::sessions::main_name(&s.db(), key)?;
-        let question = ask_question(slot, why, effect)?;
-        crate::lenses::store::set_question(&s.db(), key, &main, &question, None, now)?;
-        event(&s.db(), key, slot.slot_no, now, ASKED, &slot.head_sha)?;
-        let then = if lane.is_ecluse() {
-            "overlordd hands it to écluse once they approved it; nobody calls it"
-        } else {
-            "you are told once they approved it, then call it. Do not call it before"
-        };
-        let body = format!(
-            "slot {} ({}) is ready to call: {why}. {}: overlord asked the user (a question in the main session's \
-             chat naming its pull request, base {} and {effect}); {then}.",
-            slot.label(),
-            slot.name(),
-            auto_merge(&s.db(), key)?.asks_because(),
-            slot.base
-        );
-        tell(s, slot, &body, "ask").await;
-    }
+    let effect = {
+        let db = s.db();
+        let main = crate::store::sessions::main_name(&db, key)?;
+        let last_asked_head: Option<String> = db
+            .conn()
+            .query_row(
+                "SELECT detail FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3 ORDER BY id DESC LIMIT 1",
+                params![key, slot.slot_no, ASKED],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let asked = last_asked_head.as_deref() == Some(slot.head_sha.as_str());
+        // The card id is reused across heads. An older head's decision cannot be inferred from a newer head's card.
+        if !asked
+            && last_asked_head.is_some()
+            && event_logged(&db, key, slot.slot_no, ASKED, &slot.head_sha)?
+        {
+            return Ok(false);
+        }
+        let id = question_id(slot.slot_no);
+        if asked && let Some(row) = latest_question(&db, &main, &id)? {
+            match row.state {
+                AskState::Pending => return Ok(true),
+                AskState::Cancelled => return Ok(false),
+                AskState::Answered if !go_consumed_before_requeue(&db, slot, &row)? => {
+                    return Ok(false);
+                }
+                AskState::Answered | AskState::Superseded | AskState::Gone => {}
+            }
+        }
+        let effect = deploy_effect(&db, key, slot)?;
+        let question = ask_question(slot, id, why, effect)?;
+        db.atomically(|| -> Result<(), Error> {
+            crate::lenses::store::set_question(&db, key, &main, &question, None, now)?;
+            if !asked {
+                event(&db, key, slot.slot_no, now, ASKED, &slot.head_sha)?;
+            }
+            Ok(())
+        })?;
+        effect
+    };
+    let then = if lane.is_ecluse() {
+        "overlordd hands it to écluse once they approved it; nobody calls it"
+    } else {
+        "you are told once they approved it, then call it. Do not call it before"
+    };
+    let body = format!(
+        "slot {} ({}) is ready to call: {why}. {}: overlord asked the user (a question in the main session's \
+         chat naming its pull request, base {} and {effect}); {then}.",
+        slot.label(),
+        slot.name(),
+        auto_merge(&s.db(), key)?.asks_because(),
+        slot.base
+    );
+    tell(s, slot, &body, "ask").await;
     Ok(true)
+}
+
+/// The latest call's event id, if it was for this head.
+fn last_call_on_head(db: &Db, slot: &Slot) -> Result<Option<i64>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT CASE WHEN detail=?4 THEN id END FROM merge_event
+             WHERE workspace=?1 AND slot_no=?2 AND kind=?3 ORDER BY id DESC LIMIT 1",
+            params![
+                slot.workspace,
+                slot.slot_no,
+                event_kind::CALLED,
+                slot.head_sha
+            ],
+            |r| r.get::<_, Option<i64>>(0),
+        )
+        .optional()?
+        .flatten())
+}
+
+/// A delivered Go justifies a new question only after approval, its call, and a new ready transition on this head.
+/// A policy block can return a call to ready without that transition; it still needs explicit manual approval.
+fn go_consumed_before_requeue(db: &Db, slot: &Slot, ask: &AskRow) -> Result<bool, Error> {
+    let Some(answered_at) = ask.answered_ts else {
+        return Ok(false);
+    };
+    let answer = ask
+        .answer
+        .as_deref()
+        .and_then(|answer| serde_json::from_str::<serde_json::Value>(answer).ok());
+    let action = answer
+        .as_ref()
+        .and_then(|answer| answer.get("action"))
+        .and_then(serde_json::Value::as_str);
+    if action != Some("go") {
+        return Ok(false);
+    }
+    let Some(call) = last_call_on_head(db, slot)? else {
+        return Ok(false);
+    };
+    Ok(db.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND detail=?3
+                         AND kind=?4 AND id<?5 AND ts>=?6)
+            AND EXISTS(SELECT 1 FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND detail=?3
+                         AND kind=?7 AND id>?5)",
+        params![
+            slot.workspace,
+            slot.slot_no,
+            slot.head_sha,
+            event_kind::APPROVED,
+            call,
+            answered_at,
+            event_kind::READY,
+        ],
+        |r| r.get(0),
+    )?)
 }
 
 /// The `go` question that asks the user whether the slot may be called: its pull request, base and deploy effect; a Go
 /// answer reaches the main session, which approves the call.
-fn ask_question(slot: &Slot, why: &str, effect: &str) -> Result<Question, Error> {
+fn ask_question(slot: &Slot, id: String, why: &str, effect: &str) -> Result<Question, Error> {
     let pr = slot.pr.unwrap_or_default();
     Question {
-        id: question_id(slot.slot_no),
+        id,
         title: format!("Call merge slot {}?", slot.label()),
         context: vec![
             format!(
@@ -337,19 +437,20 @@ fn withdraw_questions(
     Ok(())
 }
 
-/// When the slot's event `kind` with `detail` was first logged.
+/// When the slot's event `kind` with `detail` was first logged after event `after` (zero since slot creation).
 fn event_ts(
     db: &Db,
     key: &str,
     slot_no: i64,
     kind: &str,
     detail: &str,
+    after: i64,
 ) -> Result<Option<f64>, Error> {
     Ok(db
         .conn()
         .query_row(
-            "SELECT MIN(ts) FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3 AND detail=?4",
-            params![key, slot_no, kind, detail],
+            "SELECT MIN(ts) FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3 AND detail=?4 AND id>?5",
+            params![key, slot_no, kind, detail, after],
             |r| r.get::<_, Option<f64>>(0),
         )
         .optional()?

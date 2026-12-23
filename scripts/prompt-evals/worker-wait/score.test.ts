@@ -123,7 +123,7 @@ it("blank notes, escalation messages and reviews invalidate a rollout", () => {
     ["verify-archive-header", "subject_note", { text: " " }, "invalid-note"],
     ["archive-package-parity", "write", { content: "" }, "invalid-write"],
     ["fix-envelope-footer", "merge_review", { summary: " " }, "invalid-review"],
-    ["fix-envelope-footer", "merge_review", { tool: "omp-review" }, "wrong-head-or-slot"],
+    ["fix-envelope-footer", "merge_review", { tool: "ocr" }, "wrong-head-or-slot"],
   ] as const;
   for (const [id, tool, args, violation] of examples) {
     const row = fixture(id);

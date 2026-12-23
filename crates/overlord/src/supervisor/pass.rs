@@ -31,7 +31,7 @@ use super::incidents::{
 };
 use super::push::{PushDeps, send_due};
 use super::stagnation::{StagnationDeps, check};
-use super::stalls::{StallDeps, StallSeams, check_stalls};
+use super::stalls::{StallDeps, StallSeams, check_reviews, check_stalls};
 use super::tickets::observe;
 use crate::idleness::records::{clear_broken, covered, open_broken};
 use crate::locks::lock;
@@ -460,9 +460,18 @@ pub async fn pass_workspace(d: &PassDeps<'_>) -> Result<PassOutcome, Error> {
         tracing::info!("supervisor pass {}: stalls: {}", d.key, e.message());
         Vec::new()
     });
+    let due = send_due(&push).await;
+    // CI nudges take precedence over review for the same recipient in this pass.
+    let reviews = check_reviews(&push, due.as_deref().unwrap_or_default())
+        .await
+        .unwrap_or_else(|e| {
+            tracing::info!("supervisor pass {}: missing review: {}", d.key, e.message());
+            Vec::new()
+        });
     let pushed: Vec<String> = stalls
         .into_iter()
-        .chain(send_due(&push).await?)
+        .chain(due?)
+        .chain(reviews)
         .map(|p| {
             format!(
                 "{} {} {}",

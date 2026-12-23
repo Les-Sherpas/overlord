@@ -24,6 +24,7 @@ use crate::store::tickets::{open_of_session, record_of};
 use crate::store::workspaces::workspace_keys;
 use crate::swarm::Swarm;
 use crate::swarm::reconcile::{Live, live_of};
+use crate::swarm::waiting_on::needs_review_for_gate;
 
 /// The cause code of the card a gate opens.
 pub const UNDECLARED_STOP: &str = "undeclared-stop";
@@ -256,9 +257,7 @@ async fn gate_session(
         GateVerdict::Undeclared => {
             {
                 let db = s.db();
-                if blockers::handoff_wake_explains_stop(&db, key, &slug, last)? {
-                    clear_broken(&db, key, &slug, UNDECLARED_STOP, now)?;
-                    forget_carried_rung(&db, key, &slug)?;
+                if clear_explained_stop(&db, key, &slug, last, now)? {
                     return Ok(());
                 }
             }
@@ -296,6 +295,24 @@ async fn gate_session(
         }
     }
     Ok(())
+}
+
+fn clear_explained_stop(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    last: f64,
+    now: f64,
+) -> Result<bool, Error> {
+    // Missing review is actionable, not a held wait; the supervisor owns its deduplicated nudges.
+    if !blockers::handoff_wake_explains_stop(db, key, slug, last)?
+        && !needs_review_for_gate(db, key, slug, now)?
+    {
+        return Ok(false);
+    }
+    clear_broken(db, key, slug, UNDECLARED_STOP, now)?;
+    forget_carried_rung(db, key, slug)?;
+    Ok(true)
 }
 
 /// A working session past its open `undeclared-stop` card: its newest activity (`last`: a turn, a tool call or its
@@ -385,4 +402,111 @@ fn forget_carried_rung(db: &Db, key: &str, slug: &str) -> Result<(), Error> {
         ],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use overlord_db::testdb;
+
+    use super::*;
+    use crate::store::workspaces::{WorkspaceFields, init_workspace};
+    use crate::swarm::waiting_on::{WaitingKind, waiting_on_one};
+
+    #[test]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invalid gate fixtures must fail the test"
+    )]
+    fn actionable_review_clears_a_stale_undeclared_stop_and_forgets_its_rung() {
+        let db = testdb();
+        let key = "/test/gate-review";
+        let slug = "ticket";
+        init_workspace(&db, key, "Lead", 1.0, &WorkspaceFields::default()).unwrap();
+        db.conn()
+            .execute(
+                "INSERT INTO subjects (workspace, slug, title, session, created_ts)
+                 VALUES (?1, ?2, 'Ticket', 'Lead', 1)",
+                [key, slug],
+            )
+            .unwrap();
+        let old = open_broken(
+            &db,
+            key,
+            slug,
+            BlockerKind::BrokenAgent,
+            UNDECLARED_STOP,
+            "old stop",
+            None,
+            2.0,
+        )
+        .unwrap();
+        blockers::set_rung(&db, key, old, 2).unwrap();
+        blockers::clear(&db, key, old, "overlord", "recovered: working again", 3.0).unwrap();
+        let stale = open_broken(
+            &db,
+            key,
+            slug,
+            BlockerKind::BrokenAgent,
+            UNDECLARED_STOP,
+            "new stop",
+            None,
+            4.0,
+        )
+        .unwrap();
+        assert!(!clear_explained_stop(&db, key, slug, 5.0, 6.0).unwrap());
+
+        db.conn()
+            .execute(
+                "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha,
+                                         state, ordered_ts, updated_ts)
+                 VALUES (?1, 1, 'o/r', 'main', 9, ?2, 'Lead', '1111111111111111111111111111111111111111',
+                         'preparing', 7, 7)",
+                [key, slug],
+            )
+            .unwrap();
+        let wait = blockers::raise(
+            &db,
+            key,
+            &blockers::NewBlocker {
+                slug,
+                kind: BlockerKind::Wait,
+                name: "timeout",
+                target: None,
+                prose: "real wait",
+                detail: None,
+                owner: None,
+                raised_by: "Lead",
+                next_ts: Some(20.0),
+                every_s: None,
+            },
+            8.0,
+        )
+        .unwrap()
+        .0;
+        assert!(!clear_explained_stop(&db, key, slug, 8.0, 9.0).unwrap());
+        blockers::clear(&db, key, wait, "overlord", "done", 10.0).unwrap();
+
+        // The usual status still shows the open card; only the gate ignores its own stale incident.
+        assert_eq!(
+            waiting_on_one(&db, key, slug, 11.0).unwrap().unwrap().kind,
+            WaitingKind::Blocker
+        );
+        assert!(clear_explained_stop(&db, key, slug, 10.0, 11.0).unwrap());
+        assert_eq!(
+            blockers::get(&db, key, stale).unwrap().unwrap().cleared_ts,
+            Some(11.0)
+        );
+        assert_eq!(
+            blockers::get(&db, key, old)
+                .unwrap()
+                .unwrap()
+                .outcome
+                .as_deref(),
+            Some("declared after recovered: working again")
+        );
+        assert_eq!(
+            waiting_on_one(&db, key, slug, 11.0).unwrap().unwrap().kind,
+            WaitingKind::MergeNeedsReview
+        );
+    }
 }

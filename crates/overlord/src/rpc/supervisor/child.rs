@@ -18,8 +18,8 @@ use tokio::sync::{OnceCell, mpsc, oneshot, watch};
 use super::process::{Exit, Launch, Spawned};
 use super::{
     BRIEF_PROMPT_TIMEOUT, COMMAND_TIMEOUT, CUT_TURN_PROMPT, ChildRef, Entry, LogFn, Mode, Nap,
-    QUIET_EVENTS, READY_TIMEOUT, ReassignTerm, ReplyKind, RestartFailure, State, Supervisor,
-    TermAdmission, exited_mid_turn, str_of,
+    QUIET_EVENTS, READY_TIMEOUT, ReassignTerm, ReplyKind, RestartFailure, ReviewStart, State,
+    StdinLine, Supervisor, TermAdmission, exited_mid_turn, str_of,
 };
 use crate::daemon::events::DaemonEvent;
 use crate::locks::lock;
@@ -157,6 +157,7 @@ fn response_frame(entry: &mut Entry, session: &str, current: bool, frame: &Map<S
         ReplyKind::Command => None,
         ReplyKind::PromptAck => Some("prompt"),
         ReplyKind::ModelSwitch => Some("set_model"),
+        ReplyKind::OwnerReview(command) => Some(command),
     };
     if expected.is_some_and(|expected| !current || command != Some(expected) || success.is_none()) {
         entry.pending.insert(request_id, reply);
@@ -194,7 +195,7 @@ struct ChildIds {
 struct ChildIo {
     process: Exit,
     stdin: Box<dyn AsyncWrite + Send + Unpin>,
-    queued: mpsc::UnboundedReceiver<String>,
+    queued: mpsc::UnboundedReceiver<StdinLine>,
     stdout: Box<dyn AsyncRead + Send + Unpin>,
     stderr: Box<dyn AsyncRead + Send + Unpin>,
     stderr_ring: Arc<Mutex<VecDeque<String>>>,
@@ -649,6 +650,7 @@ impl Supervisor {
             exited,
             exit_proved: Arc::clone(&exit_proved),
             term,
+            owner_review: None,
         });
         entry.pid = Some(pid);
         entry.argv = argv;
@@ -690,10 +692,11 @@ impl Supervisor {
         } = io;
         let log = Arc::clone(&self.0.opts.log);
         tokio::spawn(pump_stdin(
+            self.clone(),
             session.to_owned(),
+            ids,
             stdin,
             queued,
-            Arc::clone(&log),
         ));
         let reader = tokio::spawn(self.clone().read_frames(session.to_owned(), ids, stdout));
         tokio::spawn(collect_stderr(session.to_owned(), stderr, stderr_ring, log));
@@ -1164,9 +1167,14 @@ impl Supervisor {
             child_id,
             pid,
         } = ids;
-        let Some(kind) = frame.get("type").and_then(Value::as_str).map(str::to_owned) else {
+        let Some(kind) = frame.get("type").and_then(Value::as_str) else {
             return;
         };
+        // Reserved transport hint, never a watch event or evidence by itself.
+        if kind == "owner_review_receipt" {
+            self.review_wake(session, entry_id, child_id, &frame);
+            return;
+        }
         // What this frame makes due for the daemon's passes, published once the state lock is released.
         let mut published = None;
         let call = 'locked: {
@@ -1176,16 +1184,18 @@ impl Supervisor {
             };
             let current = entry.child.as_ref().is_some_and(|c| c.child_id == child_id);
             if current {
-                published = self.track_call(entry, &kind, &frame);
+                published = self.track_call(entry, kind, &frame);
             }
             if !typed(&frame) {
                 // A session event whose fields the schema types otherwise (`message` is an object on message frames).
                 self.relay(entry, session, pid, frame);
                 break 'locked None;
             }
-            match kind.as_str() {
+            match kind {
                 "ready" => {
-                    ready_frame(entry, &frame);
+                    if current && entry.ready_waiter.is_some() {
+                        ready_frame(entry, &frame);
+                    }
                     None
                 }
                 "response" => {
@@ -1501,18 +1511,41 @@ impl Supervisor {
 
 /// Write each queued request line to the child's stdin, in order, until the queue closes or a write fails.
 async fn pump_stdin(
+    supervisor: Supervisor,
     name: String,
+    ids: ChildIds,
     mut stdin: Box<dyn AsyncWrite + Send + Unpin>,
-    mut queued: mpsc::UnboundedReceiver<String>,
-    log: LogFn,
+    mut queued: mpsc::UnboundedReceiver<StdinLine>,
 ) {
     while let Some(line) = queued.recv().await {
+        if let Some(ReviewStart {
+            request_id,
+            run_id,
+            expires_at_ms,
+            dispatch,
+        }) = line.review_start
+            && (super::owner_review::remaining_before(
+                supervisor.0.opts.clock.as_ref(),
+                expires_at_ms,
+            )
+            .is_none()
+                || dispatch.send(()).is_err())
+        {
+            supervisor.discard_review_start(
+                &name,
+                ids.entry_id,
+                ids.child_id,
+                &request_id,
+                &run_id,
+            );
+            continue;
+        }
         let written = async {
-            stdin.write_all(line.as_bytes()).await?;
+            stdin.write_all(line.text.as_bytes()).await?;
             stdin.flush().await
         };
         if let Err(e) = written.await {
-            log(&format!("rpc: {name} stdin: {e}"));
+            supervisor.log(&format!("rpc: {name} stdin: {e}"));
             break;
         }
     }
@@ -1662,8 +1695,65 @@ fn spinoff_argv(prefix: &[String], spec: &SpawnSpec, fork: &Fork) -> Vec<String>
 
 #[cfg(test)]
 mod tests {
-    use super::child_argv;
+    use super::{ChildIds, ReviewStart, StdinLine, child_argv, pump_stdin};
+    use crate::tests::rpc_support::{Fake, SESSION, T0, supervisor};
+    use overlord_core::FakeClock;
     use overlord_node_proto::session::{Fork, SpawnSpec};
+    use tokio::io::AsyncReadExt as _;
+
+    #[tokio::test]
+    async fn an_expired_or_cancelled_owner_review_is_not_written() -> std::io::Result<()> {
+        let clock = FakeClock::new(T0);
+        let fake = Fake::new();
+        let (supervisor, _, _) = supervisor(&fake, &clock, |_| {});
+        let (writer, mut reader) = tokio::io::duplex(128);
+        let (tx, queue) = tokio::sync::mpsc::unbounded_channel();
+        let (dispatch, dispatched) = tokio::sync::oneshot::channel();
+        let line = StdinLine {
+            text: "{\"type\":\"owner_review\"}\n".to_owned(),
+            review_start: Some(ReviewStart {
+                request_id: "request".to_owned(),
+                run_id: "run".to_owned(),
+                expires_at_ms: 1_800_000_001_000,
+                dispatch,
+            }),
+        };
+        assert!(tx.send(line).is_ok());
+        let (dispatch, cancelled) = tokio::sync::oneshot::channel();
+        drop(cancelled);
+        assert!(
+            tx.send(StdinLine {
+                text: "{\"type\":\"owner_review\"}\n".to_owned(),
+                review_start: Some(ReviewStart {
+                    request_id: "cancelled-request".to_owned(),
+                    run_id: "cancelled-run".to_owned(),
+                    expires_at_ms: 1_800_000_002_000,
+                    dispatch,
+                }),
+            })
+            .is_ok()
+        );
+        assert!(
+            tx.send(StdinLine {
+                text: "{\"type\":\"get_state\"}\n".to_owned(),
+                review_start: None,
+            })
+            .is_ok()
+        );
+        drop(tx);
+        clock.advance(std::time::Duration::from_secs(1));
+        let ids = ChildIds {
+            entry_id: 1,
+            child_id: 1,
+            pid: 1,
+        };
+        pump_stdin(supervisor, SESSION.to_owned(), ids, Box::new(writer), queue).await;
+        let mut written = String::new();
+        reader.read_to_string(&mut written).await?;
+        assert_eq!(written, "{\"type\":\"get_state\"}\n");
+        assert!(dispatched.await.is_err());
+        Ok(())
+    }
 
     #[test]
     fn the_argv_runs_omp_with_exactly_one_prompt_file() {

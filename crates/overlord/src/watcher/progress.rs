@@ -117,6 +117,8 @@ mod tests {
 
     const KEY: &str = "/test/workspace";
     const SLUG: &str = "fix-login";
+    const REVIEWED_HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const NEW_HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
     fn world() -> Db {
         let db = overlord_db::testdb();
@@ -163,6 +165,26 @@ mod tests {
             .unwrap();
     }
 
+    fn record_review(db: &Db, slot_no: i64) {
+        use crate::merge::slots::{NewSelfReview, ReviewTool, slot_of_no, test_record_review};
+
+        let slot = slot_of_no(db, KEY, slot_no).unwrap().unwrap();
+        test_record_review(
+            db,
+            KEY,
+            &slot,
+            &NewSelfReview {
+                sha: &slot.head_sha,
+                tool: ReviewTool::OmpReview,
+                findings: 0,
+                summary: "clean",
+                session: "Ann",
+            },
+            30.0,
+        )
+        .unwrap();
+    }
+
     fn clamped(db: &Db, claimed: f64) -> f64 {
         stage(db, KEY, SLUG).unwrap().band().clamp(claimed)
     }
@@ -178,17 +200,11 @@ mod tests {
     #[test]
     fn each_milestone_raises_the_cap_and_only_closed_reads_a_hundred() {
         let db = world();
-        let slot_no = slot(&db, Some(7), "abc", "ready");
+        let slot_no = slot(&db, Some(7), REVIEWED_HEAD, "ready");
         assert_eq!(stage(&db, KEY, SLUG).unwrap(), Stage::PullRequest);
         assert_eq!(clamped(&db, 0.99), 0.85, "a PR alone stops below 90%");
 
-        db.conn()
-            .execute(
-                "INSERT INTO merge_self_reviews (workspace, repo, pr, sha, tool, findings, summary, session, ts)
-                 VALUES (?, 'o/r', 7, 'abc', 'omp-review', 0, 'clean', 'Ann', 30)",
-                [KEY],
-            )
-            .unwrap();
+        record_review(&db, slot_no);
         assert_eq!(
             clamped(&db, 0.99),
             0.9,
@@ -215,12 +231,12 @@ mod tests {
     #[test]
     fn a_self_review_on_another_head_does_not_count_as_reviewed() {
         let db = world();
-        slot(&db, Some(7), "new-head", "ready");
+        let slot_no = slot(&db, Some(7), REVIEWED_HEAD, "ready");
+        record_review(&db, slot_no);
         db.conn()
             .execute(
-                "INSERT INTO merge_self_reviews (workspace, repo, pr, sha, tool, findings, summary, session, ts)
-                 VALUES (?, 'o/r', 7, 'old-head', 'omp-review', 0, 'clean', 'Ann', 30)",
-                [KEY],
+                "UPDATE merge_slot SET head_sha=?1 WHERE workspace=?2 AND slot_no=?3",
+                params![NEW_HEAD, KEY, slot_no],
             )
             .unwrap();
         assert_eq!(

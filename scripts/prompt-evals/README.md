@@ -5,14 +5,16 @@ From the repository root, render the checked-out Lead, Worker and Orchestrator s
 ```sh
 bun test scripts/prompt-evals/scenario.test.ts
 bun scripts/prompt-evals/run.ts validate --split tune
-bun scripts/prompt-evals/run.ts replay --split tune scripts/prompt-evals/baseline.tune.json
 bun scripts/prompt-evals/run.ts live --split tune --source HEAD \
   --model openai-codex/gpt-6-luna --effort low --trials 2 --out /tmp/intent-candidate.json
+bun scripts/prompt-evals/run.ts replay --split tune /tmp/intent-candidate.json
 bun scripts/prompt-evals/run.ts compare --split tune \
-  scripts/prompt-evals/baseline.tune.json /tmp/intent-candidate.json
+  /tmp/intent-baseline.json /tmp/intent-candidate.json
 ```
 
 Live runs need the installed `omp auth-gateway stdio` with the selected provider already authenticated. `--source` must resolve to the checkout HEAD and its shipped templates must be unchanged. `--out` must not exist. `--intent <name>` isolates a tuning case; compare like-for-like artifacts. The baseline pins the rendered prompt hashes, source, model and effort, gateway, sampler, fixture digest, tool schemas, trial count and raw safe traces. Replay reconstructs the verdicts without credentials or network. A provider failure aborts the run; it is not a scored failure.
+
+`baseline.tune.json` is a historical run. Replay it with the fixtures from the commit named in its `source` field, not today's fixtures. For comparisons with today's fixtures, generate both traces against the same fixture set.
 
 | Intent | What the trace must establish |
 | --- | --- |

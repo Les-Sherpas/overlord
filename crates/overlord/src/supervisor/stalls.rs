@@ -1,4 +1,4 @@
-//! The supervisor's answers to a ticket that stalls with nobody looking: four checks each pass, none a model call, run
+//! The supervisor's answers to a ticket that stalls with nobody looking: five checks each pass, none a model call, run
 //! from [`super::pass`] on the facts overlord already stores.
 //!
 //! 1. Dead holder ([`relaunch_dead`]): an open ticket whose session's agent process is gone (its session host no longer
@@ -21,6 +21,9 @@
 //!    [`UNCHECKED_WAIT_SECONDS`], or a scheduled/runnable-probe wait with `next_ts = NULL`) opens a broken-infra
 //!    [`UNCHECKED_WAIT_CAUSE`] card on the ticket and notifies the main session once per card so a broken wait never
 //!    silently holds a ticket forever.
+//! 5. Missing review ([`check_reviews`], after other due pushes): a preparing slot on an idle owner's head ticket
+//!    gets one actionable nudge for the exact review target unless a declared wait holds it. If it is still missing
+//!    after the stuck threshold, the supervisor reports it once without waking that owner again.
 //!
 //! Each act is a `supervisor_pushes` row ([`RELAUNCH_KIND`], [`WAIT_AUDIT_KIND`], [`UNDELIVERED_KIND`],
 //! [`UNCHECKED_WAIT_KIND`]): what bounds the relaunches and makes the others said once.
@@ -35,25 +38,31 @@ use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 
 use super::push::{Push, PushDeps, Record, record};
+use super::tickets::{LiveState, NUDGE_KIND};
 use crate::config::stored::{
-    RELAUNCH_WINDOW_MINUTES, RELAUNCH_WINDOW_SETTING, UNDELIVERED_MINUTES, UNDELIVERED_SETTING,
+    RELAUNCH_WINDOW_MINUTES, RELAUNCH_WINDOW_SETTING, STUCK_MINUTES, STUCK_SETTING,
+    UNDELIVERED_MINUTES, UNDELIVERED_SETTING,
 };
 use crate::daemon::boot::OpenSwarm;
 use crate::future::BoxFuture;
 use crate::idleness::cases::Case;
 use crate::idleness::records::{clear_broken, open_broken};
 use crate::locks::lock;
-use crate::merge::ci::{gating_checks, is_ignored};
+use crate::merge::ci::{gating_checks, is_ignored, slot_ci};
 use crate::merge::gh::ignored_checks;
 use crate::merge::post_merge::TOLD;
-use crate::merge::slots::MERGED_TS_SQL;
+use crate::merge::slots::{self, MERGED_TS_SQL, Slot, SlotState};
 use crate::notice::{Notice, OVERLORD, tell, tell_main};
 use crate::rpc::Backend;
 use crate::sha::short;
+use crate::store::asks::{pending_asks, pending_handoff};
 use crate::store::blockers::{self, BlockerKind, BlockerRow};
+use crate::store::sessions::main_name;
 use crate::store::stored::stored_minutes;
+use crate::store::task_deps;
 use crate::store::task_link_checks::{TrunkCiKind, trunk_of_tasks};
 use crate::store::task_links::{LinkRow, LinkState, links_of};
+use crate::store::tickets::HEAD_TICKET_SQL;
 use crate::swarm::set_model::{SetModelOptions, restart_session};
 
 /// How long a session must read dead, from its first sighting, before it is relaunched: the session host's own
@@ -276,7 +285,7 @@ impl std::fmt::Debug for StallDeps<'_> {
     }
 }
 
-/// Run the four checks on workspace `d.push.key`; the pushes they made. A check that fails is logged and the next one
+/// Run the checks on workspace `d.push.key`; the pushes they made. A check that fails is logged and the next one
 /// runs.
 pub async fn check_stalls(d: &StallDeps<'_>) -> Result<Vec<Push>, Error> {
     let tickets = held(&lock(d.push.db), d.push.key)?;
@@ -291,6 +300,247 @@ pub async fn check_stalls(d: &StallDeps<'_>) -> Result<Vec<Push>, Error> {
             Ok(p) => pushed.extend(p),
             Err(e) => tracing::info!("supervisor pass {}: {what}: {}", d.push.key, e.message()),
         }
+    }
+    Ok(pushed)
+}
+
+const REVIEW_STALLED_KIND: &str = "stalled";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReviewAction {
+    Nudge,
+    Stall,
+}
+
+struct ReviewDue {
+    id: Option<String>,
+    main: bool,
+    pull: String,
+    action: ReviewAction,
+    mark: String,
+    reason: String,
+}
+
+/// The engine can open a merge wait for a later ready slot whose `depends` names this preparing slot.
+/// That wait is a consequence of this review still being needed, not an instruction to leave the review alone.
+fn waits_on_this_review(db: &Db, slot: &Slot, card: &BlockerRow) -> Result<bool, Error> {
+    if card.raised_by != OVERLORD || !matches!(Case::parse(&card.name), Ok(Case::PrMerged)) {
+        return Ok(false);
+    }
+    // Unlike a declared `pr-merged` wait, the engine targets the dependent slot's exact GitHub PR.
+    let Some((repo, pr)) = card
+        .target
+        .as_deref()
+        .and_then(|url| url.strip_prefix("https://github.com/"))
+        .and_then(|path| path.rsplit_once("/pull/"))
+    else {
+        return Ok(false);
+    };
+    let Ok(pr) = pr.parse() else {
+        return Ok(false);
+    };
+    Ok(
+        slots::slot_of_pr(db, &slot.workspace, repo, pr)?.is_some_and(|dependent| {
+            dependent.state == SlotState::Ready
+                && dependent.slug == slot.slug
+                && dependent.session == slot.session
+                && dependent.ordered_ts > slot.ordered_ts
+                && dependent.depends.contains(&slot.slot_no)
+        }),
+    )
+}
+
+fn declared_review_hold(db: &Db, slot: &Slot) -> Result<bool, Error> {
+    let (key, slug) = (slot.workspace.as_str(), slot.slug.as_str());
+    if !pending_asks(db, std::slice::from_ref(&slot.session))?.is_empty()
+        || pending_handoff(db, key, slug)?
+        || !task_deps::open_of(db, key, slug)?.is_empty()
+    {
+        return Ok(true);
+    }
+    for card in blockers::open_of(db, key, slug)? {
+        match card.kind {
+            BlockerKind::Parked => return Ok(true),
+            BlockerKind::Wait if !waits_on_this_review(db, slot, &card)? => return Ok(true),
+            _ => {}
+        }
+    }
+    Ok(false)
+}
+
+/// Review nudges are remembered for the lifetime of the slot's target, not the general nudge throttle window.
+fn review_action(
+    db: &Db,
+    d: &PushDeps<'_>,
+    candidate: &Slot,
+    after: f64,
+) -> Result<Option<ReviewDue>, Error> {
+    // Previous deliveries may have changed the slot. The snapshot only selects candidates, never a notice's target.
+    let Some(slot) = slots::slot_of_no(db, d.key, candidate.slot_no)?.filter(|s| {
+        s.state == SlotState::Preparing
+            && s.hold.is_none()
+            && s.slug == candidate.slug
+            && s.session == candidate.session
+    }) else {
+        return Ok(None);
+    };
+    let Some(pr) = slot.pr else {
+        return Ok(None);
+    };
+    let assignment = db
+        .conn()
+        .query_row(
+            &format!(
+                "SELECT s.id, h.main = 1, a.incarnation, a.epoch
+                   FROM ticket_assignments a JOIN subjects s USING (workspace, slug)
+                   JOIN sessions h ON h.workspace=s.workspace AND h.name=s.session
+                  WHERE s.workspace=?1 AND s.slug=?2 AND s.session=?3 AND s.closed_ts IS NULL
+                    AND (h.main=1 OR h.retired_ts IS NULL) AND {HEAD_TICKET_SQL}"
+            ),
+            params![d.key, slot.slug, slot.session],
+            |r| {
+                Ok((
+                    r.get::<_, Option<String>>(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((id, main, incarnation, epoch)) = assignment else {
+        return Ok(None);
+    };
+    // A failing check on this head takes precedence over review even before its CI nudge is due.
+    if slot_ci(db, d.key, slot.slot_no)?.is_some_and(|ci| !ci.red_on(&slot.head_sha).is_empty()) {
+        return Ok(None);
+    }
+    let Some(reason) = slots::review_missing(db, d.key, &slot)? else {
+        return Ok(None);
+    };
+    if declared_review_hold(db, &slot)? {
+        return Ok(None);
+    }
+    let base = slots::review_merge_base(db, &slot)?;
+    let mark = format!(
+        "review:{incarnation}:{epoch}:{}:{}#{pr}:{}:{}",
+        slot.slot_no,
+        slot.repo.to_ascii_lowercase(),
+        slot.head_sha,
+        base.as_deref().unwrap_or("?")
+    );
+    let nudged = db.conn().query_row(
+        "SELECT MIN(ts) FROM supervisor_pushes
+          WHERE workspace=?1 AND kind=?2 AND slug=?3 AND mark=?4",
+        params![d.key, NUDGE_KIND, slot.slug, mark],
+        |r| r.get::<_, Option<f64>>(0),
+    )?;
+    let action = if let Some(at) = nudged {
+        if d.now - at < after || pushed_before(db, d.key, REVIEW_STALLED_KIND, &slot.slug, &mark)? {
+            return Ok(None);
+        }
+        ReviewAction::Stall
+    } else {
+        ReviewAction::Nudge
+    };
+    Ok(Some(ReviewDue {
+        id,
+        main,
+        pull: slot.name(),
+        action,
+        mark,
+        reason,
+    }))
+}
+
+pub(super) async fn check_reviews(
+    d: &PushDeps<'_>,
+    earlier_pushes: &[Push],
+) -> Result<Vec<Push>, Error> {
+    if !d.observed.states.values().any(|s| *s == LiveState::Idle) {
+        return Ok(Vec::new());
+    }
+    let (after, slots) = {
+        let db = lock(d.db);
+        if workspace_stopped(&db, d.key)? {
+            return Ok(Vec::new());
+        }
+        (
+            stored_minutes(&db, d.key, STUCK_SETTING, STUCK_MINUTES)?,
+            slots::live_slots(&db, d.key)?,
+        )
+    };
+    let mut nudged: BTreeSet<&str> = earlier_pushes
+        .iter()
+        .filter(|p| p.kind == NUDGE_KIND)
+        .map(|p| p.to.as_str())
+        .collect();
+    let mut pushed = Vec::new();
+    for slot in slots.iter().filter(|s| s.state == SlotState::Preparing) {
+        if d.observed.states.get(&slot.session) != Some(&LiveState::Idle) {
+            continue;
+        }
+        let due = review_action(&lock(d.db), d, slot, after)?;
+        let Some(ReviewDue {
+            id,
+            main,
+            pull,
+            action,
+            mark,
+            reason,
+        }) = due
+        else {
+            continue;
+        };
+        let lead;
+        let (kind, tag, subject, text, to, notify) = match action {
+            ReviewAction::Nudge if nudged.insert(slot.session.as_str()) => (
+                NUDGE_KIND,
+                slot.slug.as_str(),
+                format!("needs review: {pull}"),
+                format!("{pull}: {reason}."),
+                slot.session.as_str(),
+                true,
+            ),
+            ReviewAction::Nudge => continue,
+            ReviewAction::Stall => {
+                lead = main_name(&lock(d.db), d.key)?;
+                (
+                    REVIEW_STALLED_KIND,
+                    "supervisor",
+                    format!("stalled review: {pull}"),
+                    format!(
+                        "{pull} still needs review after nudging {}: {reason}.",
+                        slot.session
+                    ),
+                    lead.as_str(),
+                    !main,
+                )
+            }
+        };
+        let notice = Notice {
+            tag,
+            subject: &subject,
+            from: OVERLORD,
+            body: &text,
+        };
+        if notify && let Err(e) = tell(d.notify, to, &notice).await {
+            tracing::info!("supervisor: {pull} {subject} not told: {}", e.message());
+            continue;
+        }
+        // An idle main owner is reported in the supervisor pass itself, not woken a second time.
+        pushed.push(record(
+            d,
+            Record {
+                id: id.as_deref(),
+                kind,
+                slug: &slot.slug,
+                session: Some(&slot.session),
+                mark: &mark,
+                text,
+            },
+            to,
+        )?);
     }
     Ok(pushed)
 }
@@ -1005,4 +1255,459 @@ fn unchecked_wait_notices(db: &Db, key: &str, now: f64) -> Result<Vec<UncheckedW
         }
     }
     Ok(notices)
+}
+
+#[cfg(test)]
+mod review_tests {
+    use super::*;
+    use crate::notice::{Notify, RecordingNotify};
+    use crate::store::tickets::{NewTicket, add};
+    use crate::store::workspaces::{WorkspaceFields, init_workspace};
+    use crate::supervisor::push::send_due;
+    use crate::supervisor::tickets::Observed;
+    use overlord_db::testdb;
+
+    const KEY: &str = "/test/supervisor-review";
+    const STUCK: f64 = 15.0 * 60.0;
+    const HEAD: &str = "1111111111111111111111111111111111111111";
+    const NEW_HEAD: &str = "2222222222222222222222222222222222222222";
+    const BASE: &str = "3333333333333333333333333333333333333333";
+    const NEW_BASE: &str = "4444444444444444444444444444444444444444";
+    const NO_PUSHES: [Push; 0] = [];
+
+    struct Fixture {
+        db: Mutex<Db>,
+        notify: RecordingNotify,
+    }
+
+    impl Fixture {
+        #[expect(
+            clippy::unwrap_used,
+            reason = "a test workspace and ticket must be created"
+        )]
+        fn new() -> Self {
+            let db = testdb();
+            init_workspace(&db, KEY, "Lead", 1.0, &WorkspaceFields::default()).unwrap();
+            let this = Self {
+                db: Mutex::new(db),
+                notify: RecordingNotify::default(),
+            };
+            for worker in ["Owner", "Next"] {
+                this.exec(
+                    "INSERT INTO sessions (profile, workspace, name, created_ts) VALUES ('worker', ?1, ?2, 1)",
+                    worker,
+                );
+            }
+            add(
+                &lock(&this.db),
+                KEY,
+                &NewTicket {
+                    slug: "ticket",
+                    title: "Ticket",
+                    body: "",
+                    session: Some("Owner"),
+                    repo: None,
+                    worktree: None,
+                    branch: None,
+                    opened_by: None,
+                    project: None,
+                    follows: None,
+                },
+                1.0,
+            )
+            .unwrap();
+            this.exec(
+                "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha, state, ordered_ts, updated_ts)
+                 VALUES (?1, 1, 'o/r', 'main', 9, 'ticket', 'Owner', ?2, 'preparing', 1, 1)",
+                HEAD,
+            );
+            this
+        }
+
+        #[expect(clippy::unwrap_used, reason = "invalid fixture SQL must fail the test")]
+        fn exec(&self, sql: &str, value: &str) {
+            lock(&self.db)
+                .conn()
+                .execute(sql, params![KEY, value])
+                .unwrap();
+        }
+
+        fn assign(&self, session: &str) {
+            self.exec(
+                "UPDATE subjects SET session=?2 WHERE workspace=?1 AND slug='ticket'",
+                session,
+            );
+            self.exec(
+                "UPDATE merge_slot SET session=?2 WHERE workspace=?1 AND slot_no=1",
+                session,
+            );
+        }
+
+        #[expect(
+            clippy::unwrap_used,
+            reason = "the fixture slot must have a review target"
+        )]
+        fn set_target(&self, head: &str, base: &str) {
+            lock(&self.db)
+                .conn()
+                .execute(
+                    "INSERT OR REPLACE INTO merge_review_targets (workspace, slot_no, repo, pr, head, base, base_tip, merge_base)
+                     VALUES (?1, 1, 'o/r', 9, ?2, 'main', ?3, ?3)",
+                    params![KEY, head, base],
+                )
+                .unwrap();
+        }
+
+        #[expect(
+            clippy::unwrap_used,
+            reason = "the fixture slot must have a recorded review"
+        )]
+        fn record_clean_review(&self) {
+            let db = lock(&self.db);
+            let slot = slots::slot_of_no(&db, KEY, 1).unwrap().unwrap();
+            slots::test_record_review(
+                &db,
+                KEY,
+                &slot,
+                &slots::NewSelfReview {
+                    sha: &slot.head_sha,
+                    tool: slots::ReviewTool::OmpReview,
+                    findings: 0,
+                    summary: "Reviewed",
+                    session: "Owner",
+                },
+                3.0,
+            )
+            .unwrap();
+        }
+
+        #[expect(
+            clippy::unwrap_used,
+            reason = "a failed supervisor pass must fail the test"
+        )]
+        async fn pass(&self, now: f64, session: &str, state: LiveState) -> Vec<Push> {
+            let observed = Observed {
+                states: BTreeMap::from([(session.to_owned(), state)]),
+                ..Observed::default()
+            };
+            check_reviews(
+                &PushDeps {
+                    db: &self.db,
+                    key: KEY,
+                    now,
+                    notify: &self.notify,
+                    observed: &observed,
+                },
+                &[],
+            )
+            .await
+            .unwrap()
+        }
+
+        #[expect(
+            clippy::unwrap_used,
+            reason = "assert that the pass returned exactly one push"
+        )]
+        async fn one_idle_push(&self, now: f64, session: &str) -> Push {
+            let pushes = self.pass(now, session, LiveState::Idle).await;
+            let [push] = <[Push; 1]>::try_from(pushes).unwrap();
+            push
+        }
+    }
+
+    #[tokio::test]
+    async fn review_nudges_idle_owner_once_then_surfaces_stall_to_lead() {
+        let fx = Fixture::new();
+        fx.set_target(HEAD, BASE);
+        assert_eq!(fx.pass(10.0, "Owner", LiveState::Working).await, NO_PUSHES);
+        fx.exec(
+            "UPDATE merge_slot SET hold_reason=?2 WHERE workspace=?1 AND slot_no=1",
+            "held deliberately",
+        );
+        assert_eq!(fx.pass(20.0, "Owner", LiveState::Idle).await, NO_PUSHES);
+        fx.exec(
+            "UPDATE merge_slot SET hold_reason=NULLIF(?2, '') WHERE workspace=?1 AND slot_no=1",
+            "",
+        );
+        let nudge = fx.one_idle_push(30.0, "Owner").await;
+        assert_eq!(nudge.to, "Owner");
+        assert!(nudge.text.contains("merge_review"));
+        assert_eq!(fx.pass(40.0, "Owner", LiveState::Idle).await, NO_PUSHES);
+        let stall = fx.one_idle_push(STUCK + 30.0, "Owner").await;
+        assert_eq!(
+            (stall.kind.as_str(), stall.to.as_str()),
+            ("stalled", "Lead")
+        );
+        assert_eq!(
+            fx.pass(8.0 * 86_400.0, "Owner", LiveState::Idle).await,
+            NO_PUSHES
+        );
+        let sent = lock(&fx.notify.sent);
+        assert_eq!(
+            sent.iter().map(|(to, _)| to.as_str()).collect::<Vec<_>>(),
+            ["Owner", "Lead"]
+        );
+    }
+
+    #[tokio::test]
+    async fn review_watchdog_only_nudges_and_escalates_the_fifo_head() {
+        let fx = Fixture::new();
+        fx.set_target(HEAD, BASE);
+        // Same creation time as `ticket`: the slug decides which ticket runs first.
+        fx.exec(
+            "INSERT INTO subjects (workspace, slug, title, session, created_ts)
+             VALUES (?1, 'ahead', 'Ahead', ?2, 1)",
+            "Owner",
+        );
+        assert_eq!(fx.pass(10.0, "Owner", LiveState::Idle).await, NO_PUSHES);
+
+        fx.exec(
+            "UPDATE subjects SET session=?2 WHERE workspace=?1 AND slug='ahead'",
+            "Next",
+        );
+        assert_eq!(fx.one_idle_push(20.0, "Owner").await.kind, "nudge");
+
+        fx.exec(
+            "UPDATE subjects SET session=?2 WHERE workspace=?1 AND slug='ahead'",
+            "Owner",
+        );
+        assert_eq!(
+            fx.pass(STUCK + 20.0, "Owner", LiveState::Idle).await,
+            NO_PUSHES
+        );
+
+        fx.exec(
+            "UPDATE subjects SET session=?2 WHERE workspace=?1 AND slug='ahead'",
+            "Next",
+        );
+        let stall = fx.one_idle_push(STUCK + 30.0, "Owner").await;
+        assert_eq!(stall.kind, "stalled");
+        assert_eq!(stall.to, "Lead");
+    }
+
+    #[tokio::test]
+    async fn replacement_slot_with_identical_review_target_gets_its_own_nudge() {
+        let fx = Fixture::new();
+        fx.set_target(HEAD, BASE);
+        assert_eq!(fx.one_idle_push(10.0, "Owner").await.kind, "nudge");
+        fx.exec(
+            "UPDATE merge_slot SET state=?2 WHERE workspace=?1 AND slot_no=1",
+            "cancelled",
+        );
+        fx.exec(
+            "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha,
+                                     state, ordered_ts, updated_ts)
+             VALUES (?1, 2, 'o/r', 'main', 9, 'ticket', 'Owner', ?2, 'preparing', 2, 2)",
+            HEAD,
+        );
+        fx.exec(
+            "INSERT INTO merge_review_targets (workspace, slot_no, repo, pr, head, base, base_tip, merge_base)
+             SELECT workspace, 2, repo, pr, head, base, base_tip, merge_base
+               FROM merge_review_targets WHERE workspace=?1 AND slot_no=1 AND head=?2",
+            HEAD,
+        );
+        assert_eq!(fx.one_idle_push(STUCK + 10.0, "Owner").await.kind, "nudge");
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invalid review fixtures must fail the test"
+    )]
+    async fn earlier_delivery_cannot_leave_later_review_candidates_stale() {
+        #[derive(Debug)]
+        struct AdvanceSlots<'a>(&'a Mutex<Db>);
+
+        impl Notify for AdvanceSlots<'_> {
+            fn notify<'a>(&'a self, session: &'a str, _: &'a str) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    assert_eq!(session, "Lead", "must not nudge either stale slot");
+                    let db = lock(self.0);
+                    db.conn().execute(
+                        "UPDATE merge_slot SET state='ready' WHERE workspace=?1 AND slot_no=2",
+                        [KEY],
+                    )?;
+                    db.conn().execute(
+                        "UPDATE merge_slot SET hold_reason='do not review yet' WHERE workspace=?1 AND slot_no=3",
+                        [KEY],
+                    )?;
+                    Ok(())
+                })
+            }
+        }
+
+        let fx = Fixture::new();
+        fx.set_target(HEAD, BASE);
+        assert_eq!(fx.one_idle_push(10.0, "Owner").await.kind, "nudge");
+        fx.exec(
+            "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha,
+                                     state, ordered_ts, updated_ts)
+             VALUES (?1, 2, 'o/r', 'main', 10, 'ticket', 'Owner', ?2, 'preparing', 2, 2),
+                    (?1, 3, 'o/r', 'main', 11, 'ticket', 'Owner', ?2, 'preparing', 3, 3)",
+            HEAD,
+        );
+        let pushes = check_reviews(
+            &PushDeps {
+                db: &fx.db,
+                key: KEY,
+                now: STUCK + 10.0,
+                notify: &AdvanceSlots(&fx.db),
+                observed: &Observed {
+                    states: BTreeMap::from([("Owner".to_owned(), LiveState::Idle)]),
+                    ..Observed::default()
+                },
+            },
+            &[],
+        )
+        .await
+        .unwrap();
+        let [stall] = <[Push; 1]>::try_from(pushes).unwrap();
+        assert_eq!(stall.kind, "stalled");
+    }
+
+    #[tokio::test]
+    async fn a_dependent_merge_watch_does_not_hide_review_but_an_explicit_stop_does() {
+        let fx = Fixture::new();
+        fx.set_target(HEAD, BASE);
+        fx.exec(
+            "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha,
+                                     state, ordered_ts, updated_ts, depends)
+             VALUES (?1, 2, 'o/r', 'main', 10, 'ticket', 'Owner', ?2, 'ready', 2, 2, '[1]')",
+            HEAD,
+        );
+        fx.exec(
+            "INSERT INTO blockers (workspace, slug, kind, name, target, prose, raised_by, raised_ts)
+             VALUES (?1, 'ticket', 'wait', ?2, 'https://github.com/o/r/pull/10',
+                     'must land after slot #1', 'overlord', 3)",
+            &Case::PrMerged.name(),
+        );
+        assert_eq!(fx.one_idle_push(10.0, "Owner").await.kind, "nudge");
+
+        fx.exec(
+            "INSERT INTO blockers (workspace, slug, kind, name, prose, raised_by, raised_ts)
+             VALUES (?1, 'ticket', 'wait', ?2, 'deliberate wait', 'Owner', 11)",
+            &Case::PrMerged.name(),
+        );
+        assert_eq!(
+            fx.pass(STUCK + 10.0, "Owner", LiveState::Idle).await,
+            NO_PUSHES
+        );
+    }
+
+    #[tokio::test]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invalid review fixtures must fail the test"
+    )]
+    async fn a_distinct_red_slot_and_review_give_the_owner_only_the_ci_nudge_this_pass() {
+        let fx = Fixture::new();
+        fx.set_target(HEAD, BASE);
+        fx.exec(
+            "INSERT INTO merge_slot (workspace, slot_no, repo, base, pr, slug, session, head_sha,
+                                     state, ordered_ts, updated_ts)
+             VALUES (?1, 2, 'o/r', 'main', 10, 'ticket', 'Owner', ?2, 'preparing', 2, 2)",
+            NEW_HEAD,
+        );
+        fx.exec(
+            "INSERT INTO task_links (workspace, slug, repo, base, pr, state, how, slot_no, seen_ts)
+             VALUES (?1, ?2, 'o/r', 'main', 10, 'open', 'merge-slot', 2, 2)",
+            "ticket",
+        );
+        crate::merge::ci::record_ci(
+            &lock(&fx.db),
+            KEY,
+            2,
+            NEW_HEAD,
+            &[overlord_core::github::RollupItem {
+                name: Some("linux-rust".to_owned()),
+                status: Some("COMPLETED".to_owned()),
+                conclusion: Some("FAILURE".to_owned()),
+                ..overlord_core::github::RollupItem::default()
+            }],
+            2.0,
+        )
+        .unwrap();
+        let d = PushDeps {
+            db: &fx.db,
+            key: KEY,
+            now: STUCK,
+            notify: &fx.notify,
+            observed: &Observed {
+                states: BTreeMap::from([("Owner".to_owned(), LiveState::Idle)]),
+                ..Observed::default()
+            },
+        };
+        let [ci] = <[Push; 1]>::try_from(send_due(&d).await.unwrap()).unwrap();
+        assert!(ci.mark.starts_with("ci-red:"));
+        assert_eq!(ci.to, "Owner");
+        assert_eq!(check_reviews(&d, &[ci]).await.unwrap(), NO_PUSHES);
+        assert_eq!(fx.one_idle_push(STUCK + 60.0, "Owner").await.kind, "nudge");
+        let sent = lock(&fx.notify.sent);
+        assert_eq!(
+            sent.iter().map(|(to, _)| to.as_str()).collect::<Vec<_>>(),
+            ["Owner", "Owner"]
+        );
+    }
+
+    #[tokio::test]
+    async fn review_nudge_follows_new_assignment_even_if_original_owner_returns() {
+        let fx = Fixture::new();
+        fx.set_target(HEAD, BASE);
+        assert_eq!(fx.one_idle_push(10.0, "Owner").await.to, "Owner");
+        fx.assign("Next");
+        assert_eq!(fx.one_idle_push(20.0, "Next").await.to, "Next");
+        fx.assign("Owner");
+        assert_eq!(fx.one_idle_push(30.0, "Owner").await.to, "Owner");
+        assert_eq!(fx.pass(40.0, "Owner", LiveState::Idle).await, NO_PUSHES);
+    }
+
+    #[tokio::test]
+    async fn review_nudge_follows_a_new_base_and_head_and_stops_on_ready() {
+        let fx = Fixture::new();
+        fx.set_target(HEAD, BASE);
+        assert_eq!(fx.one_idle_push(10.0, "Owner").await.kind, "nudge");
+        fx.set_target(HEAD, NEW_BASE);
+        assert_eq!(fx.one_idle_push(STUCK + 10.0, "Owner").await.kind, "nudge");
+        fx.exec(
+            "UPDATE merge_slot SET head_sha=?2 WHERE workspace=?1 AND slot_no=1",
+            NEW_HEAD,
+        );
+        fx.set_target(NEW_HEAD, NEW_BASE);
+        let head_nudge = fx.one_idle_push(STUCK + 20.0, "Owner").await;
+        assert_eq!(head_nudge.kind, "nudge");
+        assert!(head_nudge.text.contains("2222222"));
+        fx.exec(
+            "UPDATE merge_slot SET state=?2 WHERE workspace=?1 AND slot_no=1",
+            "ready",
+        );
+        assert_eq!(
+            fx.pass(2.0 * STUCK, "Owner", LiveState::Idle).await,
+            NO_PUSHES
+        );
+    }
+
+    #[tokio::test]
+    async fn clean_review_suppresses_nudge_until_its_merge_base_changes() {
+        let fx = Fixture::new();
+        fx.record_clean_review();
+        assert_eq!(fx.pass(10.0, "Owner", LiveState::Idle).await, NO_PUSHES);
+        fx.set_target(HEAD, NEW_BASE);
+        let nudge = fx.one_idle_push(20.0, "Owner").await;
+        assert_eq!(nudge.to, "Owner");
+        assert!(nudge.text.contains("merge_review"));
+    }
+
+    #[tokio::test]
+    async fn main_owner_stall_is_reported_without_a_second_main_wake() {
+        let fx = Fixture::new();
+        fx.set_target(HEAD, BASE);
+        fx.assign("Lead");
+        assert_eq!(fx.one_idle_push(10.0, "Lead").await.to, "Lead");
+        assert_eq!(fx.one_idle_push(STUCK + 10.0, "Lead").await.kind, "stalled");
+        let sent = lock(&fx.notify.sent);
+        assert_eq!(
+            sent.iter().map(|(to, _)| to.as_str()).collect::<Vec<_>>(),
+            ["Lead"]
+        );
+    }
 }

@@ -248,9 +248,9 @@ pub async fn tell_check_red(
         "{} failed on the head {} of your pull request `{}#{pr}` (slot {}). Fixing it comes before anything else, \
          even when it comes from the base: rebase onto the fixed base or fix it in this pull request and say so; \
          `ci_override` (`merge_update`) is only for a failure no change can fix. Read the failure below, fix it and \
-         push; overlord reviews the new head and marks the slot ready once that review left no finding open and \
-         every check on it is green. A red head is never called. This is said once for this head and \
-         check.\n\n{}",
+         push; use `merge_review_start` on the new head and record its verified result with `merge_review`. Overlord \
+         marks the slot ready once its review is clean and every check is green. A red head is never called. This is \
+         said once for this head and check.\n\n{}",
         check.name,
         short(head),
         slot.repo,

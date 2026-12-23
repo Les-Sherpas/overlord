@@ -265,8 +265,8 @@ pub struct MovedSlot {
 }
 
 /// Give `slug`'s live slots (ordered … expired) to `session`, the ticket's new holder, each logging [`HOLDER_MOVED`]: a
-/// slot's session is who updates it and marks it ready, and whom its notices reach. A called slot goes on landing:
-/// overlord lands it whoever holds it. The trains the old session drove for a moved slot follow it
+/// slot's session is who updates it and whom its notices reach. Its old assignment's review is no longer eligible.
+/// The trains the old session drove for a moved slot follow it
 /// ([`crate::merge::train::move_driver_in`]). Merged and cancelled slots keep the session that held them. Joins the caller's
 /// transaction.
 pub fn move_live_slots(
@@ -291,6 +291,7 @@ pub fn move_live_slots(
                 "UPDATE merge_slot SET session=?1, updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",
                 params![session, now, key, s.slot_no],
             )?;
+            super::self_review::demote_unreviewed(db, key, s.slot_no, now)?;
             let from = if s.session.is_empty() {
                 "nobody"
             } else {
@@ -428,7 +429,7 @@ pub enum HoldEdit {
 
 /// Refresh a slot: a new attached head (which sends it back to `preparing`, a landing one included), the edits the plan
 /// reads, its hold, and `ready` when the gate is green. `ready` is refused unless the head it lands on holds a
-/// review that left no finding open ([`super::self_review_refusal`]); the caller checked its CI
+/// review that left no finding open ([`super::self_review::self_review_refusal`]); the caller checked its CI
 /// (`crate::merge::ready_gate`). A `ready` on an expired slot requeues it, keeping its age and place; a `ready` on a held
 /// slot is refused. A called slot refuses every change but a new head, which ends its land; a terminal one refuses all.
 /// Joins the caller's transaction.
@@ -624,7 +625,7 @@ fn refresh_in(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<
             s.state,
             SlotState::Preparing | SlotState::Expired | SlotState::Ordered
         ) {
-            if let Some(refusal) = super::self_review_refusal(db, key, &s, now)? {
+            if let Some(refusal) = super::self_review::self_review_refusal(db, key, &s)? {
                 return Err(refusal);
             }
             let s = set_state(db, &s, SlotState::Ready, None, now)?;

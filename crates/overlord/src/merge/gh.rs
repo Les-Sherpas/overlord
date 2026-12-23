@@ -27,6 +27,7 @@ pub struct PrView {
     pub body: String,
     pub head: String,
     pub base: String,
+    pub base_tip: String,
     pub branch: String,
     pub merge_sha: Option<String>,
     pub files: Vec<String>,
@@ -113,7 +114,7 @@ pub fn names_dependency(body: &str) -> bool {
 }
 
 /// The error of a `gh` call that failed: the call, then `gh`'s words.
-fn gh_failed(call: &str, err: &str) -> Error {
+pub(super) fn gh_failed(call: &str, err: &str) -> Error {
     Error::internal(format!("{call}: {}", js_trim(err)))
 }
 
@@ -974,6 +975,7 @@ mod tests {
                 body: "Ticket: dock-tabs".to_owned(),
                 head: "abc".to_owned(),
                 base: "dev".to_owned(),
+                base_tip: "b".to_owned(),
                 branch: "feat/x".to_owned(),
                 merge_sha: Some("m1".to_owned()),
                 files: vec!["a.ts".to_owned(), "b/c.ts".to_owned()],

@@ -1,24 +1,25 @@
-//! The land: what overlordd does with a called slot, so no merge waits on a model's turn. Each round of the slots pass
-//! ([`super::pass`]) takes every called slot one step on, reading its pull request off GitHub as the repository's `gh`
+//! The land: how overlordd merges a called slot without another agent turn on an unchanged head. Each round of the
+//! slots pass ([`super::pass`]) takes every called slot one step on, reading its pull request as the repository's `gh`
 //! account ([`decide`] picks the step from what it read):
 //!
 //! 1. A branch behind its base is brought up to date through GitHub's update-branch API, once per call when it is
 //!    behind, and again whenever GitHub's branch protection says it must be (`BEHIND`). The merge commit GitHub makes
-//!    is adopted as the slot's head ([`adopt_update`]): its first parent is the head the land updated, so it is the
-//!    reviewed patch on a newer base, never a push. Each update restarts the call's deadline.
+//!    is adopted as the slot's head ([`adopt_update`]): its first parent is the head the land updated. Asking GitHub
+//!    for an update restarts the call's deadline. Adoption ends the call: the slot's owner must record a review on
+//!    the update commit itself before the slot can be ready and called again.
 //! 2. It waits for every check on that head that gates it (`merge.ignored-checks` left out) to finish green, and for
 //!    every check the base requires (`gh::required_checks`) to report on it: a CI that never builds the head (one that
 //!    missed GitHub's event for the update's merge commit) would leave GitHub blocking the merge. A head no check at
-//!    all reported on is never merged either. One still missing [`REQUIRED_CHECKS_MISSING_SECONDS`] after the land took
-//!    the head sends the slot back to its session, to start its CI with a new commit. écluse's own check run never
-//!    counts (`ready_gate::own_checks`).
+//!    all reported on is never merged either. One still missing [`REQUIRED_CHECKS_MISSING_SECONDS`] after the call or
+//!    adoption of an update or renumber prompts the slot's session to start its CI with a new commit. The head stays
+//!    `preparing` and still needs its own review. écluse's own check run never counts (`ready_gate::own_checks`).
 //! 3. It merges through the GitHub API with the repository's method, pinned to that head: a squash's subject and body
 //!    are the Conventional Commit message `merge call` checked, read again now. The mass-deletion gate runs again on
 //!    that head first.
 //!
 //! Before any of these, a head that changes a sequenced path its base changed since the branch point
-//! (`super::sequenced`, checked this round) is renumbered by the orchestrator, never sent back ([`super::renumber`]).
-//! The land merges the renumbered head once its checks are green.
+//! (`super::sequenced`, checked this round) is renumbered by the orchestrator ([`super::renumber`]). Once the fix-up
+//! is adopted, the slot likewise needs its owner's passing review on the new head before another call.
 //!
 //! The GitHub calls it makes are [`super::gh`]'s ([`read_land_view`], [`update_branch`], [`merge_pr`]); its writes
 //! to the slot are compare-and-sets on the called head ([`change_called`]).
@@ -56,8 +57,8 @@ use super::ready_gate::{Checkless, own_checks};
 use super::renumber::{RENUMBERED, ask_renumber, renumber_asked_on};
 use super::sequenced::{Collision, Sequenced};
 use super::slots::{
-    CalledChange, Settled, Slot, SlotState, change_called, event, event_since, restarted_deadline,
-    settle, slot_of_no, tell_orchestrator, tell_worker,
+    CalledChange, Settled, Slot, SlotState, adopt_head, change_called, event, event_since,
+    restarted_deadline, self_review_passes, settle, slot_of_no, tell_orchestrator, tell_worker,
 };
 use super::train::carried_prs;
 use crate::github_app::daemon::GhAuth;
@@ -81,9 +82,11 @@ pub const REFUSED: &str = "land-refused";
 /// once per head and cause, so a land that cannot run never sits silent until its call runs out.
 pub const FAILED: &str = "land-failed";
 
-/// How long a check the base requires, or any check at all, may be missing from a head the land took (called, updated, renumbered) before
-/// the land takes it for a CI that will never build that head: Woodpecker posts its pending statuses within a minute
-/// of the event, so ten minutes without one is an event it never got or dropped.
+/// The owner was told that CI never started on an adopted head: detail, the adopted head.
+const ADOPTED_CI_MISSING: &str = "land-update-ci-missing";
+
+/// How long a called or adopted head may be missing a required check, or any check at all. Woodpecker normally posts
+/// pending statuses within a minute: ten minutes without one means the event was missed.
 pub const REQUIRED_CHECKS_MISSING_SECONDS: f64 = 600.0;
 
 /// What the land knows of a called slot this round, the input of [`decide`].
@@ -98,8 +101,7 @@ pub struct LandFacts<'a> {
     /// Whether a head no check ran on may merge: its repository runs no CI on its base, or a `ci_override` on this head
     /// covers it. The repository is read only for a head with no check at all.
     pub checkless: Checkless,
-    /// Seconds since the land took this head: its adoption from the land's update or the orchestrator's renumber,
-    /// else the call.
+    /// Seconds since the call on this head.
     pub watched_for: f64,
     /// How many commits the base has that the head lacks; `None` when not read (an update already ran this call).
     pub behind_by: Option<i64>,
@@ -149,9 +151,11 @@ impl SendBack {
     }
 
     /// What the slot's session is told to do.
-    fn worker_body(&self, slot: &Slot) -> String {
+    fn worker_body(&self, slot: &Slot, status: &str) -> String {
         let label = slot.label();
         let pr = slot.pr.unwrap_or(0);
+        let review = "Use `merge_review_start` to review the new head, then record the verified result with \
+                      `merge_review`. Overlord marks it ready once the review is clean and its checks are green.";
         let fix = match self {
             SendBack::Draft => format!(
                 "its pull request is a draft, which overlord never lands. Mark it ready for review (`gh pr ready {pr} \
@@ -161,14 +165,12 @@ impl SendBack {
             SendBack::Conflict(why) => format!(
                 "it conflicts with {base} ({why}). `git fetch origin` and `git rebase origin/{base}`, resolve every \
                  conflict, rerun your gate, `git push --force-with-lease`, give the slot its new `head` \
-                 (`merge_update`): overlord reviews that head and marks it ready again once its review left no finding \
-                 open and it is green.",
+                 (`merge_update`). {review}",
                 base = slot.base
             ),
             SendBack::MassDeletion(refusal) => format!(
-                "{refusal} Then push the fix: overlord reviews the new head and marks it ready once its review left \
-                 no finding open and it is green; or, once \
-                 the deletion is allowed, mark it ready again (`merge_update` with `ready: true`)."
+                "{refusal} Push the fix and give the slot its new `head` (`merge_update`). {review} Or, once the \
+                 deletion is allowed, mark the same head ready again (`merge_update` with `ready: true`)."
             ),
             SendBack::NotConventional(why) => {
                 format!("{why}; then mark it ready again (`merge_update` with `ready: true`).")
@@ -177,8 +179,7 @@ impl SendBack {
                 "the checks {base} requires never reported on its head {head} in {minutes} minutes ({names}): its CI \
                  never built that commit, so GitHub blocks the merge. Start the CI with a new commit on that head: \
                  `git pull --ff-only` on your branch (it fetches {head}), `git commit --allow-empty -m \"ci: run the \
-                 required checks\"`, `git push` and give the slot its new `head` (`merge_update`): overlord reviews \
-                 it and marks it ready again once its review left no finding open and every check on it is green.",
+                 required checks\"`, `git push` and give the slot its new `head` (`merge_update`). {review}",
                 base = slot.base,
                 head = short(&slot.head_sha),
                 minutes = REQUIRED_CHECKS_MISSING_SECONDS / 60.0,
@@ -188,13 +189,12 @@ impl SendBack {
                 "no check reported on its head {head} in {minutes} minutes: nothing shows it builds, and overlord never \
                  lands such a head. Start the CI with a new commit on that head: `git pull --ff-only` on your branch (it \
                  fetches {head}), `git commit --allow-empty -m \"ci: run the checks\"`, `git push`, give the slot its \
-                 new `head` (`merge_update`): overlord reviews it and marks it ready again once its review left no \
-                 finding open and every check on it is green.",
+                 new `head` (`merge_update`). {review}",
                 head = short(&slot.head_sha),
                 minutes = REQUIRED_CHECKS_MISSING_SECONDS / 60.0,
             ),
         };
-        format!("slot {label} came back from its land: {fix}")
+        format!("slot {label} {status}: {fix}")
     }
 }
 
@@ -263,22 +263,8 @@ pub fn decide(f: &LandFacts<'_>) -> LandStep {
             short(&v.head)
         ));
     }
-    if !f.missing_required.is_empty() {
-        if f.watched_for >= REQUIRED_CHECKS_MISSING_SECONDS {
-            return LandStep::SendBack(SendBack::ChecksNeverRan(f.missing_required.to_vec()));
-        }
-        return LandStep::Wait(format!(
-            "waiting for {} {} requires to start on {}",
-            plural(f.missing_required.len(), "check"),
-            v.base,
-            short(&v.head)
-        ));
-    }
-    if f.ci.total == 0 && f.checkless == Checkless::Refused {
-        if f.watched_for >= REQUIRED_CHECKS_MISSING_SECONDS {
-            return LandStep::SendBack(SendBack::NoChecks);
-        }
-        return LandStep::Wait(format!("waiting for checks to start on {}", short(&v.head)));
+    if let Some(step) = missing_ci_step(v, f.ci, f.missing_required, f.checkless, f.watched_for) {
+        return step;
     }
     if v.mergeable == "UNKNOWN" || v.merge_state_status == "UNKNOWN" {
         return LandStep::Wait("GitHub is still working out whether it merges".to_owned());
@@ -292,6 +278,39 @@ pub fn decide(f: &LandFacts<'_>) -> LandStep {
     LandStep::Merge
 }
 
+/// The timeout for checks that never reported, used once no check is red or running.
+fn missing_ci_step(
+    view: &LandView,
+    ci: &Ci,
+    missing: &[String],
+    checkless: Checkless,
+    watched_for: f64,
+) -> Option<LandStep> {
+    let overdue = watched_for >= REQUIRED_CHECKS_MISSING_SECONDS;
+    if !missing.is_empty() {
+        return Some(if overdue {
+            LandStep::SendBack(SendBack::ChecksNeverRan(missing.to_vec()))
+        } else {
+            LandStep::Wait(format!(
+                "waiting for {} {} requires to start on {}",
+                plural(missing.len(), "check"),
+                view.base,
+                short(&view.head)
+            ))
+        });
+    }
+    (ci.total == 0 && checkless == Checkless::Refused).then(|| {
+        if overdue {
+            LandStep::SendBack(SendBack::NoChecks)
+        } else {
+            LandStep::Wait(format!(
+                "waiting for checks to start on {}",
+                short(&view.head)
+            ))
+        }
+    })
+}
+
 fn plural(n: usize, what: &str) -> String {
     if n == 1 {
         format!("1 {what}")
@@ -301,9 +320,8 @@ fn plural(n: usize, what: &str) -> String {
 }
 
 /// Adopt `github_head` as called `slot`'s head when the land's own update made it: an update of `slot`'s head was asked
-/// during this call, and `github_head` is a merge commit whose first parent is that head. The call's deadline restarts,
-/// and an override of red checks on the old head carries over. True when adopted; any other move of a called slot's
-/// head is a push, which `slots::settlement` sends back to `preparing`.
+/// during this call, and `github_head` is a merge commit whose first parent is that head. Adoption ends the call
+/// and returns the slot to preparing for a review on the update commit itself. True when adopted.
 pub async fn adopt_update(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -343,19 +361,13 @@ pub async fn adopt_update(
         return Ok(false);
     }
     let db = s.db();
-    let expires = restarted_deadline(&db, slot, now)?;
     let note = format!(
-        "landing: {} is up to date with {}",
+        "{} is up to date with {}; waiting for the owner's review",
         short(github_head),
         slot.base
     );
     db.tx(|_| -> Result<bool, Error> {
-        let adopt = CalledChange::AdoptUpdate {
-            head: github_head,
-            expires,
-            note: &note,
-        };
-        if !change_called(&db, slot, adopt, now)? {
+        if !adopt_head(&db, slot, github_head, &note, now)? {
             return Ok(false);
         }
         event(
@@ -375,7 +387,7 @@ pub async fn adopt_update(
 /// Its merge base with the base branch is the branch point a sequenced path is compared from.
 pub fn branch_head(db: &Db, slot: &Slot) -> Result<String, Error> {
     let mut head = slot.head_sha.clone();
-    // Each step follows one logged update back; a call holds at most a few, so the bound only ends a corrupt chain.
+    // Each step follows one logged update back; the bound keeps a corrupt chain from looping.
     for _ in 0..64 {
         let adopted_ts: Option<f64> = db
             .conn()
@@ -414,8 +426,7 @@ fn note_step(db: &Db, slot: &Slot, text: &str, now: f64) -> Result<(), Error> {
     Ok(())
 }
 
-/// Take called slot `slot_no` one step on its land, given what this round's check of its sequenced paths found; a
-/// failure is recorded on the slot ([`failed`]) and the next round tries again.
+/// Advance a called slot's land or watch for missing CI on an adopted head.
 pub async fn land_slot(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -466,7 +477,14 @@ async fn failed(s: &Swarm, key: &str, slot_no: i64, why: &str, now: f64) -> Resu
     Ok(())
 }
 
-/// What a land step reads of a called slot before it talks to GitHub.
+/// An active call can land; an adopted update can only lead to a missing-CI notice.
+#[derive(Clone, Copy)]
+enum LandWatch {
+    Called { updated_this_call: bool },
+    Adopted { watched_for: f64 },
+}
+
+/// What a land step reads before it talks to GitHub.
 struct LandInputs {
     slot: Slot,
     pr: i64,
@@ -474,26 +492,57 @@ struct LandInputs {
     covered: Vec<String>,
     /// A `ci_override` on the head covers "no check ran on it" (`ci::SlotCi::covers_no_checks_on`).
     overridden_checkless: bool,
-    /// Overlord updated the head during this call.
-    updated_this_call: bool,
-    /// When the land took the head: its adoption from an update or a renumber during this call, else the call.
-    head_since: f64,
+    watch: LandWatch,
 }
 
-/// The inputs of `land` for called slot `slot_no`; `None` when it is no longer called or has no pull request.
-fn read_land_inputs(s: &Swarm, key: &str, slot_no: i64) -> Result<Option<LandInputs>, Error> {
+fn read_land_inputs(
+    s: &Swarm,
+    key: &str,
+    slot_no: i64,
+    now: f64,
+) -> Result<Option<LandInputs>, Error> {
     let db = s.db();
-    let Some(slot) = slot_of_no(&db, key, slot_no)?.filter(|t| t.state == SlotState::Called) else {
+    let Some(slot) = slot_of_no(&db, key, slot_no)? else {
         return Ok(None);
     };
     let Some(pr) = slot.pr else {
         return Ok(None);
     };
-    let since = slot.called_ts.unwrap_or(f64::MAX);
-    let updated_this_call = event_since(&db, key, slot_no, UPDATED, None, since)?.is_some();
-    let adopted = event_since(&db, key, slot_no, ADOPTED, Some(&slot.head_sha), since)?;
-    let renumbered = event_since(&db, key, slot_no, RENUMBERED, Some(&slot.head_sha), since)?;
-    let head_since = adopted.into_iter().chain(renumbered).fold(since, f64::max);
+    let watch = match slot.state {
+        SlotState::Called => {
+            let since = slot.called_ts.unwrap_or(f64::MAX);
+            LandWatch::Called {
+                updated_this_call: event_since(&db, key, slot_no, UPDATED, None, since)?.is_some(),
+            }
+        }
+        SlotState::Preparing => {
+            let adopted_at: Option<f64> = db.conn().query_row(
+                "SELECT MAX(ts) FROM merge_event
+                 WHERE workspace=?1 AND slot_no=?2 AND detail=?3 AND kind IN (?4, ?5)",
+                params![key, slot_no, slot.head_sha, ADOPTED, RENUMBERED],
+                |r| r.get(0),
+            )?;
+            let Some(adopted_at) = adopted_at else {
+                return Ok(None);
+            };
+            let watched_for = now - adopted_at;
+            if watched_for < REQUIRED_CHECKS_MISSING_SECONDS
+                || event_since(
+                    &db,
+                    key,
+                    slot_no,
+                    ADOPTED_CI_MISSING,
+                    Some(&slot.head_sha),
+                    adopted_at,
+                )?
+                .is_some()
+            {
+                return Ok(None);
+            }
+            LandWatch::Adopted { watched_for }
+        }
+        _ => return Ok(None),
+    };
     let slot_ci = slot_ci(&db, key, slot_no)?;
     let covered = slot_ci
         .as_ref()
@@ -506,8 +555,7 @@ fn read_land_inputs(s: &Swarm, key: &str, slot_no: i64) -> Result<Option<LandInp
         ignored,
         covered,
         overridden_checkless,
-        updated_this_call,
-        head_since,
+        watch,
     }))
 }
 
@@ -542,14 +590,13 @@ async fn read_required_checks(
     .map_err(Error::internal)?
 }
 
-/// Called `slot`'s pull request off GitHub, and how far its head is behind its base: not read once an update already
-/// ran this call, nor for a head that moved or a pull request no longer open.
+/// Read `slot`'s pull request and, if requested and still open on that head, how far it is behind its base.
 async fn read_land_pr(
     exec: &Arc<dyn Exec>,
     auth: &GhAuth,
     slot: &Slot,
     pr: i64,
-    updated_this_call: bool,
+    compare_base: bool,
 ) -> Result<(LandView, Option<i64>), Error> {
     let (reader, repo, head, read_auth) = (
         Arc::clone(exec),
@@ -560,7 +607,7 @@ async fn read_land_pr(
     tokio::task::spawn_blocking(move || -> Result<(LandView, Option<i64>), Error> {
         let env = read_auth.env();
         let view = read_land_view(reader.as_ref(), &read_auth, &repo, pr)?;
-        let behind = if updated_this_call || view.head != head || view.state != PrState::Open {
+        let behind = if !compare_base || view.head != head || view.state != PrState::Open {
             None
         } else {
             Some(behind_by(
@@ -614,25 +661,22 @@ async fn land(
         ignored,
         covered,
         overridden_checkless,
-        updated_this_call,
-        head_since,
-    }) = read_land_inputs(s, key, slot_no)?
+        watch,
+    }) = read_land_inputs(s, key, slot_no, now)?
     else {
         return Ok(());
     };
     // Only écluse merges in its repositories: a call made before the repository joined a lane waits for its end, and
     // one whose lane cannot be read is not landed this round.
-    match lanes.of(&s.db, exec, &s.github, key, &t).await {
-        Ok(lane) if lane.is_ecluse() => {
-            return note_step(
-                &s.db(),
-                &t,
-                "écluse lands this repository: this call ends unmerged",
-                now,
-            );
-        }
-        Ok(_) => {}
-        Err(e) => return Err(e),
+    if matches!(watch, LandWatch::Called { .. })
+        && lanes.of(&s.db, exec, &s.github, key, &t).await?.is_ecluse()
+    {
+        return note_step(
+            &s.db(),
+            &t,
+            "écluse lands this repository: this call ends unmerged",
+            now,
+        );
     }
     let auth = repo_auth(&s.db, exec, &s.github, key, &t.repo).await?;
     // A spent REST quota is waited out with the step saying until when, never asked again and failed.
@@ -643,16 +687,30 @@ async fn land(
             .quota
             .spent_until(&quota_key, crate::github_quota::Pool::Core, wall)
     {
-        let text = format!(
-            "waiting for GitHub's REST quota of {} to reset at {}",
-            auth.who(),
-            overlord_core::time::hhmm(reset)
-        );
-        return note_step(&s.db(), &t, &text, now);
+        return match watch {
+            LandWatch::Called { .. } => {
+                let text = format!(
+                    "waiting for GitHub's REST quota of {} to reset at {}",
+                    auth.who(),
+                    overlord_core::time::hhmm(reset)
+                );
+                note_step(&s.db(), &t, &text, now)
+            }
+            LandWatch::Adopted { .. } => Ok(()),
+        };
     }
-    let (view, behind) = read_land_pr(exec, &auth, &t, pr, updated_this_call).await?;
+    let compare_base = matches!(
+        watch,
+        LandWatch::Called {
+            updated_this_call: false
+        }
+    );
+    let (view, behind) = read_land_pr(exec, &auth, &t, pr, compare_base).await?;
     // A head that moved is the settle's (`adopt_update`, else back to preparing), never merged here.
-    if view.head != t.head_sha {
+    if view.head != t.head_sha
+        || (matches!(watch, LandWatch::Adopted { .. })
+            && (view.state != PrState::Open || view.base != t.base))
+    {
         return Ok(());
     }
     let own = own_checks(&view.rollup);
@@ -661,8 +719,9 @@ async fn land(
         red: uncovered(&gating.red, &covered),
         ..gating
     };
-    // Only a head whose own checks are green gets this far in `decide`: before that the land waits on them anyway.
-    let (missing, no_ci) = if ci.is_red() || !ci.pending.is_empty() {
+    // Before checking for absent CI, wait for the verdict of any checks that already reported.
+    let red_or_pending = ci.is_red() || !ci.pending.is_empty();
+    let (missing, no_ci) = if red_or_pending {
         (Vec::new(), false)
     } else {
         let checkless = own.is_empty() && !overridden_checkless;
@@ -670,13 +729,27 @@ async fn land(
             read_required_checks(exec, &auth, &t.repo, &view.base, checkless).await?;
         (missing_required(&required, &own, &ignored), no_ci)
     };
+    let checkless = Checkless::of(no_ci, overridden_checkless);
+    let updated_this_call = match watch {
+        LandWatch::Called { updated_this_call } => updated_this_call,
+        LandWatch::Adopted { watched_for } => {
+            return if !red_or_pending
+                && let Some(LandStep::SendBack(why)) =
+                    missing_ci_step(&view, &ci, &missing, checkless, watched_for)
+            {
+                tell_adopted_ci_missing(s, &t, &why, now).await
+            } else {
+                Ok(())
+            };
+        }
+    };
     let recorded = read_recorded(&s.db(), key, &t, pr, now)?;
     let step = decide(&LandFacts {
         view: &view,
         ci: &ci,
         missing_required: &missing,
-        checkless: Checkless::of(no_ci, overridden_checkless),
-        watched_for: now - head_since,
+        checkless,
+        watched_for: now - t.called_ts.unwrap_or(now),
         behind_by: behind,
         updated_this_call,
         head_facts_read: recorded.head_facts_read,
@@ -826,6 +899,25 @@ async fn merge(
     } else {
         auth
     };
+    super::review_target::current(&s.db, exec, &s.github, slot, now).await?;
+    {
+        let db = s.db();
+        let Some(current) = slot_of_no(&db, key, slot.slot_no)?.filter(|t| {
+            t.state == SlotState::Called
+                && t.head_sha == slot.head_sha
+                && t.called_ts == slot.called_ts
+        }) else {
+            return Ok(());
+        };
+        if !self_review_passes(&db, key, &current)? {
+            return note_step(
+                &db,
+                &current,
+                "waiting for the owner's review on this head",
+                now,
+            );
+        }
+    }
     let merged_as = auth.who().to_owned();
     let (reader, repo, head) = (Arc::clone(exec), slot.repo.clone(), slot.head_sha.clone());
     let asked = tokio::task::spawn_blocking(move || {
@@ -874,6 +966,52 @@ async fn merge(
     }
 }
 
+/// Report missing CI on an adopted head without changing its state or preventing it from readying if CI turns up.
+async fn tell_adopted_ci_missing(
+    s: &Swarm,
+    slot: &Slot,
+    why: &SendBack,
+    now: f64,
+) -> Result<(), Error> {
+    let reason = why.reason(&slot.base);
+    let written = {
+        let db = s.db();
+        let note = format!("waiting for CI: {reason}");
+        db.tx(|_| -> Result<bool, Error> {
+            let written = db.conn().execute(
+                "UPDATE merge_slot SET note=?1
+                 WHERE workspace=?2 AND slot_no=?3 AND state='preparing' AND head_sha=?4 AND updated_ts=?5",
+                params![note, slot.workspace, slot.slot_no, slot.head_sha, slot.updated_ts],
+            )? != 0;
+            if written {
+                event(
+                    &db,
+                    &slot.workspace,
+                    slot.slot_no,
+                    now,
+                    ADOPTED_CI_MISSING,
+                    &slot.head_sha,
+                )?;
+            }
+            Ok(written)
+        })?
+    };
+    if written {
+        let worker = why.worker_body(slot, "is still preparing on its new head");
+        let worker = tell_worker(&s.db, s.notify.as_ref(), slot, None, &worker).await;
+        let body = format!(
+            "slot {} (`{}`) is still preparing on its new head: {reason}. Its owner must get CI running and \
+             record a clean review before it is ready again.",
+            slot.label(),
+            slot.name()
+        );
+        let orchestrator = tell_orchestrator(&s.db, s.notify.as_ref(), slot, None, &body).await;
+        worker?;
+        orchestrator?;
+    }
+    Ok(())
+}
+
 /// Send called `slot` back to its session: `preparing` on its head, its session told what to fix, the orchestrator
 /// that it came back. Nothing when the row changed since it was read.
 async fn send_back(s: &Swarm, slot: &Slot, why: &SendBack, now: f64) -> Result<(), Error> {
@@ -899,8 +1037,8 @@ async fn send_back(s: &Swarm, slot: &Slot, why: &SendBack, now: f64) -> Result<(
     if !written {
         return Ok(());
     }
-    if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), slot, None, &why.worker_body(slot)).await
-    {
+    let worker = why.worker_body(slot, "came back from its land");
+    if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), slot, None, &worker).await {
         tracing::warn!(
             "overlordd: slots {}: {}: sent back: its session not told: {}",
             slot.workspace,
@@ -954,12 +1092,14 @@ async fn blocked(s: &Swarm, slot: &Slot, now: f64) -> Result<(), Error> {
         "slot {} (`{}`) is ready again, unmerged: GitHub's branch policy on {} blocks its merge (a required review or \
          check it does not meet), and `merge.admin` (`{level}`) does not let overlord land it past that for {}. Tell \
          the main session (`BLOCKED:`) the slot and its pull request: it lands once the user gives {} that yes \
-         (`merge admin ask`) or the policy is met. Call it again then.",
+         (`merge admin ask`) or the policy is met. If `merge.auto-merge` asks for this repository, get a fresh yes \
+         from the user and record it with `overlord merge approve --slot {}` before calling it again.",
         slot.label(),
         slot.name(),
         slot.base,
         slot.session,
-        slot.session
+        slot.session,
+        slot.slot_no
     );
     if let Err(e) = tell_orchestrator(&s.db, s.notify.as_ref(), slot, None, &body).await {
         tracing::warn!(

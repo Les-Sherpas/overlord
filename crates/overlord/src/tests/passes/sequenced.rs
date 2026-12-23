@@ -1,7 +1,8 @@
 //! Sequenced paths: a repository declares them in `.overlord/merge.toml`; a slot whose head changes one its base changed
-//! since the branch point is never sent back to its session: the orchestrator renumbers it at its call, with the one push
-//! the guard lets it make, and the land merges the fix-up head once its checks are green.
+//! since the branch point is renumbered by the orchestrator, with the one push the guard lets it make. The slot's
+//! owner then reviews the fix-up before the slot can be ready and called again.
 
+use super::land::{call_reviewed_slot, record_passing_review};
 use super::*;
 use crate::merge::land::MERGED;
 use crate::merge::renumber::{RENUMBER_ASKED, RENUMBERED, renumber_push_allowed};
@@ -197,10 +198,9 @@ async fn another_live_slot_changing_the_same_declared_path_is_logged_as_a_claim(
 }
 
 /// The renumber, end to end: the land asks the orchestrator once, the guard opens the slot's branch to it alone, the
-/// fix-up head it pushes is adopted, and a green fix-up merges with no review.
+/// fix-up head it pushes is adopted, and the owner must review it before it can land.
 #[tokio::test]
-async fn a_called_slot_whose_declared_path_collides_is_renumbered_by_the_orchestrator_then_landed()
-{
+async fn a_called_slot_with_a_renumbered_head_needs_its_own_review_before_landing() {
     let fx = Fx::new();
     merge_slot(&fx, "called");
     orchestrator(&fx);
@@ -296,23 +296,31 @@ async fn a_called_slot_whose_declared_path_collides_is_renumbered_by_the_orchest
     let slot = merge_slot_now(&fx);
     assert_eq!(
         slot.state,
-        SlotState::Called,
-        "a renumber is adopted, never a push that sends it back"
+        SlotState::Preparing,
+        "the renumber is adopted and the call ends"
     );
     assert_eq!(slot.head_sha, HEAD_B);
     assert_eq!(count_events(&fx.db(), KEY, 1, RENUMBERED).unwrap(), 1);
-    assert_eq!(
-        slot.note.as_deref(),
-        Some("landing: waiting for 1 check on bbbbbbb")
-    );
+    assert_eq!((slot.called_ts, slot.expires_ts), (None, None));
     none(&fx.exec.calls("pulls/5/merge"));
     assert!(
         !renumber_push_allowed(&fx.db(), KEY, MERGE_REPO, "fix", Some("Orch")).unwrap(),
         "the push closes once its head is adopted"
     );
-    none(&told(&fx, "Ann"));
     open_green(&fx, HEAD_B, "MERGEABLE");
     round(&fx, &mut pass, T0 + 5.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+    none(&fx.exec.calls("pulls/5/merge"));
+
+    record_passing_review(&fx, HEAD_B, T0 + 6.0);
+    round(&fx, &mut pass, T0 + 7.0).await;
+    let slot = merge_slot_now(&fx);
+    assert_eq!(
+        (slot.state, slot.head_sha.as_str()),
+        (SlotState::Ready, HEAD_B)
+    );
+    call_reviewed_slot(&fx, HEAD_B, T0 + 8.0);
+    round(&fx, &mut pass, T0 + 9.0).await;
     assert_eq!(
         merge_slot_now(&fx).note,
         Some("landing: merged as eeeeeee".to_owned())

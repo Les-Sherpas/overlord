@@ -1,6 +1,7 @@
 //! A slot that becomes callable tells the orchestrator once per head, and one left uncalled on a free base is chased:
 //! a nudge after ten minutes. Under `merge.auto-merge: ask` the user is asked through the main session's `go` question.
 
+use super::land::record_passing_review;
 use super::*;
 use crate::lenses::questions::{Question, QuestionKind};
 use crate::sha::short;
@@ -36,10 +37,12 @@ fn open_with_checks(fx: &Fx, head: &str, linux: &str) {
                 "headRefOid": head,
                 "headRefName": "fix",
                 "baseRefName": "main",
-                "baseRefOid": "b".repeat(40),
+                "baseRefOid": crate::merge::slots::TEST_REVIEW_BASE_TIP,
                 "additions": 1,
                 "deletions": 0,
                 "changedFiles": 1,
+                "mergeable": "MERGEABLE",
+                "mergeStateStatus": "CLEAN",
                 "statusCheckRollup": [
                     {"name": "pr / rust", "status": "COMPLETED", "conclusion": linux},
                     {"name": "pr / docs-preview", "status": "COMPLETED", "conclusion": "FAILURE"},
@@ -356,6 +359,178 @@ async fn under_ask_the_question_is_withdrawn_once_the_slot_no_longer_waits_for_i
 }
 
 #[tokio::test]
+async fn under_ask_reassignment_reopens_only_the_withdrawn_approval_prompt_on_the_same_head() {
+    use crate::store::asks::{AskState, latest_question, settle_ask};
+
+    for answer in [None, Some("hold"), Some("go")] {
+        let fx = Fx::new();
+        set_auto_merge(&fx, "ask");
+        merge_slot(&fx, "ready");
+        orchestrator(&fx);
+        fx.session("Bob");
+        super::auto_ready::open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
+        round(&fx, T0 + 1.0).await;
+        let original = latest_question(&fx.db(), "Lead", "merge-call-1")
+            .unwrap()
+            .unwrap();
+        if let Some(action) = answer {
+            let data = json!({ "action": action }).to_string();
+            assert!(
+                settle_ask(
+                    &fx.db(),
+                    original.id,
+                    AskState::Answered,
+                    Some(&data),
+                    Some("user"),
+                    T0 + 2.0,
+                )
+                .unwrap()
+            );
+            if action == "go" {
+                crate::merge::slots::approve(&fx.db(), KEY, 1, T0 + 2.0).unwrap();
+            }
+        }
+
+        crate::store::tickets::assign(&fx.db(), KEY, "fix", "Bob", T0 + 3.0).unwrap();
+        round(&fx, T0 + 4.0).await;
+        assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+        assert_eq!(approval_questions(&fx), Vec::<Question>::new());
+
+        record_passing_review(&fx, HEAD_A, T0 + 5.0);
+        round(&fx, T0 + 6.0).await;
+        assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+        let current = latest_question(&fx.db(), "Lead", "merge-call-1")
+            .unwrap()
+            .unwrap();
+        if answer.is_none() {
+            assert_ne!(current.id, original.id, "the withdrawn card stays retired");
+            assert_eq!(approval_questions(&fx).len(), 1);
+            round(&fx, T0 + 7.0).await;
+            assert_eq!(
+                latest_question(&fx.db(), "Lead", "merge-call-1")
+                    .unwrap()
+                    .unwrap()
+                    .id,
+                current.id,
+                "the reopened prompt stays open rather than being replaced every round"
+            );
+        } else {
+            assert_eq!(current.id, original.id, "the user's answer stands");
+            assert_eq!(approval_questions(&fx), Vec::<Question>::new());
+        }
+        assert_eq!(
+            told_orch(&fx).contains(&ready_to_call(HEAD_A)),
+            answer == Some("go"),
+            "only approval permits a call"
+        );
+    }
+}
+
+#[tokio::test]
+async fn under_ask_a_requeued_same_head_needs_fresh_approval_after_a_consumed_go() {
+    use crate::merge::slots::{CalledChange, Update, approve, change_called, refresh, revoke};
+    use crate::store::asks::{AskState, latest_question, settle_ask};
+
+    let fx = Fx::new();
+    set_auto_merge(&fx, "ask");
+    merge_slot(&fx, "ready");
+    orchestrator(&fx);
+    super::auto_ready::open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
+    round(&fx, T0 + 1.0).await;
+
+    let first = latest_question(&fx.db(), "Lead", "merge-call-1")
+        .unwrap()
+        .unwrap();
+    let go = |id, at| {
+        settle_ask(
+            &fx.db(),
+            id,
+            AskState::Answered,
+            Some(r#"{"action":"go"}"#),
+            Some("user"),
+            at,
+        )
+        .unwrap()
+    };
+    assert!(go(first.id, T0 + 2.0));
+    round(&fx, T0 + 3.0).await;
+    assert!(
+        approval_questions(&fx).is_empty(),
+        "Main still has to record Go"
+    );
+
+    approve(&fx.db(), KEY, 1, T0 + 4.0).unwrap();
+    round(&fx, T0 + 5.0).await;
+    super::land::call_reviewed_slot(&fx, HEAD_A, T0 + 6.0);
+    revoke(&fx.db(), KEY, 1, "interrupted", T0 + 7.0).unwrap();
+    round(&fx, T0 + 8.0).await;
+    assert!(
+        approval_questions(&fx).is_empty(),
+        "revocation alone must not ask"
+    );
+
+    refresh(
+        &fx.db(),
+        KEY,
+        1,
+        &Update {
+            ready: true,
+            ..Update::default()
+        },
+        T0 + 9.0,
+    )
+    .unwrap();
+    round(&fx, T0 + 10.0).await;
+    let second = latest_question(&fx.db(), "Lead", "merge-call-1")
+        .unwrap()
+        .unwrap();
+    assert_ne!(first.id, second.id, "requeueing needs a new card");
+    assert!(!go(first.id, T0 + 11.0), "the old answer id stays retired");
+    round(&fx, T0 + 12.0).await;
+    assert_eq!(approval_questions(&fx).len(), 1);
+    assert_eq!(
+        latest_question(&fx.db(), "Lead", "merge-call-1")
+            .unwrap()
+            .map(|question| question.id),
+        Some(second.id)
+    );
+
+    assert!(go(second.id, T0 + 13.0));
+    approve(&fx.db(), KEY, 1, T0 + 14.0).unwrap();
+    round(&fx, T0 + 15.0).await;
+    round(&fx, T0 + 16.0).await;
+    let notice = ready_to_call(HEAD_A);
+    assert_eq!(
+        told_orch(&fx)
+            .iter()
+            .filter(|body| body.as_str() == notice)
+            .count(),
+        2
+    );
+    assert_eq!(approval_questions(&fx), Vec::<Question>::new());
+
+    super::land::call_reviewed_slot(&fx, HEAD_A, T0 + 17.0);
+    let slot = merge_slot_now(&fx);
+    assert!(
+        change_called(
+            &fx.db(),
+            &slot,
+            CalledChange::Blocked {
+                note: "blocked by main's branch policy",
+            },
+            T0 + 18.0,
+        )
+        .unwrap()
+    );
+    round(&fx, T0 + 19.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    assert!(
+        approval_questions(&fx).is_empty(),
+        "a policy block is not a new ready transition"
+    );
+}
+
+#[tokio::test]
 async fn under_deploys_ask_a_slot_of_a_repo_that_deploys_raises_the_question_like_under_ask() {
     let fx = Fx::new();
     set_auto_merge(&fx, "deploys-ask");
@@ -580,8 +755,7 @@ fn removed_labels(fx: &Fx) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn a_callable_slot_of_the_label_lane_is_labelled_by_overlordds_app_once_per_head_with_no_review()
- {
+async fn a_reviewed_slot_of_the_label_lane_is_labelled_once_by_the_app_without_posting_a_review() {
     let mut fx = Fx::new();
     let _app = labelled_lane_slot(&mut fx);
     round(&fx, T0 + 1.0).await;
@@ -734,8 +908,7 @@ fn migration_on(fx: &Fx, head: &str, status: &str) {
 }
 
 #[tokio::test]
-async fn a_colliding_migration_is_renumbered_by_the_orchestrator_before_its_label_then_labelled_on_the_new_head()
- {
+async fn a_renumbered_head_is_not_labelled_for_ecluse_until_its_owner_reviews_it() {
     let mut fx = Fx::new();
     let _app = labelled_lane_slot(&mut fx);
     migration_on(&fx, HEAD_A, "diverged");
@@ -766,12 +939,25 @@ async fn a_colliding_migration_is_renumbered_by_the_orchestrator_before_its_labe
         "the guard lets the orchestrator push its fix-up"
     );
 
-    // The orchestrator pushes the renumbered head: adopted, still ready, and labelled once green there.
+    // The orchestrator pushes the renumbered head: adopted, but green is not enough to queue it.
     open_with_checks(&fx, HEAD_B, "SUCCESS");
     migration_on(&fx, HEAD_B, "ahead");
     github_takes_labels(&fx);
     round(&fx, T0 + 3.0).await;
     round(&fx, T0 + 4.0).await;
+    let slot = merge_slot_now(&fx);
+    assert_eq!(
+        (slot.state, slot.head_sha.as_str()),
+        (SlotState::Preparing, HEAD_B)
+    );
+    assert_eq!(added_labels(&fx), Vec::<String>::new());
+    assert_eq!(
+        count_events(&fx.db(), KEY, 1, crate::merge::renumber::RENUMBERED).unwrap(),
+        1
+    );
+
+    record_passing_review(&fx, HEAD_B, T0 + 5.0);
+    round(&fx, T0 + 6.0).await;
     let slot = merge_slot_now(&fx);
     assert_eq!(
         (slot.state, slot.head_sha.as_str()),
@@ -809,7 +995,7 @@ fn open_with_rollup(fx: &Fx, head: &str, checks: &[(&str, &str)]) {
                 "headRefOid": head,
                 "headRefName": "fix",
                 "baseRefName": "main",
-                "baseRefOid": "b".repeat(40),
+                "baseRefOid": crate::merge::slots::TEST_REVIEW_BASE_TIP,
                 "additions": 1,
                 "deletions": 0,
                 "changedFiles": 1,

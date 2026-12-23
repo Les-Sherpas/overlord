@@ -1,14 +1,51 @@
 //! The land: a called slot is merged by overlordd itself, one step per round of the slots pass. A green, up-to-date
-//! head merges through the GitHub API; a head behind its base is brought up to date first and merges once the checks
-//! on the head GitHub made are green; a conflict and a red check send the slot back to its session, which never merges.
+//! head merges through the GitHub API; a head behind its base is brought up to date first, and the slot returns to
+//! its owner for a review on the update commit. A conflict and a red check send the slot back to its session.
 
 use super::*;
 use crate::merge::land::{
     ADOPTED, BLOCKED, FAILED, MERGED, REQUIRED_CHECKS_MISSING_SECONDS, SENT_BACK, UPDATED,
 };
+use crate::merge::slots::{
+    Call, NewSelfReview, ReviewTool, call, self_review_on, test_record_review,
+};
 
 const MERGE_SHA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const BASE_TIP: &str = "cccccccccccccccccccccccccccccccccccccccc";
+
+pub(super) fn record_passing_review(fx: &Fx, sha: &str, at: f64) {
+    let slot = merge_slot_now(fx);
+    test_record_review(
+        &fx.db(),
+        KEY,
+        &slot,
+        &NewSelfReview {
+            sha,
+            tool: ReviewTool::OmpReview,
+            findings: 0,
+            summary: "Checked the PR diff and found no open findings.",
+            session: &slot.session,
+        },
+        at,
+    )
+    .unwrap();
+}
+
+pub(super) fn call_reviewed_slot(fx: &Fx, head: &str, at: f64) {
+    call(
+        &fx.db(),
+        KEY,
+        &Call {
+            slot_no: 1,
+            caller: "Orch",
+            current_head: head,
+            depends: false,
+            ttl_minutes: 20,
+        },
+        at,
+    )
+    .unwrap();
+}
 
 /// Ann's slot #1 called on `HEAD_A` until `T0 + 3600`, the orchestrator `Orch` running, a squash repository whose
 /// owner needs no Conventional Commit title, a tree that keeps the repository, and the diff of each head.
@@ -382,15 +419,16 @@ async fn a_squash_under_conventional_owners_lands_its_title_and_changelog_lines_
 }
 
 #[tokio::test]
-async fn a_branch_behind_its_base_is_updated_then_lands_once_the_new_heads_checks_are_green() {
+async fn a_branch_update_needs_its_own_passing_review_before_it_lands() {
     let fx = Fx::new();
     called(&fx);
+    crate::merge::slots::set_ci_override(&fx.db(), KEY, 1, &["rust".to_owned()]).unwrap();
     open(
         &fx,
         HEAD_A,
         "MERGEABLE",
-        "CLEAN",
-        &[("pr / rust", Some("SUCCESS"))],
+        "UNSTABLE",
+        &[("pr / rust", Some("FAILURE"))],
     );
     behind(&fx, 2);
     let mut pass = SlotsPass::new(fx.exec());
@@ -400,7 +438,10 @@ async fn a_branch_behind_its_base_is_updated_then_lands_once_the_new_heads_check
         fx.exec.calls("update-branch"),
         [format!(
             "gh api --include -X PUT repos/{MERGE_REPO}/pulls/5/update-branch -f expected_head_sha={HEAD_A}"
-        )]
+        )],
+        "slot: {:?}; notices: {:?}",
+        merge_slot_now(&fx),
+        fx.told.sent()
     );
     assert!(merges(&fx).is_empty(), "never merged behind its base");
     let slot = merge_slot_now(&fx);
@@ -412,30 +453,33 @@ async fn a_branch_behind_its_base_is_updated_then_lands_once_the_new_heads_check
     );
     assert_eq!(count_events(&fx.db(), KEY, 1, UPDATED).unwrap(), 1);
 
-    // GitHub merged main into the branch: HEAD_B, whose first parent is HEAD_A. Its checks run.
+    // GitHub merged main into the branch: HEAD_B, whose first parent is HEAD_A.
     fx.exec.on(
         &format!("commits/{HEAD_B}"),
         Ran::ok(format!("{HEAD_A} {BASE_TIP}")),
     );
-    open(&fx, HEAD_B, "MERGEABLE", "UNSTABLE", &[("pr / rust", None)]);
+    behind(&fx, 0);
+    open(
+        &fx,
+        HEAD_B,
+        "MERGEABLE",
+        "UNSTABLE",
+        &[("pr / rust", Some("FAILURE"))],
+    );
     round(&fx, &mut pass, T0 + 60.0).await;
     let slot = merge_slot_now(&fx);
     assert_eq!(
         (slot.state, slot.head_sha.as_str()),
-        (SlotState::Called, HEAD_B),
-        "the land's own update is no push"
+        (SlotState::Preparing, HEAD_B),
+        "the land adopts the update commit but ends the call"
     );
     assert_eq!(count_events(&fx.db(), KEY, 1, ADOPTED).unwrap(), 1);
-    assert_eq!(
-        slot.note.as_deref(),
-        Some("landing: waiting for 1 check on bbbbbbb")
-    );
-    assert!(merges(&fx).is_empty(), "never merged before its checks");
-    assert_eq!(
-        fx.exec.calls("update-branch").len(),
-        1,
-        "updated once per call"
-    );
+    assert!(self_review_on(&fx.db(), KEY, &slot).unwrap().is_none());
+    let ci = crate::merge::ci::slot_ci(&fx.db(), KEY, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(ci.covered_on(HEAD_A), ["rust"]);
+    assert_eq!(ci.covered_on(HEAD_B), Vec::<String>::new());
 
     open(
         &fx,
@@ -445,6 +489,15 @@ async fn a_branch_behind_its_base_is_updated_then_lands_once_the_new_heads_check
         &[("pr / rust", Some("SUCCESS"))],
     );
     round(&fx, &mut pass, T0 + 120.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+    assert!(merges(&fx).is_empty(), "green does not replace the review");
+
+    record_passing_review(&fx, HEAD_B, T0 + 121.0);
+    round(&fx, &mut pass, T0 + 122.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    call_reviewed_slot(&fx, HEAD_B, T0 + 123.0);
+    round(&fx, &mut pass, T0 + 124.0).await;
+    assert_eq!(fx.exec.calls("update-branch").len(), 1);
     assert_eq!(
         merges(&fx),
         [format!(
@@ -453,9 +506,8 @@ async fn a_branch_behind_its_base_is_updated_then_lands_once_the_new_heads_check
     );
 }
 
-/// Les-Sherpas/overlord #778 and #780, 17/12: called with `ttl_minutes: 60`, the land's update restarted the deadline for
-/// the workspace's 20 minutes and the call lapsed while `rust` still ran. The update and the adoption of the head it made
-/// each restart the call for the 60 minutes it was called for, measured from that step.
+/// Asking GitHub for an update keeps the TTL from the call, not the workspace default. Seeing the resulting commit
+/// ends that call entirely.
 #[tokio::test]
 async fn an_update_restarts_the_call_for_the_ttl_it_was_called_for_not_the_workspace_default() {
     let fx = Fx::new();
@@ -489,51 +541,173 @@ async fn an_update_restarts_the_call_for_the_ttl_it_was_called_for_not_the_works
     let slot = merge_slot_now(&fx);
     assert_eq!(count_events(&fx.db(), KEY, 1, ADOPTED).unwrap(), 1);
     assert_eq!(
-        (slot.head_sha.as_str(), slot.expires_ts),
-        (HEAD_B, Some(T0 + 60.0 + 60.0 * 60.0)),
-        "adopting the update's head restarts the call for its own 60 minutes"
+        (slot.state, slot.head_sha.as_str()),
+        (SlotState::Preparing, HEAD_B),
+    );
+    assert_eq!(
+        (slot.called_ts, slot.expires_ts, slot.call_ttl_minutes),
+        (None, None, None),
+        "the old call lease is cleared at adoption"
     );
 }
 
-/// Les-Sherpas/sherpas-api#6324, 17/12: the land's update made `b7bf244`, Woodpecker never built it, and the land took a
-/// head with no check at all past its grace for one with none, merged into `dev`'s required checks and came back
-/// BLOCKED. A check the base requires holds the land until it reports, and one that never does goes back to the session.
 #[tokio::test]
-async fn an_update_the_ci_never_builds_waits_for_the_required_checks_then_goes_back_to_its_session()
-{
+async fn an_adopted_branch_update_warns_its_owner_when_required_ci_never_starts() {
+    let fx = Fx::new();
+    called(&fx);
+    behind(&fx, 2);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "BEHIND",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    fx.exec.on(
+        &format!("commits/{HEAD_B}"),
+        Ran::ok(format!("{HEAD_A} {BASE_TIP}")),
+    );
+    behind(&fx, 0);
+    fx.exec.on(
+        &format!("repos/{MERGE_REPO}/rules/branches/main"),
+        Ran::ok("ci/woodpecker/pr/unit\n"),
+    );
+    open(
+        &fx,
+        HEAD_B,
+        "MERGEABLE",
+        "BLOCKED",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let adopted_at = T0 + 60.0;
+    round(&fx, &mut pass, adopted_at).await;
+    let deadline = adopted_at + REQUIRED_CHECKS_MISSING_SECONDS;
+    round(&fx, &mut pass, deadline - 1.0).await;
+    let missing_ci_notices = || {
+        told(&fx, "Ann")
+            .into_iter()
+            .filter(|notice| notice.contains("never reported on its head"))
+            .collect::<Vec<_>>()
+    };
+    assert!(missing_ci_notices().is_empty(), "time starts at adoption");
+
+    round(&fx, &mut pass, deadline).await;
+    round(&fx, &mut pass, deadline + 1.0).await;
+    let notices = missing_ci_notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains(&format!(
+        "never reported on its head {} in 10 minutes (ci/woodpecker/pr/unit)",
+        crate::sha::short(HEAD_B)
+    )));
+    assert!(notices[0].contains("`git commit --allow-empty"));
+    let slot = merge_slot_now(&fx);
+    assert_eq!(
+        (
+            slot.state,
+            slot.head_sha.as_str(),
+            slot.called_ts,
+            slot.expires_ts
+        ),
+        (SlotState::Preparing, HEAD_B, None, None),
+        "warning about CI neither restores the former call nor readies the update"
+    );
+
+    open(
+        &fx,
+        HEAD_B,
+        "MERGEABLE",
+        "CLEAN",
+        &[("ci/woodpecker/pr/unit", Some("SUCCESS"))],
+    );
+    round(&fx, &mut pass, deadline + 2.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+    assert!(merges(&fx).is_empty(), "green does not replace the review");
+
+    record_passing_review(&fx, HEAD_B, deadline + 3.0);
+    round(&fx, &mut pass, deadline + 4.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    assert!(
+        merges(&fx).is_empty(),
+        "ready does not restore the former call"
+    );
+}
+
+#[tokio::test]
+async fn a_renumbered_fixup_warns_its_owner_about_missing_ci_even_in_an_ecluse_repository() {
+    use crate::merge::renumber::{RENUMBER_ASKED, RENUMBERED};
+    use crate::merge::slots::event;
+
+    let fx = Fx::new();
+    called(&fx);
+    event(
+        &fx.db(),
+        KEY,
+        1,
+        T0 + 1.0,
+        RENUMBER_ASKED,
+        &format!("{HEAD_A} fix migrations.rs"),
+    )
+    .unwrap();
+    fx.exec.on(
+        "contents/.github/ecluse.toml?ref=main",
+        Ran::ok("label = \"queue\"\n"),
+    );
+    fx.exec.on(
+        &format!("repos/{MERGE_REPO}/rules/branches/main"),
+        Ran::ok("ci/woodpecker/pr/unit\n"),
+    );
+    open(&fx, HEAD_B, "MERGEABLE", "BLOCKED", &[]);
+
+    let mut pass = SlotsPass::new(fx.exec());
+    let adopted_at = T0 + 60.0;
+    round(&fx, &mut pass, adopted_at).await;
+    assert_eq!(count_events(&fx.db(), KEY, 1, RENUMBERED).unwrap(), 1);
+    assert_eq!(count_events(&fx.db(), KEY, 1, ADOPTED).unwrap(), 0);
+
+    let deadline = adopted_at + REQUIRED_CHECKS_MISSING_SECONDS;
+    round(&fx, &mut pass, deadline - 1.0).await;
+    let notices = || {
+        told(&fx, "Ann")
+            .into_iter()
+            .filter(|notice| notice.contains("ci/woodpecker/pr/unit"))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(notices(), Vec::<String>::new());
+    round(&fx, &mut pass, deadline).await;
+    round(&fx, &mut pass, deadline + 1.0).await;
+    let notices = notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(notices[0].contains("still preparing on its new head"));
+    let slot = merge_slot_now(&fx);
+    assert_eq!(
+        (slot.state, slot.head_sha.as_str()),
+        (SlotState::Preparing, HEAD_B)
+    );
+    assert_eq!((slot.called_ts, slot.expires_ts), (None, None));
+    assert_eq!(merges(&fx), Vec::<String>::new());
+}
+
+/// A check the base requires holds the land until it reports. If it never does, the slot returns to its owner
+/// instead of treating the missing check as a policy block.
+#[tokio::test]
+async fn a_called_head_waits_for_a_missing_required_check_then_goes_back_to_its_session() {
     let fx = Fx::new();
     called(&fx);
     fx.exec.on(
         &format!("repos/{MERGE_REPO}/rules/branches/main"),
         Ran::ok("ci/woodpecker/pr/unit\n".to_owned()),
     );
-    open(
-        &fx,
-        HEAD_A,
-        "MERGEABLE",
-        "CLEAN",
-        &[("ci/woodpecker/pr/unit", Some("SUCCESS"))],
-    );
-    behind(&fx, 2);
+    open(&fx, HEAD_A, "MERGEABLE", "BLOCKED", &[]);
     let mut pass = SlotsPass::new(fx.exec());
-    round(&fx, &mut pass, T0 + 1.0).await;
-    assert_eq!(fx.exec.calls("update-branch").len(), 1);
-
-    fx.exec.on(
-        &format!("commits/{HEAD_B}"),
-        Ran::ok(format!("{HEAD_A} {BASE_TIP}")),
-    );
-    open(&fx, HEAD_B, "MERGEABLE", "BLOCKED", &[]);
-    round(&fx, &mut pass, T0 + 60.0).await;
-    round(&fx, &mut pass, T0 + 60.0 + 121.0).await;
+    round(&fx, &mut pass, T0 + 120.0).await;
     let slot = merge_slot_now(&fx);
-    assert_eq!(
-        (slot.state, slot.head_sha.as_str()),
-        (SlotState::Called, HEAD_B)
-    );
+    assert_eq!(slot.state, SlotState::Called);
     assert_eq!(
         slot.note.as_deref(),
-        Some("landing: waiting for 1 check main requires to start on bbbbbbb")
+        Some("landing: waiting for 1 check main requires to start on aaaaaaa")
     );
     assert_eq!(merges(&fx), Vec::<String>::new());
     assert_eq!(
@@ -542,7 +716,7 @@ async fn an_update_the_ci_never_builds_waits_for_the_required_checks_then_goes_b
         "a head its CI has not built yet is no policy block"
     );
 
-    round(&fx, &mut pass, T0 + 60.0 + REQUIRED_CHECKS_MISSING_SECONDS).await;
+    round(&fx, &mut pass, T0 + REQUIRED_CHECKS_MISSING_SECONDS).await;
     let slot = merge_slot_now(&fx);
     assert_eq!(slot.state, SlotState::Preparing);
     assert_eq!(
@@ -553,9 +727,10 @@ async fn an_update_the_ci_never_builds_waits_for_the_required_checks_then_goes_b
     let ann = told(&fx, "Ann");
     assert_eq!(ann.len(), 1, "{ann:?}");
     assert!(
-        ann[0].contains("never reported on its head bbbbbbb in 10 minutes (ci/woodpecker/pr/unit)")
+        ann[0].contains("never reported on its head aaaaaaa in 10 minutes (ci/woodpecker/pr/unit)")
             && ann[0].contains("`git pull --ff-only`")
-            && ann[0].contains("`git commit --allow-empty"),
+            && ann[0].contains("`git commit --allow-empty")
+            && ann[0].contains("`merge_review`"),
         "{ann:?}"
     );
 }

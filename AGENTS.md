@@ -1,7 +1,11 @@
 **Merge through Écluse.** Every pull request into Overlord's `main`, including release PRs, lands through Écluse
-(`.github/ecluse.toml`). Once review is complete and `changes`, `rust`, `web`, and `leaks` are green on the current
-head, admit it with the `queue` label and let Écluse merge it. If the PR has an Overlord merge slot, mark it ready so
-Overlord applies the label. Never use `gh pr merge`, GitHub auto-merge, an admin bypass, or `merge_call` on this base.
+(`.github/ecluse.toml`). For a slotted PR, the owner starts OMP `/review` with `merge_review_start` (`omp-review`),
+then records the verified result with `merge_review`. Standalone `/review` does not generate a slot receipt;
+managed OCR delegate is unavailable. Fix findings, push, and review the new head and merge base. For a PR without a
+slot, the owner runs `/review` or actual `ocr delegate` on the exact head. Once the review is clean and `changes`,
+`rust`, `web`, and `leaks` are green on that head, Overlord applies the `queue` label for slotted PRs; admit
+others with the label and let Écluse merge them.
+Never use `gh pr merge`, GitHub auto-merge, an admin bypass, or `merge_call` on this base.
 
 Test data, screenshots and fixtures are synthetic: every image, recording, capture or fixture a pull request adds (a
 `docs/reports/**/*.png` included) carries a sibling `<file>.synthetic` saying how it was made, written by you only after

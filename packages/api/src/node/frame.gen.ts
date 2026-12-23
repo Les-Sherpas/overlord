@@ -126,6 +126,10 @@ export type Frame = {
       body: IrcResultBody;
     }
   | {
+      t: "owner_review";
+      body: OwnerReviewBody;
+    }
+  | {
       t: "ack";
       body: AckBody;
     }
@@ -750,6 +754,49 @@ export type SessionOp =
       kind: "abort";
       why: string;
     };
+/**
+ * Internal owner review traffic, distinct from agent event streaming.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "OwnerReviewBody".
+ */
+export type OwnerReviewBody =
+  | {
+      kind: "start";
+      owner: string;
+      run_id: string;
+      request: OwnerReviewRequest;
+      /**
+       * UTC epoch milliseconds: the node must not dispatch the native review at or after this time.
+       */
+      expires_at_ms: number;
+    }
+  | {
+      kind: "started";
+      owner: string;
+      run_id: string;
+    }
+  | {
+      kind: "refused";
+      owner: string;
+      run_id: string;
+      detail: string;
+    }
+  | {
+      kind: "completed";
+      owner: string;
+      receipt: OwnerReviewReceipt;
+    };
+/**
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "OwnerReviewMethod".
+ */
+export type OwnerReviewMethod = "omp-review" | "ocr-delegate";
+/**
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "OwnerReviewVerdict".
+ */
+export type OwnerReviewVerdict = "clean" | "findings";
 /**
  * Why a frame was refused. Closed: a receiver refuses a code it does not know. A code is added only where its
  * receiver is sure to know it (decision D18): `op_failed` answers an `op`, which only a central that knows it sends;
@@ -1673,6 +1720,47 @@ export interface IrcResultBody {
    * Why it was not delivered, for the sender.
    */
   error?: string | null;
+}
+/**
+ * The exact target and ownership epoch admitted by the central host.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "OwnerReviewRequest".
+ */
+export interface OwnerReviewRequest {
+  workspace: string;
+  repository: string;
+  pull_request: number;
+  method: OwnerReviewMethod;
+  slot_no: number;
+  head: string;
+  merge_base: string;
+  incarnation: number;
+  epoch: number;
+}
+/**
+ * A completed review reported by the managed OMP review runtime, not by an agent message or tool result.
+ *
+ * This interface was referenced by `Frame`'s JSON-Schema
+ * via the `definition` "OwnerReviewReceipt".
+ */
+export interface OwnerReviewReceipt {
+  version: number;
+  runId: string;
+  /**
+   * OMP's conversation ID, independent of the Overlord session name and the transcript path.
+   */
+  sessionId: string;
+  method: OwnerReviewMethod;
+  repository: string;
+  pullRequest: number;
+  head: string;
+  mergeBase: string;
+  startedAt: string;
+  completedAt: string;
+  verdict: OwnerReviewVerdict;
+  openFindings: number;
+  summary: string;
 }
 /**
  * `ack`: every frame of the peer up to `through` (its `seq`) is taken; the sender may drop them from its outbox.

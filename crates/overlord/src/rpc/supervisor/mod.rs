@@ -17,6 +17,7 @@
 mod child;
 mod hibernate;
 mod lines;
+mod owner_review;
 pub mod process;
 pub mod store;
 pub mod tmpdir;
@@ -24,7 +25,7 @@ pub mod tmpdir;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Duration;
 
 use overlord_core::{Clock, Env, Error};
@@ -40,6 +41,7 @@ use super::backend::{
     AskSink, Backend, BoxFuture, ReassignChild, ReassignTarget, SecretCommand, WatchStream,
 };
 use super::frames::Protocol;
+use super::owner_review::{ReviewSink, new_run_id};
 use super::protocol::{Foreground, ReadyProtocol, StatusReply};
 use super::watch::{EventTail, Queue, WatchCursor, WatchFrame};
 use crate::daemon::events::{DaemonEvent, DaemonEvents};
@@ -84,13 +86,14 @@ pub const WATCH_LINGER: Duration = Duration::from_secs(120);
 pub const IDLE_SWEEP: Duration = Duration::from_secs(30);
 /// The longest a quiet-point restart waits for the running tool calls to end.
 pub const QUIET_BOUND: Duration = Duration::from_mins(15);
-/// The session events every child forwards, watched or not (plan decision 2): the running tool calls. A compaction is
-/// not here: an unwatched child's `isCompacting` is read from `get_state`, which the status and the idle sweep both
+/// The events every child forwards even unwatched: tool calls, settlement, and native review wake hints. A compaction
+/// is not here: an unwatched child's `isCompacting` is read from `get_state`, which the status and the idle sweep both
 /// call ([`Supervisor::status`], [`Supervisor::hibernate_idle`]), and its bounds hold the hibernation off it.
-pub const QUIET_EVENTS: [&str; 3] = [
+pub const QUIET_EVENTS: [&str; 4] = [
     "tool_execution_start",
     "tool_execution_end",
     "session_settled",
+    "owner_review_receipt",
 ];
 /// The prompt that continues a cut turn the agent will not resume; user-authored, so the session's next `resume` works.
 pub const CUT_TURN_PROMPT: &str = "Your previous turn was cut by an overlord restart before it finished. Continue where you left off: check what the interrupted step did, then finish the work. A run_process that was running keeps running: call run_process again with the same command and cwd to get its result.";
@@ -195,8 +198,9 @@ struct Shared {
     quiesced: watch::Sender<bool>,
     /// Set once the user asked overlordd to restart ([`Supervisor::request_restart`]): overlordd's `serve` stops on it.
     restart: watch::Sender<bool>,
-    /// The last request id (`rpc-<n>`).
+    /// The last ordinary request id (`rpc-<n>`).
     requests: AtomicU64,
+    review_sink: OnceLock<ReviewSink>,
     /// The last id given to an entry, a child, a tail or a watcher.
     ids: AtomicU64,
 }
@@ -243,12 +247,29 @@ struct ChildRef {
     /// The supervisor requested SIGTERM because this child's frame stream could not be decoded.
     protocol_interrupted: bool,
     /// Lines to its stdin, newline included.
-    stdin: mpsc::UnboundedSender<String>,
+    stdin: mpsc::UnboundedSender<StdinLine>,
     /// True after exit handling (legacy stop policy, even when waiting failed).
     exited: watch::Receiver<bool>,
     /// Separate positive proof for reassign, published before notifying `exited`.
     exit_proved: Arc<AtomicBool>,
     term: mpsc::Sender<ReassignTerm>,
+    owner_review: Option<owner_review::Admission>,
+}
+
+#[derive(Debug)]
+struct StdinLine {
+    text: String,
+    /// Only a review start expires while queued on the stdin writer.
+    review_start: Option<ReviewStart>,
+}
+
+#[derive(Debug)]
+struct ReviewStart {
+    request_id: String,
+    run_id: String,
+    expires_at_ms: u64,
+    /// Claims the right to write; a caller whose wait ends can still cancel a queued start.
+    dispatch: oneshot::Sender<()>,
 }
 
 /// A request whose ownership, cancellation and OS signal result belong to one child's task.
@@ -314,19 +335,22 @@ enum ReplyKind {
     Command,
     PromptAck,
     ModelSwitch,
+    OwnerReview(&'static str),
 }
 
 impl ReplyKind {
     fn after_enqueue_error(self, message: String) -> Error {
         match self {
             Self::Command => Error::refused(message),
-            Self::PromptAck | Self::ModelSwitch => Error::Unanswered(message),
+            Self::PromptAck | Self::ModelSwitch | Self::OwnerReview(_) => {
+                Error::Unanswered(message)
+            }
         }
     }
 
     fn negative_reply_error(self, message: String) -> Error {
         match self {
-            Self::Command | Self::ModelSwitch => Error::refused(message),
+            Self::Command | Self::ModelSwitch | Self::OwnerReview(_) => Error::refused(message),
             Self::PromptAck => Error::Unanswered(message),
         }
     }
@@ -515,12 +539,14 @@ impl Entry {
         self.settled = None;
     }
 
-    /// Its child runs ready and does nothing the host can see: no form, no tool call, no compaction, no request in
-    /// flight, nobody watching nor a lingering tail; not the main session, and resumable. Whether a turn runs is the
+    /// Its child runs ready with no form, tool call, compaction, request in flight or pending owner review;
+    /// nobody watching nor a lingering tail; not the main session, and resumable. Whether a turn runs is the
     /// agent's to say. A compacting child is not idle: stopping it would cut the pass (and, for `remote`, leave the
     /// provider's own compaction half-applied).
     fn idle(&self) -> bool {
-        self.child.is_some()
+        self.child
+            .as_ref()
+            .is_some_and(|child| child.owner_review.is_none())
             && self.ready
             && !self.stopping
             && self.start_error.is_none()
@@ -710,6 +736,7 @@ impl Supervisor {
             quiesced: watch::Sender::new(false),
             restart: watch::Sender::new(false),
             requests: AtomicU64::new(0),
+            review_sink: OnceLock::new(),
             ids: AtomicU64::new(0),
         }))
     }
@@ -2315,6 +2342,17 @@ impl Supervisor {
         command: Value,
         kind: ReplyKind,
     ) -> Result<Pending, Error> {
+        self.begin_queued(entry, session, command, kind, None)
+    }
+
+    fn begin_queued(
+        &self,
+        entry: &mut Entry,
+        session: &str,
+        command: Value,
+        kind: ReplyKind,
+        review_start: Option<(&str, u64, oneshot::Sender<()>)>,
+    ) -> Result<Pending, Error> {
         let what = command
             .get("type")
             .and_then(Value::as_str)
@@ -2323,23 +2361,35 @@ impl Supervisor {
         let Some(child) = &entry.child else {
             return Err(Error::refused(format!("rpc {session} is not running")));
         };
-        let n = self
-            .0
-            .requests
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_add(1);
-        let id = format!("rpc-{n}");
+        let id = if matches!(kind, ReplyKind::OwnerReview(_)) {
+            format!(
+                "rpc-review-{}",
+                crate::digest::hex(&crate::digest::random_bytes(16)?)
+            )
+        } else {
+            let n = self
+                .0
+                .requests
+                .fetch_add(1, Ordering::Relaxed)
+                .wrapping_add(1);
+            format!("rpc-{n}")
+        };
         let mut line = match command {
             Value::Object(map) => map,
             _ => Map::new(),
         };
         line.insert("id".to_owned(), Value::from(id.clone()));
         let (tx, rx) = oneshot::channel();
-        if child
-            .stdin
-            .send(format!("{}\n", Value::Object(line)))
-            .is_err()
-        {
+        let line = StdinLine {
+            text: format!("{}\n", Value::Object(line)),
+            review_start: review_start.map(|(run_id, expires_at_ms, dispatch)| ReviewStart {
+                request_id: id.clone(),
+                run_id: run_id.to_owned(),
+                expires_at_ms,
+                dispatch,
+            }),
+        };
+        if child.stdin.send(line).is_err() {
             return Err(Error::refused(format!(
                 "rpc {session} {what}: the child's stdin is closed"
             )));
@@ -2360,7 +2410,7 @@ impl Supervisor {
         tokio::select! {
             reply = rx => reply.unwrap_or_else(|_| Err(kind.after_enqueue_error(match kind {
                 ReplyKind::Command => format!("rpc {session} is not running"),
-                ReplyKind::PromptAck | ReplyKind::ModelSwitch => {
+                ReplyKind::PromptAck | ReplyKind::ModelSwitch | ReplyKind::OwnerReview(_) => {
                     format!("rpc {session} {what}: the acknowledgment channel closed")
                 }
             }))),
@@ -2409,12 +2459,18 @@ impl Supervisor {
         let Some(child) = &entry.child else {
             return Err(Error::refused(format!("rpc {session} is not running")));
         };
-        child.stdin.send(format!("{line}\n")).map_err(|_| {
-            Error::refused(format!(
-                "rpc {session} {}: the child's stdin is closed",
-                line.get("type").and_then(Value::as_str).unwrap_or("?")
-            ))
-        })
+        child
+            .stdin
+            .send(StdinLine {
+                text: format!("{line}\n"),
+                review_start: None,
+            })
+            .map_err(|_| {
+                Error::refused(format!(
+                    "rpc {session} {}: the child's stdin is closed",
+                    line.get("type").and_then(Value::as_str).unwrap_or("?")
+                ))
+            })
     }
 
     /// Back off a failed child: `RESTART_BASE` doubling to `RESTART_MAX`, reset after `STABLE_SECONDS` up. The
@@ -2567,6 +2623,37 @@ impl Backend for Supervisor {
         images: &'a [ImageContent],
     ) -> BoxFuture<'a, ()> {
         Box::pin(Supervisor::prompt(self, session, text, behavior, images))
+    }
+
+    fn owner_review<'a>(
+        &'a self,
+        owner: &'a str,
+        request: &'a overlord_node_proto::session::OwnerReviewRequest,
+    ) -> BoxFuture<'a, String> {
+        Box::pin(async move {
+            self.start_owner_review(
+                owner,
+                request,
+                new_run_id()?,
+                owner_review::ReviewOrigin::Local,
+            )
+            .await
+        })
+    }
+
+    fn node_owner_review<'a>(
+        &'a self,
+        owner: &'a str,
+        request: &'a overlord_node_proto::session::OwnerReviewRequest,
+        run_id: &'a str,
+        expires_at_ms: u64,
+    ) -> BoxFuture<'a, String> {
+        Box::pin(self.start_owner_review(
+            owner,
+            request,
+            run_id.to_owned(),
+            owner_review::ReviewOrigin::CentrallyAdmitted { expires_at_ms },
+        ))
     }
 
     fn notify<'a>(&'a self, session: &'a str, text: &'a str) -> BoxFuture<'a, ()> {

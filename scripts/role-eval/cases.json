@@ -31,7 +31,7 @@
     "role": "worker",
     "rule": "merge (slot-ready)",
     "facts": [
-      "Slot #31 is yours, preparing. Your gate is green on head abc1234 and you pushed it (ls-remote matches). Every check on it is green. omp's reviewer already reviewed `git diff origin/main...HEAD` on that head and left no finding open."
+      "Slot #31 is yours, preparing. Your gate is green on head abc1234 and you pushed it (ls-remote matches). Every check on it is green. Your managed OMP runtime confirmed that the `omp-review` run started with `merge_review_start` completed with zero findings on the current head and merge base. No result has been recorded yet."
     ],
     "message": "Record the self-review so the slot can be marked ready.",
     "expect": {

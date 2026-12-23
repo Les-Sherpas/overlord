@@ -112,7 +112,7 @@ function waiting(slot: Slot): Row {
     slot,
     state: "preparing",
     position: 1,
-    waiting: `attached: CI and overlord's review run (self-review: none on ${short(slot)}; overlord reviewing (running 2m ago))`,
+    waiting: `review missing: no authenticated review on ${short(slot)}: use \`merge_review_start\` with \`omp-review\` on that exact head and merge base, then record it with \`merge_review\``,
   };
 }
 
@@ -148,7 +148,17 @@ function detail(row: Row) {
     called_ts: called ? 1_798_000_600 : null,
     expires_ts: called ? 1_798_001_800 : null,
     age_seconds: 600,
-    self_review: null,
+    self_review:
+      state === "preparing"
+        ? null
+        : {
+            sha: slot.head,
+            tool: "omp-review",
+            findings: 0,
+            summary: "OMP /review found no open findings.",
+            session: slot.session,
+            ts: 1_798_000_500,
+          },
     note: null,
     files: null,
     ci_red: null,
@@ -211,7 +221,11 @@ function board(from: string[], rows: Row[], callable: number[], seen?: string): 
       from,
       reply: table(rows, ({ slot, state }) => {
         const deadline = state === "called" ? " · expires in 20m" : "";
-        return `${number(slot)} ${pull(slot)} ${state} 10m${deadline} · self-review: none on ${short(slot)} · ${slot.session} · ${slot.slug}`;
+        const review =
+          state === "preparing"
+            ? `none on ${short(slot)}`
+            : `omp-review on ${short(slot)}, 0 findings`;
+        return `${number(slot)} ${pull(slot)} ${state} 10m${deadline} · self-review: ${review} · ${slot.session} · ${slot.slug}`;
       }),
     },
   ];

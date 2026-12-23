@@ -43,11 +43,11 @@ use overlord_core::exec::Exec;
 use overlord_core::{Clock, Env, Error};
 use overlord_node_proto::host_exec::{HostExecAnswer, HostExecRefusal, HostExecResultBody};
 use overlord_node_proto::replica::GeneratedEntry;
-use overlord_node_proto::session::{SessionStatus, SpawnSpec};
+use overlord_node_proto::session::{OwnerReviewRequest, SessionStatus, SpawnSpec};
 use overlord_node_proto::vault::{VaultAnswer, VaultRefusal, VaultResultBody};
 use overlord_node_proto::{
-    Body, ErrorCode, EventBody, Frame, FrameId, Op, OpBody, Refusal, SendBody, SendMessage,
-    SessionEvent, SpawnBody, StopBody, StopMode,
+    Body, ErrorCode, EventBody, Frame, FrameId, Op, OpBody, OwnerReviewBody, Refusal, SendBody,
+    SendMessage, SessionEvent, SpawnBody, StopBody, StopMode,
 };
 use tokio::sync::watch;
 
@@ -73,6 +73,11 @@ pub const QUIET_POLL: Duration = Duration::from_secs(1);
 pub trait Outgoing: Send + Sync + std::fmt::Debug {
     fn send(&self, body: Body) -> Result<u64, OutboxFull>;
 
+    /// Only the real uplink has the shared reserve required for native owner review dispatch.
+    fn review_sender(&self) -> Option<&UplinkSender> {
+        None
+    }
+
     /// The bytes queued and not acknowledged yet: a transcript tail waits while they are many ([`NodeTails`]).
     fn backlog_bytes(&self) -> usize {
         0
@@ -82,6 +87,10 @@ pub trait Outgoing: Send + Sync + std::fmt::Debug {
 impl Outgoing for UplinkSender {
     fn send(&self, body: Body) -> Result<u64, OutboxFull> {
         UplinkSender::send(self, body)
+    }
+
+    fn review_sender(&self) -> Option<&UplinkSender> {
+        Some(self)
     }
 
     fn backlog_bytes(&self) -> usize {
@@ -319,12 +328,74 @@ impl NodeSessions {
             });
     }
 
+    fn start_owner_review(
+        &self,
+        start: FrameId,
+        owner: String,
+        run_id: String,
+        request: OwnerReviewRequest,
+        expires_at_ms: u64,
+    ) {
+        let Some(uplink) = self.uplink.review_sender() else {
+            tracing::warn!(%owner, %run_id, "node: owner review refused before dispatch: no reply reserve");
+            return;
+        };
+        match uplink.reserve_review(&owner, &run_id) {
+            Ok(true) => {}
+            Ok(false) => {
+                tracing::warn!(%owner, %run_id, "node: duplicate owner review start ignored");
+                return;
+            }
+            Err(reason) => {
+                tracing::warn!(%owner, %run_id, %reason, "node: owner review refused before dispatch");
+                if let Err(error) = uplink.reject_review_start(start, &reason) {
+                    tracing::warn!(%owner, %run_id, %error, "node: owner review non-dispatch not reported");
+                }
+                return;
+            }
+        }
+
+        let (backend, uplink) = (Arc::clone(&self.backend), uplink.clone());
+        tokio::spawn(async move {
+            let result = backend
+                .node_owner_review(&owner, &request, &run_id, expires_at_ms)
+                .await;
+            let reply = match result {
+                Ok(_) => OwnerReviewBody::Started { owner, run_id },
+                Err(error @ Error::Unanswered(_)) => {
+                    tracing::warn!(%owner, %run_id, %error, "node: owner review admission is uncertain");
+                    if let Err(error) = uplink.review_start_uncertain(&owner, &run_id) {
+                        tracing::warn!(%owner, %run_id, %error, "node: owner review admission progression failed");
+                    }
+                    return;
+                }
+                Err(error) => OwnerReviewBody::Refused {
+                    owner,
+                    run_id,
+                    detail: error.message().to_owned(),
+                },
+            };
+            if let Err(error) = uplink.send_review(reply) {
+                tracing::warn!(start_frame = %start.0, %error, "node: owner review admission reply not queued");
+            }
+        });
+    }
+
     /// One frame of the central's.
     pub async fn handle(self: &Arc<Self>, frame: Frame) {
         let t = frame.body.frame_type().as_str();
         let done = match frame.body {
             Body::Spawn(spawn) => self.spawn(spawn).await,
             Body::Send(send) => self.send(send).await,
+            Body::OwnerReview(OwnerReviewBody::Start {
+                owner,
+                run_id,
+                request,
+                expires_at_ms,
+            }) => {
+                self.start_owner_review(frame.id, owner, run_id, request, expires_at_ms);
+                Ok(())
+            }
             Body::Stop(stop) => {
                 let name = stop.session.clone();
                 let done = self.stop(stop);

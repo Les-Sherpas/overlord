@@ -267,8 +267,21 @@ async fn a_start_inside_the_stop_window_is_refused_until_the_node_reports_the_ch
     rig.routed.start(&layered("A")).await.unwrap();
     let links = Arc::clone(&rig.links);
     until(|| links.placed.get("A").and_then(|p| p.status).is_some()).await;
-    // The node took the stop and waits for the turn to end: its child still runs.
-    rig.links.placed.stopping("A", AfterStop::Keep);
+    // Hold an acknowledged stop open until the exact child reports it has ended.
+    let (claim, placed) = links.placed.claimed("A").unwrap();
+    let stop = links
+        .placed
+        .begin_legacy_stop("A", claim, AfterStop::Keep)
+        .unwrap();
+    links
+        .placed
+        .with_stop("A", claim, stop.attempt(), || Ok(()))
+        .unwrap();
+    links
+        .placed
+        .acknowledge_stop("A", claim, stop.attempt())
+        .unwrap();
+    stop.admitted(1_000.0).unwrap();
     let refused = rig.routed.start(&SpawnSpec::blank("A")).await.unwrap_err();
     assert!(refused.message().contains("is stopping"), "{refused:?}");
     let refused = rig
@@ -282,7 +295,7 @@ async fn a_start_inside_the_stop_window_is_refused_until_the_node_reports_the_ch
             session: "A".to_owned(),
             seq: 1,
             event: SessionEvent::Status {
-                status: SessionStatus::not_running(None),
+                status: SessionStatus::not_running(placed.status),
             },
         }))
         .unwrap();
@@ -295,6 +308,32 @@ async fn a_start_inside_the_stop_window_is_refused_until_the_node_reports_the_ch
         ["home A", "start A", "home A", "start A"]
     );
     rig.node.abort();
+}
+
+#[tokio::test]
+async fn a_captured_name_route_cannot_stop_a_same_node_replacement() {
+    for after in [AfterStop::Forget, AfterStop::Keep] {
+        let rig = rig().await;
+        rig.routed.place("A", LAPTOP, "folders/a").await.unwrap();
+        let (old_claim, old_placement) = rig.routed.remote_route("A").await.unwrap().unwrap();
+        rig.links.placed.forget("A");
+        rig.routed
+            .place("A", LAPTOP, "folders/replacement")
+            .await
+            .unwrap();
+        let error = rig
+            .routed
+            .remote
+            .stop_on("A", old_claim, old_placement, after)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, Error::Refused { .. }));
+        let replacement = rig.links.placed.get("A").unwrap();
+        assert_eq!(replacement.replica, "folders/replacement");
+        assert!(replacement.stopping.is_none());
+        rig.node.abort();
+    }
 }
 
 /// A running status, as a node reports one.

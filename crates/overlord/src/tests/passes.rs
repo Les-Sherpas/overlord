@@ -49,7 +49,6 @@ use tokio::sync::oneshot;
 
 mod auto_ready;
 mod callable;
-mod head_review;
 mod land;
 mod pass_wiring;
 mod rebase_needed;
@@ -330,6 +329,20 @@ impl Exec for Script {
             if let Some(ran) = crate::tests::rest_fake::rest_answer(path, self) {
                 return ran;
             }
+        }
+        if line.ends_with("--jq .merge_base_commit.sha") {
+            return self
+                .rules
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(pattern, _)| {
+                    pattern.contains(".merge_base_commit.sha") && line.contains(pattern)
+                })
+                .map_or_else(
+                    || Ran::ok(crate::merge::slots::TEST_REVIEW_BASE),
+                    |(_, ran)| ran.clone(),
+                );
         }
         if let Some(ran) = self.answer(&line) {
             return ran;
@@ -3051,10 +3064,20 @@ fn merge_slot(fx: &Fx, state: &str) {
          VALUES ('{KEY}', 'fix', '', 'Ann', {T0});
          INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, head_sha, state, ordered_ts, called_ts,
                                  expires_ts, phase_ts, updated_ts)
-         VALUES ('{KEY}', 1, '{MERGE_REPO}', 5, 'main', 'fix', 'Ann', '{HEAD_A}', '{state}', {T0}, {T0}, {expires}, {T0}, {T0});
+             VALUES ('{KEY}', 1, '{MERGE_REPO}', 5, 'main', 'fix', 'Ann', '{HEAD_A}', 'preparing', {T0}, {T0}, {expires}, {T0}, {T0});
          INSERT INTO task_links (workspace, slug, repo, base, branch, pr, state, how, slot_no, seen_ts)
          VALUES ('{KEY}', 'fix', lower('{MERGE_REPO}'), 'main', 'fix', 5, 'open', 'merge-slot', 1, {T0})"
     ));
+    if matches!(state, "ready" | "called") {
+        land::record_passing_review(fx, HEAD_A, T0);
+    }
+    fx.db()
+        .conn()
+        .execute(
+            "UPDATE merge_slot SET state=?1 WHERE workspace=?2 AND slot_no=1",
+            rusqlite::params![state, KEY],
+        )
+        .unwrap();
 }
 
 /// `gh pr view` of `#5` merged on [`HEAD_A`] as `merge`.
@@ -3330,6 +3353,77 @@ async fn a_push_pipeline_red_after_a_closed_tasks_merge_is_told_to_the_orchestra
 
 fn merge_slot_now(fx: &Fx) -> Slot {
     slot_of_no(&fx.db(), KEY, 1).unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn the_slots_pass_attaches_and_adopts_a_new_head_without_scheduling_reviews() {
+    let fx = Fx::new();
+    merge_slot(&fx, "ordered");
+    orchestrator(&fx);
+    fx.sql(&format!(
+        "UPDATE merge_slot SET pr=NULL, head_sha='' WHERE workspace='{KEY}' AND slot_no=1;
+         UPDATE task_links SET pr=NULL, state='pending' WHERE workspace='{KEY}' AND slot_no=1;"
+    ));
+    crate::store::stored::store_value(&fx.db(), KEY, "github.accounts", "alice-dev=octocat", T0)
+        .unwrap();
+    crate::store::stored::store_value(&fx.db(), KEY, "merge.conventional-owners", "", T0).unwrap();
+    fx.exec.on(
+        &format!("gh api repos/{MERGE_REPO}"),
+        Ran::ok(
+            json!({
+                "id": 1, "full_name": MERGE_REPO, "default_branch": "main", "allow_squash_merge": true,
+            })
+            .to_string(),
+        ),
+    );
+    fx.no_ecluse_file();
+    fx.exec.on(
+        &format!("gh pr list --repo {MERGE_REPO} --head fix "),
+        Ran::ok(
+            json!([{
+                "number": 5, "state": "OPEN", "title": "fix: x",
+                "headRefOid": HEAD_A, "headRefName": "fix", "baseRefName": "main",
+            }])
+            .to_string(),
+        ),
+    );
+
+    for (head, at, notice) in [
+        (HEAD_A, T0 + 1.0, "overlord attached"),
+        (HEAD_B, T0 + 300.0, "head moved"),
+    ] {
+        auto_ready::open_for_gate(&fx, head, "SUCCESS", "MERGEABLE");
+        for elapsed in [0.0, 1.0, 120.0] {
+            callable::round(&fx, at + elapsed).await;
+        }
+        let slot = merge_slot_now(&fx);
+        assert_eq!(
+            (slot.pr, slot.state, slot.head_sha.as_str()),
+            (Some(5), SlotState::Preparing, head)
+        );
+        let sent = fx.told.sent();
+        assert!(
+            sent.iter().any(|message| {
+                let text = body(message);
+                message.0 == "Ann"
+                    && text.contains(notice)
+                    && text.contains("`merge_review_start`")
+                    && text.contains("`omp-review`")
+                    && text.contains("`merge_review`")
+            }),
+            "{sent:?}"
+        );
+        let jobs: i64 = fx
+            .db()
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM jobs WHERE type='merge.review'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(jobs, 0, "head {head} must be reviewed by its owner");
+    }
 }
 
 /// The workspace's orchestrator, `Orch`.
@@ -3719,12 +3813,12 @@ async fn a_check_red_on_a_live_slots_head_tells_the_orchestrator_once_per_head_a
         count_events(&fx.db(), KEY, 1, crate::merge::ci_red::TOLD).unwrap(),
         3
     );
-    let holder: Vec<String> = fx
-        .told
-        .sent()
+    let notices = fx.told.sent();
+    let holder: Vec<_> = notices
         .iter()
         .filter(|n| n.0 == "Ann")
-        .map(|n| head(n).to_owned())
+        .map(head)
+        .filter(|text| text.contains("check red:"))
         .collect();
     assert_eq!(
         holder,
@@ -3994,9 +4088,9 @@ async fn a_retried_close_checks_the_head_again_and_a_closed_pull_request_the_tra
     fx.exec
         .on(&format!("compare/{HEAD_C}"), Ran::ok("diverged"));
     patches_differ(&fx);
-    // The first close fails; before the next round #5 gets a commit the train lacks.
+    // The first close fails; the carriage retains its head until a new push.
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
-    assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Ready);
+    assert_eq!(slot_with_pr(&fx, 5).head_sha, HEAD_A);
     // #6 was closed unmerged on a head the train never held: closed outside, no merged-in-train event.
     assert_eq!(slot_with_pr(&fx, 6).state, SlotState::Cancelled);
     assert!(
@@ -4009,7 +4103,7 @@ async fn a_retried_close_checks_the_head_again_and_a_closed_pull_request_the_tra
     on_pr(&fx, 5, "OPEN", HEAD_C, None);
     fx.exec.on("gh pr close", Ran::ok(""));
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
-    assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Ready);
+    assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Preparing);
     assert_eq!(
         fx.exec.calls("gh pr close 5 ").len(),
         1,
@@ -4045,12 +4139,12 @@ async fn a_carried_pull_request_with_new_commits_is_told_once_and_left_open_when
             && text.contains("ccccccc")),
         "{sent:?}"
     );
-    // The train merges without #5's new commits: #5 stays open, ready again; #6 is closed with the train.
+    // The train merges without #5's new commits: #5 stays open and needs its own review; #6 closes with the train.
     on_pr(&fx, 30, "MERGED", HEAD_A, Some("m30"));
     fx.exec.on("gh pr close", Ran::ok(""));
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
     let five = slot_with_pr(&fx, 5);
-    assert_eq!(five.state, SlotState::Ready);
+    assert_eq!(five.state, SlotState::Preparing);
     none(&fx.exec.calls("gh pr close 5 "));
     assert_eq!(slot_with_pr(&fx, 6).state, SlotState::Merged);
     assert!(

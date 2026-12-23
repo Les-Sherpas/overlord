@@ -74,6 +74,7 @@ pub fn access_of(path: &str) -> Option<Access> {
         // or the user; `merge order|attach|review|update|cancel` the slot's own session or the main session.
         | "merge order"
         | "merge attach"
+        | "merge review-start"
         | "merge review"
         | "merge update"
         | "merge cancel"

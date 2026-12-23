@@ -41,7 +41,7 @@ use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread;
 use std::time::Duration;
@@ -260,6 +260,7 @@ struct Config {
     refuse_v2: bool,
     legacy_thinking: bool,
     entries_bytes: Option<usize>,
+    owner_review_cache: Option<PathBuf>,
 }
 
 impl Config {
@@ -301,6 +302,7 @@ impl Config {
             entries_bytes: env
                 .raw("FAKE_AGENT_ENTRIES_BYTES")
                 .and_then(|n| n.parse().ok()),
+            owner_review_cache: env.get("FAKE_AGENT_OWNER_REVIEW_CACHE").map(PathBuf::from),
         }
     }
 }
@@ -345,6 +347,7 @@ impl State {
 #[derive(Debug)]
 struct Fake {
     config: Config,
+    drop_review_lookup: AtomicBool,
     pid: u32,
     out: Mutex<Option<UnixStream>>,
     err: Mutex<Option<UnixStream>>,
@@ -453,6 +456,9 @@ impl Fake {
     ) -> Fake {
         Fake {
             config: Config::from_env(env),
+            drop_review_lookup: AtomicBool::new(
+                env.raw("FAKE_AGENT_DROP_REVIEW_LOOKUP") == Some("1"),
+            ),
             pid,
             out: Mutex::new(Some(out)),
             err: Mutex::new(Some(err)),
@@ -805,6 +811,9 @@ fn run(
         if fake.config.composer_predictions {
             ready["supportsComposerPredictions"] = json!(true);
         }
+        if fake.config.owner_review_cache.is_some() {
+            ready["ownerReviewReceiptVersion"] = json!(1);
+        }
         fake.send(&ready);
     }
     let mut prompted = None;
@@ -892,6 +901,31 @@ fn handle(fake: &Arc<Fake>, prompted: Option<&Arc<Script>>, command: &Value) {
             fake.reply(id, &kind, Some(json!({ "protocolVersion": 2 })), None);
             fake.set_protocol(2);
         }
+        "owner_review" if config.owner_review_cache.is_some() => {
+            if command.get("expiresAtMs").and_then(Value::as_u64).is_some() {
+                fake.reply(id, &kind, Some(json!({ "runId": command["runId"] })), None);
+            } else {
+                fake.reply(
+                    id,
+                    &kind,
+                    None,
+                    Some("missing native owner review expiry".to_owned()),
+                );
+            }
+        }
+        "take_owner_review_receipt" if config.owner_review_cache.is_some() => {
+            if fake.drop_review_lookup.swap(false, Ordering::Relaxed) {
+                return;
+            }
+            let receipt = config
+                .owner_review_cache
+                .as_ref()
+                .and_then(|path| std::fs::read(path).ok())
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .filter(|value| value["runId"] == command["runId"]);
+            fake.reply(id, &kind, Some(json!({ "receipt": receipt })), None);
+        }
+
         "get_entries" => {
             let entries = match config.entries_bytes {
                 Some(bytes) => json!([{ "id": "one", "text": "x".repeat(bytes) }]),

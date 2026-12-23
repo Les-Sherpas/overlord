@@ -337,7 +337,7 @@ fn standing(db: &Db, name: &str, now: f64) {
 }
 
 #[test]
-fn renaming_the_main_session_keeps_a_called_slot_called_for_the_new_name() {
+fn renaming_the_main_session_ends_the_old_owners_call_and_moves_the_slot() {
     let db = base_db();
     subject(&db, "t1", Some("Lead"), T0, None);
     db.conn()
@@ -357,9 +357,9 @@ fn renaming_the_main_session_keeps_a_called_slot_called_for_the_new_name() {
         .unwrap();
     assert_eq!(
         (slot.session.as_str(), slot.state.as_str()),
-        ("Bob", "called")
+        ("Bob", "preparing")
     );
-    assert!(slot.called_at(now));
+    assert_eq!((slot.called_ts, slot.expires_ts), (None, None));
 }
 
 #[test]

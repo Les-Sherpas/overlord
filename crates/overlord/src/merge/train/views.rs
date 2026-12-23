@@ -27,7 +27,7 @@ pub fn train_view(db: &Db, key: &str, t: &Train, now: f64) -> Result<TrainView, 
         ),
         TrainState::Assembling => format!("the train's pull request from {}", t.driver),
         TrainState::Live => {
-            "its own slot: overlord's review of its head, then the orchestrator's call".to_owned()
+            "its own slot: the driver's exact-head `merge_review` and green checks, then the merge queue".to_owned()
         }
         TrainState::Merged => "nothing: merged".to_owned(),
         TrainState::Ended => "nothing: ended".to_owned(),

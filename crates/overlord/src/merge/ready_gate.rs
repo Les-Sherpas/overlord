@@ -288,6 +288,10 @@ pub async fn gate_ready(
             )
         }
     };
+    if read_head == head && head == slot.head_sha {
+        super::review_target::current(db, exec, github, slot, crate::github_quota::wall_now())
+            .await?;
+    }
     if let Some(refusal) = super::mass_deletion::gate(
         db,
         exec,

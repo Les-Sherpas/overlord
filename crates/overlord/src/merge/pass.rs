@@ -1,7 +1,7 @@
 //! The boot loop's `slots` pass: each round, each live merge slot settles on what GitHub says of its pull request and
 //! on the clock (`slots::settlement`), is recorded (`slots::settle`), and then the sessions that must act are told, best
 //! effort: the orchestrator of a base freed (merged, closed), of a call expired and of a head that moved; the slot's
-//! session of its call expired. A live slot's head has its changed files read once (`facts`). A merged pull request's
+//! session of its call expired or its head that moved. A live slot's head has its changed files read once (`facts`). A merged pull request's
 //! reports file themselves as artifacts (`report_artifacts`). A head that changes a path its repository declares sequenced is checked against its base (`sequenced`). Each check
 //! that turns red on a live slot's head tells the orchestrator once (`ci_red`). A called slot is taken one step on its
 //! land (`land`): the head its own branch update or the orchestrator's renumber made is adopted before the settle reads
@@ -22,12 +22,12 @@ use super::ecluse::Lanes;
 use super::facts::{HeadOf, ensure_head_facts};
 use super::gh::{PrView, call_checks, ignored_checks, read_pr};
 use super::gh_batch::{RepoAsk, RepoRead, read_repo_prs};
-use super::head_review::{Ensured, MAX_LINES, ensure_head_review, sweep_orphans};
 use super::report_artifacts::{Merged, ReportDeps, file_reports};
+use super::review_target::{self, PrTarget};
 use super::sequenced::{Sequenced, SequencedReads, check_slot};
 use super::slots::{
-    PrNow, Settled, Slot, SlotState, live_slots, message_orchestrator, settle, settlement,
-    slot_of_no, slot_of_pr, tell_orchestrator, tell_worker,
+    PrNow, ReviewObservation, Settled, Slot, SlotState, live_slots, message_orchestrator, settle,
+    settlement, slot_of_no, slot_of_pr, tell_orchestrator, tell_worker,
 };
 use super::train::carried_prs;
 use super::train_pass::settle_trains;
@@ -122,6 +122,14 @@ async fn tell(s: &Swarm, slot: &Slot, settled: &Settled, train: &[i64]) {
         Settled::Expired => tell_expired(s, slot).await,
         Settled::HeadMoved { from, to } => {
             let body = head_moved_body(slot, from, to);
+            if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), slot, None, &body).await {
+                tracing::warn!(
+                    "overlordd: slots {}: {}: head moved: its session not told: {}",
+                    slot.workspace,
+                    slot.label(),
+                    e.message()
+                );
+            }
             tell_orchestrator_logged(s, slot, &body, "head moved").await;
         }
         // The same commit, now named in full: nothing anyone must act on. A red head's holder hears its red checks as
@@ -217,9 +225,10 @@ async fn tell_expired(s: &Swarm, slot: &Slot) {
         None
     });
     let worker = format!(
-        "slot {label}'s land ran out of time unmerged. Run `merge_status`: once your gate and every check are green on \
-         its head, mark it ready again (`merge_update` with `ready: true`) to be called again; {} if something holds \
-         it.",
+        "slot {label}'s land ran out of time unmerged. Run `merge_status`. If the current head lacks a passing \
+         review, use `merge_review_start` with `omp-review` and record the verified result with `merge_review`. \
+         Once the gate passes and the head's checks are green, mark it ready again (`merge_update` with \
+         `ready: true`) to be called again; {} if something holds it.",
         message_orchestrator(who.as_deref())
     );
     if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), slot, None, &worker).await {
@@ -237,60 +246,17 @@ async fn tell_expired(s: &Swarm, slot: &Slot) {
     tell_orchestrator_logged(s, slot, &body, "expired").await;
 }
 
-/// The orchestrator's notice of a head that moved from `from` to `to`.
+/// Notice to the owner and orchestrator of a head that moved from `from` to `to`.
 fn head_moved_body(slot: &Slot, from: &str, to: &str) -> String {
     format!(
-        "slot {} (`{}`)'s head moved from {} to {}: it is preparing again; overlord reviews the new head itself and \
-         marks it ready once the newest review on it left no finding open and every check on it is green.",
+        "slot {} (`{}`)'s head moved from {} to {}: it is preparing again. The slot owner uses `merge_review_start` \
+         with `omp-review` and records the verified result with `merge_review`. Overlord marks it ready \
+         once the head has a passing review and every check on it is green.",
         slot.label(),
         slot.name(),
         short(from),
         short(to)
     )
-}
-
-/// overlord's review of the slot's current head, this round's step of it ([`ensure_head_review`]); a review skipped
-/// or failed is told to its holder and to the orchestrator, once, as it happens. Failures are logged.
-async fn review_head(s: &Swarm, key: &str, slot_no: i64, now: f64) {
-    let ensured = {
-        let db = s.db();
-        match slot_of_no(&db, key, slot_no) {
-            Ok(Some(t)) => ensure_head_review(&db, key, &t, now).map(|e| Some((t, e))),
-            Ok(None) => Ok(None),
-            Err(e) => Err(e),
-        }
-    };
-    let (t, why) = match ensured {
-        Ok(Some((t, Ensured::Skipped { lines }))) => (
-            t,
-            format!("it changes {lines} lines, over the {MAX_LINES} overlord reviews"),
-        ),
-        Ok(Some((t, Ensured::Failed { error }))) => (t, format!("its review failed: {error}")),
-        Ok(_) => return,
-        Err(e) => {
-            tracing::info!(
-                "overlordd: slots {key}: #{slot_no}: head review: {}",
-                e.message()
-            );
-            return;
-        }
-    };
-    let body = format!(
-        "overlord did not review slot {} (`{}`)'s head {}: {why}. Review it yourself (omp's reviewer or \
-         open-code-review), fix what it finds and record it with `merge_review`, or push a new head, which overlord \
-         reviews: the slot is marked ready once a review on its head left no finding open and every check is green.",
-        t.label(),
-        t.name(),
-        short(&t.head_sha)
-    );
-    if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), &t, None, &body).await {
-        tracing::info!(
-            "overlordd: slots {key}: {}: head review: its session not told: {}",
-            t.label(),
-            e.message()
-        );
-    }
-    tell_orchestrator_logged(s, &t, &body, "head review").await;
 }
 
 /// Read what the slot's current head changes, once; logged when GitHub cannot say (the next round tries again).
@@ -357,6 +323,18 @@ async fn file_merged(
     file_reports(deps, merged, &view.files, auth, now).await;
 }
 
+struct SlotRepoAsk<'a> {
+    repo: &'a str,
+    attached: Vec<(&'a Slot, i64)>,
+    branches: Vec<String>,
+}
+
+struct SlotRepoRead {
+    read: RepoRead,
+    auth: GhAuth,
+    observations: BTreeMap<i64, ReviewObservation>,
+}
+
 /// Each repository's read of the round (`gh_batch`), by lowercased `owner/name`, with who it was read as: the pull
 /// requests of the workspace's live slots not riding a train, and the branches of the pending links of
 /// every slot with no pull request yet, carried or not. A repository that cannot be read is logged and left out: its
@@ -366,33 +344,40 @@ async fn read_slots(
     exec: &Arc<dyn Exec>,
     key: &str,
     slots: &[Slot],
-) -> Result<BTreeMap<String, (RepoRead, GhAuth)>, Error> {
-    let mut asked: BTreeMap<String, (String, Vec<i64>, Vec<String>)> = BTreeMap::new();
+) -> Result<BTreeMap<String, SlotRepoRead>, Error> {
+    let mut asked = BTreeMap::new();
     for t in slots {
         if t.pr.is_some() && super::train::carrying_slot(&s.db(), key, t.slot_no)?.is_some() {
             continue;
         }
-        let wanted = match t.pr {
-            Some(pr) => (Some(pr), None),
-            None => (
-                None,
-                crate::store::task_links::pending_of_slot(&s.db(), key, t.slot_no)?
-                    .map(|p| p.branch),
-            ),
-        };
         let entry = asked
             .entry(t.repo.to_lowercase())
-            .or_insert_with(|| (t.repo.clone(), Vec::new(), Vec::new()));
-        entry.1.extend(wanted.0);
-        entry.2.extend(wanted.1);
+            .or_insert_with(|| SlotRepoAsk {
+                repo: &t.repo,
+                attached: Vec::new(),
+                branches: Vec::new(),
+            });
+        if let Some(pr) = t.pr {
+            entry.attached.push((t, pr));
+        } else if let Some(link) =
+            crate::store::task_links::pending_of_slot(&s.db(), key, t.slot_no)?
+        {
+            entry.branches.push(link.branch);
+        }
     }
     let mut reads = BTreeMap::new();
-    for (lower, (repo, mut prs, mut branches)) in asked {
-        prs.sort_unstable();
-        prs.dedup();
+    for (
+        lower,
+        SlotRepoAsk {
+            repo,
+            attached,
+            mut branches,
+        },
+    ) in asked
+    {
         branches.sort_unstable();
         branches.dedup();
-        let auth = match repo_auth(&s.db, exec, &s.github, key, &repo).await {
+        let auth = match repo_auth(&s.db, exec, &s.github, key, repo).await {
             Ok(auth) => auth,
             Err(e) => {
                 tracing::info!("overlordd: slots {key}: {repo}: {}", e.message());
@@ -401,6 +386,24 @@ async fn read_slots(
         };
         let reader = Arc::clone(exec);
         let read_auth = auth.clone();
+        let repo = repo.to_owned();
+        // Pin these PR reads before dispatch, not when each slot eventually reaches its comparison.
+        let (mut prs, observations) = {
+            let db = s.db();
+            db.atomically(|| {
+                let mut prs = Vec::with_capacity(attached.len());
+                let mut observations = BTreeMap::new();
+                for (slot, pr) in attached {
+                    if let Some(observation) = ReviewObservation::begin(&db, slot)? {
+                        prs.push(pr);
+                        observations.insert(slot.slot_no, observation);
+                    }
+                }
+                Ok::<_, Error>((prs, observations))
+            })?
+        };
+        prs.sort_unstable();
+        prs.dedup();
         let read = tokio::task::spawn_blocking(move || {
             let ask = RepoAsk {
                 prs: &prs,
@@ -420,7 +423,14 @@ async fn read_slots(
                     read.remaining
                         .map_or_else(|| "?".to_owned(), |r| r.to_string())
                 );
-                reads.insert(lower, (read, auth));
+                reads.insert(
+                    lower,
+                    SlotRepoRead {
+                        read,
+                        auth,
+                        observations,
+                    },
+                );
             }
             Err(e) => tracing::info!("overlordd: slots {key}: {lower}: GitHub: {}", e.message()),
         }
@@ -431,7 +441,7 @@ async fn read_slots(
 /// What one workspace's round read for all its slots: each repository's read with who it was read as ([`GhAuth`]),
 /// by lowercased `owner/name` ([`read_slots`]), and the checks the workspace ignores.
 struct RoundReads {
-    repos: BTreeMap<String, (RepoRead, GhAuth)>,
+    repos: BTreeMap<String, SlotRepoRead>,
     ignored: Vec<String>,
 }
 
@@ -453,7 +463,7 @@ impl SlotsPass {
         // the next round settles it. A slot a train carried from before its pull request existed attaches here too:
         // the train's `Carries` line names that pull request only once it has a slot.
         if t.pr.is_none() {
-            attach_ordered(s, &self.exec, key, &t, repo_read, now).await;
+            attach_ordered(s, &self.exec, key, &t, repo_read.map(|r| &r.read), now).await;
             return Ok(());
         }
         // A slot riding a train is the train pass's: its head, its merge and its close settle there.
@@ -461,8 +471,9 @@ impl SlotsPass {
             return Ok(());
         }
         let read = t.pr.and_then(|pr| {
-            repo_read
-                .and_then(|(read, auth)| read.prs.get(&pr).map(|view| (view.clone(), auth.clone())))
+            let repo = repo_read?;
+            let view = repo.read.prs.get(&pr)?;
+            Some((view.clone(), repo.auth.clone()))
         });
         let view = read.as_ref().map(|(view, _)| view);
         let ci_now = gating_ci_now(s, key, &t, view, &round.ignored)?;
@@ -510,6 +521,37 @@ impl SlotsPass {
                 e.message()
             );
         }
+        let Some(t) = slot_of_no(&s.db(), key, t.slot_no)?.filter(|slot| slot.state.is_live())
+        else {
+            return Ok(());
+        };
+        if let Some((view, auth)) = read
+            .as_ref()
+            .filter(|(view, _)| view.state == PrState::Open && view.head == t.head_sha)
+            && let Some(&observation) = repo_read.and_then(|r| r.observations.get(&t.slot_no))
+            && let Err(error) = review_target::observe(
+                &s.db,
+                &self.exec,
+                auth,
+                &t,
+                PrTarget {
+                    base: &view.base,
+                    base_tip: &view.base_tip,
+                    head: &view.head,
+                    observation,
+                },
+                now,
+            )
+            .await
+        {
+            tracing::info!(
+                "overlordd: slots {key}: {}: review target: {}",
+                t.label(),
+                error.message()
+            );
+            heads.remove(&t.slot_no);
+            return Ok(());
+        }
         let sequenced = self.check_and_land(s, key, &t, now).await;
         if let Some(view) = view {
             super::rebase_needed::tell_if_conflicting(
@@ -539,7 +581,6 @@ impl SlotsPass {
     /// and take its land one step. What the sequenced check found, for the round's callable check.
     async fn check_and_land(&mut self, s: &Swarm, key: &str, t: &Slot, now: f64) -> Sequenced {
         read_facts(s, &self.exec, key, t.slot_no, now).await;
-        review_head(s, key, t.slot_no, now).await;
         let sequenced = check_slot(s, &self.exec, &mut self.sequenced, key, t.slot_no, now).await;
         super::land::land_slot(
             s,
@@ -565,12 +606,15 @@ fn gating_ci_now(
     view: Option<&PrView>,
     ignored: &[String],
 ) -> Result<Option<Ci>, Error> {
-    let covered =
-        slot_ci(&s.db(), key, t.slot_no)?.map_or_default(|c| c.covered_on(&t.head_sha).to_vec());
-    Ok(view.map(|view| {
+    let Some(view) = view else { return Ok(None) };
+    let slot_ci = slot_ci(&s.db(), key, t.slot_no)?;
+    let covered = slot_ci
+        .as_ref()
+        .map_or(&[][..], |c| c.covered_on(&view.head));
+    Ok(Some({
         let ci = ci_gating(&view.rollup, ignored);
         Ci {
-            red: uncovered(&ci.red, &covered),
+            red: uncovered(&ci.red, covered),
             ..ci
         }
     }))
@@ -604,7 +648,7 @@ async fn attach_ordered(
     exec: &Arc<dyn Exec>,
     key: &str,
     t: &Slot,
-    repo_read: Option<&(RepoRead, GhAuth)>,
+    repo_read: Option<&RepoRead>,
     now: f64,
 ) {
     let c = super::attach::AttachCtx {
@@ -616,7 +660,7 @@ async fn attach_ordered(
         now,
     };
     let open_on =
-        |branch: &str| repo_read.and_then(|(read, _)| read.branches.get(branch).copied().flatten());
+        |branch: &str| repo_read.and_then(|read| read.branches.get(branch).copied().flatten());
     match super::attach::attach_found(&c, t, &open_on).await {
         Ok(Some(attached)) => {
             tracing::info!(
@@ -656,7 +700,14 @@ async fn adopt_landing_head(
         other => other,
     };
     match adopted {
-        Ok(true) => slot_of_no(&s.db(), key, t.slot_no),
+        Ok(true) => {
+            let settled = Settled::HeadMoved {
+                from: t.head_sha.clone(),
+                to: view.head.clone(),
+            };
+            tell(s, &t, &settled, &[]).await;
+            slot_of_no(&s.db(), key, t.slot_no)
+        }
         Ok(false) => Ok(Some(t)),
         Err(e) => {
             tracing::info!(
@@ -731,9 +782,6 @@ impl Pass for SlotsPass {
                 self.lanes = Lanes::default();
                 for t in slots {
                     self.run_slot(s, &key, t, &round, &mut heads, now).await?;
-                }
-                if let Err(e) = sweep_orphans(&s.db(), &key, now) {
-                    tracing::info!("overlordd: slots {key}: head reviews: {}", e.message());
                 }
                 settle_trains(s, &self.exec, &key, now).await;
                 if queue_builds {

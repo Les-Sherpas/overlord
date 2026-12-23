@@ -9,7 +9,7 @@ use overlord_node_proto::NodeId;
 use overlord_node_proto::session::SessionStatus;
 use rusqlite::{Connection, OptionalExtension as _, params};
 
-use super::{AfterStop, Placed};
+use super::{AfterStop, Placed, ReviewIncarnation};
 use crate::node::offline::{OfflineChoice, ParkReason, Parked};
 
 /// A placement as its row holds it.
@@ -139,6 +139,10 @@ pub(super) fn placements(db: &Db) -> Result<Vec<Row>, Error> {
         placed.label = label;
         placed.status = status;
         placed.stopping = stopping.as_deref().map(stopping_of).transpose()?;
+        if placed.stopping.is_some() {
+            // Recover routing from fresh status, not review authority or an in-flight ACK.
+            placed.review = ReviewIncarnation::Fenced;
+        }
         placed.parked = parked;
         placed.events_through = events_through;
         placed.saved_events_through = events_through;

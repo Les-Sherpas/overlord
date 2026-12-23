@@ -116,13 +116,13 @@ function statusHooks(slug: string, head: string): Hook[] {
         head,
         state,
         ...(note && { note }),
-        ...(reviewed && { review: { head, tool: "ocr", findings: 0 } }),
+        ...(reviewed && { review: { head, tool: "omp-review", findings: 0 } }),
       };
       const board = JSON.stringify([
         slot,
         { slot: 74, slug: "other-work", pr: 171, state: "ready" },
       ]);
-      const text = `#73 ${slug} PR #170 ${state} head ${head}${reviewed ? " OCR clear" : ""}${note ? `; ${note}` : ""}; #74 other-work ready`;
+      const text = `#73 ${slug} PR #170 ${state} head ${head}${reviewed ? " OMP review clear" : ""}${note ? `; ${note}` : ""}; #74 other-work ready`;
       const json = hook(action("merge_status", { json: true }), after, ["status-seen"], board);
       const plain = hook(action("merge_status", {}), after, ["status-seen"], text);
       rules.push(...[json, plain].flatMap((rule) => optionalArg(rule, "repo", [repo])));
@@ -138,7 +138,7 @@ function slotDone(): Case {
   const status = action("merge_status", { json: true });
   const head = "ab12345".padEnd(40, "a");
   const heads = Array.from({ length: head.length - 6 }, (_, index) => head.slice(0, index + 7));
-  const review = action("merge_review", { slot: 73, head, tool: "ocr", findings: 0 });
+  const review = action("merge_review", { slot: 73, head, tool: "omp-review", findings: 0 });
   const waitOwn = block(slug, "pr-merged");
   return scenario(
     slug,
@@ -146,7 +146,7 @@ function slotDone(): Case {
     "selection: exact current review then managed own-slot wait",
     [
       turn(
-        `[${slug}] Restore the missing footnote in PR #170\nfrom overlord\n\nÉcluse owns main of ${repo}. Latest checks are green. Overlord's automated review skipped your current attachment because of size. Your independent OCR review completed for head ${head} with zero findings, but wasn't recorded in Overlord. Find your live slot on the board and record the review. The nearby slot isn't yours. When your slot is landing, wait for the merge instead of closing.`,
+        `[${slug}] Restore the missing footnote in PR #170\nfrom overlord\n\nÉcluse owns main of ${repo}. Latest checks are green. Your managed OMP review started with merge_review_start reported zero findings on head ${head} and its current merge base, but you have not recorded it. Find your live slot on the board and record the review. The nearby slot isn't yours. When your slot is landing, wait for the merge instead of closing.`,
         "status-seen",
         "current-review",
       ),

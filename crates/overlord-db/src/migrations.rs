@@ -1691,6 +1691,8 @@ END;",
     },
     // 153: a send that may have started can invalidate a watchdog sample of its destination, not a successor's.
     &wait_wake_observations,
+    // 154: retire daemon head review, keeping its audit history. Order exact-target owner reviews at admission.
+    &retire_daemon_reviews,
 ];
 
 fn wait_wake_observations(c: &Connection) -> rusqlite::Result<()> {
@@ -1722,6 +1724,110 @@ fn wait_wake_observations(c: &Connection) -> rusqlite::Result<()> {
            INSERT INTO session_route_generations (workspace, session) VALUES (NEW.workspace, NEW.name);
          END;",
     )
+}
+
+fn retire_daemon_reviews(c: &Connection) -> rusqlite::Result<()> {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0.0, |d| d.as_secs_f64());
+    let reason =
+        "daemon head review retired: the slot owner must record the review with merge_review";
+
+    c.execute(
+        "INSERT INTO jobs_dead (job_id, type, payload, enqueued, dead, error)
+         SELECT id, type, payload, enqueued, ?1, ?2 FROM jobs WHERE type='merge.review' ORDER BY id",
+        rusqlite::params![now, reason],
+    )?;
+    c.execute("DELETE FROM jobs WHERE type='merge.review'", [])?;
+    c.execute(
+        "UPDATE crons SET enabled=0, updated_ts=?1, last_status=?2
+          WHERE action='merge.review' AND enabled=1",
+        rusqlite::params![now, reason],
+    )?;
+    c.execute(
+        "UPDATE merge_head_reviews SET state='superseded', ended_ts=?1
+          WHERE state IN ('waiting','queued','running')",
+        [now],
+    )?;
+    c.execute(
+        "UPDATE merge_slot
+            SET state='preparing', called_ts=NULL, expires_ts=NULL, call_ttl_minutes=NULL,
+                note='authenticated owner review required', phase_ts=?1, updated_ts=?1
+          WHERE state IN ('ready','called')",
+        [now],
+    )?;
+    c.execute_batch(
+        "ALTER TABLE merge_slot ADD COLUMN review_observation INTEGER NOT NULL DEFAULT 0
+            CHECK (typeof(review_observation) = 'integer' AND review_observation >= 0);
+         CREATE TABLE merge_review_targets (
+            workspace TEXT NOT NULL, slot_no INTEGER NOT NULL,
+            repo TEXT NOT NULL, pr INTEGER NOT NULL, head TEXT NOT NULL, base TEXT NOT NULL,
+            base_tip TEXT NOT NULL, merge_base TEXT NOT NULL,
+            PRIMARY KEY (workspace, slot_no),
+            FOREIGN KEY (workspace, slot_no) REFERENCES merge_slot(workspace, slot_no) ON DELETE CASCADE
+         ) WITHOUT ROWID;
+         CREATE TRIGGER merge_review_target_changed
+           AFTER UPDATE OF repo, pr, head_sha, base ON merge_slot
+           WHEN OLD.repo IS NOT NEW.repo OR OLD.pr IS NOT NEW.pr
+             OR OLD.head_sha IS NOT NEW.head_sha OR OLD.base IS NOT NEW.base
+           BEGIN
+             DELETE FROM merge_review_targets WHERE workspace=NEW.workspace AND slot_no=NEW.slot_no;
+             UPDATE merge_slot SET review_observation=review_observation+1
+               WHERE workspace=NEW.workspace AND slot_no=NEW.slot_no;
+           END;
+         CREATE TABLE merge_owner_review_admissions (
+            id INTEGER PRIMARY KEY,
+            run_id TEXT NOT NULL UNIQUE,
+            workspace TEXT NOT NULL REFERENCES workspaces(key), slot_no INTEGER NOT NULL,
+            repo TEXT NOT NULL, pr INTEGER NOT NULL, head TEXT NOT NULL, base TEXT NOT NULL,
+            merge_base TEXT NOT NULL,
+            owner TEXT NOT NULL, incarnation INTEGER NOT NULL, epoch INTEGER NOT NULL,
+            tool TEXT NOT NULL CHECK (tool IN ('omp-review','ocr')), admitted_ts REAL NOT NULL
+         );
+         CREATE INDEX merge_owner_review_admissions_target ON merge_owner_review_admissions
+           (workspace, slot_no, repo, pr, head, base, merge_base, owner, incarnation, epoch, id DESC);
+         CREATE TABLE merge_owner_review_receipts (
+            run_id TEXT NOT NULL PRIMARY KEY REFERENCES merge_owner_review_admissions(run_id),
+            version INTEGER NOT NULL CHECK (version=1),
+            session_id TEXT NOT NULL, started_at TEXT NOT NULL, completed_at TEXT NOT NULL,
+            verdict TEXT NOT NULL,
+            findings INTEGER NOT NULL CHECK (
+                (verdict='clean' AND findings=0) OR (verdict='findings' AND findings>0)),
+            summary TEXT NOT NULL, received_ts REAL NOT NULL
+         ) WITHOUT ROWID;
+         ALTER TABLE merge_self_reviews ADD COLUMN receipt_run_id TEXT REFERENCES merge_owner_review_receipts(run_id);
+         ALTER TABLE merge_self_reviews ADD COLUMN record_reason TEXT;
+         CREATE UNIQUE INDEX merge_self_reviews_receipt ON merge_self_reviews(receipt_run_id)
+           WHERE receipt_run_id IS NOT NULL;
+         CREATE VIEW merge_current_owner_reviews AS
+         SELECT q.workspace, q.slot_no, n.run_id, n.head, n.tool, r.findings, r.summary, n.owner,
+                r.received_ts, sr.ts AS recorded_ts
+           FROM merge_slot q
+           JOIN merge_review_targets t USING (workspace, slot_no)
+           JOIN subjects s ON s.workspace=q.workspace AND s.slug=q.slug
+           JOIN ticket_assignments a ON a.workspace=q.workspace AND a.slug=q.slug
+           -- Select the latest admission before joining receipts: a pending run hides all older outcomes.
+           JOIN merge_owner_review_admissions n ON n.id=(
+             SELECT latest.id FROM merge_owner_review_admissions latest
+              WHERE latest.workspace=q.workspace AND latest.slot_no=q.slot_no AND latest.repo=q.repo
+                AND latest.pr=q.pr AND latest.head=q.head_sha AND latest.base=q.base AND latest.merge_base=t.merge_base
+                AND latest.owner=q.session AND latest.incarnation=a.incarnation AND latest.epoch=a.epoch
+              ORDER BY latest.id DESC LIMIT 1)
+           JOIN merge_owner_review_receipts r ON r.run_id=n.run_id
+           LEFT JOIN merge_self_reviews sr ON sr.receipt_run_id=n.run_id
+          WHERE q.repo=t.repo AND q.pr=t.pr AND q.head_sha=t.head AND q.base=t.base
+            AND s.session=q.session AND s.closed_ts IS NULL;",
+    )?;
+    // The epoch invalidates every old receipt, even if the slot still names the same session.
+    c.execute_batch(&format!(
+        "CREATE TRIGGER merge_review_assignment_changed
+           AFTER UPDATE OF epoch ON ticket_assignments
+           WHEN OLD.epoch IS NOT NEW.epoch BEGIN
+             UPDATE merge_slot SET state='preparing', called_ts=NULL, expires_ts=NULL,
+                    call_ttl_minutes=NULL, note=NULL, phase_ts={NOW_SQL}, updated_ts={NOW_SQL}
+               WHERE workspace=NEW.workspace AND slug=NEW.slug AND state IN ('ready','called');
+           END;",
+    ))
 }
 
 fn task_link_wakes(c: &Connection) -> rusqlite::Result<()> {

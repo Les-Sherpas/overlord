@@ -97,6 +97,7 @@ fn options(
         access: None,
         records: None,
         events: None,
+        review_sink: None,
     }
 }
 

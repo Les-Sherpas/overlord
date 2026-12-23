@@ -58,9 +58,19 @@ pub struct Blocked(Refusal);
 /// `/api/auth/*` routes and Vigie's webhooks (whose signature is the proof) prove who calls themselves.
 pub async fn gate(State(deps): State<Shared>, req: Request, next: Next) -> Response {
     let (mut parts, body) = req.into_parts();
-    let mut call = Call::of(Arc::clone(&deps), &parts);
     // The path as sent: the nested router sees it without its `/api`.
     let path = full_path(&parts.extensions, &parts.uri);
+    if path == super::routes::ecluse::FULL_PATH {
+        if parts.method != Method::GET {
+            return problem(
+                StatusCode::METHOD_NOT_ALLOWED,
+                "review eligibility requires GET",
+            );
+        }
+        // This route verifies its own bearer; no session authorization or cookie rotation applies.
+        return next.run(Request::from_parts(parts, body)).await;
+    }
+    let mut call = Call::of(Arc::clone(&deps), &parts);
     if path == "/api/openapi.json" {
         return next.run(Request::from_parts(parts, body)).await;
     }

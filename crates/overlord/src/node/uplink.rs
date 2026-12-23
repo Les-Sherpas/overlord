@@ -26,15 +26,17 @@
 //! under another key), and asking again changes nothing. The uplink stops, [`Uplink::recv`] returns `None`, and
 //! [`UplinkSender::refused`] says why.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::io::{self, Write};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use overlord_core::{Clock, Error};
 use overlord_node_proto::enroll::{ChallengeAccept, ChallengeAnswer, ChallengeOffer, Handshake};
 use overlord_node_proto::{
-    AckBody, Body, ErrorCode, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId, decode,
+    AckBody, Body, ErrorBody, ErrorCode, Frame, FrameId, HelloBody, LoadBody, MAJOR, NodeId,
+    OwnerReviewBody, decode,
 };
 use tokio::sync::Notify;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -47,6 +49,16 @@ use crate::rpc::backend::BoxFuture;
 
 /// How much the outbox holds before it refuses a frame (`nodes.outbox.max_bytes`, decision D13).
 pub const OUTBOX_MAX_BYTES: usize = 256 * 1024 * 1024;
+/// Largest encoded plaintext frame for an owner review reply, including the envelope.
+pub(crate) const OWNER_REVIEW_FRAME_MAX_BYTES: usize = 64 * 1024;
+const REVIEW_MAX_BYTES: usize = 1024 * 1024;
+const REVIEW_MAX_FRAMES: usize = 32;
+// Full reply reservations cannot prevent a non-dispatch notification, but neither can a flood
+// of those notifications use the uncapped link-control lane.
+const REVIEW_REJECTION_MAX_BYTES: usize = 16 * 1024;
+const REVIEW_REJECTION_MAX_FRAMES: usize = 8;
+const REVIEW_IDENTITY_MAX_BYTES: usize = 4 * 1024;
+const SEQ_REBASE_ROOM: usize = 19; // A decimal u64 can grow from 1 to 20 digits.
 /// The heartbeat: a `load` this often while connected.
 pub const LOAD_EVERY: Duration = Duration::from_secs(15);
 /// The first wait before a reconnect; it doubles after each failed attempt.
@@ -92,6 +104,215 @@ impl From<OutboxFull> for Error {
 struct Kept {
     frame: Frame,
     text: String,
+    review: Option<ReviewCharge>,
+}
+
+#[derive(Debug)]
+enum ReviewCharge {
+    Reply(usize),
+    Rejection(usize),
+}
+
+// Bound serialization itself: a short native summary can expand considerably when JSON escaped.
+#[derive(Default)]
+struct ReviewText(Vec<u8>);
+
+impl Write for ReviewText {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let max_encoded = OWNER_REVIEW_FRAME_MAX_BYTES - SEQ_REBASE_ROOM;
+        if self.0.len().saturating_add(bytes.len()) > max_encoded {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        self.0.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReviewPending {
+    Both,
+    Admission,
+    Completion,
+}
+
+impl ReviewPending {
+    fn slots(self) -> usize {
+        match self {
+            Self::Both => 2,
+            Self::Admission | Self::Completion => 1,
+        }
+    }
+
+    fn after(self, reply: ReviewProgress) -> Result<Option<Self>, Error> {
+        use ReviewPending::{Admission, Both, Completion};
+        use ReviewProgress::{Completed, Refused, Started, Uncertain};
+        match (self, reply) {
+            (Both, Started | Uncertain) => Ok(Some(Completion)),
+            (Both, Completed) => Ok(Some(Admission)),
+            (Both, Refused)
+            | (Admission, Started | Refused | Uncertain)
+            | (Completion, Completed) => Ok(None),
+            _ => Err(Error::refused(
+                "duplicate or conflicting owner review reply",
+            )),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ReviewProgress {
+    Started,
+    Refused,
+    Completed,
+    Uncertain,
+}
+
+impl ReviewProgress {
+    fn reply(body: &Body) -> Option<(&str, &str, Self)> {
+        match body {
+            Body::OwnerReview(OwnerReviewBody::Started { owner, run_id }) => {
+                Some((owner, run_id, Self::Started))
+            }
+            Body::OwnerReview(OwnerReviewBody::Refused { owner, run_id, .. }) => {
+                Some((owner, run_id, Self::Refused))
+            }
+            Body::OwnerReview(OwnerReviewBody::Completed { owner, receipt }) => {
+                Some((owner, &receipt.run_id, Self::Completed))
+            }
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug)]
+struct ReviewRun {
+    owner: String,
+    pending: Option<ReviewPending>,
+    queued: usize,
+}
+
+impl ReviewRun {
+    fn drained(&self) -> bool {
+        self.pending.is_none() && self.queued == 0
+    }
+}
+
+#[derive(Debug, Default)]
+struct ReviewBudget {
+    bytes: usize,
+    frames: usize,
+}
+
+impl ReviewBudget {
+    fn fits(&self, frames: usize, bytes: usize, max_frames: usize, max_bytes: usize) -> bool {
+        self.frames + frames <= max_frames && self.bytes.saturating_add(bytes) <= max_bytes
+    }
+
+    fn add(&mut self, frames: usize, bytes: usize) {
+        self.frames += frames;
+        self.bytes += bytes;
+    }
+
+    fn remove(&mut self, frames: usize, bytes: usize) {
+        self.frames -= frames;
+        self.bytes -= bytes;
+    }
+}
+
+#[derive(Debug, Default)]
+struct ReviewOutbox {
+    runs: BTreeMap<String, ReviewRun>,
+    replies: ReviewBudget,
+    rejections: ReviewBudget,
+}
+
+impl ReviewOutbox {
+    // Both unspent opportunities and unacknowledged encoded replies count against the budget.
+    fn reserve(&mut self, owner: &str, run_id: &str) -> Result<bool, Error> {
+        if self.runs.contains_key(run_id) {
+            return Ok(false);
+        }
+        // Bound retained keys independently of the size of the native receipt.
+        if owner.len().saturating_add(run_id.len()) > REVIEW_IDENTITY_MAX_BYTES {
+            return Err(Error::refused("owner review identity is too large"));
+        }
+        let slots = ReviewPending::Both.slots();
+        let bytes = slots * OWNER_REVIEW_FRAME_MAX_BYTES;
+        if !self
+            .replies
+            .fits(slots, bytes, REVIEW_MAX_FRAMES, REVIEW_MAX_BYTES)
+        {
+            return Err(Error::Unavailable(
+                "node owner review reply reserve is full".to_owned(),
+            ));
+        }
+        self.replies.add(slots, bytes);
+        self.runs.insert(
+            run_id.to_owned(),
+            ReviewRun {
+                owner: owner.to_owned(),
+                pending: Some(ReviewPending::Both),
+                queued: 0,
+            },
+        );
+        Ok(true)
+    }
+
+    fn progress<T>(
+        &mut self,
+        owner: &str,
+        run_id: &str,
+        progress: ReviewProgress,
+        encode: impl FnOnce() -> Result<(T, usize), Error>,
+    ) -> Result<(T, usize), Error> {
+        let unreserved = || Error::refused("no owner review reply reserved for this exact run");
+        let run = self
+            .runs
+            .get_mut(run_id)
+            .filter(|run| run.owner == owner)
+            .ok_or_else(unreserved)?;
+        let pending = run.pending.ok_or_else(unreserved)?;
+        let next = pending.after(progress)?;
+        let encoded = if pending == ReviewPending::Admission && progress == ReviewProgress::Refused
+        {
+            // A completion already happened locally. Never wire a contradictory non-dispatch.
+            Err(Error::refused(
+                "native review refused after emitting its completion",
+            ))
+        } else {
+            encode()
+        };
+        let released = pending.slots() - next.map_or(0, ReviewPending::slots);
+        self.replies
+            .remove(released, released * OWNER_REVIEW_FRAME_MAX_BYTES);
+        if let Ok((_, bytes)) = &encoded
+            && *bytes != 0
+        {
+            self.replies.add(1, *bytes);
+            run.queued += 1;
+        }
+        run.pending = next;
+        if run.drained() {
+            self.runs.remove(run_id);
+        }
+        encoded
+    }
+
+    fn ack_reply(&mut self, body: &Body, bytes: usize) {
+        self.replies.remove(1, bytes);
+        if let Some((_, run_id, _)) = ReviewProgress::reply(body)
+            && let Some(run) = self.runs.get_mut(run_id)
+        {
+            run.queued -= 1;
+            if run.drained() {
+                self.runs.remove(run_id);
+            }
+        }
+    }
 }
 
 /// The node's frames not yet acknowledged by the central, in `seq` order.
@@ -99,6 +320,7 @@ struct Kept {
 pub struct Outbox {
     node: NodeId,
     kept: VecDeque<Kept>,
+    review: ReviewOutbox,
     bytes: usize,
     max_bytes: usize,
     /// The `seq` the next pushed frame takes.
@@ -113,6 +335,7 @@ impl Outbox {
         Outbox {
             node,
             kept: VecDeque::new(),
+            review: ReviewOutbox::default(),
             bytes: 0,
             max_bytes,
             next_seq: 1,
@@ -124,32 +347,119 @@ impl Outbox {
         serde_json::to_string(frame).unwrap_or_default()
     }
 
-    fn keep(&mut self, id: FrameId, body: Body, capped: bool) -> Result<u64, OutboxFull> {
-        let seq = self.next_seq;
-        let frame = Frame::new(id, seq, self.node.clone(), body);
+    fn keep(
+        &mut self,
+        id: FrameId,
+        body: Body,
+        max_bytes: Option<usize>,
+    ) -> Result<u64, OutboxFull> {
+        let frame = Frame::new(id, self.next_seq, self.node.clone(), body);
         let text = Outbox::encode(&frame);
-        if capped && self.bytes + text.len() > self.max_bytes {
+        if let Some(max_bytes) = max_bytes
+            && self.bytes.saturating_add(text.len()) > max_bytes
+        {
             return Err(OutboxFull {
                 bytes: self.bytes,
                 frame_bytes: text.len(),
-                max_bytes: self.max_bytes,
+                max_bytes,
             });
         }
+        Ok(self.keep_encoded(frame, text, None))
+    }
+
+    fn keep_encoded(&mut self, frame: Frame, text: String, review: Option<ReviewCharge>) -> u64 {
+        let seq = frame.seq;
         self.bytes += text.len();
-        self.kept.push_back(Kept { frame, text });
+        self.kept.push_back(Kept {
+            frame,
+            text,
+            review,
+        });
         self.next_seq += 1;
-        Ok(seq)
+        seq
+    }
+
+    fn encode_review(frame: &Frame) -> Result<(String, usize), Error> {
+        let mut encoded = ReviewText::default();
+        serde_json::to_writer(&mut encoded, frame).map_err(|error| {
+            if error.io_error_kind() == Some(io::ErrorKind::FileTooLarge) {
+                Error::refused("encoded owner review frame exceeds its 64 KiB ceiling")
+            } else {
+                Error::refused(format!("owner review frame could not be encoded: {error}"))
+            }
+        })?;
+        let bytes = encoded.0.len() + SEQ_REBASE_ROOM;
+        let text =
+            String::from_utf8(encoded.0).map_err(|error| Error::refused(error.to_string()))?;
+        Ok((text, bytes))
+    }
+
+    fn push_review(&mut self, id: FrameId, body: OwnerReviewBody) -> Result<u64, Error> {
+        let frame = Frame::new(
+            id,
+            self.next_seq,
+            self.node.clone(),
+            Body::OwnerReview(body),
+        );
+        let (owner, run_id, progress) = ReviewProgress::reply(&frame.body)
+            .ok_or_else(|| Error::refused("nodes cannot send an owner review start"))?;
+        let (text, bytes) = self
+            .review
+            .progress(owner, run_id, progress, || Self::encode_review(&frame))?;
+        Ok(self.keep_encoded(frame, text, Some(ReviewCharge::Reply(bytes))))
+    }
+
+    fn reject_review_start(
+        &mut self,
+        id: FrameId,
+        start: FrameId,
+        reason: &Error,
+    ) -> Result<(), Error> {
+        let unavailable =
+            || Error::Unavailable("node owner review rejection reserve is full".to_owned());
+        if self.review.rejections.frames == REVIEW_REJECTION_MAX_FRAMES {
+            return Err(unavailable());
+        }
+        let frame = Frame::new(
+            id,
+            self.next_seq,
+            self.node.clone(),
+            Body::Error(ErrorBody {
+                code: ErrorCode::NodeUnavailable,
+                of: Some(start),
+                majors: Vec::new(),
+                detail: reason.message().to_owned(),
+            }),
+        );
+        let (text, bytes) = Self::encode_review(&frame)?;
+        if !self.review.rejections.fits(
+            1,
+            bytes,
+            REVIEW_REJECTION_MAX_FRAMES,
+            REVIEW_REJECTION_MAX_BYTES,
+        ) {
+            return Err(unavailable());
+        }
+        self.review.rejections.add(1, bytes);
+        self.keep_encoded(frame, text, Some(ReviewCharge::Rejection(bytes)));
+        Ok(())
     }
 
     /// Queue `body` as frame `id`: its `seq`, or [`OutboxFull`] when it would pass the cap.
+    /// Owner review replies have no capacity in the ordinary lane.
     pub fn push(&mut self, id: FrameId, body: Body) -> Result<u64, OutboxFull> {
-        self.keep(id, body, true)
+        let max_bytes = if matches!(body, Body::OwnerReview(_)) {
+            0
+        } else {
+            self.max_bytes
+        };
+        self.keep(id, body, Some(max_bytes))
     }
 
     /// Queue a frame of the link itself (`hello`, `load`, `ack`, `error`) past the cap: the link must go on to drain a
     /// full outbox.
     fn push_control(&mut self, id: FrameId, body: Body) -> u64 {
-        self.keep(id, body, false).unwrap_or_default()
+        self.keep(id, body, None).unwrap_or_default()
     }
 
     /// The central took every frame up to `through`: they leave the outbox.
@@ -158,6 +468,13 @@ impl Outbox {
         while self.kept.front().is_some_and(|k| k.frame.seq <= through) {
             if let Some(gone) = self.kept.pop_front() {
                 self.bytes -= gone.text.len();
+                match gone.review {
+                    Some(ReviewCharge::Reply(bytes)) => {
+                        self.review.ack_reply(&gone.frame.body, bytes);
+                    }
+                    Some(ReviewCharge::Rejection(bytes)) => self.review.rejections.remove(1, bytes),
+                    None => {}
+                }
             }
         }
     }
@@ -312,6 +629,34 @@ impl UplinkSender {
     /// Queue `body` for the central: its `seq`, or [`OutboxFull`].
     pub fn send(&self, body: Body) -> Result<u64, OutboxFull> {
         self.0.push(body)
+    }
+
+    pub(super) fn reserve_review(&self, owner: &str, run_id: &str) -> Result<bool, Error> {
+        self.0.outbox().review.reserve(owner, run_id)
+    }
+
+    pub(super) fn send_review(&self, body: OwnerReviewBody) -> Result<(), Error> {
+        let id = new_frame_id(self.0.clock.as_ref());
+        self.0.outbox().push_review(id, body)?;
+        self.0.pushed.notify_one();
+        Ok(())
+    }
+
+    pub(super) fn reject_review_start(&self, start: FrameId, reason: &Error) -> Result<(), Error> {
+        let id = new_frame_id(self.0.clock.as_ref());
+        self.0.outbox().reject_review_start(id, start, reason)?;
+        self.0.pushed.notify_one();
+        Ok(())
+    }
+
+    // The native command may already be running. Give up only the reply to its Start, not
+    // the completion opportunity; reconnect or expiry cannot prove that nothing ran.
+    pub(super) fn review_start_uncertain(&self, owner: &str, run_id: &str) -> Result<(), Error> {
+        self.0
+            .outbox()
+            .review
+            .progress(owner, run_id, ReviewProgress::Uncertain, || Ok(((), 0)))
+            .map(|_| ())
     }
 
     /// The bytes the outbox holds, not acknowledged yet.
@@ -745,7 +1090,8 @@ fn handle_message(
         | Body::Tail(_)
         | Body::Peers(_)
         | Body::Irc(_)
-        | Body::IrcResult(_) => {
+        | Body::IrcResult(_)
+        | Body::OwnerReview(_) => {
             let seq = frame.seq;
             if inbound.send(frame).is_ok() {
                 shared.push_control(Body::Ack(AckBody { through: seq }));

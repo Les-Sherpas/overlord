@@ -1,6 +1,6 @@
 //! The call: who may make it, what holds it (dependencies, `merge.auto-merge`, the base's other calls, shared changes)
-//! and how it is recorded. A slot is `ready` only when the newest review on its head left no finding open
-//! (`slots::refresh`), so a call checks no review itself.
+//! and how it is recorded. A call rechecks exact owner review in its transaction: a fresh base comparison may
+//! have hidden the old review target since the slot became `ready`.
 
 use super::rows::{Slot, SlotState, event, event_kind, json_list, slot_of_no, slots_where};
 use super::transitions::{live_or_refused, minutes_to_seconds};
@@ -22,8 +22,8 @@ pub fn require_orchestrator(db: &Db, key: &str, session: &str, does: &str) -> Re
     }
     Err(Error::refused(format!(
         "only the orchestrator {does} (you are {session}): order a slot with `merge order`, open your pull \
-         request and push until its checks are green: overlord reviews each head itself, marks the slot ready once \
-         that review left no finding open and the head is green, and lands it once called"
+         request, start your review with `merge_review_start` and record the verified result with `merge_review`. \
+         Overlord marks it ready once that review is clean and its checks are green, then lands it once called"
     )))
 }
 
@@ -59,6 +59,9 @@ fn call_in(db: &Db, key: &str, c: &Call<'_>, now: f64) -> Result<Slot, Error> {
             short(&s.head_sha),
             short(c.current_head)
         )));
+    }
+    if let Some(error) = super::self_review::self_review_refusal(db, key, &s)? {
+        return Err(error);
     }
     base_disjoint(db, key, &s, c.depends)?;
     dependencies_merged(db, key, &s)?;
