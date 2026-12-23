@@ -184,7 +184,7 @@ fn three_pending_tickets_depend_on_every_older_one_until_transfer_or_removal() {
     for (from, to, witness) in [
         ("head", "middle", "middle → head → middle"),
         ("middle", "a-tail", "a-tail → middle → a-tail"),
-        ("head", "a-tail", "a-tail → head → a-tail"),
+        ("head", "a-tail", "a-tail → middle → head → a-tail"),
     ] {
         let error = Edge::Dep.add(&db, KEY, from, to).unwrap_err();
         cycle(&error, witness);
@@ -199,6 +199,49 @@ fn three_pending_tickets_depend_on_every_older_one_until_transfer_or_removal() {
     tickets::remove_deallocating(&db, KEY, "middle", NOW + 1.0).unwrap();
     assert!(Edge::Park.add(&db, KEY, "bridge", "a-tail").unwrap().1);
     assert_eq!(pending(&db, KEY, "a-tail").unwrap().as_deref(), Some(BRIEF));
+}
+
+#[test]
+fn renaming_main_cannot_combine_queues_into_a_fifo_cycle() {
+    use crate::store::{
+        sessions::recorded_main_name,
+        workspaces::{WorkspaceFields, init_workspace},
+    };
+
+    let db = world(&[]);
+    session(&db, KEY, WORKER);
+    db.conn()
+        .execute(
+            "INSERT INTO subjects (workspace, slug, session, created_ts) VALUES (?, 'head', 'Lead', ?)",
+            params![KEY, T0],
+        )
+        .unwrap();
+    add_ticket(&db, KEY, "queued", Some(WORKER), T0 + 1.0);
+    set_pending(&db, KEY, "queued", BRIEF).unwrap();
+    Edge::Dep.add(&db, KEY, "head", "queued").unwrap();
+
+    let rename = || init_workspace(&db, KEY, WORKER, NOW, &WorkspaceFields::default());
+    let error = rename().unwrap_err();
+    cycle(&error, "head → queued → head");
+    assert_eq!(
+        recorded_main_name(&db, KEY).unwrap().as_deref(),
+        Some("Lead")
+    );
+    assert_eq!(
+        tickets::ticket_session_of(&db, KEY, "head")
+            .unwrap()
+            .as_deref(),
+        Some("Lead")
+    );
+
+    super::super::resolve(&db, KEY, "head", "queued", "user", NOW).unwrap();
+    rename().unwrap();
+    assert_eq!(
+        recorded_main_name(&db, KEY).unwrap().as_deref(),
+        Some(WORKER)
+    );
+    let error = Edge::Dep.add(&db, KEY, "head", "queued").unwrap_err();
+    cycle(&error, "queued → head → queued");
 }
 
 #[test]

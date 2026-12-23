@@ -438,11 +438,28 @@ pub fn ticket_rename_session(
     key: &str,
     from: &str,
     to: &str,
-) -> rusqlite::Result<()> {
+    now: f64,
+) -> Result<(), Error> {
+    let combining: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM subjects WHERE workspace=? AND session=? AND closed_ts IS NULL)",
+        [key, to],
+        |row| row.get(0),
+    )?;
+    let moved = if combining {
+        ticket_open_slugs_of(conn, key, from)?.into_iter().collect()
+    } else {
+        std::collections::HashSet::new()
+    };
     conn.execute(
         "UPDATE subjects SET session=?1 WHERE workspace=?2 AND session=?3",
         rusqlite::params![to, key, from],
     )?;
+    if !moved.is_empty() {
+        super::task_deps::check_combined_queue(conn, key, to, &moved)?;
+        for slug in &moved {
+            crate::swarm::start::protect_start_retry(conn, key, slug, now)?;
+        }
+    }
     Ok(())
 }
 
@@ -681,7 +698,7 @@ pub fn add_with<T>(
         crate::store::history::append(conn, key, ticket.slug, &made)?;
         let extra = also(conn)?;
         if session.is_some() {
-            super::task_deps::check_new_gates(conn, key, ticket.slug, &[])?;
+            super::task_deps::check_new_assignment(conn, key, ticket.slug)?;
             crate::swarm::start::protect_start_retry(conn, key, ticket.slug, now)?;
         }
         Ok((get(db, key, ticket.slug)?, extra))
@@ -726,15 +743,17 @@ pub(crate) fn assign_with(
     db.atomically(|| {
         let record = open_record(db, key, slug)?;
         require_live(db, key, session)?;
-        let conn = db.conn();
-        let before = super::task_deps::gates_of(conn, key, slug)?;
-        if record.session.as_deref() != Some(session) {
+        let changed = record.session.as_deref() != Some(session);
+        if changed {
             move_assignment(db, key, &record, session, now)?;
         }
         let moved_slots = crate::merge::slots::move_live_slots(db, key, slug, session, now)?;
-        queue_start(conn, &moved_slots)?;
-        super::task_deps::check_new_gates(conn, key, slug, &before)?;
-        crate::swarm::start::protect_start_retry(conn, key, slug, now)?;
+        if changed {
+            let conn = db.conn();
+            queue_start(conn, &moved_slots)?;
+            super::task_deps::check_new_assignment(conn, key, slug)?;
+            crate::swarm::start::protect_start_retry(conn, key, slug, now)?;
+        }
         Ok(Assigned {
             ticket: get(db, key, slug)?,
             moved_slots,
@@ -753,12 +772,11 @@ pub(crate) fn preview_queued_assignment(
 ) -> Result<(), Error> {
     require_live(db, key, session)?;
     let conn = db.conn();
-    let before = super::task_deps::gates_of(conn, key, slug)?;
     conn.execute(
         "UPDATE subjects SET session=?1, pending_brief='' WHERE workspace=?2 AND slug=?3",
         rusqlite::params![session, key, slug],
     )?;
-    super::task_deps::check_new_gates(conn, key, slug, &before)?;
+    super::task_deps::check_new_assignment(conn, key, slug)?;
     crate::swarm::start::protect_start_retry(conn, key, slug, now)
 }
 

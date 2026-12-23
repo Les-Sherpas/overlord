@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use overlord_core::Error;
+use overlord_core::clock::Clock;
 use overlord_core::physical_path::physical_path;
 use overlord_db::Db;
 use rusqlite::{Connection, OptionalExtension as _, named_params};
@@ -247,9 +248,9 @@ pub async fn settle_sessions(
     db: &Mutex<Db>,
     key: &str,
     state: &Path,
-    now: f64,
+    clock: &dyn Clock,
 ) -> Result<Vec<String>, Error> {
-    let sessions = list_sessions(&lock(db), key, now, ListOptions::default())?;
+    let sessions = list_sessions(&lock(db), key, clock.now(), ListOptions::default())?;
     let mut done = Vec::new();
     for session in sessions {
         let Some(pane) = session.pane.as_deref() else {
@@ -269,7 +270,7 @@ pub async fn settle_sessions(
             state,
             name,
             (pane, status.cwd.as_deref(), status.node.is_some()),
-            now,
+            clock,
         )
         .await
         {
@@ -585,11 +586,11 @@ async fn settle_one(
     state: &Path,
     name: &str,
     (pane, cwd, on_node): (&str, Option<&str>, bool),
-    now: f64,
+    clock: &dyn Clock,
 ) -> Result<Option<String>, Error> {
     let running = {
         let db = lock(db);
-        if starting(&db, key, name, now)? {
+        if starting(&db, key, name, clock.now())? {
             return Ok(None);
         }
         let head = read_head(db.conn(), key, name)?;
@@ -625,7 +626,7 @@ async fn settle_one(
                 pane,
                 (!on_node).then_some(dir.as_str()),
                 &pending,
-                now,
+                clock.now(),
             )
             .await
         }
@@ -641,6 +642,8 @@ async fn settle_one(
 #[allow(clippy::unwrap_used, reason = "a test fails by panicking")]
 mod tests {
     use std::sync::{Arc, Barrier};
+
+    use overlord_core::FixedClock;
 
     use super::*;
     use crate::rpc::fake::FakeHost;
@@ -904,6 +907,45 @@ mod tests {
     }
 
     #[test]
+    fn a_main_rename_cannot_preempt_the_destination_sessions_start_retry() {
+        use crate::store::{sessions, task_deps};
+
+        let (db, _, _) = fixture();
+        let head = snapshot(&db);
+        let start = claim(&head);
+        let db = lock(&db);
+        db.conn()
+            .execute_batch(
+                "INSERT INTO sessions (workspace, name, profile, main, created_ts)
+                   VALUES ('/test/start', 'Lead', 'lead', 1, 0);
+                 INSERT INTO subjects (workspace, slug, session, created_ts)
+                   VALUES ('/test/start', 'peer', 'Lead', 1);",
+            )
+            .unwrap();
+        let consumed = start.consume(&db, NOW).unwrap().unwrap();
+        task_deps::declare(&db, KEY, "peer", "fix", "needs it", "Lead", NOW).unwrap();
+
+        let error = db
+            .tx(|_| sessions::write_main(&db, KEY, "Ann", None, None, NOW + 1.0))
+            .unwrap_err();
+        assert!(
+            error
+                .message()
+                .contains("fix, whose start on Ann is in flight")
+        );
+        assert_eq!(
+            sessions::recorded_main_name(&db, KEY).unwrap().as_deref(),
+            Some("Lead")
+        );
+        assert_eq!(
+            ticket_session_of(&db, KEY, "peer").unwrap().as_deref(),
+            Some("Lead")
+        );
+        start.complete(&db, consumed, true).unwrap();
+        assert_eq!(pending(&db, KEY, "fix").unwrap().as_deref(), Some(TEXT));
+    }
+
+    #[test]
     fn a_late_start_refusal_cannot_rearm_after_a_blocking_peer_supersedes_its_claim() {
         use crate::store::{task_deps, tickets};
 
@@ -1005,7 +1047,7 @@ mod tests {
                 rpc.lose_prompt_answer = lost;
                 rpc.prompt_error = (!lost).then(|| "never sent".to_owned());
             }
-            let done = settle_sessions(&host, &db, KEY, state.path(), NOW)
+            let done = settle_sessions(&host, &db, KEY, state.path(), &FixedClock::new(NOW))
                 .await
                 .unwrap();
             assert_eq!(done, Vec::<String>::new());
@@ -1017,7 +1059,7 @@ mod tests {
                 rpc.lose_prompt_answer = false;
                 rpc.prompt_error = None;
             }
-            let done = settle_sessions(&host, &db, KEY, state.path(), NOW)
+            let done = settle_sessions(&host, &db, KEY, state.path(), &FixedClock::new(NOW))
                 .await
                 .unwrap();
             if lost {
@@ -1071,7 +1113,7 @@ mod tests {
         );
         let host = RpcHost::new(Arc::new(backend), Arc::clone(&db));
         let state = fake.root().join("state");
-        let mut first = Box::pin(settle_sessions(&host, &db, KEY, &state, NOW));
+        let mut first = Box::pin(settle_sessions(&host, &db, KEY, &state, &clock));
         let receipt = until_logged(&supervisor, "Ann", &fake, |line| {
             line["type"] == "prompt" && line["message"] == TEXT
         });
@@ -1089,17 +1131,8 @@ mod tests {
         assert!(snapshot(&db).brief.is_none());
         assert_eq!(started_count(&db), 1);
 
-        let done = tokio::time::timeout(
-            guard,
-            settle_sessions(
-                &host,
-                &db,
-                KEY,
-                &state,
-                NOW + BRIEF_PROMPT_TIMEOUT.as_secs_f64(),
-            ),
-        )
-        .await;
+        let done =
+            tokio::time::timeout(guard, settle_sessions(&host, &db, KEY, &state, &clock)).await;
         assert!(
             done.is_ok(),
             "the next settle must not await another prompt acknowledgment"
@@ -1140,7 +1173,7 @@ mod tests {
             )
             .unwrap();
         backend.rpc().refuse_move = true;
-        let done = settle_sessions(&host, &db, KEY, state.path(), NOW)
+        let done = settle_sessions(&host, &db, KEY, state.path(), &FixedClock::new(NOW))
             .await
             .unwrap();
         assert_eq!(done, Vec::<String>::new());
@@ -1149,7 +1182,7 @@ mod tests {
         assert!(!backend.rpc().calls.iter().any(|c| c.starts_with("prompt ")));
 
         backend.rpc().refuse_move = false;
-        let done = settle_sessions(&host, &db, KEY, state.path(), NOW)
+        let done = settle_sessions(&host, &db, KEY, state.path(), &FixedClock::new(NOW))
             .await
             .unwrap();
         assert_eq!(done, ["Ann started fix"]);

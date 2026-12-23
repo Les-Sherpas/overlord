@@ -876,9 +876,9 @@ pub fn rename_session(
     from: &str,
     to: &str,
     now: f64,
-) -> rusqlite::Result<()> {
+) -> Result<(), Error> {
     conn.pragma_update(None, "defer_foreign_keys", true)?;
-    ticket_rename_session(conn, key, from, to)?;
+    ticket_rename_session(conn, key, from, to, now)?;
     crate::merge::slots::rename_live_slots_session(conn, key, from, to, now)?;
     conn.execute(
         "UPDATE client_tokens SET session=?1 WHERE workspace=?2 AND session=?3",
@@ -924,7 +924,7 @@ pub fn record_standing(
     profile: Profile,
     s: &NewSession<'_>,
     now: f64,
-) -> rusqlite::Result<()> {
+) -> Result<(), Error> {
     // The names the `UPDATE` below renames, and what each held moves with it. The live rows of a standing profile are
     // one (`sessions_standing`), so this is the one name there in practice, and the read takes them all:
     // a profile that index does not cover must not be refused here where the `UPDATE` renamed each.

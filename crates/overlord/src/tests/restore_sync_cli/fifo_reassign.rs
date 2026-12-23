@@ -163,7 +163,7 @@ async fn reassign_rechecks_fifo_after_term_without_committing_over_a_new_wait() 
     let waits = open_of(&f.swarm.db(), KEY, "ahead").unwrap();
     assert_eq!(waits.first().unwrap().on_slug, "s1");
 
-    // The refusal itself gives the recoverable handoff instead of launching a remote worker centrally.
+    // The refusal itself gives the recoverable handoff and does not launch a replacement.
     assert!(e.message().contains("overlord node stop Ann"), "{e}");
     assert!(e.message().contains("overlord node spawn node Ann"), "{e}");
     let rpc = f.rpc.lock().unwrap();

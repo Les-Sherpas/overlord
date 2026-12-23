@@ -12,12 +12,11 @@ use overlord_db::Db;
 use serde_json::{Value, json};
 
 use super::Swarm;
-use super::restore::restore_one;
 use super::set_model::stop_agent::{StopFn, stop_and_wait};
 use super::start::{Checkpoint, start_prompt, write_pending};
 use crate::merge::slots::{MovedSlot, tell_slots_moved};
 use crate::rpc::backend::ReassignTarget;
-use crate::store::sessions::{is_member, main_session, read_session, session_load};
+use crate::store::sessions::{is_member, main_session, node_sessions, read_session, session_load};
 use crate::store::tickets::{self, TicketRecord, record_of};
 use crate::vocab::{Say, TermId, vocabulary, word};
 
@@ -257,29 +256,34 @@ impl<'a> Transfer<'a> {
         })
     }
 
-    /// The failed transaction left the original ticket, start brief and slots together. Restore
-    /// the stopped session only if it still owns this ticket; don't launch for a replacement ticket.
-    async fn recover(&self, s: &Swarm, error: Error) -> Error {
-        let still_held = || -> Result<bool, Error> {
-            let db = s.db();
+    /// Leave the durable assignment and brief as the recovery point. Relaunching automatically
+    /// could race an assignment between the ownership read and the host launch.
+    fn stopped_refusal(&self, db: &Db, pid: u32, error: &Error) -> Error {
+        let held = || -> Result<bool, Error> {
             Ok(Checkpoint::of(db.conn(), self.key, self.slug)?
                 .is_some_and(|current| self.checkpoint.same_ticket(current))
-                && tickets::ticket_held_by(&db, self.key, self.slug, &self.from)?)
+                && tickets::ticket_held_by(db, self.key, self.slug, &self.from)?)
         };
-        let recovery = match still_held() {
-            Ok(false) => return error,
-            Ok(true) => restore_one(s, self.key, &self.from).await.map(|_| ()),
-            Err(e) => Err(e),
+        let recovery = match held() {
+            Ok(true) => match node_sessions(db, self.key) {
+                Ok(nodes) => match nodes.get(&self.from) {
+                    Some(node) => format!(
+                        "restart the holder with `overlord node stop {}` then `overlord node spawn {node} {}`",
+                        self.from, self.from
+                    ),
+                    None => "resume the holder with `overlord restore`".to_owned(),
+                },
+                Err(e) => format!("could not read the holder's node: {}", e.message()),
+            },
+            Ok(false) => "inspect the current assignment before retrying".to_owned(),
+            Err(e) => format!("could not read the current assignment: {}", e.message()),
         };
-        let detail = match recovery {
-            Ok(()) => format!("{}'s stopped session was restored", self.from),
-            Err(e) => format!(
-                "{}'s session was stopped; its ticket and brief were not moved. Restore the holder before retrying (`overlord restore` for local sessions): {}",
-                self.from,
-                e.message()
-            ),
-        };
-        Error::refused(format!("{}; {detail}", error.message()))
+        Error::refused(format!(
+            "{}; stopped {}'s child pid {pid}, but this attempt did not move {}: {recovery}",
+            error.message(),
+            self.from,
+            self.slug
+        ))
     }
 }
 
@@ -301,8 +305,12 @@ pub async fn reassign_ticket(
     let assigned = plan.commit(&s.db(), s.now());
     let assigned = match assigned {
         Ok(assigned) => assigned,
-        Err(error) if stopped.is_some() => return Err(plan.recover(s, error).await),
-        Err(error) => return Err(error),
+        Err(error) => {
+            return Err(match stopped {
+                Some(pid) => plan.stopped_refusal(&s.db(), pid, &error),
+                None => error,
+            });
+        }
     };
     tell_slots_moved(&s.db, s.notify.as_ref(), &assigned.moved_slots, None).await;
     let slots: Vec<i64> = assigned
