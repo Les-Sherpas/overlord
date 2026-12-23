@@ -9,6 +9,7 @@
     "ignoreUnknown": false,
     "includes": [
       "scripts/**/*.ts",
+      "docker/server/mac-node/vault-actions/**/*.ts",
       "extension/**/*.ts",
       "plugin-sdk/**/*.ts",
       "plugin-sdk/template/**/*.js",
@@ -108,7 +109,11 @@
       }
     },
     {
-      "includes": ["extension/**/*.test.ts", "extension/test-overlord.ts"],
+      "includes": [
+        "extension/**/*.test.ts",
+        "extension/test-overlord.ts",
+        "docker/server/mac-node/vault-actions/**/*.test.ts"
+      ],
       "linter": {
         "rules": {
           // A describe() callback holds its cases; its length is the suite's, not one function's.
