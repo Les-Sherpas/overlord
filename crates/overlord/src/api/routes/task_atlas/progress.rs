@@ -6,9 +6,7 @@ use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 
 use super::graph::{BuildError, Projection};
-use super::model::{
-    AtlasCase, AtlasCiPhase, AtlasCiRef, AtlasProvenance, AtlasReadRef, readable_number,
-};
+use super::model::{AtlasCase, AtlasCiRef, AtlasProvenance, AtlasReadRef, readable_number};
 
 pub(super) fn attach(db: &Db, workspace: &str, p: &mut Projection<'_>) -> Result<(), BuildError> {
     let mut reads = HashMap::<(&str, &str), Vec<AtlasCiRef>>::new();
@@ -65,7 +63,7 @@ fn exact_link(
                      AND c.link_id=p.link_id GROUP BY c.link_id
                      HAVING min(c.head)=p.checks_head AND max(c.head)=p.checks_head)
                   THEN p.checks_head END,
-             CASE WHEN o.sample_key IS NOT NULL AND EXISTS (SELECT 1 FROM task_link_trunk_checks c
+             CASE WHEN o.sample_key <> '' AND EXISTS (SELECT 1 FROM task_link_trunk_checks c
                      WHERE c.workspace=p.workspace AND c.link_id=p.link_id AND c.kind='main'
                      GROUP BY c.link_id HAVING min(c.sha)=o.merge_sha AND max(c.sha)=o.merge_sha)
                   THEN o.merge_sha END,
@@ -85,25 +83,28 @@ fn exact_link(
             if !readable_number(link_id) {
                 return Ok(Vec::new());
             }
-            let mut refs = Vec::new();
-            for (index, phase) in [(2, AtlasCiPhase::Branch), (3, AtlasCiPhase::Main)] {
-                if let Some(sha) = row.get::<_, Option<String>>(index)?
-                    && sha.len() == 40
-                    && sha.bytes().all(|b| b.is_ascii_hexdigit())
-                {
-                    refs.push(AtlasCiRef {
-                        owner_display_id: owner_display_id.clone(),
-                        link_id,
-                        phase,
-                        sha,
-                        sample_key: match phase {
-                            AtlasCiPhase::Branch => None,
-                            AtlasCiPhase::Main => row.get(4)?,
-                        },
-                    });
+            let read_sha = |index| {
+                row.get::<_, Option<String>>(index).map(|sha| {
+                    sha.filter(|sha| sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit()))
+                })
+            };
+            let ci_ref = if let Some(sha) = read_sha(2)? {
+                AtlasCiRef::Branch {
+                    owner_display_id,
+                    link_id,
+                    sha,
                 }
-            }
-            Ok(refs)
+            } else if let Some(sha) = read_sha(3)? {
+                AtlasCiRef::Main {
+                    owner_display_id,
+                    link_id,
+                    sha,
+                    sample_key: row.get(4)?,
+                }
+            } else {
+                return Ok(Vec::new());
+            };
+            Ok(vec![ci_ref])
         })
         .optional()?
         .unwrap_or_default())

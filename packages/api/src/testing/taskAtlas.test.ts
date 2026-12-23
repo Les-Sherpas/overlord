@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { AtlasResponse } from "../client/types.gen";
-import { zAtlasResponse, zGetApiTasksAtlasQuery, zTaskLink } from "../client/zod.gen";
+import { zAtlasCiRef, zAtlasResponse, zGetApiTasksAtlasQuery, zTaskLink } from "../client/zod.gen";
 import fixture from "./fixtures/task-atlas.json";
 
 type Snapshot = Extract<AtlasResponse, { kind: "snapshot" }>;
@@ -83,7 +83,8 @@ function checksOf(workspace: string, binding: Binding, phase: CiPhase, ownerRead
           (one) =>
             one.kind === "main" &&
             one.sha === ref.sha &&
-            ref.sample_key !== undefined &&
+            typeof one.sample_key === "string" &&
+            one.sample_key.length > 0 &&
             one.sample_key === ref.sample_key,
         )?.checks;
   return checks?.head === ref.sha ? checks : undefined;
@@ -181,16 +182,19 @@ describe("generated Dependency Atlas contract", () => {
     expect(
       checksOf(mainSnapshot.workspace, mainRef, "main", sameRead(fixture.main_legacy_reader)),
     ).toBeUndefined();
-    const wrongProof = {
-      ...fixture.main_reader,
-      links: fixture.main_reader.links.map((link) => ({
-        ...link,
-        trunk: link.trunk.map((one) =>
-          one.kind === "main" ? { ...one, sample_key: "0123456789abcdef0123456789abcdef" } : one,
-        ),
-      })),
-    };
-    expect(checksOf(mainSnapshot.workspace, mainRef, "main", sameRead(wrongProof))).toBeUndefined();
+    for (const sample_key of [null, "", "0123456789abcdef0123456789abcdef"]) {
+      const wrongProof = {
+        ...fixture.main_reader,
+        links: fixture.main_reader.links.map((link) => ({
+          ...link,
+          trunk: link.trunk.map((one) => (one.kind === "main" ? { ...one, sample_key } : one)),
+        })),
+      };
+      expect(
+        checksOf(mainSnapshot.workspace, mainRef, "main", sameRead(wrongProof)),
+        `owner's Main sample key: ${JSON.stringify(sample_key)}`,
+      ).toBeUndefined();
+    }
 
     const stale = structuredClone(fixture.branch_reader);
     for (const link of stale.links) link.checks.head = "cccccccccccccccccccccccccccccccccccccccc";
@@ -223,6 +227,21 @@ describe("generated Dependency Atlas contract", () => {
       ),
     ).toBeUndefined();
   });
+
+  it.each([{}, { sample_key: null }, { sample_key: "" }])(
+    "rejects a Main ref with proof fields %j",
+    (proof) => {
+      expect(
+        zAtlasCiRef.safeParse({
+          phase: "main",
+          owner_display_id: "T-synthetic-owner",
+          link_id: 1,
+          sha: "b".repeat(40),
+          ...proof,
+        }).success,
+      ).toBe(false);
+    },
+  );
 
   it("does not reuse Branch or Main refs with a newer owner receipt, even at the same SHA", () => {
     for (const [phase, wire, reader] of [

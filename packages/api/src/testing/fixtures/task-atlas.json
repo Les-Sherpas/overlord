@@ -95,9 +95,9 @@
             },
             "ci_refs": [
               {
+                "phase": "branch",
                 "owner_display_id": "B",
                 "link_id": 1,
-                "phase": "branch",
                 "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
               }
             ]
@@ -135,9 +135,9 @@
             },
             "ci_refs": [
               {
+                "phase": "branch",
                 "owner_display_id": "B",
                 "link_id": 1,
-                "phase": "branch",
                 "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
               }
             ]
@@ -283,9 +283,9 @@
             },
             "ci_refs": [
               {
+                "phase": "main",
                 "owner_display_id": "B",
                 "link_id": 1,
-                "phase": "main",
                 "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                 "sample_key": "abf40db0ae564ca3a1c824b60a17442c"
               }
@@ -915,9 +915,9 @@
             },
             "ci_refs": [
               {
+                "phase": "main",
                 "owner_display_id": "B",
                 "link_id": 1,
-                "phase": "main",
                 "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                 "sample_key": "abf40db0ae564ca3a1c824b60a17442c"
               }
@@ -956,9 +956,9 @@
             },
             "ci_refs": [
               {
+                "phase": "main",
                 "owner_display_id": "B",
                 "link_id": 1,
-                "phase": "main",
                 "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
                 "sample_key": "abf40db0ae564ca3a1c824b60a17442c"
               }
@@ -1435,9 +1435,9 @@
             },
             "ci_refs": [
               {
+                "phase": "branch",
                 "owner_display_id": "B",
                 "link_id": 1,
-                "phase": "branch",
                 "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
               }
             ]
@@ -1475,9 +1475,9 @@
             },
             "ci_refs": [
               {
+                "phase": "branch",
                 "owner_display_id": "B",
                 "link_id": 1,
-                "phase": "branch",
                 "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
               }
             ]

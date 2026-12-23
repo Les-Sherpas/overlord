@@ -843,6 +843,95 @@ fn failed_wakes_preserve_the_snapshot_without_disclosing_an_unfenced_ticket_watc
 }
 
 #[test]
+fn ordinary_failure_delivery_requires_a_visible_exact_alert() {
+    const OTHER_WORKSPACE: &str = "/atlas/other";
+    let db = world();
+    task(&db, "waiting", Some("Worker"), false, OLDER);
+    task(&db, "other-task", None, false, OLDER);
+    init_workspace(
+        &db,
+        OTHER_WORKSPACE,
+        "OtherLead",
+        OLDER,
+        &WorkspaceFields::default(),
+    )
+    .unwrap();
+    tickets::add(
+        &db,
+        OTHER_WORKSPACE,
+        &NewTicket {
+            slug: "waiting",
+            title: "waiting",
+            ..NewTicket::default()
+        },
+        OLDER,
+    )
+    .unwrap();
+
+    for (id, outcome) in [(20, "elapsed"), (21, "held"), (22, "passed")] {
+        row(&db, id, "waiting", "timeout", "10m");
+        assert!(blockers::clear(&db, KEY, id, "overlord", outcome, NOW - 2.0).unwrap());
+        unconfirmed_wake(&db, id, "waiting");
+    }
+    db.conn()
+        .execute(
+            "UPDATE task_link_wakes SET terminal_ts=?2 WHERE workspace=?1",
+            (KEY, NOW - 1.0),
+        )
+        .unwrap();
+    db.conn()
+        .execute(
+            "UPDATE sessions SET last_activity_ts=?2 WHERE workspace=?1 AND name='Worker'",
+            (KEY, NOW),
+        )
+        .unwrap();
+
+    let alert = |id, workspace: &str, slug: &str, kind: &str, target: &str| {
+        db.conn().execute(
+            "INSERT INTO blockers (id,workspace,slug,kind,name,target,prose,raised_by,raised_ts)
+             VALUES (?1,?2,?3,?4,'wait-wake-failed',?5,'synthetic failure','overlord',?6)",
+            params![id, workspace, slug, kind, target, NOW],
+        ).unwrap();
+    };
+    alert(30_i64, KEY, "waiting", "broken-infra", "020");
+    alert(31, KEY, "other-task", "broken-infra", "20");
+    alert(32, OTHER_WORKSPACE, "waiting", "broken-infra", "20");
+    alert(33, KEY, "waiting", "rule", "20");
+    assert_eq!(snapshot(&db, Visibility::OWNER)["annotations"], json!([]));
+
+    alert(38, KEY, "waiting", "broken-infra", "21");
+    alert(39, KEY, "waiting", "broken-infra", "20");
+    alert(40, KEY, "waiting", "broken-infra", "20");
+    alert(41, KEY, "waiting", "broken-infra", "20");
+    db.conn().execute(
+        "WITH RECURSIVE n(id) AS (VALUES(100) UNION ALL SELECT id+1 FROM n WHERE id<4100)
+         INSERT INTO blockers (id,workspace,slug,kind,name,target,prose,raised_by,raised_ts)
+         SELECT id,?1,'waiting','broken-infra','wait-wake-failed','22','synthetic failure','overlord',?2 FROM n",
+        (KEY, NOW),
+    ).unwrap();
+
+    let sample = snapshot(
+        &db,
+        Visibility {
+            record: &|_, id| id != 39 && id < 100,
+            ..Visibility::OWNER
+        },
+    );
+    let annotations = sample["annotations"].as_array().unwrap();
+    let deliveries: Vec<_> = annotations
+        .iter()
+        .map(|note| (note["delivery"].as_str(), note["outcome"].as_str()))
+        .collect();
+    assert_eq!(
+        deliveries,
+        [
+            (Some("unconfirmed"), Some("elapsed")),
+            (Some("unconfirmed"), Some("held")),
+        ]
+    );
+}
+
+#[test]
 fn a_managed_manual_watch_clear_receipt_does_not_require_target_closure() {
     const WATCH: i64 = 20;
     let db = world();

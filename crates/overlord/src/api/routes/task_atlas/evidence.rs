@@ -766,8 +766,9 @@ fn read_questions(db: &Db, projection: &mut Projection<'_>) -> Result<(), BuildE
 // A receipt may be present after card deletion, dependency redeclaration, or reassignment; none of those receipts
 // can annotate the replacement. The associated reader only displays open B/Qs, so receipts get no reader ref.
 static OUTBOX: LazyLock<String> = LazyLock::new(|| {
-    format!(
-    "SELECT w.slug, w.card_id, w.state,
+    let receipt = |source: &str, alert: &str| {
+        format!(
+    "SELECT w.slug AS slug, w.card_id AS card_id, w.state AS state, {alert} AS alert_id,
         COALESCE(b.cleared_ts,d.resolved_ts) AS settled,
         CASE WHEN substr(CAST(COALESCE(b.outcome,d.outcome) AS BLOB),1,9)=CAST('cleared: ' AS BLOB)
              THEN 'cleared'
@@ -777,11 +778,10 @@ static OUTBOX: LazyLock<String> = LazyLock::new(|| {
         COALESCE(b.name=?3, 0) AS ticket_watch,
         CASE WHEN b.name=?3 AND length(CAST(b.target AS BLOB))<=8192 THEN b.target END AS watch_target,
         b.target IS NOT NULL AS watch_has_target,
-        COALESCE(b.tracked_probe_wake AND b.cleared_by<>'overlord', 0) AS managed_manual_clear,
-        COALESCE(({ORDINARY_SETTLEMENT} AND {WAIT_WAKE_FAILURE}), 0) AS requires_alert
-      FROM task_link_wakes w
-      JOIN subjects s ON s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
-      JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
+        COALESCE(b.tracked_probe_wake AND b.cleared_by<>'overlord', 0) AS managed_manual_clear
+      FROM {source}
+      CROSS JOIN subjects s ON s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
+      CROSS JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
            AND a.incarnation=w.incarnation AND a.epoch=w.epoch
       LEFT JOIN sessions holder ON holder.workspace=w.workspace AND holder.name=w.session
       LEFT JOIN blockers b ON b.workspace=w.workspace AND b.slug=w.slug AND b.id=w.card_id
@@ -790,13 +790,58 @@ static OUTBOX: LazyLock<String> = LazyLock::new(|| {
       LEFT JOIN task_deps d ON d.workspace=w.workspace AND d.slug=w.slug AND d.card_id=w.card_id
            AND d.resolved_ts IS NOT NULL AND EXISTS (SELECT 1 FROM subjects prerequisite
                WHERE prerequisite.workspace=d.workspace AND prerequisite.slug=d.on_slug)
-     WHERE w.workspace=?1 AND s.closed_ts IS NULL AND (b.id IS NOT NULL OR d.card_id IS NOT NULL)
-       AND CASE WHEN w.state IN ('pending','claimed') THEN w.deadline>?4
-                ELSE w.terminal_ts>=MAX(?2,COALESCE(holder.last_activity_ts,?2))
-                     OR ({ORDINARY_SETTLEMENT} AND {WAIT_WAKE_FAILURE}) END
-     ORDER BY w.card_id"
-)
+     WHERE w.workspace=?1 AND s.closed_ts IS NULL AND (b.id IS NOT NULL OR d.card_id IS NOT NULL)"
+    )
+    };
+    let regular = receipt("task_link_wakes w", "NULL");
+    // Walk the workspace's open-alert index once, then look up each matching wake by its primary key.
+    // The integer lookup is only a candidate: the alert must contain the exact canonical card id text.
+    let failed = receipt(
+        "blockers alert INDEXED BY blockers_open
+         CROSS JOIN task_link_wakes w NOT INDEXED ON w.card_id=CAST(alert.target AS INTEGER)
+          AND w.workspace=alert.workspace AND w.slug=alert.slug
+          AND CAST(w.card_id AS TEXT)=alert.target",
+        "alert.id",
+    );
+    format!(
+        "{regular}
+           AND NOT COALESCE(({ORDINARY_SETTLEMENT} AND {WAIT_WAKE_FAILURE}), 0)
+           AND CASE WHEN w.state IN ('pending','claimed') THEN w.deadline>?4
+                    ELSE w.terminal_ts>=MAX(?2,COALESCE(holder.last_activity_ts,?2)) END
+         UNION ALL
+         {failed}
+           AND alert.workspace=?1 AND alert.cleared_ts IS NULL
+           AND alert.name=?5 AND alert.kind='broken-infra'
+           AND {ORDINARY_SETTLEMENT} AND {WAIT_WAKE_FAILURE}
+         ORDER BY card_id, alert_id"
+    )
 });
+
+#[test]
+#[allow(clippy::unwrap_used)]
+fn failed_wakes_read_open_alerts_once_and_seek_each_link_wake_by_id() {
+    let db = overlord_db::testdb();
+    let mut statement = db
+        .conn()
+        .prepare(&format!("EXPLAIN QUERY PLAN {}", *OUTBOX))
+        .unwrap();
+    let plan = statement
+        .query_map(
+            ("/synthetic", 0.0, "ticket-closed", 1.0, "wait-wake-failed"),
+            |r| r.get::<_, String>(3),
+        )
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert!(
+        plan.iter()
+            .any(|line| line.contains("alert USING INDEX blockers_open"))
+            && plan
+                .iter()
+                .any(|line| line.contains("w USING INTEGER PRIMARY KEY")),
+        "{plan:?}"
+    );
+}
 
 // For outstanding Main failures start from the existing indexed open alerts. Never walk old cleared alerts or
 // turn a retained answer without a current failure alert into an outstanding delivery problem.
@@ -818,26 +863,6 @@ const HANDOFF_RECEIPTS: &str = "SELECT t.slug AS slug, a.id AS ask_id, a.answere
         AND a.kind='question' AND a.state IN ('answered','cancelled')
      ORDER BY ask_id, alert_id";
 
-fn visible_open_failure(
-    db: &Db,
-    projection: &Projection<'_>,
-    slug: &str,
-    name: &str,
-    receipt_id: i64,
-) -> Result<bool, BuildError> {
-    let mut statement = db.conn().prepare_cached(
-        "SELECT id FROM blockers WHERE workspace=?1 AND slug=?2 AND cleared_ts IS NULL
-           AND name=?3 AND kind='broken-infra' AND target=CAST(?4 AS TEXT)",
-    )?;
-    let mut rows = statement.query((projection.workspace(), slug, name, receipt_id))?;
-    while let Some(row) = rows.next()? {
-        if projection.record_visible(RecordKind::Blocker, row.get(0)?) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
-
 fn read_delivery(db: &Db, projection: &mut Projection<'_>, now: f64) -> Result<(), BuildError> {
     // The writer normally prunes after seven days; don't surface a settled ledger if pruning has not run.
     let since = now - 7.0 * 24.0 * 3600.0;
@@ -847,13 +872,16 @@ fn read_delivery(db: &Db, projection: &mut Projection<'_>, now: f64) -> Result<(
         since,
         watch::TICKET_CLOSED_CARD,
         now,
+        WAIT_WAKE_FAILED,
     ))?;
+    let mut shown_wake = None;
     while let Some(row) = rows.next()? {
         let Some(slug) = text(row, "slug")?.filter(|slug| projection.task(slug).is_some()) else {
             continue;
         };
         let id = row.get("card_id")?;
-        if !projection.record_visible(RecordKind::Blocker, id)
+        if shown_wake == Some(id)
+            || !projection.record_visible(RecordKind::Blocker, id)
             || text(row, "on_slug")?.is_some_and(|target| !projection.owner_visible(target))
         {
             continue;
@@ -875,8 +903,8 @@ fn read_delivery(db: &Db, projection: &mut Projection<'_>, now: f64) -> Result<(
                 continue;
             }
         }
-        if row.get::<_, bool>("requires_alert")?
-            && !visible_open_failure(db, projection, slug, WAIT_WAKE_FAILED, id)?
+        if let Some(alert) = row.get::<_, Option<i64>>("alert_id")?
+            && !projection.record_visible(RecordKind::Blocker, alert)
         {
             continue;
         }
@@ -889,6 +917,7 @@ fn read_delivery(db: &Db, projection: &mut Projection<'_>, now: f64) -> Result<(
             _ => continue,
         };
         annotate_delivery(projection, slug, delivery, outcome, row.get("settled")?)?;
+        shown_wake = Some(id);
     }
     let mut statement = db.conn().prepare_cached(HANDOFF_RECEIPTS)?;
     let mut rows = statement.query((projection.workspace(), since, HANDOFF_WAKE_UNCONFIRMED))?;

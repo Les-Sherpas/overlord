@@ -96,7 +96,7 @@ pub(super) struct AtlasBinding {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provenance: Option<AtlasProvenance>,
     /// Join only the same-workspace, open owner task (ID and slug), exact link and exact phase/SHA in its current
-    /// owner snapshot. The existing `LinkChecks` formatter reads segments and estimate there; no match means no preview.
+    /// owner snapshot. Main must also match the observation's sample key. No match means no preview.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     #[schema(required = false)]
     pub ci_refs: Vec<AtlasCiRef>,
@@ -204,22 +204,22 @@ pub(super) struct AtlasProvenance {
 
 /// One exact stored check observation, separate from settlement. Never combine observations across phases or SHAs.
 #[derive(Debug, Clone, Serialize, ToSchema)]
-pub(super) struct AtlasCiRef {
-    pub owner_display_id: String,
-    #[schema(minimum = 1, maximum = 9_007_199_254_740_991_i64)]
-    pub link_id: i64,
-    pub phase: AtlasCiPhase,
-    pub sha: String,
-    /// For Main, compare to the owner reader's sample key before using its checks.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub sample_key: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum AtlasCiPhase {
-    Branch,
-    Main,
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub(super) enum AtlasCiRef {
+    Branch {
+        owner_display_id: String,
+        #[schema(minimum = 1, maximum = 9_007_199_254_740_991_i64)]
+        link_id: i64,
+        sha: String,
+    },
+    Main {
+        owner_display_id: String,
+        #[schema(minimum = 1, maximum = 9_007_199_254_740_991_i64)]
+        link_id: i64,
+        sha: String,
+        #[schema(min_length = 1)]
+        sample_key: String,
+    },
 }
 
 /// The exact authorized direct gates of a pending task are the earlier pending keys and all the nonpending keys.

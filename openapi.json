@@ -22284,7 +22284,7 @@
             "items": {
               "$ref": "#/components/schemas/AtlasCiRef"
             },
-            "description": "Join only the same-workspace, open owner task (ID and slug), exact link and exact phase/SHA in its current\nowner snapshot. The existing `LinkChecks` formatter reads segments and estimate there; no match means no preview."
+            "description": "Join only the same-workspace, open owner task (ID and slug), exact link and exact phase/SHA in its current\nowner snapshot. Main must also match the observation's sample key. No match means no preview."
           }
         }
       },
@@ -22356,45 +22356,71 @@
           "question"
         ]
       },
-      "AtlasCiPhase": {
-        "type": "string",
-        "enum": [
-          "branch",
-          "main"
-        ]
-      },
       "AtlasCiRef": {
-        "type": "object",
-        "description": "One exact stored check observation, separate from settlement. Never combine observations across phases or SHAs.",
-        "required": [
-          "owner_display_id",
-          "link_id",
-          "phase",
-          "sha"
-        ],
-        "properties": {
-          "owner_display_id": {
-            "type": "string"
-          },
-          "link_id": {
-            "type": "integer",
-            "minimum": 1,
-            "maximum": 9007199254740991
-          },
-          "phase": {
-            "$ref": "#/components/schemas/AtlasCiPhase"
-          },
-          "sha": {
-            "type": "string"
-          },
-          "sample_key": {
-            "type": [
-              "string",
-              "null"
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "owner_display_id",
+              "link_id",
+              "sha",
+              "phase"
             ],
-            "description": "For Main, compare to the owner reader's sample key before using its checks."
+            "properties": {
+              "owner_display_id": {
+                "type": "string"
+              },
+              "link_id": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "sha": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string",
+                "enum": [
+                  "branch"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "owner_display_id",
+              "link_id",
+              "sha",
+              "sample_key",
+              "phase"
+            ],
+            "properties": {
+              "owner_display_id": {
+                "type": "string"
+              },
+              "link_id": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "sha": {
+                "type": "string"
+              },
+              "sample_key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "phase": {
+                "type": "string",
+                "enum": [
+                  "main"
+                ]
+              }
+            }
           }
-        }
+        ],
+        "description": "One exact stored check observation, separate from settlement. Never combine observations across phases or SHAs."
       },
       "AtlasCondition": {
         "type": "object",

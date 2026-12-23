@@ -335,8 +335,9 @@ impl TrunkCiKind {
 }
 
 /// Record `reads`, the checks of `kind` read now on commit `sha` for link `link_id`, as [`record`] does for a head: a
-/// check keeps its `since` while it says the same, a check gone is dropped, and every row of `kind` read on another sha
-/// goes. A name read twice keeps its worst state. A `queue` check that passed with both GitHub times adds its duration
+/// check keeps its `since` while it says the same; a Main check also needs the same run URL to retain its time or
+/// failed step. Missing checks and rows read on another SHA go. A duplicate name keeps its worst state.
+/// A `queue` check that passed with both GitHub times adds its duration
 /// to its repository's `check_durations` as [`record`] does: the merge queue's build runs the head's jobs, so a job
 /// shares one history (and one usual time) on both. A `main` check keeps none: main's jobs are not the head's.
 pub fn record_trunk(
@@ -364,10 +365,12 @@ pub fn record_trunk(
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)
                  ON CONFLICT (workspace, link_id, kind, name) DO UPDATE SET
                    url=excluded.url,
-                   since=CASE WHEN task_link_trunk_checks.state=excluded.state THEN task_link_trunk_checks.since
-                              ELSE excluded.since END,
-                   step=CASE WHEN task_link_trunk_checks.state=excluded.state THEN task_link_trunk_checks.step
-                             ELSE NULL END,
+                   since=CASE WHEN task_link_trunk_checks.state=excluded.state
+                               AND (excluded.kind<>'main' OR task_link_trunk_checks.url=excluded.url)
+                              THEN task_link_trunk_checks.since ELSE excluded.since END,
+                   step=CASE WHEN task_link_trunk_checks.state=excluded.state
+                              AND (excluded.kind<>'main' OR task_link_trunk_checks.url=excluded.url)
+                             THEN task_link_trunk_checks.step END,
                    state=excluded.state,
                    queued=excluded.queued,
                    started=excluded.started,
@@ -1075,6 +1078,40 @@ mod tests {
         record_main_observation(&db, "w", &link, Some(42), &checks, 40.0).unwrap();
         let new_key = trunk(&db).remove(0).sample_key.unwrap();
         assert_ne!(new_key, key, "an empty observation ends the prior sample");
+    }
+
+    #[test]
+    fn a_main_rerun_at_the_same_commit_cannot_inherit_the_previous_runs_age_or_failed_step() {
+        let db = merged_db();
+        let link = merged_link(&db);
+        let mut checks = [
+            read("rust", CheckState::Fail),
+            read("web", CheckState::Pending),
+        ];
+        record_main_observation(&db, "w", &link, Some(42), &checks, 10.0).unwrap();
+        let previous_rust = checks[0].check.clone();
+        record_main_step(&db, "w", &link, Some(42), &previous_rust, "previous step").unwrap();
+
+        checks[0].check.url = "https://ci/rust/rerun".into();
+        checks[1].check.url = "https://ci/web/rerun".into();
+        record_main_observation(&db, "w", &link, Some(42), &checks, 20.0).unwrap();
+        record_main_step(
+            &db,
+            "w",
+            &link,
+            Some(42),
+            &previous_rust,
+            "late step from old run",
+        )
+        .unwrap();
+
+        let shown = trunk(&db);
+        let main = &shown[0];
+        assert!(main.sample_key.is_some());
+        assert_eq!(main.checks[0].check.url, checks[0].check.url);
+        assert_eq!(main.checks[0].step, None);
+        assert_eq!(main.checks[0].since, 20.0);
+        assert_eq!(main.checks[1].since, 20.0);
     }
 
     #[test]
