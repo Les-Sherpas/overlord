@@ -1740,6 +1740,55 @@ async fn a_card_or_link_that_woke_its_holder_who_took_no_turn_is_a_lost_wake_too
 }
 
 #[tokio::test]
+async fn a_normal_wait_receipt_still_drives_lost_wake_but_not_for_the_next_holder() {
+    use crate::idleness::records::{WaitSettlement, settle_wait};
+    use crate::idleness::wake;
+    use crate::notice::{Notice, OVERLORD};
+
+    let fx = Fx::new();
+    fx.session("Ann");
+    fx.session("Bob");
+    fx.ticket("a", "Ann", T0, None);
+    started(&fx, "a");
+    fx.declare_wait("a");
+    let card = fx.card("a", "pr-checks-done").unwrap();
+    let at = T0 + 100.0;
+    let clock = overlord_core::FakeClock::new(at);
+    let note = Notice {
+        tag: "a",
+        subject: "checks passed",
+        from: OVERLORD,
+        body: "",
+    };
+    {
+        let db = fx.db();
+        let evaluated = blockers::wait_generation(&db, KEY, "a").unwrap().unwrap();
+        assert!(matches!(
+            settle_wait(&db, KEY, &card, &evaluated, "passed", &note, &clock, at).unwrap(),
+            WaitSettlement::Cleared
+        ));
+    }
+    let claim = wake::claim(&fx.db(), card.id, &clock).unwrap().unwrap();
+    assert_eq!(
+        wake::deliver(&fx.swarm.db, &clock, fx.swarm.notify.as_ref(), claim)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Ann")
+    );
+
+    assert_eq!(
+        fx.reconcile(T0 + 280.0).await.opened,
+        strings(&["a:lost-wake"])
+    );
+    crate::store::tickets::assign(&fx.db(), KEY, "a", "Bob", T0 + 300.0).unwrap();
+    assert_eq!(
+        fx.reconcile(T0 + 301.0).await.cleared,
+        strings(&["a:lost-wake"])
+    );
+}
+
+#[tokio::test]
 async fn only_the_head_is_held_and_a_closed_ticket_clears_the_cards_overlord_opened() {
     let fx = Fx::new();
     fx.session("Ann");

@@ -4,7 +4,7 @@
 //! 1. a closed ticket's open cards end (`ticket-closed`) and its links resolve, and nobody is woken; so do the cards of a
 //!    ticket whose session is retired or gone, and the rule cards such a session raised (`session-retired`);
 //! 2. Overlord opens the D3 cards its own `waiting_on` derives (`wait-pr-checks-done`, `wait-pr-merged`);
-//! 3. every open built-in `wait` card is decided from facts ([`decide`]); one that ended is cleared and its holder woken;
+//! 3. every open built-in `wait` card is decided from facts ([`decide`]); ending one also queues its holder's wake;
 //! 4. every due probe card runs its probe ([`super::probes`]);
 //! 5. every link whose target ticket closed resolves, and its waiter is woken.
 //!
@@ -30,14 +30,14 @@ use crate::idleness::cases::{Case, parse_datetime, parse_window};
 use crate::idleness::local_jobs::{self, JobsVerdict, LocalJobs};
 use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::{self, ChecksVerdict, RunStatus};
-use crate::idleness::records::{ProbeEnd, covered, end_probe_for_wake, open_broken};
+use crate::idleness::records::{WaitSettlement, covered, open_broken, settle_wait};
 use crate::idleness::wake;
 use crate::merge::attach::repo_auth;
 use crate::node::link::Links;
 use crate::node::offline::ParkReason;
 use crate::notice::{Notice, OVERLORD, UNTRUSTED_NOTE, tell, untrusted};
 use crate::rpc::backend::BoxFuture;
-use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker};
+use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker, WaitGeneration};
 use crate::store::sessions::main_name;
 use crate::store::sessions::{find_session, no_record};
 use crate::store::stored::stored_int;
@@ -560,7 +560,7 @@ impl Pass for BlockersPass {
     fn run<'a>(&'a mut self, s: &'a Swarm) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             if let Err(e) = self.wakes.tick(s) {
-                tracing::warn!("task-link wakes: {}", e.message());
+                tracing::warn!(error = %e.message(), "wait wake dispatch tick failed");
             }
             settle_all(s, self.ops.as_ref(), &mut self.memory, s.now()).await;
             Ok(())
@@ -599,6 +599,7 @@ async fn settle_workspace(
 
     close_records_of_closed(s, key, &closed, now)?;
     close_cards_of_retired(s, key, &by_slug, now)?;
+    blockers::sync_wait_wake_failures(&s.db(), key, now)?;
     raise_derived(s, key, &all, now)?;
 
     settle_reviews(s, key, now).await?;
@@ -1079,6 +1080,9 @@ async fn settle_card(
     if known.is_none() && networked(&case) && !memory.start_poll(card.id, now) {
         return Ok(());
     }
+    let Some(evaluated) = blockers::wait_generation(&s.db(), key, &card.slug)? else {
+        return Ok(());
+    };
     let (facts, polled_network) = if let Some(pr) = known {
         (
             CaseFacts {
@@ -1097,7 +1101,9 @@ async fn settle_card(
     };
     match decide(&case, &facts, now) {
         Settled::Ended(outcome, detail) => {
-            let cleared = blockers::clear(&s.db(), key, card.id, "overlord", &outcome, now)?;
+            let cleared =
+                settle_with_notice(s, key, card, &evaluated, &outcome, detail.as_deref(), now)
+                    .await?;
             if cleared && case == Case::LocalJobsDone && outcome == "died" {
                 open_broken(
                     &s.db(),
@@ -1112,9 +1118,6 @@ async fn settle_card(
                     card.detail.as_deref(),
                     now,
                 )?;
-            }
-            if cleared {
-                wake(s, key, card, &outcome, detail.as_deref(), now).await;
             }
         }
         Settled::Holds => {
@@ -1224,35 +1227,49 @@ pub async fn wake(
     }
 }
 
-async fn end_probe(
+async fn settle_with_notice(
     s: &Swarm,
     key: &str,
     card: &BlockerRow,
+    evaluated: &WaitGeneration,
     outcome: &str,
-    detail: &str,
+    detail: Option<&str>,
     now: f64,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let case = Case::parse(&card.name)?.slug();
     let subject = format!("B{} {case} ended: {outcome}", card.id);
-    let body = format!(
-        "When the ticket is done, close it with `subject_close`; it won't close automatically.\n\n{UNTRUSTED_NOTE}\n{}",
-        untrusted("blocker", detail),
-    );
+    let detail = detail.map(|d| untrusted("blocker", d));
+    let body = match (card.tracked_probe_wake, detail) {
+        (true, Some(d)) => format!(
+            "When the ticket is done, close it with `subject_close`; it won't close automatically.\n\n{UNTRUSTED_NOTE}\n{d}"
+        ),
+        (_, Some(d)) => format!("{UNTRUSTED_NOTE}\n{d}"),
+        (_, None) => String::new(),
+    };
     let notice = Notice {
         tag: &card.slug,
         subject: &subject,
         from: OVERLORD,
         body: &body,
     };
-    let end = end_probe_for_wake(&s.db(), key, card, outcome, &notice, s.clock.as_ref(), now)?;
-    match end {
-        ProbeEnd::AlreadyEnded | ProbeEnd::Handoff(None) => {}
-        ProbeEnd::Ordinary => wake(s, key, card, outcome, Some(detail), now).await,
-        ProbeEnd::Handoff(Some(claim)) => {
+    let settled = settle_wait(
+        &s.db(),
+        key,
+        card,
+        evaluated,
+        outcome,
+        &notice,
+        s.clock.as_ref(),
+        now,
+    )?;
+    match settled {
+        WaitSettlement::Stale => Ok(false),
+        WaitSettlement::Cleared => Ok(true),
+        WaitSettlement::Inline(claim) => {
             wake::deliver(&s.db, s.clock.as_ref(), s.notify.as_ref(), claim).await?;
+            Ok(true)
         }
     }
-    Ok(())
 }
 
 /// A card watching a custom condition waits for the main session's verdict while its `next_ts` is null: an accepted
@@ -1260,7 +1277,7 @@ async fn end_probe(
 /// main session was not asked about yet is told to it once (`conditions::review`).
 async fn settle_reviews(s: &Swarm, key: &str, now: f64) -> Result<(), Error> {
     ask_condition_reviews(s, key, now).await?;
-    let mut ended: Vec<(BlockerRow, String)> = Vec::new();
+    let mut ended = Vec::new();
     {
         let db = s.db();
         for card in blockers::open_all(&db, key)? {
@@ -1283,18 +1300,20 @@ async fn settle_reviews(s: &Swarm, key: &str, now: f64) -> Result<(), Error> {
                     let why = condition
                         .reasons
                         .unwrap_or_else(|| "no reasons recorded".to_owned());
-                    ended.push((card, why));
+                    if let Some(evaluated) = blockers::wait_generation(&db, key, &card.slug)? {
+                        ended.push((card, why, evaluated));
+                    }
                 }
                 Review::Pending => {}
             }
         }
     }
-    for (card, why) in ended {
+    for (card, why, evaluated) in ended {
         let detail = format!(
             "the main session rejected condition {}: {why}. Fix the script and propose it under another name, or use a catalog condition",
             card.name.trim_start_matches("probe:")
         );
-        end_probe(s, key, &card, "rejected", &detail, now).await?;
+        settle_with_notice(s, key, &card, &evaluated, "rejected", Some(&detail), now).await?;
     }
     Ok(())
 }
@@ -1344,7 +1363,7 @@ async fn run_probes(
         )
     };
     let timeout_s = u32::try_from(timeout_s.clamp(1, 600)).unwrap_or(60);
-    let mut due: Vec<(&BlockerRow, Condition)> = Vec::new();
+    let mut due = Vec::new();
     {
         let db = s.db();
         for card in open
@@ -1358,7 +1377,11 @@ async fn run_probes(
                 continue;
             }
             match watch::lookup(&db, key, &name)? {
-                Some(condition) if condition.runnable() => due.push((card, condition)),
+                Some(condition) if condition.runnable() => {
+                    if let Some(evaluated) = blockers::wait_generation(&db, key, &card.slug)? {
+                        due.push((card, condition, evaluated));
+                    }
+                }
                 Some(_) => {}
                 None => tracing::info!(
                     "blockers: {key} B{}: condition {name} is not stored",
@@ -1367,14 +1390,14 @@ async fn run_probes(
             }
         }
     }
-    let runs = futures_util::future::join_all(due.iter().map(|(card, condition)| async move {
+    let runs = futures_util::future::join_all(due.iter().map(|(card, condition, _)| async move {
         match ops.probe(s, key, card, condition, timeout_s).await {
             Ok(run) => run,
             Err(e) => ProbeRun::Broken(e.message().to_owned()),
         }
     }))
     .await;
-    for ((card, condition), run) in due.iter().zip(runs) {
+    for ((card, condition, evaluated), run) in due.iter().zip(runs) {
         let next = now + card.every_s.unwrap_or(300.0).max(60.0);
         let checks = card.checks + 1;
         let (outcome, out) = match run {
@@ -1425,7 +1448,7 @@ async fn run_probes(
             ),
             _ => format!("{} can no longer hold: {out}", condition.name),
         };
-        end_probe(s, key, card, outcome, &detail, now).await?;
+        settle_with_notice(s, key, card, evaluated, outcome, Some(&detail), now).await?;
     }
     Ok(())
 }
@@ -1579,7 +1602,7 @@ pub(crate) mod fixture {
     }
 
     pub struct Fixture {
-        _world: World,
+        world: World,
         pub told: Arc<RecordingNotify>,
         pub clock: FakeClock,
         pub swarm: Swarm,
@@ -1587,13 +1610,30 @@ pub(crate) mod fixture {
 
     impl Fixture {
         pub fn new() -> Fixture {
+            Self::with_db(|_| testdb())
+        }
+
+        pub fn persistent() -> Fixture {
+            Self::with_db(Self::open_db)
+        }
+
+        fn open_db(world: &World) -> Db {
+            Db::open(&overlord_db::path_in(&world.state_dir()), &world.env).unwrap()
+        }
+
+        pub fn reopen_db(&self) {
+            drop(std::mem::replace(&mut *self.db(), testdb()));
+            *self.db() = Self::open_db(&self.world);
+        }
+
+        fn with_db(open: impl FnOnce(&World) -> Db) -> Fixture {
             let world = World::new();
             let state = StateDir::resolve(&world.env).unwrap();
             std::fs::create_dir_all(state.path()).unwrap();
             let worktree = state.path().join("wt-a");
             std::fs::create_dir_all(&worktree).unwrap();
             let worktree = worktree.to_string_lossy().into_owned();
-            let db = testdb();
+            let db = open(&world);
             init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
             for name in ["Ann", "Bob"] {
                 db.conn()
@@ -1629,7 +1669,7 @@ pub(crate) mod fixture {
                 github: Arc::new(crate::github_app::daemon::DaemonGithub::none()),
             };
             Fixture {
-                _world: world,
+                world,
                 told,
                 clock,
                 swarm,
@@ -1992,6 +2032,7 @@ mod tests {
         fx.clock
             .advance(std::time::Duration::from_secs_f64(at - fx.swarm.now()));
         settle_all(&fx.swarm, ops, memory, at).await;
+        wake::DispatchPool::default().tick_and_join(&fx.swarm).await;
     }
 
     fn pending_checks_on_a(fx: &Fixture) -> i64 {
@@ -2599,6 +2640,220 @@ mod tests {
             )
             .unwrap();
         id
+    }
+
+    fn wake_state(fx: &Fixture, id: i64) -> Option<String> {
+        use rusqlite::OptionalExtension as _;
+        fx.db()
+            .conn()
+            .query_row(
+                "SELECT state FROM task_link_wakes WHERE card_id=?1",
+                [id],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn native_and_ordinary_probe_settlements_survive_restart_before_dispatch() {
+        let fx = Fixture::persistent();
+        let native = card(&fx, "b", "node-online", Some("laptop"));
+        store_probe(&fx, "skill-published");
+        let probe = probe_card(&fx, "skill-published");
+        let ops = FakeOps::default();
+        *ops.online.lock().unwrap() = true;
+        ops.probes
+            .lock()
+            .unwrap()
+            .push_back(ProbeRun::Held("1.3 is out".into()));
+        let mut memory = Memory::default();
+
+        settle_all(&fx.swarm, &ops, &mut memory, T0).await;
+        assert!(fx.sent().is_empty());
+        for (id, outcome) in [(native, "online"), (probe, "held")] {
+            assert_eq!(row(&fx, id).outcome.as_deref(), Some(outcome));
+            assert_eq!(wake_state(&fx, id).as_deref(), Some("pending"));
+            assert_eq!(row(&fx, id).woken_ts, None);
+        }
+
+        fx.reopen_db();
+        let mut reboot = wake::DispatchPool::default();
+        reboot.tick_and_join(&fx.swarm).await;
+        reboot.tick_and_join(&fx.swarm).await;
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert!(sent.iter().any(|(holder, text)| {
+            holder == "Bob"
+                && text.starts_with(&format!("[b] B{native} wait-node-online ended: online"))
+        }));
+        assert!(sent.iter().any(|(holder, text)| {
+            holder == "Ann"
+                && text.starts_with(&format!("[a] B{probe} wait-skill-published ended: held"))
+                && text.contains("1.3 is out")
+                && !text.contains("subject_close")
+        }));
+        for id in [native, probe] {
+            assert_eq!(wake_state(&fx, id).as_deref(), Some("accepted"));
+            assert_eq!(row(&fx, id).woken_ts, Some(T0));
+        }
+        assert!(!tickets::needs_handoff_close(&fx.db(), KEY, "a").unwrap());
+    }
+
+    #[tokio::test]
+    async fn ordinary_settlement_never_delivers_to_a_closed_or_reassigned_recipient() {
+        let fx = Fixture::new();
+        let will_close = card(&fx, "b", "node-online", Some("laptop"));
+        let will_move = card(&fx, "a", "node-online", Some("laptop"));
+        let ops = FakeOps::default();
+        *ops.online.lock().unwrap() = true;
+        settle_all(&fx.swarm, &ops, &mut Memory::default(), T0).await;
+
+        let claimed = wake::claim(&fx.db(), will_move, &fx.clock)
+            .unwrap()
+            .unwrap();
+        assert!(
+            wake::claim(&fx.db(), will_move, &fx.clock)
+                .unwrap()
+                .is_none()
+        );
+        tickets::close(&fx.db(), KEY, "b", "Bob", "closed by Bob", T0).unwrap();
+        tickets::assign(&fx.db(), KEY, "a", "Bob", T0).unwrap();
+
+        assert!(
+            wake::deliver(&fx.swarm.db, &fx.clock, fx.told.as_ref(), claimed)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        wake::DispatchPool::default().tick_and_join(&fx.swarm).await;
+        assert!(fx.sent().is_empty());
+        for id in [will_close, will_move] {
+            assert_eq!(wake_state(&fx, id).as_deref(), Some("ineligible"));
+            assert_eq!(row(&fx, id).woken_ts, None);
+        }
+    }
+
+    #[tokio::test]
+    async fn ordinary_settlement_rejects_an_evaluation_from_an_old_assignment() {
+        let fx = Fixture::new();
+        let id = card(&fx, "a", "node-online", Some("laptop"));
+        let evaluated = blockers::wait_generation(&fx.db(), KEY, "a")
+            .unwrap()
+            .unwrap();
+        tickets::assign(&fx.db(), KEY, "a", "Bob", T0).unwrap();
+        assert!(
+            !settle_with_notice(
+                &fx.swarm,
+                KEY,
+                &row(&fx, id),
+                &evaluated,
+                "online",
+                None,
+                T0,
+            )
+            .await
+            .unwrap()
+        );
+        assert_eq!(row(&fx, id).cleared_ts, None);
+        assert_eq!(wake_state(&fx, id), None);
+
+        let ops = FakeOps::default();
+        *ops.online.lock().unwrap() = true;
+        round(&fx, &ops, &mut Memory::default(), T0 + 1.0).await;
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!(sent[0].0, "Bob");
+        assert_eq!(wake_state(&fx, id).as_deref(), Some("accepted"));
+    }
+
+    #[tokio::test]
+    async fn source_close_and_historical_null_stamps_never_create_wait_wakes() {
+        let fx = Fixture::new();
+        let closing = card(&fx, "a", "node-online", Some("laptop"));
+        let historical = card(&fx, "b", "node-online", Some("laptop"));
+        blockers::clear(&fx.db(), KEY, historical, "overlord", "online", T0).unwrap();
+        tickets::close(&fx.db(), KEY, "a", "Ann", "closed by Ann", T0).unwrap();
+
+        let ops = FakeOps::default();
+        *ops.online.lock().unwrap() = true;
+        round(&fx, &ops, &mut Memory::default(), T0 + 1.0).await;
+        assert_eq!(row(&fx, closing).outcome.as_deref(), Some("ticket-closed"));
+        assert!(fx.sent().is_empty());
+        for id in [closing, historical] {
+            assert_eq!(wake_state(&fx, id), None);
+            assert_eq!(row(&fx, id).woken_ts, None);
+        }
+    }
+
+    #[derive(Debug)]
+    struct DropsWaitReceipt(Arc<crate::notice::RecordingNotify>);
+
+    impl crate::notice::Notify for DropsWaitReceipt {
+        fn notify<'a>(&'a self, session: &'a str, text: &'a str) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                crate::notice::Notify::notify(self.0.as_ref(), session, text).await?;
+                Err(Error::Unanswered(
+                    "synthetic transport lost its receipt".into(),
+                ))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn unsettled_receipts_surface_once_without_replaying_an_ambiguous_dispatch() {
+        let mut fx = Fixture::persistent();
+        fx.swarm.notify = Arc::new(DropsWaitReceipt(Arc::clone(&fx.told)));
+        let lost_receipt = card(&fx, "a", "node-online", Some("laptop"));
+        let ops = FakeOps::default();
+        *ops.online.lock().unwrap() = true;
+        let mut memory = Memory::default();
+        round(&fx, &ops, &mut memory, T0 + 1.0).await;
+        assert_eq!(
+            wake_state(&fx, lost_receipt).as_deref(),
+            Some("unconfirmed")
+        );
+
+        let abandoned = card(&fx, "a", "node-online", Some("other"));
+        let never_sent = card(&fx, "b", "node-online", Some("laptop"));
+        settle_all(&fx.swarm, &ops, &mut memory, T0 + 1.0).await;
+        let claim = wake::claim(&fx.db(), abandoned, &fx.clock).unwrap();
+        assert!(claim.is_some());
+        // Lose the process between claim and send. A fresh process cannot prove that the send did not happen.
+        fx.reopen_db();
+        fx.clock.advance(std::time::Duration::from_secs(3601));
+        let mut reboot = wake::DispatchPool::default();
+        reboot.tick_and_join(&fx.swarm).await;
+        settle_all(&fx.swarm, &ops, &mut memory, fx.swarm.now()).await;
+        settle_all(&fx.swarm, &ops, &mut memory, fx.swarm.now()).await;
+
+        let alerts: Vec<_> = blockers::open_all(&fx.db(), KEY)
+            .unwrap()
+            .into_iter()
+            .filter(|card| card.name == "wait-wake-failed")
+            .collect();
+        assert_eq!(alerts.len(), 3, "{alerts:?}");
+        for (id, state, prose) in [
+            (lost_receipt, "unconfirmed", "was not confirmed"),
+            (abandoned, "unconfirmed", "was not confirmed"),
+            (never_sent, "expired", "expired before dispatch"),
+        ] {
+            assert_eq!(wake_state(&fx, id).as_deref(), Some(state));
+            assert_eq!(row(&fx, id).woken_ts, None);
+            let target = id.to_string();
+            let alert = alerts
+                .iter()
+                .find(|c| c.target.as_deref() == Some(target.as_str()))
+                .unwrap();
+            assert!(alert.prose.contains(prose), "{alert:?}");
+        }
+        assert_eq!(fx.sent().len(), 1);
+        assert!(fx.sent()[0].1.contains(&format!("B{lost_receipt} ")));
+
+        tickets::assign(&fx.db(), KEY, "a", "Bob", fx.swarm.now()).unwrap();
+        settle_all(&fx.swarm, &ops, &mut memory, fx.swarm.now()).await;
+        let remaining: Vec<_> = blockers::open_of(&fx.db(), KEY, "a").unwrap();
+        assert!(remaining.iter().all(|c| c.name != "wait-wake-failed"));
     }
 
     #[tokio::test]

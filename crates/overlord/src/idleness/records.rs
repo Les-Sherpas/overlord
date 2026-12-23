@@ -14,7 +14,7 @@ use crate::config::stored::auto_close;
 use crate::daemon::events::{DaemonEvent, publish};
 use crate::notice::Notice;
 use crate::store::asks::{pending_asks, pending_handoff};
-use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker};
+use crate::store::blockers::{self, BlockerKind, BlockerRow, NewBlocker, WaitGeneration};
 use crate::store::sessions::{main_name, read_session};
 use crate::store::task_deps;
 use crate::store::task_links::{LinkRow, LinkState, links_of};
@@ -333,30 +333,40 @@ pub(crate) fn clear_managed_watch(
     })
 }
 
-pub(crate) enum ProbeEnd {
-    AlreadyEnded,
-    Ordinary,
-    Handoff(Option<wake::Claim>),
+pub(crate) enum WaitSettlement {
+    Stale,
+    Cleared,
+    Inline(wake::Claim),
 }
 
-/// A managed probe's terminal result, explicit close and wake decision land in one transaction.
-pub(crate) fn end_probe_for_wake(
+/// Terminal settlement and its exact notification decision commit together. Managed probes still take the
+/// inline claim and opt out of autoclose; ordinary waits leave a pending decision for the durable dispatcher.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "exact card, evaluated assignment and rendered result"
+)]
+pub(crate) fn settle_wait(
     db: &Db,
     key: &str,
     row: &BlockerRow,
+    evaluated: &WaitGeneration,
     outcome: &str,
     notice: &Notice<'_>,
     clock: &dyn Clock,
     now: f64,
-) -> Result<ProbeEnd, Error> {
-    let end = db.tx(|conn| -> Result<_, Error> {
-        if blockers::clear_on(conn, key, row.id, "overlord", outcome, now)? == 0 {
-            return Ok(ProbeEnd::AlreadyEnded);
+) -> Result<WaitSettlement, Error> {
+    let settled = db.tx(|conn| -> Result<_, Error> {
+        if blockers::wait_generation(db, key, &row.slug)?.as_ref() != Some(evaluated)
+            || blockers::clear_on(conn, key, row.id, "overlord", outcome, now)? == 0
+        {
+            return Ok(WaitSettlement::Stale);
         }
-        if !row.tracked_probe_wake {
-            return Ok(ProbeEnd::Ordinary);
-        }
-        require_handoff_close(db, key, &row.slug)?;
+        let dispatch = if row.tracked_probe_wake {
+            require_handoff_close(db, key, &row.slug)?;
+            wake::Dispatch::Inline(clock)
+        } else {
+            wake::Dispatch::Queue
+        };
         let claim = wake::enqueue(
             db,
             key,
@@ -364,15 +374,15 @@ pub(crate) fn end_probe_for_wake(
             row.id,
             "overlord",
             notice,
-            wake::Dispatch::Inline(clock),
-            now,
+            dispatch,
+            clock.now(),
         )?;
-        Ok(ProbeEnd::Handoff(claim))
+        Ok(claim.map_or(WaitSettlement::Cleared, WaitSettlement::Inline))
     })?;
-    if !matches!(end, ProbeEnd::AlreadyEnded) {
+    if !matches!(settled, WaitSettlement::Stale) {
         publish(db, DaemonEvent::BlockerMoved);
     }
-    Ok(end)
+    Ok(settled)
 }
 
 /// The warning is about the ticket after the clear, even when nobody can be told.

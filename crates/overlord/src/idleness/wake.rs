@@ -1,4 +1,4 @@
-//! Manual task-link or managed-probe completion and its notice are one SQLite decision. A claim starts **one** invocation,
+//! Wait completion and its notice are one SQLite decision. A claim starts **one** invocation,
 //! not one agent turn: a local fallback can follow a lost IRC receipt, and a remote ACK only means its node queued the
 //! command. An interrupted or uncertain claim is never made pending again. The ticket generation fences admission to
 //! the call, not the call itself: reassignment cannot take back a transport operation that has already started.
@@ -213,14 +213,15 @@ fn finish(db: &Db, claim: &Claim, clock: &dyn Clock, receipt: Receipt) -> Result
                   AND a.incarnation=?4 AND a.epoch=?5)",
             params![claim.key, claim.card_id, dispatched_at, incarnation, epoch],
         )?;
-        // B numbers are shared by links and blockers. A managed probe receipt only starts the gate's
-        // ordinary grace; it does not prove a turn handled the result or allow autoclose.
+        // Managed probe grace begins at acceptance; ordinary wait activity is measured from dispatch.
+        // Neither receipt proves that a turn consumed the notice.
         conn.execute(
-            "UPDATE blockers AS b SET woken_ts=?3, woken_incarnation=?4, woken_epoch=?5
+            "UPDATE blockers AS b SET woken_ts=CASE WHEN b.tracked_probe_wake THEN ?3 ELSE ?6 END,
+                    woken_incarnation=?4, woken_epoch=?5
                WHERE b.workspace=?1 AND b.id=?2 AND b.cleared_ts IS NOT NULL
                AND EXISTS (SELECT 1 FROM ticket_assignments a WHERE a.workspace=b.workspace AND a.slug=b.slug
                  AND a.incarnation=?4 AND a.epoch=?5)",
-            params![claim.key, claim.card_id, now, incarnation, epoch],
+            params![claim.key, claim.card_id, now, incarnation, epoch, dispatched_at],
         )?;
         Ok(true)
     })
@@ -273,21 +274,25 @@ async fn dispatch(
     let result = if background {
         tokio::select! {
             result = send => result,
-            () = clock.sleep(BACKGROUND_TIMEOUT) => Err(Error::Unanswered("background task-link notice timed out".to_owned())),
+            () = clock.sleep(BACKGROUND_TIMEOUT) => Err(Error::Unanswered("background wait notice timed out".to_owned())),
         }
     } else {
         send.await
     };
     if let Err(e) = &result {
         tracing::info!(workspace = %claim.key, card_id = claim.card_id, session = %claim.session,
-            "task-link wake unconfirmed: {}", e.message());
+            error = %e.message(), "wait wake delivery unconfirmed");
     }
     let receipt = if result.is_ok() {
         Receipt::Accepted { dispatched_at }
     } else {
         Receipt::Unconfirmed
     };
-    let accepted = finish(&lock(db), &claim, clock, receipt)?;
+    let db = lock(db);
+    let accepted = finish(&db, &claim, clock, receipt)?;
+    if background {
+        crate::daemon::events::publish(&db, crate::daemon::events::DaemonEvent::BlockerMoved);
+    }
     Ok(accepted.then_some(claim.session))
 }
 
@@ -328,12 +333,24 @@ fn reap(db: &Db, clock: &dyn Clock) -> Result<(), Error> {
 pub(crate) struct DispatchPool(JoinSet<Result<(), Error>>);
 
 impl DispatchPool {
+    #[cfg(test)]
+    #[allow(
+        clippy::unwrap_used,
+        reason = "a dispatcher failure must fail the test"
+    )]
+    pub(crate) async fn tick_and_join(&mut self, swarm: &Swarm) {
+        self.tick(swarm).unwrap();
+        while let Some(done) = self.0.join_next().await {
+            done.unwrap().unwrap();
+        }
+    }
+
     pub(crate) fn tick(&mut self, swarm: &Swarm) -> Result<(), Error> {
         while let Some(done) = self.0.try_join_next() {
             match done {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => tracing::warn!("task-link wakes: {}", e.message()),
-                Err(e) => tracing::warn!("task-link wake worker: {e}"),
+                Ok(Err(e)) => tracing::warn!(error = %e.message(), "wait wake dispatch failed"),
+                Err(e) => tracing::warn!(error = %e, "wait wake dispatcher task failed"),
             }
         }
         let db = swarm.db();
