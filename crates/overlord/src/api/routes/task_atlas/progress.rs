@@ -38,8 +38,8 @@ pub(super) fn attach(db: &Db, workspace: &str, p: &mut Projection<'_>) -> Result
     Ok(())
 }
 
-/// Branch CI must match the current slot head, main CI the recorded merge commit, and queue CI a proven
-/// candidate for the current link, ticket incarnation, slot, base and PR head. Legacy queue rows alone prove nothing.
+/// Branch CI must match the current slot head and main CI the recorded merge commit.
+/// Écluse candidates do not attest the local slot that caused admission, so Atlas does not return Queue refs.
 /// Nothing here opens or serializes a provider response or log.
 fn exact_link(
     db: &Db,
@@ -68,23 +68,7 @@ fn exact_link(
              CASE WHEN p.state='merged' AND EXISTS (SELECT 1 FROM task_link_trunk_checks c
                      WHERE c.workspace=p.workspace AND c.link_id=p.link_id AND c.kind='main'
                      GROUP BY c.link_id HAVING min(c.sha)=p.merge_sha AND max(c.sha)=p.merge_sha)
-                  THEN p.merge_sha END,
-             CASE WHEN p.state IN ('open','merged')
-                  THEN (SELECT o.candidate FROM task_link_queue_observations o
-                      JOIN ticket_assignments a ON a.workspace=p.workspace AND a.slug=p.slug
-                      JOIN task_link_queue_lane_revisions v ON v.link_id=p.link_id AND v.revision=o.lane_revision
-                     WHERE o.workspace=p.workspace AND o.link_id=p.link_id
-                       AND o.incarnation=a.incarnation AND o.repo=p.repo
-                       AND o.repo_id=p.repo_id AND o.pr=p.pr AND o.slot_no IS p.slot_no
-                       AND ((p.slot_no IS NULL AND o.head=p.checks_head AND o.base=p.base)
-                            OR (q.state IN ('preparing','ready','called','merged')
-                                AND o.head=q.head_sha AND o.base=q.base
-                                AND (NULLIF(p.checks_head,'') IS NULL OR p.checks_head=q.head_sha)))
-                       AND o.base<>''
-                       AND EXISTS (SELECT 1 FROM task_link_trunk_checks c
-                            WHERE c.workspace=p.workspace AND c.link_id=p.link_id AND c.kind='queue'
-                            GROUP BY c.link_id HAVING min(c.sha)=o.candidate AND max(c.sha)=o.candidate))
-                  END
+                  THEN p.merge_sha END
            FROM task_links p JOIN subjects s ON s.workspace=p.workspace AND s.slug=p.slug
            LEFT JOIN merge_slot q ON q.workspace=p.workspace AND q.slot_no=p.slot_no
                  AND q.slug=p.slug AND lower(q.repo)=p.repo AND q.pr=p.pr
@@ -99,11 +83,7 @@ fn exact_link(
                 return Ok(Vec::new());
             }
             let mut refs = Vec::new();
-            for (index, phase) in [
-                (2, AtlasCiPhase::Branch),
-                (3, AtlasCiPhase::Main),
-                (4, AtlasCiPhase::Queue),
-            ] {
+            for (index, phase) in [(2, AtlasCiPhase::Branch), (3, AtlasCiPhase::Main)] {
                 if let Some(sha) = row.get::<_, Option<String>>(index)?
                     && sha.len() == 40
                     && sha.bytes().all(|b| b.is_ascii_hexdigit())

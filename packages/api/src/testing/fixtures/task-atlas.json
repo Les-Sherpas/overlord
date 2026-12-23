@@ -287,12 +287,6 @@
                 "link_id": 1,
                 "phase": "main",
                 "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-              },
-              {
-                "owner_display_id": "B",
-                "link_id": 1,
-                "phase": "queue",
-                "sha": "cccccccccccccccccccccccccccccccccccccccc"
               }
             ]
           }
@@ -924,12 +918,6 @@
                 "link_id": 1,
                 "phase": "main",
                 "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-              },
-              {
-                "owner_display_id": "B",
-                "link_id": 1,
-                "phase": "queue",
-                "sha": "cccccccccccccccccccccccccccccccccccccccc"
               }
             ]
           }
@@ -970,12 +958,6 @@
                 "link_id": 1,
                 "phase": "main",
                 "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-              },
-              {
-                "owner_display_id": "B",
-                "link_id": 1,
-                "phase": "queue",
-                "sha": "cccccccccccccccccccccccccccccccccccccccc"
               }
             ]
           }
@@ -1113,7 +1095,7 @@
       {
         "link": 1,
         "repo": "atlas-example/imaginary",
-        "base": "main",
+        "base": "",
         "branch": "feat/imaginary",
         "pr": 42,
         "url": "https://github.com/atlas-example/imaginary/pull/42",
@@ -1325,12 +1307,6 @@
                 "link_id": 1,
                 "phase": "branch",
                 "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-              },
-              {
-                "owner_display_id": "B",
-                "link_id": 1,
-                "phase": "queue",
-                "sha": "cccccccccccccccccccccccccccccccccccccccc"
               }
             ]
           }
@@ -1371,12 +1347,6 @@
                 "link_id": 1,
                 "phase": "branch",
                 "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-              },
-              {
-                "owner_display_id": "B",
-                "link_id": 1,
-                "phase": "queue",
-                "sha": "cccccccccccccccccccccccccccccccccccccccc"
               }
             ]
           }
@@ -1434,7 +1404,7 @@
       {
         "link": 1,
         "repo": "atlas-example/imaginary",
-        "base": "main",
+        "base": "",
         "branch": "feat/imaginary",
         "pr": 42,
         "url": "https://github.com/atlas-example/imaginary/pull/42",

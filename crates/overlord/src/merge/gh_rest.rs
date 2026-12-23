@@ -274,7 +274,7 @@ fn append_check_pages<T, I>(
     path: &str,
     now: f64,
     rollup: &mut Vec<RollupItem>,
-    mut items: impl FnMut(T, &str, u64) -> I,
+    items: impl Fn(T) -> I,
 ) -> Result<(), Error>
 where
     T: DeserializeOwned,
@@ -286,7 +286,7 @@ where
     loop {
         let (body, has_next) =
             fetch(exec, auth, &Get::of(current), now)?.ok_or_else(|| not_found(current))?;
-        rollup.extend(items(decode(current, &body)?, &body, page));
+        rollup.extend(items(decode(current, &body)?));
         if !has_next {
             return Ok(());
         }
@@ -416,19 +416,6 @@ struct CombinedStatusJson {
 }
 
 #[derive(Deserialize)]
-struct CombinedStatusProof<'a> {
-    sha: &'a str,
-    #[serde(borrow)]
-    repository: StatusRepository<'a>,
-}
-
-#[derive(Deserialize)]
-struct StatusRepository<'a> {
-    id: i64,
-    full_name: &'a str,
-}
-
-#[derive(Deserialize)]
 struct StatusJson {
     context: String,
     state: Option<String>,
@@ -449,48 +436,6 @@ pub fn checks(
     sha: &str,
     now: f64,
 ) -> Result<Vec<RollupItem>, Error> {
-    check_rollup(exec, auth, repo, sha, now, |_, _| {})
-}
-
-/// The candidate's checks and the repository ID attested by every combined-status page.
-/// Missing or inconsistent identity metadata leaves the rollup unproven, not unreadable.
-///
-/// # Errors
-///
-/// Returns an error if either endpoint cannot supply a complete, decodable rollup.
-pub(crate) fn queue_checks(
-    exec: &dyn Exec,
-    auth: &GhAuth,
-    repo: &str,
-    sha: &str,
-    now: f64,
-) -> Result<(Vec<RollupItem>, Option<i64>), Error> {
-    let mut repository_id = None;
-    let rollup = check_rollup(exec, auth, repo, sha, now, |body, page| {
-        if page == 1 || repository_id.is_some() {
-            // Decode the proof separately so absent or malformed metadata cannot hide checks.
-            let observed_id = serde_json::from_str::<CombinedStatusProof<'_>>(body)
-                .ok()
-                .filter(|proof| {
-                    proof.sha == sha
-                        && proof.repository.full_name.eq_ignore_ascii_case(repo)
-                        && proof.repository.id > 0
-                })
-                .map(|proof| proof.repository.id);
-            repository_id = observed_id.filter(|id| page == 1 || repository_id == Some(*id));
-        }
-    })?;
-    Ok((rollup, repository_id))
-}
-
-fn check_rollup(
-    exec: &dyn Exec,
-    auth: &GhAuth,
-    repo: &str,
-    sha: &str,
-    now: f64,
-    mut observe_status: impl FnMut(&str, u64),
-) -> Result<Vec<RollupItem>, Error> {
     let commit = format!("repos/{repo}/commits/{sha}");
     let mut rollup = Vec::new();
     append_check_pages(
@@ -499,7 +444,7 @@ fn check_rollup(
         &format!("{commit}/check-runs?per_page={PAGE}"),
         now,
         &mut rollup,
-        |runs: CheckRunsJson, _, _| {
+        |runs: CheckRunsJson| {
             runs.check_runs.into_iter().map(|r| RollupItem {
                 name: Some(r.name),
                 status: upper(r.status),
@@ -517,8 +462,7 @@ fn check_rollup(
         &format!("{commit}/status?per_page={PAGE}"),
         now,
         &mut rollup,
-        |statuses: CombinedStatusJson, body, page| {
-            observe_status(body, page);
+        |statuses: CombinedStatusJson| {
             statuses.statuses.into_iter().map(|s| RollupItem {
                 context: Some(s.context),
                 state: upper(s.state),
@@ -929,80 +873,6 @@ mod tests {
                 },
             ]
         );
-    }
-
-    fn candidate_status(sha: &str, repo: &str, id: i64) -> String {
-        serde_json::json!({
-            "sha": sha,
-            "repository": {"id": id, "full_name": repo},
-            "statuses": [{"context": "policy", "state": "success"}],
-        })
-        .to_string()
-    }
-
-    #[test]
-    fn queue_checks_require_a_candidate_sha_and_repository_match() {
-        for (body, expected) in [
-            (candidate_status("h1", "O/R", 42), Some(42)),
-            (candidate_status("h2", "o/r", 42), None),
-            (candidate_status("h1", "o/other", 42), None),
-            (candidate_status("h1", "o/r", 0), None),
-            (
-                r#"{"statuses":[{"context":"policy","state":"success"}]}"#.to_owned(),
-                None,
-            ),
-            (
-                r#"{"sha":"h1","repository":{"id":"42","full_name":"o/r"},"statuses":[{"context":"policy","state":"success"}]}"#.to_owned(),
-                None,
-            ),
-        ] {
-            let exec = FakeExec::new()
-                .on(
-                    "commits/h1/check-runs",
-                    ok("\"r\"", "4990", r#"{"check_runs":[]}"#),
-                )
-                .on("commits/h1/status", ok("\"s\"", "4989", &body));
-            let (rollup, id) = queue_checks(&exec, &GhAuth::active(), "o/r", "h1", T0).unwrap();
-            assert_eq!(id, expected, "{body}");
-            assert_eq!(rollup[0].context.as_deref(), Some("policy"));
-            assert_eq!(rollup[0].state.as_deref(), Some("SUCCESS"));
-            assert_eq!(exec.calls().len(), 2);
-        }
-    }
-
-    #[test]
-    fn queue_checks_require_every_status_page_to_attest_the_same_identity() {
-        let matching = candidate_status("h1", "o/r", 42);
-        let conflicting = candidate_status("h1", "o/r", 43);
-        let missing = r#"{"statuses":[]}"#;
-        for (first, second, expected) in [
-            (matching.as_str(), matching.as_str(), Some(42)),
-            (matching.as_str(), conflicting.as_str(), None),
-            (matching.as_str(), missing, None),
-            (missing, matching.as_str(), None),
-        ] {
-            let first_page = Ran::ok(printed(
-                "200 OK",
-                &[(
-                    "Link",
-                    r#"<https://api.github.com/repositories/42/commits/h1/status?per_page=100&page=2>; rel="next""#,
-                )],
-                first,
-            ));
-            let exec = FakeExec::new()
-                .on(
-                    "commits/h1/check-runs",
-                    ok("\"r\"", "4990", r#"{"check_runs":[]}"#),
-                )
-                .on(
-                    "commits/h1/status?per_page=100&page=2",
-                    ok("\"s2\"", "4989", second),
-                )
-                .on("commits/h1/status", first_page);
-            let (_, id) = queue_checks(&exec, &GhAuth::active(), "o/r", "h1", T0).unwrap();
-            assert_eq!(id, expected, "page 1: {first}; page 2: {second}");
-            assert_eq!(exec.calls().len(), 3);
-        }
     }
 
     #[test]

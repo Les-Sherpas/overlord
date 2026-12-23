@@ -54,8 +54,8 @@ function snapshot(body: unknown): Snapshot {
 }
 
 function checksOf(workspace: string, binding: Binding, phase: CiPhase, ownerRead: OwnerSample) {
-  // A candidate SHA can stay in the legacy owner reader after its proof expired at the server.
-  // Never reuse an earlier Atlas ref with a reader accepted after that Atlas request began.
+  // Never reuse an earlier Atlas ref with a reader accepted after that Atlas request began,
+  // even when the new reader reports the same SHA.
   if (ownerRead.captured.receipt !== ownerRead.current.receipt) return undefined;
   const sample = ownerRead.captured.value;
   const owner = binding.provenance?.owner;
@@ -150,12 +150,13 @@ describe("generated Dependency Atlas contract", () => {
   });
 
   it("opens only the exact owner reader's CI phase, link and head", () => {
+    expectTypeOf<CiPhase>().toEqualTypeOf<"branch" | "main">();
     const branchSnapshot = snapshot(fixture.shared);
     const branchRef = sharedMerge(branchSnapshot);
     const mainSnapshot = snapshot(fixture.main_while_waiting);
     const mainRef = sharedMerge(mainSnapshot);
     expect(branchRef.ci_refs?.map((ref) => ref.phase)).toEqual(["branch"]);
-    expect(mainRef.ci_refs?.map((ref) => ref.phase)).toEqual(["main", "queue"]);
+    expect(mainRef.ci_refs?.map((ref) => ref.phase)).toEqual(["main"]);
     const branch = checksOf(
       branchSnapshot.workspace,
       branchRef,
@@ -200,44 +201,46 @@ describe("generated Dependency Atlas contract", () => {
     ).toBeUndefined();
   });
 
-  it("opens Queue checks only when the current owner reader agrees on the candidate and check head", () => {
-    const current = snapshot(fixture.queue_while_waiting);
-    const binding = sharedMerge(current);
-    expect(binding.ci_refs?.map((ref) => ref.phase)).toEqual(["branch", "queue"]);
-    const sample = sameRead(fixture.queue_reader);
-    expect(checksOf(current.workspace, binding, "queue", sample)).toMatchObject({
-      pass: 0,
-      pending: 1,
-    });
-    expect(
-      checksOf(current.workspace, binding, "queue", {
-        ...sample,
-        current: { receipt: 2, value: fixture.queue_reader },
-      }),
-    ).toBeUndefined();
-    const wrongSha = "dddddddddddddddddddddddddddddddddddddddd";
-    const reader = structuredClone(fixture.queue_reader);
-    const candidate = reader.links
-      .flatMap((link) => link.trunk)
-      .find((one) => one.kind === "queue");
-    if (!candidate) throw new Error("Missing invented Queue candidate");
-    const sha = candidate.sha;
-    candidate.sha = wrongSha;
-    expect(checksOf(current.workspace, binding, "queue", sameRead(reader))).toBeUndefined();
-    candidate.sha = sha;
-    candidate.checks.head = wrongSha;
-    expect(checksOf(current.workspace, binding, "queue", sameRead(reader))).toBeUndefined();
-    expect(
-      checksOf(
-        current.workspace,
-        binding,
-        "queue",
-        sameRead({
-          ...fixture.queue_reader,
-          id: "T-synthetic-other",
+  it("does not reuse Branch or Main refs with a newer owner receipt, even at the same SHA", () => {
+    for (const [phase, wire, reader] of [
+      ["branch", fixture.shared, fixture.branch_reader],
+      ["main", fixture.main_while_waiting, fixture.main_reader],
+    ] as const) {
+      const current = snapshot(wire);
+      expect(
+        checksOf(current.workspace, sharedMerge(current), phase, {
+          captured: { receipt: 1, value: reader },
+          current: { receipt: 2, value: reader },
         }),
-      ),
-    ).toBeUndefined();
+      ).toBeUndefined();
+    }
+  });
+
+  it("requires both the Main observation and its check head to match the Atlas ref", () => {
+    const current = snapshot(fixture.main_while_waiting);
+    const binding = sharedMerge(current);
+    const wrongSha = "dddddddddddddddddddddddddddddddddddddddd";
+    const reader = structuredClone(fixture.main_reader);
+    const observation = reader.links
+      .flatMap((link) => link.trunk)
+      .find((one) => one.kind === "main");
+    if (!observation) throw new Error("Missing invented Main observation");
+    const sha = observation.sha;
+    observation.sha = wrongSha;
+    expect(checksOf(current.workspace, binding, "main", sameRead(reader))).toBeUndefined();
+    observation.sha = sha;
+    observation.checks.head = wrongSha;
+    expect(checksOf(current.workspace, binding, "main", sameRead(reader))).toBeUndefined();
+  });
+
+  it("does not change Atlas when the legacy owner reader gains Queue checks, and rejects a Queue ref", () => {
+    const current = snapshot(fixture.queue_while_waiting);
+    expect(current).toEqual(snapshot(fixture.shared));
+
+    const ref = sharedMerge(current).ci_refs?.[0];
+    if (!ref) throw new Error("Missing invented Branch ref");
+    Object.assign(ref, { phase: "queue" });
+    expect(zAtlasResponse.safeParse(current).success).toBe(false);
   });
 
   it("preserves diagnostics and typed reader refs, rejecting unrecognized or invalid evidence", () => {

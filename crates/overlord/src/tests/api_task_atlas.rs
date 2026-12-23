@@ -630,6 +630,128 @@ async fn failed_projection_does_not_replay_a_previous_success() {
 }
 
 #[tokio::test]
+async fn a_pull_transfer_changes_reader_refs_but_not_which_tasks_the_waits_hold() {
+    use super::slot_support::{ReadySlot, ready_slot};
+
+    let w = World::new();
+    w.ticket("former", "Invented former PR owner", Some("Ann"), None);
+    w.ticket("new", "Invented new PR owner", Some("Bob"), None);
+    w.ticket("consumer", "Invented downstream work", None, None);
+    let first_slot = ReadySlot {
+        repo: "atlas-example/imaginary",
+        base: "main",
+        pr: 42,
+        slug: "former",
+        session: "Ann",
+        head: BRANCH_HEAD,
+    };
+    let slot = ready_slot(&w.db, KEY, &first_slot, T0).slot_no;
+    let link = task_links::link_of_slot(&w.db, KEY, slot).unwrap().unwrap();
+    let native = w.card_with("former", "pr-merged", Some(PR), None, "overlord");
+    let catalog = w.catalog_merge("consumer");
+    let outside = w.card("consumer", "outside-pr-merged", PR);
+    let dependency = task_deps::declare(
+        &w.db,
+        KEY,
+        "consumer",
+        "former",
+        "Invented prerequisite",
+        "user",
+        T0,
+    )
+    .unwrap()
+    .card_id;
+
+    let before = w.snapshot(KEY).await;
+    crate::merge::slots::cancel(&w.db, KEY, slot, None, T0 + 1.0).unwrap();
+    ready_slot(
+        &w.db,
+        KEY,
+        &ReadySlot {
+            slug: "new",
+            session: "Bob",
+            ..first_slot
+        },
+        T0 + 2.0,
+    );
+    let after = w.snapshot(KEY).await;
+
+    let waits = [
+        (native, "pr_merged", "former"),
+        (catalog, "catalog_pr_merged", "consumer"),
+        (outside, "outside_pr_merged", "consumer"),
+    ];
+    for (sample, owner) in [(&before, "former"), (&after, "new")] {
+        let display_id = &task(sample, owner)["display_id"];
+        let mut sources = BTreeSet::new();
+        for (id, case, waiter) in waits {
+            let (source, binding) = binding_for(sample, id);
+            assert!(sources.insert(source), "{case} shared a blockage");
+            assert_eq!(blockage(sample, source)["case"], case);
+            assert_eq!(binding["condition"]["target"], PR);
+            assert_eq!(
+                targets(sample, source),
+                BTreeSet::from([key(sample, waiter)])
+            );
+            if id == native && owner == "new" {
+                assert!(binding.get("provenance").is_none());
+                assert!(binding.get("ci_refs").is_none());
+            } else {
+                assert_eq!(
+                    binding["provenance"],
+                    json!({
+                        "owner": { "kind": "task", "workspace": KEY, "id": owner, "display_id": display_id },
+                        "url": PR,
+                    })
+                );
+                assert_eq!(
+                    binding["ci_refs"],
+                    json!([{
+                        "owner_display_id": display_id, "link_id": link, "phase": "branch", "sha": BRANCH_HEAD,
+                    }])
+                );
+            }
+        }
+        let former = key(sample, "former");
+        assert_eq!(binding_for(sample, dependency).0, former);
+        assert_eq!(
+            targets(sample, former),
+            BTreeSet::from([key(sample, "consumer")])
+        );
+        assert!(targets(sample, key(sample, "new")).is_empty());
+        assert_eq!(list(sample, "relationships").len(), 4);
+    }
+    assert_eq!(before["topology_revision"], after["topology_revision"]);
+    assert_eq!(
+        binding_for(&before, native).0,
+        binding_for(&after, native).0
+    );
+}
+
+#[tokio::test]
+async fn a_store_valid_empty_slug_has_no_pr_owner_navigation() {
+    let w = World::new();
+    w.ticket("", "Invented owner without a navigable slug", None, None);
+    w.ticket("consumer", "Invented external waiter", None, None);
+    w.own_pr("", None);
+    let wait = w.catalog_merge("consumer");
+
+    let sample = w.snapshot(KEY).await;
+    assert_eq!(
+        task(&sample, "")["safe_title"],
+        "Invented owner without a navigable slug"
+    );
+    let (source, binding) = binding_for(&sample, wait);
+    assert_eq!(
+        targets(&sample, source),
+        BTreeSet::from([key(&sample, "consumer")])
+    );
+    assert_eq!(binding["condition"]["target"], PR);
+    assert!(binding.get("provenance").is_none());
+    assert!(binding.get("ci_refs").is_none());
+}
+
+#[tokio::test]
 async fn distinct_merge_check_release_slack_and_unknown_records_never_share_by_label() {
     const HEAD: &str = "1111111111111111111111111111111111111111";
     const REPLACEMENT: &str = "2222222222222222222222222222222222222222";
@@ -1363,9 +1485,8 @@ fn domain_rows(db: &Db) -> String {
             (SELECT json_group_array(json_array(id, kind, ts, data)) FROM ticket_history),
             (SELECT json_group_array(json_array(card_id, state, terminal_ts)) FROM task_link_wakes),
             (SELECT json_group_array(json_array(id, state, answered_ts, handoff_epoch)) FROM asks),
-            (SELECT json_group_array(json_array(link_id, incarnation, repo, repo_id, pr, slot_no, base, head, candidate, lane_revision))
-               FROM task_link_queue_observations),
-            (SELECT json_group_array(json_array(link_id, revision)) FROM task_link_queue_lane_revisions),
+            (SELECT json_group_array(json_array(workspace, link_id, kind, sha, name, state, url, since, queued, started, finished, step))
+               FROM task_link_trunk_checks),
             (SELECT count(*) FROM unconfirmed_handoff_wakes))", [], |row| row.get(0),
     ).unwrap()
 }
@@ -1467,25 +1588,13 @@ async fn producer_fixture_preserves_shared_bindings_until_each_clears_and_never_
     assert_eq!(second_binding["ci_refs"], branch_refs);
     assert!(!initial.to_string().contains(CHECK_CANARY));
 
-    w.db.conn()
-        .execute(
-            "UPDATE task_links SET base='main' WHERE workspace=?1 AND link_id=?2",
-            (KEY, link),
-        )
-        .unwrap();
-    let queue_links = task_link_checks::queue_links(&w.db, KEY).unwrap();
-    task_link_checks::record_queue(
+    task_link_checks::record_trunk(
         &w.db,
         KEY,
-        ("atlas-example/imaginary", 42),
-        &queue_links["atlas-example/imaginary"][&42],
-        "main",
-        task_link_checks::QueueObservation::Live(task_link_checks::QueueCandidate {
-            head: BRANCH_HEAD,
-            candidate: QUEUE_CANDIDATE,
-            repo_id: Some(702),
-            checks: &[check(CheckState::Pending, CHECK_CANARY)],
-        }),
+        link,
+        TrunkCiKind::Queue,
+        QUEUE_CANDIDATE,
+        &[check(CheckState::Pending, CHECK_CANARY)],
         NOW,
     )
     .unwrap();
@@ -1493,21 +1602,20 @@ async fn producer_fixture_preserves_shared_bindings_until_each_clears_and_never_
     let queue_while_waiting = w.snapshot(KEY).await;
     assert_eq!(domain_rows(&w.db), before_queue_read);
     assert_eq!(
-        queue_while_waiting["topology_revision"],
-        initial["topology_revision"]
+        queue_while_waiting, initial,
+        "a legacy Queue check must not change Atlas refs or structure"
     );
-    let queue_refs = json!([
-        expect_ci("branch", BRANCH_HEAD),
-        expect_ci("queue", QUEUE_CANDIDATE),
-    ]);
-    for binding in [first, second] {
-        assert_eq!(
-            binding_for(&queue_while_waiting, binding).1["ci_refs"],
-            queue_refs
-        );
-    }
-    assert!(!queue_while_waiting.to_string().contains(CHECK_CANARY));
     let queue_reader = owner_check_reader(&w).await;
+    let queue_link = list(&queue_reader, "links")
+        .iter()
+        .find(|row| row["link"] == link)
+        .expect("the owner reader has the exact PR link");
+    let queue = list(queue_link, "trunk")
+        .iter()
+        .find(|row| row["kind"] == "queue")
+        .expect("the legacy owner reader still exposes the Queue checks");
+    assert_eq!(queue["sha"], QUEUE_CANDIDATE);
+    assert_eq!(queue["checks"]["head"], QUEUE_CANDIDATE);
 
     assert_eq!(w.db.conn().execute(
         "UPDATE task_links SET state='merged', merge_sha=?1 WHERE workspace=?2 AND link_id=?3",
@@ -1530,12 +1638,14 @@ async fn producer_fixture_preserves_shared_bindings_until_each_clears_and_never_
         initial["topology_revision"]
     );
     assert_eq!(targets(&main_while_waiting, shared), BTreeSet::from([a, b]));
+    let main_refs = json!([expect_ci("main", MAIN_HEAD)]);
     assert_eq!(
         binding_for(&main_while_waiting, first).1["ci_refs"],
-        json!([
-            expect_ci("main", MAIN_HEAD),
-            expect_ci("queue", QUEUE_CANDIDATE),
-        ])
+        main_refs
+    );
+    assert_eq!(
+        binding_for(&main_while_waiting, second).1["ci_refs"],
+        main_refs
     );
     assert!(!main_while_waiting.to_string().contains(CHECK_CANARY));
 

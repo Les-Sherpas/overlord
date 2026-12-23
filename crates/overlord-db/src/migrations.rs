@@ -1691,8 +1691,10 @@ END;",
     },
     // 153: a send that may have started can invalidate a watchdog sample of its destination, not a successor's.
     &wait_wake_observations,
-    // 154: fence Queue samples across lane changes and invalidate provenance on legacy Queue writes.
-    &|c: &Connection| c.execute_batch(QUEUE_CHECK_OBSERVATIONS),
+    // 154: stream open workspace tasks without walking archived slugs.
+    &|c: &Connection| {
+        c.execute_batch("CREATE INDEX subjects_open_by_slug ON subjects(workspace, slug) WHERE closed_ts IS NULL;")
+    },
 ];
 
 fn wait_wake_observations(c: &Connection) -> rusqlite::Result<()> {
@@ -2351,88 +2353,6 @@ const TRUNK_CHECKS: &str = "
         finished REAL,
         PRIMARY KEY (workspace, link_id, kind, name)
     );";
-
-/// Step 154: a Queue receipt names the lane revision it observed. Replacing the token rather than storing lane
-/// values alone prevents a receipt or in-flight read from becoming current again when a lane returns to old values.
-const QUEUE_CHECK_OBSERVATIONS: &str = "
-    CREATE TABLE task_link_queue_lane_revisions (
-        revision INTEGER PRIMARY KEY AUTOINCREMENT,
-        link_id INTEGER NOT NULL UNIQUE REFERENCES task_links(link_id) ON DELETE CASCADE ON UPDATE CASCADE
-    );
-    INSERT INTO task_link_queue_lane_revisions (link_id) SELECT link_id FROM task_links;
-    CREATE TRIGGER task_link_queue_lane_insert AFTER INSERT ON task_links BEGIN
-        INSERT INTO task_link_queue_lane_revisions (link_id) VALUES (NEW.link_id);
-    END;
-    CREATE TRIGGER task_link_queue_lane_update
-      AFTER UPDATE OF workspace, slug, repo, repo_id, pr, slot_no, base, checks_head, state ON task_links
-      WHEN (OLD.workspace, OLD.slug, OLD.repo, OLD.repo_id, OLD.pr, OLD.slot_no, OLD.base, OLD.checks_head)
-           IS NOT (NEW.workspace, NEW.slug, NEW.repo, NEW.repo_id, NEW.pr, NEW.slot_no, NEW.base, NEW.checks_head)
-        OR (OLD.state IN ('open','merged')) <> (NEW.state IN ('open','merged'))
-      BEGIN
-        DELETE FROM task_link_queue_lane_revisions WHERE link_id = NEW.link_id;
-        INSERT INTO task_link_queue_lane_revisions (link_id) VALUES (NEW.link_id);
-    END;
-    CREATE TRIGGER task_link_queue_lane_slot_insert AFTER INSERT ON merge_slot BEGIN
-        DELETE FROM task_link_queue_lane_revisions WHERE link_id IN (
-            SELECT link_id FROM task_links WHERE workspace = NEW.workspace AND slot_no = NEW.slot_no
-        );
-        INSERT INTO task_link_queue_lane_revisions (link_id)
-          SELECT link_id FROM task_links WHERE workspace = NEW.workspace AND slot_no = NEW.slot_no;
-    END;
-    CREATE TRIGGER task_link_queue_lane_slot_delete AFTER DELETE ON merge_slot BEGIN
-        DELETE FROM task_link_queue_lane_revisions WHERE link_id IN (
-            SELECT link_id FROM task_links WHERE workspace = OLD.workspace AND slot_no = OLD.slot_no
-        );
-        INSERT INTO task_link_queue_lane_revisions (link_id)
-          SELECT link_id FROM task_links WHERE workspace = OLD.workspace AND slot_no = OLD.slot_no;
-    END;
-    CREATE TRIGGER task_link_queue_lane_slot_update
-      AFTER UPDATE OF workspace, slot_no, repo, slug, pr, base, head_sha, state ON merge_slot
-      WHEN (OLD.workspace, OLD.slot_no, OLD.repo, OLD.slug, OLD.pr, OLD.base, OLD.head_sha)
-           IS NOT (NEW.workspace, NEW.slot_no, NEW.repo, NEW.slug, NEW.pr, NEW.base, NEW.head_sha)
-        OR (OLD.state IN ('preparing','ready','called','merged')) <>
-           (NEW.state IN ('preparing','ready','called','merged'))
-      BEGIN
-        DELETE FROM task_link_queue_lane_revisions WHERE link_id IN (
-            SELECT link_id FROM task_links WHERE (workspace = OLD.workspace AND slot_no = OLD.slot_no)
-               OR (workspace = NEW.workspace AND slot_no = NEW.slot_no)
-        );
-        INSERT INTO task_link_queue_lane_revisions (link_id)
-          SELECT link_id FROM task_links WHERE (workspace = OLD.workspace AND slot_no = OLD.slot_no)
-             OR (workspace = NEW.workspace AND slot_no = NEW.slot_no);
-    END;
-    CREATE TABLE task_link_queue_observations (
-        workspace TEXT NOT NULL,
-        link_id INTEGER PRIMARY KEY REFERENCES task_links(link_id) ON DELETE CASCADE,
-        incarnation INTEGER NOT NULL REFERENCES ticket_assignments(incarnation) ON DELETE CASCADE,
-        lane_revision INTEGER NOT NULL,
-        repo TEXT NOT NULL,
-        repo_id INTEGER NOT NULL CHECK (repo_id > 0),
-        pr INTEGER NOT NULL,
-        slot_no INTEGER,
-        base TEXT NOT NULL,
-        head TEXT NOT NULL,
-        candidate TEXT NOT NULL
-    );
-    CREATE INDEX task_link_queue_by_incarnation ON task_link_queue_observations(incarnation);
-    CREATE TRIGGER task_link_queue_invalidate_insert AFTER INSERT ON task_link_trunk_checks
-      WHEN NEW.kind = 'queue' BEGIN
-        DELETE FROM task_link_queue_observations WHERE workspace = NEW.workspace AND link_id = NEW.link_id;
-    END;
-    CREATE TRIGGER task_link_queue_invalidate_update
-      AFTER UPDATE OF workspace, link_id, kind, sha, name, state, url, since, queued, started, finished
-      ON task_link_trunk_checks WHEN OLD.kind = 'queue' OR NEW.kind = 'queue' BEGIN
-        DELETE FROM task_link_queue_observations
-          WHERE OLD.kind = 'queue' AND workspace = OLD.workspace AND link_id = OLD.link_id;
-        DELETE FROM task_link_queue_observations
-          WHERE NEW.kind = 'queue' AND workspace = NEW.workspace AND link_id = NEW.link_id
-            AND (OLD.kind <> 'queue' OR OLD.workspace <> NEW.workspace OR OLD.link_id <> NEW.link_id);
-    END;
-    CREATE TRIGGER task_link_queue_invalidate_delete AFTER DELETE ON task_link_trunk_checks
-      WHEN OLD.kind = 'queue' BEGIN
-        DELETE FROM task_link_queue_observations WHERE workspace = OLD.workspace AND link_id = OLD.link_id;
-    END;
-    CREATE INDEX subjects_open_by_slug ON subjects(workspace, slug) WHERE closed_ts IS NULL;";
 
 /// Step 120: the status keys out of every stored watcher state and history point that holds one.
 const DROP_WATCHER_STATUS: &str = "

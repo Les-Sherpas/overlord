@@ -429,7 +429,9 @@ fn add_card(
         .map_or(BlockageIdentity::Record, |url| {
             BlockageIdentity::CatalogPrMerge { url }
         });
-    let provenance = pull_provenance(db, projection, condition.target.as_deref())?;
+    // Native merge waits only follow links of the waiting ticket; catalog and outside-PR watches follow the PR.
+    let required_owner = (condition.case == AtlasCase::PrMerged).then_some(card.slug);
+    let provenance = pull_provenance(db, projection, condition.target.as_deref(), required_owner)?;
     let mut binding = blocker_binding(
         projection,
         "blocker",
@@ -564,6 +566,7 @@ fn pull_provenance(
     db: &Db,
     projection: &Projection<'_>,
     url: Option<&str>,
+    required_owner: Option<&str>,
 ) -> Result<Option<AtlasProvenance>, BuildError> {
     let Some((repo, number)) = url.and_then(canonical_pull) else {
         return Ok(None);
@@ -572,9 +575,11 @@ fn pull_provenance(
     let mut statement = db.conn().prepare_cached(
         "SELECT s.slug, s.id FROM task_links l JOIN subjects s USING (workspace, slug)
           WHERE l.workspace=?1 AND l.repo=?2 AND l.pr=?3 AND l.seen_ts>=s.created_ts
-            AND length(CAST(s.slug AS BLOB))<=1024 AND length(CAST(s.id AS BLOB)) BETWEEN 1 AND 128",
+            AND (?4 IS NULL OR l.slug=?4)
+            AND length(CAST(s.slug AS BLOB)) BETWEEN 1 AND 1024
+            AND length(CAST(s.id AS BLOB)) BETWEEN 1 AND 128",
     )?;
-    let mut rows = statement.query((projection.workspace(), &repo, number))?;
+    let mut rows = statement.query((projection.workspace(), &repo, number, required_owner))?;
     let Some(row) = rows.next()? else {
         return Ok(None);
     };

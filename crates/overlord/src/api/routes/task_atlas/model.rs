@@ -217,7 +217,6 @@ pub(super) struct AtlasCiRef {
 pub(super) enum AtlasCiPhase {
     Branch,
     Main,
-    Queue,
 }
 
 /// The exact authorized direct gates of a pending task are the earlier pending keys and all the nonpending keys.

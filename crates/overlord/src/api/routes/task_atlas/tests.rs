@@ -8,9 +8,7 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::{BoundedJson, BuildError, Visibility, read_snapshot};
-use crate::store::task_link_checks::{
-    self, QueueCandidate, QueueLink, QueueObservation, TrunkChecks, TrunkCiKind,
-};
+use crate::store::task_link_checks::{self, TrunkCiKind};
 use crate::store::tickets::{self, NewTicket};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::store::{blockers, task_deps};
@@ -343,57 +341,20 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
         finished: None,
         queued: true,
     }];
+    let before = snapshot(&db, Visibility::OWNER);
     task_link_checks::record(&db, KEY, 4, HEAD, &checks, NOW).unwrap();
-    task_link_checks::record_trunk(&db, KEY, 4, TrunkCiKind::Queue, QUEUE, &checks, NOW).unwrap();
-    let legacy = snapshot(&db, Visibility::OWNER);
-    assert_eq!(
-        legacy["relationships"][0]["bindings"][0]["ci_refs"][0]["phase"],
-        "branch"
-    );
-    assert_eq!(
-        legacy["relationships"][0]["bindings"][0]["ci_refs"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1,
-        "an existing queue SHA does not prove which PR it belongs to",
-    );
-    let owners = || task_link_checks::queue_links(&db, KEY).unwrap();
-    let queue_on = |base, head, repo_id| {
-        task_link_checks::record_queue(
-            &db,
-            KEY,
-            ("example/widgets", 42),
-            &owners()["example/widgets"][&42],
-            base,
-            QueueObservation::Live(QueueCandidate {
-                head,
-                candidate: QUEUE,
-                repo_id,
-                checks: &checks,
-            }),
-            NOW,
-        )
-        .unwrap();
-    };
-    queue_on("main", HEAD, None);
-    assert_eq!(snapshot(&db, Visibility::OWNER), legacy);
-    queue_on("main", HEAD, Some(99));
-    assert_eq!(snapshot(&db, Visibility::OWNER), legacy);
-    queue_on("main", HEAD, Some(11));
     let branch = snapshot(&db, Visibility::OWNER);
     let links = branch["relationships"].as_array().unwrap();
     assert_eq!(links.len(), 2);
-    let refs = |sample: &Value| sample["relationships"][0]["bindings"][0]["ci_refs"].clone();
-    let branch_refs = refs(&branch);
-    assert_eq!(branch_refs, links[1]["bindings"][0]["ci_refs"]);
+    let branch_refs = ci_refs(&branch);
+    assert_eq!(branch_refs, &links[1]["bindings"][0]["ci_refs"]);
+    assert_eq!(branch_refs.as_array().unwrap().len(), 1);
     assert_eq!(branch_refs[0]["phase"], "branch");
     assert_eq!(branch_refs[0]["sha"], HEAD);
     assert_eq!(branch_refs[0]["link_id"], 4);
-    assert_eq!(branch_refs[1]["phase"], "queue");
-    assert_eq!(branch_refs[1]["sha"], QUEUE);
-    assert_eq!(branch_refs[1]["link_id"], 4);
-    assert_eq!(branch["topology_revision"], legacy["topology_revision"]);
+    assert_eq!(branch["topology_revision"], before["topology_revision"]);
+    assert_eq!(branch["blockages"], before["blockages"]);
+    assert_eq!(pairs(&branch, false), pairs(&before, false));
     assert!(branch["blockages"][0].get("ci_refs").is_none());
     assert!(!branch.to_string().contains("synthetic check output"));
 
@@ -405,16 +366,13 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
         )
         .unwrap();
     let mixed = snapshot(&db, Visibility::OWNER);
-    assert_eq!(refs(&mixed)[0]["phase"], "queue");
-    assert_eq!(
-        refs(&mixed).as_array().unwrap().len(),
-        1,
-        "mixed branch heads cannot produce a branch reference"
+    assert!(
+        ci_refs(&mixed).is_null(),
+        "mixed branch heads cannot produce a Branch reference"
     );
     assert_eq!(mixed["topology_revision"], branch["topology_revision"]);
     task_link_checks::record(&db, KEY, 4, HEAD, &checks, NOW).unwrap();
 
-    let old_head = owners();
     db.conn()
         .execute(
             "UPDATE merge_slot SET head_sha=?2 WHERE workspace=?1 AND slot_no=1",
@@ -422,63 +380,11 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
         )
         .unwrap();
     let moved = snapshot(&db, Visibility::OWNER);
-    assert!(refs(&moved).is_null());
+    assert!(
+        ci_refs(&moved).is_null(),
+        "checks for the previous slot head are stale"
+    );
     assert_eq!(moved["topology_revision"], branch["topology_revision"]);
-    task_link_checks::record_queue(
-        &db,
-        KEY,
-        ("example/widgets", 42),
-        &old_head["example/widgets"][&42],
-        "main",
-        QueueObservation::Live(QueueCandidate {
-            head: HEAD,
-            candidate: OTHER_HEAD,
-            repo_id: Some(11),
-            checks: &checks,
-        }),
-        NOW,
-    )
-    .unwrap();
-    let retained = task_link_checks::trunk_of_tasks(&db, KEY, &["owner".to_owned()]).unwrap();
-    assert_eq!(
-        retained[&4][0].sha, QUEUE,
-        "a late old-head result cannot replace the last candidate"
-    );
-    task_link_checks::record(&db, KEY, 4, OTHER_HEAD, &[], NOW).unwrap();
-    queue_on("main", OTHER_HEAD, Some(11));
-    assert_eq!(refs(&snapshot(&db, Visibility::OWNER))[0]["phase"], "queue");
-
-    db.conn()
-        .execute(
-            "UPDATE merge_slot SET base='release' WHERE workspace=?1 AND slot_no=1",
-            [KEY],
-        )
-        .unwrap();
-    queue_on("main", OTHER_HEAD, Some(11));
-    assert!(
-        refs(&snapshot(&db, Visibility::OWNER)).is_null(),
-        "old base must not decorate a retargeted PR"
-    );
-    queue_on("release", OTHER_HEAD, Some(11));
-    assert_eq!(refs(&snapshot(&db, Visibility::OWNER))[0]["phase"], "queue");
-
-    db.conn()
-        .execute(
-            "UPDATE task_links SET repo_id=12 WHERE workspace=?1 AND link_id=4",
-            [KEY],
-        )
-        .unwrap();
-    assert!(
-        refs(&snapshot(&db, Visibility::OWNER)).is_null(),
-        "repo identity changed"
-    );
-    task_link_checks::record_trunk(&db, KEY, 4, TrunkCiKind::Queue, QUEUE, &checks, NOW).unwrap();
-    assert!(
-        refs(&snapshot(&db, Visibility::OWNER)).is_null(),
-        "a legacy writer cannot bless the same candidate"
-    );
-    queue_on("release", OTHER_HEAD, Some(12));
-    assert_eq!(refs(&snapshot(&db, Visibility::OWNER))[0]["phase"], "queue");
 
     db.conn()
         .execute(
@@ -488,15 +394,17 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
         .unwrap();
     task_link_checks::record_trunk(&db, KEY, 4, TrunkCiKind::Main, OTHER_HEAD, &checks, NOW)
         .unwrap();
-    assert_eq!(
-        refs(&snapshot(&db, Visibility::OWNER))[0]["phase"],
-        "queue",
+    assert!(
+        ci_refs(&snapshot(&db, Visibility::OWNER)).is_null(),
         "wrong main commit must not become Main CI"
     );
     task_link_checks::record_trunk(&db, KEY, 4, TrunkCiKind::Main, MERGE, &checks, NOW).unwrap();
     let main = snapshot(&db, Visibility::OWNER);
-    assert_eq!(refs(&main)[0]["phase"], "main");
-    assert_eq!(refs(&main)[0]["sha"], MERGE);
+    let main_refs = ci_refs(&main);
+    assert_eq!(main_refs.as_array().unwrap().len(), 1);
+    assert_eq!(main_refs[0]["phase"], "main");
+    assert_eq!(main_refs[0]["sha"], MERGE);
+    assert_eq!(main_refs[0]["link_id"], 4);
     assert_eq!(main["topology_revision"], branch["topology_revision"]);
     assert_eq!(main["blockages"], branch["blockages"]);
     assert_eq!(pairs(&main, false), pairs(&branch, false));
@@ -511,7 +419,7 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
         )
     };
     let before = hidden();
-    assert!(refs(&before).is_null());
+    assert!(ci_refs(&before).is_null());
     db.conn()
         .execute(
             "UPDATE task_links SET merge_sha=?2 WHERE workspace=?1 AND link_id=4",
@@ -521,8 +429,12 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
     assert_eq!(hidden(), before);
 }
 
+fn ci_refs(sample: &Value) -> &Value {
+    &sample["relationships"][0]["bindings"][0]["ci_refs"]
+}
+
 #[test]
-fn an_orphan_queue_candidate_and_an_unrepresentable_link_id_do_not_acquire_ci_refs() {
+fn an_orphan_queue_candidate_is_ignored_even_when_its_link_id_is_reused() {
     const BIG: i64 = 9_007_199_254_740_992;
     let db = world();
     for slug in ["old-owner", "new-owner", "waiter"] {
@@ -546,23 +458,7 @@ fn an_orphan_queue_candidate_and_an_unrepresentable_link_id_do_not_acquire_ci_re
         queued: true,
     }];
     task_link_checks::record(&db, KEY, 1, HEAD, &checks, NOW).unwrap();
-    let previous = task_link_checks::queue_links(&db, KEY).unwrap();
-    let previous = &previous["example/widgets"][&42];
-    task_link_checks::record_queue(
-        &db,
-        KEY,
-        ("example/widgets", 42),
-        previous,
-        "main",
-        QueueObservation::Live(QueueCandidate {
-            head: HEAD,
-            candidate: QUEUE,
-            repo_id: Some(11),
-            checks: &checks,
-        }),
-        NOW,
-    )
-    .unwrap();
+    task_link_checks::record_trunk(&db, KEY, 1, TrunkCiKind::Queue, QUEUE, &checks, NOW).unwrap();
     tickets::remove(&db, KEY, "old-owner").unwrap();
     db.conn()
         .execute(
@@ -573,25 +469,11 @@ fn an_orphan_queue_candidate_and_an_unrepresentable_link_id_do_not_acquire_ci_re
         .unwrap();
     assert_eq!(db.conn().last_insert_rowid(), 1);
     task_link_checks::record(&db, KEY, 1, HEAD, &checks, NOW).unwrap();
-    task_link_checks::record_queue(
-        &db,
-        KEY,
-        ("example/widgets", 42),
-        previous,
-        "main",
-        QueueObservation::Live(QueueCandidate {
-            head: HEAD,
-            candidate: OTHER_HEAD,
-            repo_id: Some(11),
-            checks: &checks,
-        }),
-        NOW,
-    )
-    .unwrap();
     let stored = task_link_checks::trunk_of_tasks(&db, KEY, &["new-owner".to_owned()]).unwrap();
+    assert_eq!(stored[&1][0].kind, TrunkCiKind::Queue);
     assert_eq!(
         stored[&1][0].sha, QUEUE,
-        "an in-flight result cannot replace the reused link's observations"
+        "the legacy row survived link reuse"
     );
     row(
         &db,
@@ -600,460 +482,51 @@ fn an_orphan_queue_candidate_and_an_unrepresentable_link_id_do_not_acquire_ci_re
         "probe:pr-merged",
         &json!({"pr":PR}).to_string(),
     );
-    let binding = |sample: &Value| sample["relationships"][0]["bindings"][0].clone();
-    let orphan = binding(&snapshot(&db, Visibility::OWNER));
-    assert_eq!(orphan["provenance"]["owner"]["id"], "new-owner");
-    assert_eq!(orphan["ci_refs"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        orphan["ci_refs"][0]["phase"], "branch",
-        "never bind an orphaned candidate to a new owner"
-    );
+    let branch = snapshot(&db, Visibility::OWNER);
+    let binding = &branch["relationships"][0]["bindings"][0];
+    assert_eq!(binding["provenance"]["owner"]["id"], "new-owner");
+    assert_eq!(ci_refs(&branch).as_array().unwrap().len(), 1);
+    assert_eq!(ci_refs(&branch)[0]["phase"], "branch");
+    assert_eq!(ci_refs(&branch)[0]["sha"], HEAD);
 
     db.conn()
         .execute(
-            "DELETE FROM task_link_checks WHERE workspace=?1 AND link_id=1",
+            "UPDATE task_links SET state='merged',merge_sha=?2 WHERE workspace=?1 AND link_id=1",
+            (KEY, MERGE),
+        )
+        .unwrap();
+    task_link_checks::record_trunk(&db, KEY, 1, TrunkCiKind::Main, MERGE, &checks, NOW).unwrap();
+    let main = snapshot(&db, Visibility::OWNER);
+    assert_eq!(ci_refs(&main).as_array().unwrap().len(), 1);
+    assert_eq!(ci_refs(&main)[0]["phase"], "main");
+    assert_eq!(ci_refs(&main)[0]["sha"], MERGE);
+    assert_eq!(main["topology_revision"], branch["topology_revision"]);
+    assert_eq!(main["blockages"], branch["blockages"]);
+
+    db.conn()
+        .execute(
+            "DELETE FROM task_link_trunk_checks WHERE workspace=?1 AND link_id=1 AND kind='queue'",
             [KEY],
         )
         .unwrap();
+    assert_eq!(
+        snapshot(&db, Visibility::OWNER),
+        main,
+        "the orphaned legacy row has no effect on Atlas"
+    );
+
     db.conn()
         .execute(
             "UPDATE task_links SET link_id=?2 WHERE workspace=?1 AND link_id=1",
             (KEY, BIG),
         )
         .unwrap();
-    task_link_checks::record(&db, KEY, BIG, HEAD, &checks, NOW).unwrap();
-    let oversized = binding(&snapshot(&db, Visibility::OWNER));
-    assert_eq!(oversized["provenance"], orphan["provenance"]);
-    assert_eq!(oversized["binding_key"], orphan["binding_key"]);
+    task_link_checks::record_trunk(&db, KEY, BIG, TrunkCiKind::Main, MERGE, &checks, NOW).unwrap();
+    let oversized = snapshot(&db, Visibility::OWNER);
+    let oversized = &oversized["relationships"][0]["bindings"][0];
+    assert_eq!(oversized["provenance"], binding["provenance"]);
+    assert_eq!(oversized["binding_key"], binding["binding_key"]);
     assert!(oversized.get("ci_refs").is_none());
-}
-
-#[test]
-fn a_closed_pr_can_finish_its_existing_queue_checks_without_an_atlas_ref() {
-    let db = world();
-    task(&db, "owner", None, false, OLDER);
-    task(&db, "waiter", None, false, OLDER);
-    row(
-        &db,
-        1,
-        "waiter",
-        "probe:pr-merged",
-        &json!({"pr":PR}).to_string(),
-    );
-    db.conn().execute(
-        "INSERT INTO task_links (workspace,link_id,slug,repo,repo_id,pr,base,state,how,seen_ts,checks_head)
-         VALUES (?1,1,'owner','example/widgets',11,42,'main','closed','recorded',?2,?3)",
-        (KEY, NOW, HEAD),
-    ).unwrap();
-    let check = |state| CheckRead {
-        check: CiCheck {
-            name: "Synthetic build".to_owned(),
-            url: String::new(),
-        },
-        state,
-        started: None,
-        finished: None,
-        queued: false,
-    };
-    task_link_checks::record_trunk(
-        &db,
-        KEY,
-        1,
-        TrunkCiKind::Queue,
-        QUEUE,
-        &[check(CheckState::Pending)],
-        NOW,
-    )
-    .unwrap();
-    assert!(task_link_checks::trunk_running(&db, KEY, TrunkCiKind::Queue, OLDER).unwrap());
-    let links = task_link_checks::queue_links(&db, KEY).unwrap();
-    task_link_checks::record_queue(
-        &db,
-        KEY,
-        ("example/widgets", 42),
-        &links["example/widgets"][&42],
-        "main",
-        QueueObservation::Recent(QueueCandidate {
-            head: HEAD,
-            candidate: QUEUE,
-            repo_id: Some(11),
-            checks: &[check(CheckState::Pass)],
-        }),
-        NOW,
-    )
-    .unwrap();
-    assert!(!task_link_checks::trunk_running(&db, KEY, TrunkCiKind::Queue, OLDER).unwrap());
-    let sample = snapshot(&db, Visibility::OWNER);
-    assert!(
-        sample["relationships"][0]["bindings"][0]
-            .get("ci_refs")
-            .is_none()
-    );
-}
-
-fn slotted_queue() -> Db {
-    let db = world();
-    task(&db, "owner", None, false, OLDER);
-    task(&db, "waiter", None, false, OLDER);
-    row(
-        &db,
-        1,
-        "waiter",
-        "probe:pr-merged",
-        &json!({"pr":PR}).to_string(),
-    );
-    db.conn().execute(
-        "INSERT INTO merge_slot (workspace,slot_no,repo,base,slug,session,pr,head_sha,state,ordered_ts,updated_ts)
-         VALUES (?1,1,'example/widgets','main','owner','AtlasLead',42,?2,'preparing',?3,?3)",
-        (KEY, HEAD, OLDER),
-    ).unwrap();
-    db.conn().execute(
-        "INSERT INTO task_links (workspace,link_id,slug,repo,repo_id,pr,slot_no,state,how,seen_ts)
-         VALUES (?1,1,'owner','example/widgets',11,42,1,'open','recorded',?2)",
-        (KEY, OLDER),
-    ).unwrap();
-    db
-}
-
-fn queue_owner(db: &Db) -> QueueLink {
-    task_link_checks::queue_links(db, KEY)
-        .unwrap()
-        .remove("example/widgets")
-        .unwrap()
-        .remove(&42)
-        .unwrap()
-}
-
-fn observe_queue(db: &Db, link: &QueueLink, base: &str, observation: QueueObservation<'_>) {
-    task_link_checks::record_queue(
-        db,
-        KEY,
-        ("example/widgets", 42),
-        link,
-        base,
-        observation,
-        NOW,
-    )
-    .unwrap();
-}
-
-fn candidate<'a>(head: &'a str, sha: &'a str, checks: &'a [CheckRead]) -> QueueCandidate<'a> {
-    QueueCandidate {
-        head,
-        candidate: sha,
-        repo_id: Some(11),
-        checks,
-    }
-}
-
-fn queue_ref(db: &Db) -> Value {
-    snapshot(db, Visibility::OWNER)["relationships"][0]["bindings"][0]["ci_refs"]
-        .as_array()
-        .and_then(|refs| refs.iter().find(|reference| reference["phase"] == "queue"))
-        .map_or(Value::Null, |reference| reference["sha"].clone())
-}
-
-fn legacy_queue(db: &Db) -> TrunkChecks {
-    task_link_checks::trunk_of_tasks(db, KEY, &["owner".to_owned()])
-        .unwrap()
-        .remove(&1)
-        .unwrap()
-        .into_iter()
-        .find(|row| row.kind == TrunkCiKind::Queue)
-        .unwrap()
-}
-
-fn queue_check(state: CheckState) -> CheckRead {
-    CheckRead {
-        check: CiCheck {
-            name: "Synthetic build".to_owned(),
-            url: String::new(),
-        },
-        state,
-        started: None,
-        finished: None,
-        queued: false,
-    }
-}
-
-#[test]
-fn queue_provenance_requires_the_pr_facts_and_slot_heads_not_to_conflict() {
-    let db = slotted_queue();
-    let pending = [queue_check(CheckState::Pending)];
-    let live = |head, sha| QueueObservation::Live(candidate(head, sha, &pending));
-    let missing_pr_head = queue_owner(&db);
-    task_link_checks::record(&db, KEY, 1, HEAD, &[], NOW).unwrap();
-    observe_queue(&db, &missing_pr_head, "main", live(HEAD, QUEUE));
-    assert!(
-        queue_ref(&db).is_null(),
-        "learning the PR head fences the in-flight write"
-    );
-
-    observe_queue(&db, &queue_owner(&db), "main", live(HEAD, QUEUE));
-    assert_eq!(queue_ref(&db), QUEUE);
-
-    task_link_checks::record(&db, KEY, 1, OTHER_HEAD, &[], NOW).unwrap();
-    assert!(
-        queue_ref(&db).is_null(),
-        "a push hides the old ref before the slot catches up"
-    );
-
-    let conflicting = queue_owner(&db);
-    for head in [HEAD, OTHER_HEAD] {
-        observe_queue(&db, &conflicting, "main", live(head, MERGE));
-    }
-    assert_eq!(
-        legacy_queue(&db).sha,
-        QUEUE,
-        "neither conflicting head can replace the build"
-    );
-}
-
-#[test]
-fn requeue_removes_only_the_current_lanes_ref_and_keeps_legacy_queue_checks() {
-    let db = slotted_queue();
-    let link = queue_owner(&db);
-    let pending = [queue_check(CheckState::Pending)];
-    observe_queue(
-        &db,
-        &link,
-        "main",
-        QueueObservation::Live(candidate(HEAD, QUEUE, &pending)),
-    );
-    assert_eq!(queue_ref(&db), QUEUE);
-    let before = legacy_queue(&db);
-
-    for (base, head) in [("release", HEAD), ("main", OTHER_HEAD)] {
-        observe_queue(&db, &link, base, QueueObservation::Superseded { head });
-        assert_eq!(
-            queue_ref(&db),
-            QUEUE,
-            "supersession is scoped to the exact base and head"
-        );
-    }
-
-    observe_queue(
-        &db,
-        &link,
-        "main",
-        QueueObservation::Superseded { head: HEAD },
-    );
-    assert!(queue_ref(&db).is_null());
-    assert_eq!(legacy_queue(&db), before);
-    assert!(task_link_checks::trunk_running(&db, KEY, TrunkCiKind::Queue, OLDER).unwrap());
-
-    let finished = [queue_check(CheckState::Pass)];
-    observe_queue(
-        &db,
-        &link,
-        "main",
-        QueueObservation::LegacyTerminal(candidate(HEAD, QUEUE, &finished)),
-    );
-    assert!(queue_ref(&db).is_null());
-    assert_eq!(legacy_queue(&db).checks[0].state, CheckState::Pass);
-}
-
-#[test]
-fn requeue_cannot_revive_a_previous_candidate_on_a_push_back_to_its_head() {
-    let db = slotted_queue();
-    let pending = [queue_check(CheckState::Pending)];
-    observe_queue(
-        &db,
-        &queue_owner(&db),
-        "main",
-        QueueObservation::Live(candidate(HEAD, QUEUE, &pending)),
-    );
-    assert_eq!(queue_ref(&db), QUEUE);
-
-    let move_head = |head| {
-        db.conn()
-            .execute(
-                "UPDATE merge_slot SET head_sha=?2 WHERE workspace=?1 AND slot_no=1",
-                (KEY, head),
-            )
-            .unwrap();
-        task_link_checks::record(&db, KEY, 1, head, &pending, NOW).unwrap();
-    };
-    move_head(OTHER_HEAD);
-    observe_queue(
-        &db,
-        &queue_owner(&db),
-        "main",
-        QueueObservation::Superseded { head: OTHER_HEAD },
-    );
-    move_head(HEAD);
-    assert!(queue_ref(&db).is_null());
-    assert_eq!(legacy_queue(&db).sha, QUEUE);
-}
-
-#[test]
-fn queue_lane_round_trips_do_not_restore_a_receipt_or_authorize_an_in_flight_result() {
-    let db = slotted_queue();
-    let pending = [queue_check(CheckState::Pending)];
-    let before = queue_owner(&db);
-    observe_queue(
-        &db,
-        &before,
-        "main",
-        QueueObservation::Live(candidate(HEAD, QUEUE, &pending)),
-    );
-    assert_eq!(queue_ref(&db), QUEUE);
-
-    for base in ["release", "main"] {
-        db.conn()
-            .execute(
-                "UPDATE merge_slot SET base=?2 WHERE workspace=?1 AND slot_no=1",
-                (KEY, base),
-            )
-            .unwrap();
-    }
-    assert!(queue_ref(&db).is_null());
-    assert!(
-        task_link_checks::legacy_queue_candidate(&db, KEY, &before)
-            .unwrap()
-            .is_none()
-    );
-    observe_queue(
-        &db,
-        &before,
-        "main",
-        QueueObservation::Live(candidate(HEAD, MERGE, &pending)),
-    );
-    assert!(queue_ref(&db).is_null());
-    assert_eq!(legacy_queue(&db).sha, QUEUE);
-    observe_queue(
-        &db,
-        &queue_owner(&db),
-        "main",
-        QueueObservation::Live(candidate(HEAD, MERGE, &pending)),
-    );
-    assert_eq!(queue_ref(&db), MERGE);
-}
-
-#[test]
-fn old_base_terminal_candidate_finishes_legacy_bar_without_proving_the_new_lane() {
-    let db = slotted_queue();
-    let pending = [queue_check(CheckState::Pending)];
-    let passed = [queue_check(CheckState::Pass)];
-    observe_queue(
-        &db,
-        &queue_owner(&db),
-        "main",
-        QueueObservation::Live(candidate(HEAD, QUEUE, &pending)),
-    );
-    db.conn()
-        .execute(
-            "UPDATE merge_slot SET base='release' WHERE workspace=?1 AND slot_no=1",
-            [KEY],
-        )
-        .unwrap();
-    let retargeted = queue_owner(&db);
-    assert_eq!(
-        task_link_checks::legacy_queue_candidate(&db, KEY, &retargeted)
-            .unwrap()
-            .as_deref(),
-        Some(QUEUE)
-    );
-
-    for sha in [MERGE, QUEUE] {
-        observe_queue(
-            &db,
-            &retargeted,
-            "main",
-            QueueObservation::LegacyTerminal(candidate(HEAD, sha, &passed)),
-        );
-        assert_eq!(legacy_queue(&db).sha, QUEUE);
-        assert!(queue_ref(&db).is_null());
-    }
-    assert_eq!(legacy_queue(&db).checks[0].state, CheckState::Pass);
-    assert!(
-        task_link_checks::legacy_queue_candidate(&db, KEY, &retargeted)
-            .unwrap()
-            .is_none()
-    );
-}
-
-#[test]
-fn finished_prior_head_only_settles_its_already_stored_legacy_candidate() {
-    let db = slotted_queue();
-    let pending = [queue_check(CheckState::Pending)];
-    let finished = [queue_check(CheckState::Pass)];
-    let before_push = queue_owner(&db);
-    observe_queue(
-        &db,
-        &before_push,
-        "main",
-        QueueObservation::Live(candidate(HEAD, QUEUE, &pending)),
-    );
-    let before = legacy_queue(&db);
-
-    task_link_checks::record(&db, KEY, 1, OTHER_HEAD, &[], NOW).unwrap();
-    observe_queue(
-        &db,
-        &before_push,
-        "main",
-        QueueObservation::Recent(candidate(HEAD, QUEUE, &finished)),
-    );
-    assert_eq!(
-        legacy_queue(&db),
-        before,
-        "the owner fence also applies to a late finish"
-    );
-
-    let after_push = queue_owner(&db);
-    let partial = [
-        queue_check(CheckState::Pass),
-        CheckRead {
-            check: CiCheck {
-                name: "Another check".to_owned(),
-                url: String::new(),
-            },
-            ..queue_check(CheckState::Pending)
-        },
-    ];
-    for (sha, reads) in [(QUEUE, &partial[..]), (MERGE, &finished[..])] {
-        observe_queue(
-            &db,
-            &after_push,
-            "main",
-            QueueObservation::Recent(candidate(HEAD, sha, reads)),
-        );
-        assert_eq!(legacy_queue(&db), before);
-    }
-
-    observe_queue(
-        &db,
-        &after_push,
-        "main",
-        QueueObservation::Recent(candidate(HEAD, QUEUE, &finished)),
-    );
-    assert_eq!(legacy_queue(&db).checks[0].state, CheckState::Pass);
-    assert!(!task_link_checks::trunk_running(&db, KEY, TrunkCiKind::Queue, OLDER).unwrap());
-    assert!(queue_ref(&db).is_null());
-
-    db.conn()
-        .execute(
-            "UPDATE merge_slot SET head_sha=?2 WHERE workspace=?1 AND slot_no=1",
-            (KEY, OTHER_HEAD),
-        )
-        .unwrap();
-    let caught_up = queue_owner(&db);
-    observe_queue(
-        &db,
-        &caught_up,
-        "main",
-        QueueObservation::Live(candidate(OTHER_HEAD, MERGE, &pending)),
-    );
-    observe_queue(
-        &db,
-        &caught_up,
-        "main",
-        QueueObservation::Recent(candidate(HEAD, QUEUE, &finished)),
-    );
-    let latest = legacy_queue(&db);
-    assert_eq!(latest.sha, MERGE);
-    assert_eq!(latest.checks[0].state, CheckState::Pending);
-    assert_eq!(queue_ref(&db), MERGE);
 }
 
 #[test]
@@ -1342,6 +815,31 @@ fn exact_ticket_slug_and_direct_dependency_round_trip_tabs() {
     assert_eq!(
         pairs(&sample, false),
         BTreeSet::from([(known[prerequisite], known["waiting"])])
+    );
+}
+
+#[test]
+fn a_stored_empty_slug_is_an_isolate_and_does_not_hide_unrelated_waits() {
+    let db = world();
+    task(&db, "", None, false, OLDER);
+    task(&db, "prerequisite", None, false, OLDER);
+    task(&db, "waiter", None, false, OLDER);
+    task_deps::declare(
+        &db,
+        KEY,
+        "waiter",
+        "prerequisite",
+        "invented gate",
+        "Worker",
+        OLDER,
+    )
+    .unwrap();
+    let sample = snapshot(&db, Visibility::OWNER);
+    let known = keys(&sample);
+    assert_ne!(known[""], known["prerequisite"]);
+    assert_eq!(
+        pairs(&sample, false),
+        BTreeSet::from([(known["prerequisite"], known["waiter"])])
     );
 }
 
