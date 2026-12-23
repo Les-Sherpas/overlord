@@ -722,28 +722,22 @@ fn a_checker_failure_falls_back_to_the_plain_text_and_warns_once() {
         (&json!(true), &Value::Null),
         "{again}"
     );
-    let diagnostic = check(
-        &request(
-            "jq '.sessions | keys' \\\n /nonexistent/state/session-host.json",
-            Value::Null,
-        ),
-        &env,
-        &exec,
-    )
-    .unwrap();
-    assert_eq!(diagnostic["block"], true, "{diagnostic}");
-    assert_eq!(diagnostic["rule"], Value::Null, "{diagnostic}");
-    assert_eq!(diagnostic["call"], Value::Null, "{diagnostic}");
-    assert!(
-        diagnostic["reason"]
-            .as_str()
-            .is_some_and(|reason| reason.contains("checker is unavailable")),
-        "{diagnostic}"
-    );
     for command in [
-        "ls",
-        "jq '.' notes.json | rg -F /nonexistent/state/session-host.json",
+        "jq '.sessions | keys' /nonexistent/state/session-host.json",
+        "jq '.' notes.json",
     ] {
+        let diagnostic = check(&request(command, Value::Null), &env, &exec).unwrap();
+        assert_eq!(diagnostic["block"], true, "{diagnostic}");
+        assert_eq!(diagnostic["rule"], Value::Null, "{diagnostic}");
+        assert_eq!(diagnostic["call"], Value::Null, "{diagnostic}");
+        assert!(
+            diagnostic["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("checker is unavailable")),
+            "{diagnostic}"
+        );
+    }
+    for command in ["ls", "rg -F /nonexistent/state/session-host.json notes.txt"] {
         let harmless = check(&request(command, Value::Null), &env, &exec).unwrap();
         assert_eq!(harmless["block"], false, "{harmless}");
         assert!(harmless["notify"].is_string(), "{harmless}");

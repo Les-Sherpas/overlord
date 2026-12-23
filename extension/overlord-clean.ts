@@ -19,8 +19,8 @@ const CLEAN_TIMEOUT_MS = 10_000;
 
 type Block = ToolResultEvent["content"][number];
 
-/** Session bearer prefix and base64url alphabet (`store/tokens.rs`). Mask without truncating metadata. */
-const SESSION_BEARER = /ovl_a_[A-Za-z0-9_-]{16,}/gu;
+/** Issued session bearers encode 32 random bytes as 43 base64url characters without padding (`store/tokens.rs`). */
+const SESSION_BEARER = /ovl_a_[A-Za-z0-9_-]{43}/gu;
 
 /** Only an explicit boolean status can tell us whether cleaning is active. */
 function activeOf(value: unknown): boolean {

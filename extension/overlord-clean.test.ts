@@ -19,7 +19,7 @@ afterEach(() => {
 });
 
 // Invented bearer-shaped text and a registered value that contains it.
-const BEARER = `ovl_a_${"synthetic_diagnostic_marker_".repeat(2)}`;
+const BEARER = `ovl_a_${"0123abcd".repeat(4)}synthetic00`;
 const WRAPPED = `vault-prefix/${BEARER}/vault-suffix`;
 const FIXTURE_SECRETS = new RegExp(`${WRAPPED}|${BEARER}|hunter2hunter2`, "gu");
 
@@ -137,11 +137,14 @@ describe("overlord-clean", () => {
       JSON.stringify({
         sessions: { "synthetic-session": { pid: 42, spec: { env: { OVERLORD_TOKEN: value } } } },
       });
-    const patch = await loaded.handler?.(result(diagnostic(BEARER), "ready"), notices().ctx);
+    const patch = await loaded.handler?.(
+      result(diagnostic(BEARER), `authorization: Bearer ${BEARER}ready`),
+      notices().ctx,
+    );
     expect(patch).toEqual({
       content: [
         { text: diagnostic("[secret]"), type: "text" },
-        { text: "ready", type: "text" },
+        { text: "authorization: Bearer [secret]ready", type: "text" },
       ],
     });
     expect(fake.posts).toEqual([]);

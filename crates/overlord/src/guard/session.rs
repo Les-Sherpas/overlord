@@ -91,10 +91,6 @@ pub(crate) const LAUNCH_STORE_TOLD: &str = "The session host's restore store is 
 /// A direct `jq` diagnostic remains blocked when its input operands cannot be checked.
 pub(crate) const LAUNCH_STORE_CHECKER_UNAVAILABLE: &str = "overlord guard: refused before it ran (rule `session-host-reach`)\nThe checker is unavailable and cannot verify this jq diagnostic's input paths. Retry once the checker answers. For host metadata, use `overlord api get /sessions/<name>/status`.";
 
-/// First simple shell command, stopping at an unquoted pipeline or list separator. Mirrored by the extension fallback.
-static FIRST_DIAGNOSTIC_COMMAND: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r#"^(?:[^'"\\|;&\n]|\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*")*"#));
-
 /// The tool input field that holds the text the fallback reads.
 fn fallback_field(tool: &str) -> Option<&'static str> {
     match tool {
@@ -251,7 +247,7 @@ impl<'a> Guard<'a> {
         }
     }
 
-    /// On probe failure, keep structured path denials and conservatively block direct `jq` diagnostics that name the store.
+    /// On probe failure, keep structured path denials. Direct `jq` diagnostics wait for verified input operands.
     pub(crate) fn fallback_launch_store(
         &self,
         tool: &str,
@@ -266,34 +262,22 @@ impl<'a> Guard<'a> {
         if tool == "eval" {
             return None;
         }
-        let text = fields
-            .get(if diagnostic { "command" } else { "path" })?
-            .as_str()?;
-        if diagnostic
-            && text
-                .split_ascii_whitespace()
-                .next()
-                .is_none_or(|program| overlord_core::guard::path::basename(program) != "jq")
-        {
-            return None;
+        if diagnostic {
+            let program = fields.get("command")?.as_str()?.split_whitespace().next()?;
+            return (overlord_core::guard::path::basename(program) == "jq").then(|| Hit {
+                rule: Rule::SessionHostReach,
+                matched: overlord_core::state::SESSION_HOST_STORE.to_owned(),
+                in_text: false,
+            });
         }
+        let text = fields.get("path")?.as_str()?;
         let dir = fields
             .get("cwd")
             .and_then(Value::as_str)
             .map(|d| overlord_core::guard::path::resolve(cwd, d));
-        let operands = if diagnostic {
-            FIRST_DIAGNOSTIC_COMMAND.find(text.trim_start())?.as_str()
-        } else {
-            text
-        };
-        let paths = operands.split(|c: char| {
-            if diagnostic {
-                c.is_whitespace() || "'\"`()<>;|&,".contains(c)
-            } else {
-                c == ';'
-            }
-        });
-        let paths = paths.map(|word| word.trim().split(':').next().unwrap_or(word));
+        let paths = text
+            .split(';')
+            .map(|word| word.trim().split(':').next().unwrap_or(word));
         overlord_core::guard::rules::channels::launch_store_paths(
             paths,
             dir.as_deref().unwrap_or(cwd),

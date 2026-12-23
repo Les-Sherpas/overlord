@@ -339,18 +339,18 @@ async fn vault_clean_masks_overlapping_registered_values_and_session_bearers() {
     let f = Fixture::new();
     let deps = f.deps();
     let cleaner = &deps.nodes.vault.cleaner;
-    let bearer = "ovl_a_0123abcdEFGH_-xyz";
+    let bearer = format!("ovl_a_{}synthetic00", "0123abcd".repeat(4));
     let wrapped = format!("vault-prefix/{bearer}/vault-suffix");
     cleaner.add(&wrapped);
     // This registered value starts inside the bearer and ends beyond it.
-    cleaner.add("EFGH_-xyz/continuation");
+    cleaner.add("synthetic00/continuation");
     let app = app(deps);
     let meta = "métadata ".repeat(50);
     let body = serde_json::json!({
         "texts": [
             format!("{meta}wrapped=\"{wrapped}\""),
             format!("authorization: Bearer {bearer}/continuation; done"),
-            "ready",
+            format!("authorization: Bearer {bearer}ready"),
         ]
     });
     let answer = send(
@@ -368,7 +368,7 @@ async fn vault_clean_masks_overlapping_registered_values_and_session_bearers() {
             "texts": [
                 format!("{meta}wrapped=\"[secret]\""),
                 "authorization: Bearer [secret]; done",
-                "ready",
+                "authorization: Bearer [secret]ready",
             ]
         })
     );

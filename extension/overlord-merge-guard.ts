@@ -84,27 +84,14 @@ function inputText(input: unknown, name: string): string | null {
   return typeof text === "string" ? text : null;
 }
 
-// First simple shell command; keep quoted jq filters intact and leave later stages alone. Mirrors guard/session.rs.
-const FIRST_DIAGNOSTIC_COMMAND = /^(?:[^'"\\|;&\n]|\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*")*/u;
-const STORE_PATH_PARTS = /[\s'"`()<>;|&,]+/u;
-const SHELL_SPACE = /\s+/u;
-
-/** Direct tool paths and simple jq diagnostics only; never scan search patterns or eval code as paths. */
+/** Only structured paths carry known scope without the checker. */
 function mentionsLaunchStore(tool: string, text: string, cwd: string): boolean {
-  if (tool.startsWith("mcp__") || tool === "eval" || !text.includes("session-host.json")) {
-    return false;
-  }
-  const diagnostic = tool === "bash" || tool === "run_process";
-  const [program = ""] = text.trimStart().split(SHELL_SPACE, 1);
-  if (diagnostic && basename(program) !== "jq") {
+  if (tool.startsWith("mcp__") || !text.includes("session-host.json")) {
     return false;
   }
   const home = process.env["HOME"] ?? "";
   const state = process.env["OVERLORD_STATE_DIR"] ?? resolve(home, ".local/state/overlord");
-  const paths = diagnostic
-    ? (FIRST_DIAGNOSTIC_COMMAND.exec(text.trimStart())?.[0] ?? "").split(STORE_PATH_PARTS)
-    : text.split(";");
-  return paths.some((word) => {
+  return text.split(";").some((word) => {
     const [path = ""] = word.trim().split(":", 1);
     const name = basename(path);
     if (name !== "session-host.json" && name !== "session-host.json.tmp") {
@@ -115,19 +102,20 @@ function mentionsLaunchStore(tool: string, text: string, cwd: string): boolean {
   });
 }
 
-/** The fallback's refusal for this call, or null: a plain merge form for every session; for any session but the main
- * one, also any line naming a guarded program, which waits for the checker. */
+/** The fallback keeps structured private paths denied, and direct jq diagnostics wait for verified file operands. */
 function fallbackRefusal(tool: string, input: unknown, main: boolean, cwd: string): string | null {
   const field = FALLBACK_FIELD[tool];
   const text = inputText(input, field ?? "path");
-  if (
-    text !== null &&
-    mentionsLaunchStore(tool, text, resolve(cwd, inputText(input, "cwd") ?? ""))
-  ) {
-    return field === undefined ? LAUNCH_STORE_REASON : LAUNCH_STORE_CHECKER_UNAVAILABLE;
-  }
-  if (field === undefined || text === null) {
+  if (text === null) {
     return null;
+  }
+  if (field === undefined) {
+    return mentionsLaunchStore(tool, text, resolve(cwd, inputText(input, "cwd") ?? ""))
+      ? LAUNCH_STORE_REASON
+      : null;
+  }
+  if (field === "command" && basename(text.trimStart().split(/\s+/u, 1)[0] ?? "") === "jq") {
+    return LAUNCH_STORE_CHECKER_UNAVAILABLE;
   }
   const lines = text.split("\n");
   if (lines.some((l) => PLAIN_MERGE.test(l))) {

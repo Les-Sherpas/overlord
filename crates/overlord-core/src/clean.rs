@@ -31,10 +31,11 @@ pub const FREE_TEXT_MIN_CHARS: usize = 8;
 /// A line of a multi-line value is matched on its own from this many characters.
 pub const LINE_MIN_CHARS: usize = 16;
 
-/// Match the extension's local mask for the issued session bearer prefix and base64url alphabet.
+/// Issued session bearers encode 32 random bytes as 43 base64url characters without padding (`store/tokens.rs`).
+/// Keep the same shape as the extension's local mask.
 #[expect(clippy::expect_used, reason = "constant session bearer pattern")]
 static SESSION_BEARER: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"ovl_a_[A-Za-z0-9_-]{16,}").expect("session bearer pattern compiles")
+    Regex::new(r"ovl_a_[A-Za-z0-9_-]{43}").expect("session bearer pattern compiles")
 });
 
 #[derive(Default)]
@@ -527,16 +528,14 @@ mod tests {
 
     #[test]
     fn session_bearers_and_registered_values_can_overlap_in_either_direction() {
+        let bearer = format!("ovl_a_{}synthetic00", "0123abcd".repeat(4));
         for (value, combined) in [
             (
                 "vault-prefix/ovl_a_0123abcd",
-                "vault-prefix/ovl_a_0123abcdEFGH_-xyz",
+                format!("vault-prefix/{bearer}"),
             ),
-            (
-                "EFGH_-xyz/vault-suffix",
-                "ovl_a_0123abcdEFGH_-xyz/vault-suffix",
-            ),
-            ("0123abcd", "ovl_a_0123abcdEFGH_-xyz"),
+            ("synthetic00/vault-suffix", format!("{bearer}/vault-suffix")),
+            ("0123abcd", bearer),
         ] {
             let cleaner = cleaner_of(value);
             let text = format!("métadata \"{combined}\"; done");
