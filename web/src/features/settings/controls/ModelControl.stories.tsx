@@ -62,6 +62,28 @@ export const Unlisted: Story = {
   args: { row: { ...meta.args.row, value: "openrouter/some-model:low" } },
 };
 
+/** A literal ID exists in the catalog but cannot be chosen on a row that needs tools. */
+export const FilteredLiteral: Story = {
+  args: {
+    row: {
+      ...meta.args.row,
+      id: "watchers.model",
+      label: "Watchers: model",
+      value: "mimic/claude-opus-5-5:high",
+    },
+  },
+  parameters: {
+    api: {
+      "GET /api/models": {
+        ...MODELS,
+        models: [...MODELS.models, "mimic/claude-opus-5-5:high"],
+        no_tools: ["mimic/claude-opus-5-5:high"],
+        thinking: MODELS.efforts,
+      },
+    },
+  },
+};
+
 /** A write refused: its error under the field. */
 export const Refused: Story = { args: { error: "the catalog does not hold that model" } };
 

@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 use crate::mimic::gateway::{EXPLAIN_TIMEOUT, explain_failure};
 use crate::omp::{Contained, contained, omp_program};
 use crate::rpc::BoxFuture;
+use crate::session_files::session::SessionModel;
+use crate::swarm::models::check_encoded_choice;
 pub use reply::{json_reply, model_failed};
 
 /// One one-shot call of `model` on `prompt` under `env`, its text answer; a failure is a [`model_failed`] carrying
@@ -26,6 +28,38 @@ pub trait OneShot: Send + Sync + std::fmt::Debug {
         timeout: Duration,
         env: &'a Env,
     ) -> BoxFuture<'a, String>;
+
+    /// Run a previously checked selector and verify its routed ID when the transport reports it.
+    /// The default delegates to sources without routing metadata, including test doubles.
+    fn complete_resolved<'a>(
+        &'a self,
+        selector: &'a str,
+        _exact_model: &'a str,
+        prompt: &'a str,
+        timeout: Duration,
+        env: &'a Env,
+    ) -> BoxFuture<'a, String> {
+        self.complete(selector, prompt, timeout, env)
+    }
+}
+
+/// Check the picker pair before an inference route consumes its selector.
+pub(crate) async fn complete_stored(
+    one_shot: &dyn OneShot,
+    selector: &str,
+    choice: Option<&SessionModel>,
+    prompt: &str,
+    timeout: Duration,
+    env: &Env,
+) -> Result<String, Error> {
+    if let Some(choice) = choice {
+        check_encoded_choice(env, choice).await?;
+        one_shot
+            .complete_resolved(selector, &choice.model, prompt, timeout, env)
+            .await
+    } else {
+        one_shot.complete(selector, prompt, timeout, env).await
+    }
 }
 
 /// The whole system prompt of a one-shot call: the callers' prompts carry their own instructions.
@@ -44,7 +78,36 @@ impl OneShot for Omp {
         env: &'a Env,
     ) -> BoxFuture<'a, String> {
         Box::pin(async move {
-            run_model(&RealExec::new(env.clone()), model, prompt, timeout, env).await
+            run_model(
+                &RealExec::new(env.clone()),
+                model,
+                None,
+                prompt,
+                timeout,
+                env,
+            )
+            .await
+        })
+    }
+
+    fn complete_resolved<'a>(
+        &'a self,
+        selector: &'a str,
+        exact_model: &'a str,
+        prompt: &'a str,
+        timeout: Duration,
+        env: &'a Env,
+    ) -> BoxFuture<'a, String> {
+        Box::pin(async move {
+            run_model(
+                &RealExec::new(env.clone()),
+                selector,
+                Some(exact_model),
+                prompt,
+                timeout,
+                env,
+            )
+            .await
         })
     }
 }
@@ -54,6 +117,7 @@ const OUTPUT_LIMIT: usize = 1024 * 1024;
 async fn run_model(
     exec: &dyn Exec,
     model: &str,
+    exact_model: Option<&str>,
     prompt: &str,
     timeout: Duration,
     env: &Env,
@@ -72,7 +136,7 @@ async fn run_model(
         OUTPUT_LIMIT,
     )
     .await
-    .and_then(|reply| reply.completed(model))
+    .and_then(|reply| reply.completed(model, exact_model))
     .map_err(|why| model_failed(format!("{model:?}: {why}")))?;
     let mut text = String::new();
     for content in answer
@@ -307,6 +371,7 @@ mod tests {
         let answer = run_model(
             &exec,
             model,
+            None,
             "name this",
             std::time::Duration::from_secs(60),
             &env,
@@ -339,6 +404,30 @@ mod tests {
         for name in ["OMPCODE", "OMP_PROFILE", "PI_PROFILE", "OMP_DAEMON_TCP"] {
             assert!(call.unset.contains(&name.to_owned()), "{name}");
         }
+    }
+
+    #[tokio::test]
+    async fn a_gateway_reply_from_the_base_model_is_not_a_literal_colon_model_reply() {
+        let (_dir, env) = world();
+        let base = "openai-codex/test-model";
+        let selector = "openai-codex/test-model:high";
+        let frame = serde_json::json!({"id": 1, "status": 200, "body": {
+            "model": base,
+            "status": "completed",
+            "output": [{"type": "message", "content": [{"type": "output_text", "text": "a title"}]}]
+        }});
+        let exec =
+            Omp::answering(Ran::default().with_raw(format!("{{\"ready\":true}}\n{frame}\n")));
+        let timeout = std::time::Duration::from_secs(5);
+
+        let err = run_model(&exec, selector, Some(selector), "name this", timeout, &env)
+            .await
+            .unwrap_err();
+        assert!(err.message().contains("answered with a different model"));
+        let answer = run_model(&exec, selector, Some(base), "name this", timeout, &env)
+            .await
+            .unwrap();
+        assert_eq!(answer, "a title");
     }
 
     #[tokio::test]

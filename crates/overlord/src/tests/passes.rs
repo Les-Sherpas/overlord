@@ -63,6 +63,7 @@ const T0: f64 = 1_800_000_000.0;
 #[derive(Debug, Default)]
 struct Host {
     panes: Mutex<BTreeMap<String, SessionPane>>,
+    models: Mutex<BTreeMap<String, SessionModel>>,
     log: Mutex<Vec<String>>,
     /// The session host does not answer `status`.
     down: Mutex<bool>,
@@ -174,8 +175,16 @@ impl SessionHost for Host {
             .collect();
         Box::pin(async move { Ok(homes) })
     }
-    fn switch_model<'a>(&'a self, _pane: &'a str, _want: &'a SessionModel) -> BoxFuture<'a, ()> {
+    fn switch_model<'a>(
+        &'a self,
+        _pane: &'a str,
+        _want: &'a SessionModel,
+    ) -> BoxFuture<'a, SessionModel> {
         unused()
+    }
+    fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionModel>> {
+        let model = self.models.lock().unwrap().get(pane).cloned();
+        Box::pin(async move { Ok(model) })
     }
     fn fresh_session<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, String> {
         self.log.lock().unwrap().push(format!("fresh {pane}"));
@@ -624,6 +633,13 @@ fn started(fx: &Fx, slug: &str) {
 fn gate_fx(modified: f64) -> (Fx, PathBuf) {
     let fx = Fx::new();
     fx.session("Ann");
+    fx.host.models.lock().unwrap().insert(
+        "Ann".to_owned(),
+        SessionModel {
+            model: "p/worker".to_owned(),
+            thinking: Some("high".to_owned()),
+        },
+    );
     fx.ticket("a", "Ann", T0, None);
     let file = fx.world.root().join("ann.jsonl");
     fx.db()
@@ -766,6 +782,9 @@ async fn each_new_undeclared_stop_climbs_one_rung_and_a_declaration_clears_the_c
         ),
         ("p/deepseek-v4-flash", "idleness rescue", Some("a"))
     );
+    assert_eq!(over.back, "p/worker");
+    assert_eq!(over.back_effort.as_deref(), Some("high"));
+    assert!(over.back_exact);
 
     stamp(&file, T0 + 300.0);
     fx.gate(T0 + 330.0).await;
@@ -903,6 +922,46 @@ async fn rung_two_with_no_rescue_model_goes_straight_to_telling_the_user() {
         crate::store::overrides::override_of(&fx.db(), KEY, "Ann").unwrap(),
         None
     );
+}
+
+#[tokio::test]
+async fn rung_two_does_not_move_to_itself_or_move_without_a_return_pair() {
+    let rescue = "p/deepseek-v4-flash";
+    for (live, reason) in [
+        (
+            Some(rescue),
+            "the only matching rescue model is already running",
+        ),
+        (None, "no model to return to"),
+    ] {
+        let (fx, file) = gate_fx(T0 + 100.0);
+        {
+            let mut models = fx.host.models.lock().unwrap();
+            models.remove("Ann");
+            if let Some(model) = live {
+                models.insert(
+                    "Ann".to_owned(),
+                    SessionModel {
+                        model: model.to_owned(),
+                        thinking: None,
+                    },
+                );
+            }
+        }
+        *fx.ladder.catalog.lock().unwrap() = strings(&[rescue]);
+        fx.gate(T0 + 130.0).await;
+        stamp(&file, T0 + 200.0);
+        fx.gate(T0 + 230.0).await;
+        let card = fx.card("a", "undeclared-stop").unwrap();
+        assert_eq!(card.rung, 3);
+        assert!(card.detail.as_deref().unwrap().contains(reason));
+        assert!(!fx.ladder.log().iter().any(|l| l.starts_with("move ")));
+        assert!(
+            crate::store::overrides::override_of(&fx.db(), KEY, "Ann")
+                .unwrap()
+                .is_none()
+        );
+    }
 }
 
 /// A notice that reaches nobody provokes no turn, so no rung waits for one: the ladder goes on at once and tells the

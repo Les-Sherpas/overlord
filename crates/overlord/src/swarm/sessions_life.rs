@@ -105,18 +105,7 @@ pub(crate) async fn spawn_ticket_session(
     custom: Option<&crate::roles::CustomRole>,
     ticket: Option<TicketPlacing<'_>>,
 ) -> Result<Spawned, Error> {
-    let exact = !matches!(model, Some(RecordedModel::Legacy(_)));
-    let explicit = model.map(|model| {
-        let (model, effort) = match model {
-            RecordedModel::Exact { model, effort } => (model, effort),
-            RecordedModel::Legacy(model) => (model, None),
-        };
-        SessionModel {
-            model: model.to_owned(),
-            thinking: effort.map(str::to_owned),
-        }
-    });
-    let workspace = spawnable(s, key, profile, explicit).await?;
+    let workspace = spawnable(s, key, profile, model).await?;
     // No node holds a replica yet (plan T8): replica locality has nothing to match.
     let on_node = match ticket {
         None => None,
@@ -155,6 +144,7 @@ pub(crate) async fn spawn_ticket_session(
                 },
             ),
             model: chosen.clone(),
+            model_exact: workspace.model_exact,
             cwd: None,
             workspace: Some(workspace.workspace.clone()),
             node: on_node,
@@ -172,7 +162,7 @@ pub(crate) async fn spawn_ticket_session(
                     brief: Some(brief),
                     model: chosen.as_ref().map(|m| m.model.as_str()),
                     model_effort: chosen.as_ref().and_then(|m| m.thinking.as_deref()),
-                    model_exact: chosen.is_some() && exact,
+                    model_exact: workspace.model_exact,
                     ..NewSession::default()
                 },
                 s.now(),
@@ -266,6 +256,7 @@ pub(super) struct MainLaunch<'a> {
     /// The main session's name.
     pub session: &'a str,
     pub model: Option<&'a SessionModel>,
+    pub model_exact: bool,
     /// The workspace name its home's label shows.
     pub label: Option<&'a str>,
     /// The workspace's name to record; `None` keeps the recorded one.
@@ -281,6 +272,7 @@ pub(super) async fn launch_main(s: &Swarm, key: &str, m: MainLaunch<'_>) -> Resu
         cwd,
         session: main_session,
         model,
+        model_exact,
         label,
         name,
         restore,
@@ -322,9 +314,10 @@ pub(super) async fn launch_main(s: &Swarm, key: &str, m: MainLaunch<'_>) -> Resu
             main: true,
             model: model.map(|m| m.model.clone()),
             thinking: model.and_then(|m| m.thinking.clone()),
+            model_exact,
+            brief: None,
             cwd: Some(cwd.to_owned()),
             restore: restore.map(str::to_owned),
-            ..Starting::default()
         },
     )?;
     start_session(s, &home.pane, &launch).await?;
@@ -397,6 +390,7 @@ pub(crate) async fn create_with_model_choice(
             cwd: &cwd,
             session: &main_session,
             model: model.as_ref(),
+            model_exact: model.is_some(),
             label: spec.name,
             name: spec.name,
             restore: None,

@@ -83,7 +83,10 @@ fn launch_selector(picker: &Catalog, selector: &str) -> Result<Option<SessionMod
 
 /// Verify a stored model and effort independently. A literal `id:effort` must never stand in for `id`.
 pub(crate) async fn check_launch_choice(env: &Env, choice: &SessionModel) -> Result<(), Error> {
-    let picker = fetch_picker(env).await?;
+    check_choice_in_picker(&fetch_picker(env).await?, choice)
+}
+
+pub(crate) fn check_choice_in_picker(picker: &Catalog, choice: &SessionModel) -> Result<(), Error> {
     require_launch_model(
         &choice.model,
         choice.thinking.as_deref(),
@@ -91,7 +94,23 @@ pub(crate) async fn check_launch_choice(env: &Env, choice: &SessionModel) -> Res
     )
 }
 
-pub(super) async fn fetch_picker(env: &Env) -> Result<Catalog, Error> {
+/// Verify an exact choice for an inference route that still sends a single selector.
+pub(crate) async fn check_encoded_choice(env: &Env, choice: &SessionModel) -> Result<(), Error> {
+    let picker = fetch_picker(env).await?;
+    check_choice_in_picker(&picker, choice)?;
+    if let Some(effort) = &choice.thinking {
+        let selector = format!("{}:{effort}", choice.model);
+        if picker.contains_key(&selector) {
+            return Err(Error::refused(format!(
+                "ambiguous model selector {}: it now also names a literal model; choose the model and effort again",
+                repr(&selector),
+            )));
+        }
+    }
+    Ok(())
+}
+
+pub(crate) async fn fetch_picker(env: &Env) -> Result<Catalog, Error> {
     catalog::load_picker_catalog(env)
         .await
         .map_err(|e| Error::refused(e.to_string()))
@@ -168,7 +187,9 @@ pub fn validate_model(model: &str, enabled: &Catalog) -> Result<(), Error> {
 /// Resolve once from the same OMP listing that validates the selector.
 pub(super) fn resolve_enabled(model: &str, enabled: &Catalog) -> Result<SessionModel, Error> {
     let (key, level) = catalog_key(model, enabled)?;
-    Ok(resolved_choice(key, level))
+    let choice = resolved_choice(key, level);
+    check_choice_in_picker(enabled, &choice)?;
+    Ok(choice)
 }
 
 /// An explicit role effort can become invalid when the Lead changes models. A temporary move can still return
@@ -178,17 +199,23 @@ pub(crate) async fn inherited_override_back(
     env: &Env,
     live: impl Future<Output = Result<Option<SessionModel>, Error>>,
 ) -> Result<Option<SessionModel>, Error> {
-    match launch.launch(env).await {
-        Err(e @ Error::Refused { .. }) => match live.await {
-            Ok(Some(choice)) => Ok(Some(choice)),
-            Ok(None) => Err(e),
-            Err(live_error) => Err(Error::refused(format!(
+    let refusal = match launch.launch(env).await {
+        Ok(Some(choice)) => return Ok(Some(choice)),
+        Ok(None) => None,
+        Err(e @ Error::Refused { .. }) => Some(e),
+        Err(e) => return Err(e),
+    };
+    match live.await {
+        Ok(Some(choice)) => Ok(Some(choice)),
+        Ok(None) => refusal.map_or(Ok(None), Err),
+        Err(e) => match refusal {
+            Some(refusal) => Err(Error::refused(format!(
                 "{}; cannot read the running model: {}",
-                e.message(),
-                live_error.message()
+                refusal.message(),
+                e.message()
             ))),
+            None => Err(e),
         },
-        outcome => outcome,
     }
 }
 
@@ -201,6 +228,8 @@ fn resolved_choice(key: &str, level: Option<&str>) -> SessionModel {
 
 /// What a swarm verb resolves a selector to and records in a session file; tests replace both.
 pub trait SessionModels: Send + Sync + std::fmt::Debug {
+    /// Validate a stored exact ID and effort against OMP without retrying as a legacy selector.
+    fn validate_choice<'a>(&'a self, choice: &'a SessionModel) -> BoxFuture<'a, ()>;
     /// The catalog model `selector` names and its level; refuses a selector the catalog cannot resolve.
     fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, SessionModel>;
     /// Make `session` record `want`; the entry types written, none when it already did.
@@ -214,6 +243,10 @@ pub struct CatalogModels {
 }
 
 impl SessionModels for CatalogModels {
+    fn validate_choice<'a>(&'a self, choice: &'a SessionModel) -> BoxFuture<'a, ()> {
+        Box::pin(check_launch_choice(&self.env, choice))
+    }
+
     fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, SessionModel> {
         Box::pin(async move {
             let cannot = |why: &dyn std::fmt::Display| {
@@ -229,7 +262,14 @@ impl SessionModels for CatalogModels {
                 selector,
             )
             .map_err(|e| cannot(&e))?;
-            Ok(resolved_choice(key, level))
+            let choice = resolved_choice(key, level);
+            require_launch_model(
+                key,
+                choice.thinking.as_deref(),
+                picker.get(key).map(Vec::as_slice),
+            )
+            .map_err(|why| cannot(&why))?;
+            Ok(choice)
         })
     }
 

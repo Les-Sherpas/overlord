@@ -195,11 +195,12 @@ export function ScheduleForm({
               explicitEffort={selection.effort}
               fallback={`Default model (${role?.default_model ?? "role default"})`}
               listed={models.data?.models}
-              onDraftChange={form.setModelPending}
+              onPendingSelectionChange={form.setPendingSelection}
               onPickPair={(model, thinking) =>
                 form.set({ model: model === null ? null : { model, thinking } })
               }
               pending={models.isPending}
+              pendingSelection={form.pendingSelection}
               value={selection.model}
             />
           )}

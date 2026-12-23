@@ -63,6 +63,10 @@
             "null"
           ]
         },
+        "model_exact": {
+          "description": "The model is a verified catalog ID, not a legacy selector.",
+          "type": "boolean"
+        },
         "restore": {
           "type": [
             "string",

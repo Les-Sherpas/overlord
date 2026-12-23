@@ -32,7 +32,7 @@ use serde_json::{Map, Value};
 
 use super::Swarm;
 use super::hung::{PaneReader, agent_pane, session_file_now};
-use super::models::{check_launch_selector, inherited_override_back};
+use super::models::{check_launch_choice, check_launch_selector, inherited_override_back};
 use super::set_model::{CatalogSource, LiveCatalog, SetModelOptions, set_model};
 use crate::config::stored::{FALLBACK_DEFAULT, FALLBACK_OFF, FALLBACK_SETTING};
 use crate::daemon::boot::Pass;
@@ -50,7 +50,7 @@ use crate::store::sessions::main_name;
 use crate::store::sessions::{
     ListOptions, RecordedModel, list_sessions, recorded_model, standing_sessions,
 };
-use crate::store::stored::stored_text;
+use crate::store::stored::{ModelValue, model_value_of};
 use crate::store::tickets::open_of_session;
 use crate::store::workspaces::workspace_keys;
 
@@ -61,16 +61,26 @@ pub const FRESH_SECONDS: f64 = 3600.0;
 const FALLBACK_MESSAGE_UTF16: usize = 200;
 
 /// The model the workspace falls back to, or none when `model.fallback` is `off`.
-pub fn fallback_model(db: &Db, key: &str) -> Result<Option<String>, Error> {
-    let v = stored_text(db, key, FALLBACK_SETTING, FALLBACK_DEFAULT)?;
-    let v = v.trim();
-    Ok(if v == FALLBACK_OFF {
-        None
-    } else if v.is_empty() {
-        Some(FALLBACK_DEFAULT.to_owned())
-    } else {
-        Some(v.to_owned())
-    })
+pub(crate) fn fallback_model(db: &Db, key: &str) -> Result<Option<ModelValue>, Error> {
+    if let Some(mut row) = model_value_of(db, key, FALLBACK_SETTING)? {
+        let value = row.value.trim();
+        if value == FALLBACK_OFF {
+            return Ok(None);
+        }
+        if !value.is_empty() {
+            if value.len() != row.value.len() {
+                let start = row.value.len() - row.value.trim_start().len();
+                let end = start + value.len();
+                row.value.truncate(end);
+                row.value.replace_range(..start, "");
+            }
+            return Ok(Some(row));
+        }
+    }
+    Ok(Some(ModelValue {
+        value: FALLBACK_DEFAULT.to_owned(),
+        choice: None,
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -362,9 +372,13 @@ pub type FallbackEpisodes = HashMap<String, FallbackEpisode>;
 
 /// What the pass reads and does beyond the db and the notices: production's is [`SwarmFallback`].
 pub(crate) trait FallbackOps: PaneReader {
-    /// The exact model and effort a fallback selector can run on the current catalog.
-    fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, SessionModel>;
-    /// The live model and effort before changing it, when the configured role is no longer launchable.
+    /// Validate an exact stored choice, or resolve the selector of a legacy setting.
+    fn resolve<'a>(
+        &'a self,
+        selector: &'a str,
+        choice: Option<SessionModel>,
+    ) -> BoxFuture<'a, SessionModel>;
+    /// The pair currently running, when no inherited pair is available to restore.
     fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionModel>>;
     /// set-model to `model`, recording nothing on the session's row (`store::overrides` holds the move); an error is
     /// logged for the main session, and nothing moves that refusal again.
@@ -562,11 +576,13 @@ impl Run<'_> {
         &self,
         agent: &Session,
         r: &Refusal,
-        fallback: &str,
+        fallback: ModelValue,
         covered: bool,
     ) -> Result<FallbackEpisode, Error> {
         let key = self.key;
-        let target = match self.ops.resolve(fallback).await {
+        let ModelValue { value, choice } = fallback;
+        let fallback = value.as_str();
+        let target = match self.ops.resolve(fallback, choice).await {
             Ok(t) => t,
             Err(e) => {
                 let why = e.message().to_owned();
@@ -614,7 +630,15 @@ impl Run<'_> {
                 )
                 .await
                 {
-                    Ok(choice) => choice,
+                    Ok(Some(choice)) => choice,
+                    Ok(None) => {
+                        return Ok(FallbackEpisode::not_moved(
+                            agent,
+                            r,
+                            "not moved",
+                            "No model to return to. Not retried.".to_owned(),
+                        ));
+                    }
                     Err(e @ Error::Refused { .. }) => {
                         return Ok(FallbackEpisode::not_moved(
                             agent,
@@ -625,13 +649,7 @@ impl Run<'_> {
                     }
                     Err(e) => return Err(e),
                 };
-                inherited.as_ref().map_or(
-                    RecordedModel::Exact {
-                        model: &r.model,
-                        effort: None,
-                    },
-                    RecordedModel::from,
-                )
+                RecordedModel::from(&inherited)
             }
         };
         let thread = if agent.profile.is_ticket_session() {
@@ -805,10 +823,11 @@ impl Run<'_> {
             return Ok(());
         }
         let db = lock(self.db);
-        // A row that still records the fallback the override names is one an earlier fallback rewrote (migration 20's
-        // backfill): it takes back what it held before the move, its own model or none when it inherits, so the next
-        // ticket starts on that model and not on the fallback again.
-        if agent.thinking.is_none()
+        // Only repair a legacy row whose model the old fallback rewrote (migration 20's backfill).
+        // An exact model ID can happen to equal the fallback's legacy label without being the same choice.
+        if !agent.model_exact
+            && agent.thinking.is_none()
+            && over.configured.as_deref() != Some(over.model.as_str())
             && recorded_model(&db, self.key, &agent.name)?.as_deref() == Some(over.model.as_str())
         {
             sessions::set_model(&db, self.key, &agent.name, over.configured.as_deref())?;
@@ -869,18 +888,17 @@ impl Run<'_> {
             }
             episodes.remove(&id);
         }
-        let fallback = fallback_model(&lock(self.db), self.key)?;
-        let (Some(r), Some(fallback)) = (r, fallback) else {
+        let Some(r) = r.filter(|refusal| !refusal.moved) else {
             return Ok(());
         };
-        if r.moved {
+        let Some(fallback) = fallback_model(&lock(self.db), self.key)? else {
             return Ok(());
-        }
+        };
         // The override covers the refusal it moved, and no other: a fresh entry on another model (a mid-ticket
         // respawn started the session on its own again) is moved once more, and the override recorded anew.
         let covered = override_of(&lock(self.db), self.key, &agent.name)?
             .is_some_and(|o| r.since <= o.since || r.model == o.model);
-        let handled = self.handle(agent, &r, &fallback, covered).await?;
+        let handled = self.handle(agent, &r, fallback, covered).await?;
         if handled.session.is_some() {
             out.moved.push(agent.name.clone());
         }
@@ -965,8 +983,19 @@ impl PaneReader for SwarmFallback<'_> {
 }
 
 impl FallbackOps for SwarmFallback<'_> {
-    fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, SessionModel> {
-        Box::pin(check_launch_selector(&self.swarm.env, selector))
+    fn resolve<'a>(
+        &'a self,
+        selector: &'a str,
+        choice: Option<SessionModel>,
+    ) -> BoxFuture<'a, SessionModel> {
+        Box::pin(async move {
+            if let Some(choice) = choice {
+                check_launch_choice(&self.swarm.env, &choice).await?;
+                Ok(choice)
+            } else {
+                check_launch_selector(&self.swarm.env, selector).await
+            }
+        })
     }
 
     fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionModel>> {

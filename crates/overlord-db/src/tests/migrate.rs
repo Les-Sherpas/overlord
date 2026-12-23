@@ -2462,6 +2462,27 @@ fn step_53_drops_the_strikes_and_their_candidates() {
     assert_eq!(count(&c, "SELECT count(*) FROM settings"), 1);
 }
 
+#[test]
+fn a_fallback_row_from_before_exact_choices_remains_legacy_after_migration() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..150]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO settings (workspace, id, value, updated_ts)
+         VALUES ('/w', 'model.fallback', 'p/m:high', 1);",
+    )
+    .unwrap();
+    migrate(&c, MIGRATIONS).unwrap();
+    let setting: (String, Option<String>) = c
+        .query_row(
+            "SELECT value, model_choice FROM settings WHERE workspace='/w' AND id='model.fallback'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!(setting, ("p/m:high".to_owned(), None));
+}
+
 /// Step 61: a slot keeps its head's CI reading, and the supervisor may record a `ci-red` push.
 #[test]
 fn step_61_adds_the_slots_ci_columns_and_the_ci_red_push_kind() {

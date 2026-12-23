@@ -3,12 +3,15 @@ import {
   deleteApiSettingsById,
   postApiSettingsByIdRemove,
   putApiSettingsById,
+  putApiSettingsByIdModel,
 } from "../client/sdk.gen";
-import type { SettingBody } from "../client/types.gen";
+import type { SessionModel } from "../client/types.gen";
 import { invalidateSettings } from "./query";
 
 /** A write before it runs: a value, or the default given back. */
-export type SettingChange = ({ readonly unset: false } & SettingBody) | { readonly unset: true };
+export type SettingChange =
+  | { readonly unset: false; readonly value: string; readonly modelChoice?: SessionModel }
+  | { readonly unset: true };
 
 /**
  * One setting's write: the value, or `unset` for the default. Another row's `when` may read this one, so the whole page
@@ -30,8 +33,9 @@ export function useWriteSetting(
       if (change.unset) {
         return (await deleteApiSettingsById(target)).data;
       }
-      const { unset: _, ...body } = change;
-      return (await putApiSettingsById({ ...target, body })).data;
+      return change.modelChoice === undefined
+        ? (await putApiSettingsById({ ...target, body: { value: change.value } })).data
+        : (await putApiSettingsByIdModel({ ...target, body: change.modelChoice })).data;
     },
     onMutate: callbacks.onMutate,
     onSuccess: async () => {

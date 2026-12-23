@@ -637,7 +637,7 @@ async fn serve(
         restart::take_back(&db, &hostname());
         retire_legacy_homes(&rt, &hosting).await;
         // Bound, and only now: a relaunched omp child reaches `/api/mcp` at its start.
-        hosting.resume();
+        hosting.resume().await;
         tracing::info!("overlordd: up, {consumers} consumers");
         // The signal stops the children at once, before the loops end their pass; so does the user's restart, and an
         // upgrade's stop that no restart followed within `QUIESCE_GRACE`: overlordd then exits by itself and its

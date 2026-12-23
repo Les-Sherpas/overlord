@@ -20,9 +20,10 @@ use super::store::{
     repo_row,
 };
 use crate::locks::lock;
-use crate::model::OneShot;
+use crate::model::{OneShot, complete_stored};
 use crate::notice::{Notice, OVERLORD};
 use crate::prompts::effective;
+use crate::store::stored::ModelValue;
 
 /// One model call's budget: a batch is at most `BATCH_BYTES` of files.
 pub const TIMEOUT: Duration = Duration::from_millis(300_000);
@@ -119,8 +120,9 @@ async fn attempt(
         say(repo, &format!("copied from {twin}"));
         return Ok(());
     }
-    reached.model = footprint_model(&lock(db), key)?;
-    let model = reached.model.clone();
+    let ModelValue { value, choice } = footprint_model(&lock(db), key)?;
+    reached.model = value;
+    let model = reached.model.as_str();
     let (kept, left) = readable(&files);
     if left > 0 {
         say(repo, &format!("{left} command files too large to read"));
@@ -128,13 +130,18 @@ async fn attempt(
     let mut ranked: Vec<RankedRow> = Vec::new();
     let contents = read_blobs(exec, repo, &kept).await?;
     for batch in batches(&kept, &contents) {
-        let reply = deps
-            .model
-            .complete(&model, &prompt(&template, &batch), TIMEOUT, &deps.env)
-            .await?;
+        let reply = complete_stored(
+            &*deps.model,
+            model,
+            choice.as_ref(),
+            &prompt(&template, &batch),
+            TIMEOUT,
+            &deps.env,
+        )
+        .await?;
         ranked.extend(parse_reply(&reply, &batch)?);
     }
-    record_ready(&lock(db), repo, &fp, &model, Some(&ranked), (deps.now)())?;
+    record_ready(&lock(db), repo, &fp, model, Some(&ranked), (deps.now)())?;
     say(
         repo,
         &format!("ready, {} commands ranked by {model}", ranked.len()),

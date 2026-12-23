@@ -16,6 +16,7 @@ export function ModelControl(props: ControlProps) {
           "aria-invalid": props.error === undefined ? undefined : true,
           "aria-label": props.row.label,
         }}
+        catalogModels={field.catalogModels}
         disabled={props.disabled}
         efforts={field.efforts}
         explicitEffort={field.effort}
@@ -24,8 +25,8 @@ export function ModelControl(props: ControlProps) {
         off={field.off}
         onPickPair={field.pick}
         pending={field.loading}
+        storesSelector={field.storesSelector}
         unforced={field.unforced}
-        storesSelector
         value={field.model}
       />
       {field.hint === null ? null : (

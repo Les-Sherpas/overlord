@@ -78,9 +78,9 @@ pub struct SetModelOptions {
     pub stop: Option<Arc<StopFn>>,
     /// A restart stops a running agent and relaunches it, instead of refusing.
     pub force: bool,
-    /// The enabled catalog `model` is validated against, before the pane is touched; none validates nothing.
+    /// Resolve a supplied selector from this enabled catalog before touching the pane.
     pub catalog: Option<Arc<dyn CatalogSource>>,
-    /// Relaunch on the model the running agent was started with, recording nothing: the hung-session pass's restart.
+    /// Relaunch on the saved exact choice or the running agent's startup model, recording nothing.
     pub keep: bool,
     /// Switch the agent in place but record nothing on its row: the provider fallback's temporary override, which the
     /// session's own model outlives.
@@ -214,9 +214,7 @@ impl Recording {
     }
 }
 
-/// The session has no agent to stop: its home is gone or runs no child. Record the model (unless the move is
-/// [`Recording::Temporary`] or [`Recording::Keep`]), then bring it back as a restore pass would (`restore_one`).
-/// Refused when it still cannot start, with the model recorded all the same.
+/// Bring back a stopped session through restore, which uses its permanent row. A temporary switch requires a live agent.
 async fn bring_back(
     s: &Swarm,
     key: &str,
@@ -226,6 +224,11 @@ async fn bring_back(
     resolved: Option<&SessionModel>,
     why: &str,
 ) -> Result<Value, Error> {
+    if recording == Recording::Temporary {
+        return Err(Error::refused(format!(
+            "{why}; cannot temporarily switch a stopped session"
+        )));
+    }
     record_model(s, key, name, recording.choice(Some(model), resolved))?;
     let out = match restore_one(s, key, name).await {
         Ok(out) => out,
@@ -293,10 +296,14 @@ async fn live_target(
     }
     let target = relaunch_target(&s.db(), key, name, s.now())?;
     let named = match (&options.exact_effort, &options.catalog) {
-        (Some(effort), _) => Some(SessionModel {
-            model: model.to_owned(),
-            thinking: Some(effort.clone()),
-        }),
+        (Some(effort), _) => {
+            let choice = SessionModel {
+                model: model.to_owned(),
+                thinking: (effort != "inherit").then(|| effort.clone()),
+            };
+            s.models.validate_choice(&choice).await?;
+            Some(choice)
+        }
         (None, Some(catalog)) if !model.is_empty() => {
             Some(resolve_enabled(model, &catalog.catalog().await?)?)
         }
@@ -351,11 +358,13 @@ async fn switch_in_place(
     s: &Swarm,
     run: &Running<'_>,
     want: &SessionModel,
-    record: Option<RecordedModel<'_>>,
+    requested: &str,
+    recording: Recording,
 ) -> Result<Value, Error> {
-    s.host.switch_model(&run.pane_id, want).await?;
+    let applied = s.host.switch_model(&run.pane_id, want).await?;
+    let record = recording.choice(Some(requested), Some(&applied));
     record_model(s, run.key, run.name, record)?;
-    let launched = want.label();
+    let launched = applied.label();
     tracing::info!(
         "set-model {} in {} switched to {launched} in place, pid {}",
         run.name,
@@ -377,6 +386,7 @@ async fn stop_and_relaunch(
     s: &Swarm,
     run: &Running<'_>,
     launch: Option<&SessionModel>,
+    model_exact: bool,
     record: Option<RecordedModel<'_>>,
     options: &SetModelOptions,
 ) -> Result<Value, Error> {
@@ -398,6 +408,7 @@ async fn stop_and_relaunch(
         target: &run.target,
         pane: &run.pane_id,
         session: &run.session,
+        model_exact,
     };
     let (back, recorded) = relaunch(s, &seat, launch, timeout).await?;
     let launched = launch.map_or_else(String::new, SessionModel::label);
@@ -452,6 +463,12 @@ async fn relaunch_model(
                 named,
             } => (target, pane_id, program, session, named),
         };
+    // Asking for the foreground can wake a hibernated child.
+    let saved = if keep {
+        recorded_choice(s, key, name, &target).await?
+    } else {
+        None
+    };
     let running = agent_pid(s.host.as_ref(), &pane_id).await?;
     let pid = running.as_ref().map(|r| r.pid);
     if program.is_none() && pid.is_none() {
@@ -478,20 +495,23 @@ async fn relaunch_model(
         session,
         pid,
     };
-    let launch = if keep {
-        match running.as_ref().and_then(|r| argv_selection(&r.argv)) {
-            Some(choice) => resolve_argv_model(s, choice).await.map(Some)?,
-            None if model.is_empty() => None,
-            None => requested_model(s, key, name, &run.target, model, named).await?,
+    let (launch, model_exact) = if keep {
+        match saved {
+            Some((choice, true)) => (Some(choice), true),
+            _ => match running.as_ref().and_then(|r| argv_selection(&r.argv)) {
+                Some(choice) => (Some(resolve_argv_model(s, choice).await?), false),
+                None if model.is_empty() => (None, false),
+                None => requested_model(s, key, name, &run.target, model, named).await?,
+            },
         }
     } else {
         requested_model(s, key, name, &run.target, model, named).await?
     };
-    let record = recording.choice(Some(model), launch.as_ref());
     if !keep && let Some(want) = &launch {
-        return switch_in_place(s, &run, want, record).await;
+        return switch_in_place(s, &run, want, model, recording).await;
     }
-    stop_and_relaunch(s, &run, launch.as_ref(), record, options).await
+    let record = recording.choice(Some(model), launch.as_ref());
+    stop_and_relaunch(s, &run, launch.as_ref(), model_exact, record, options).await
 }
 
 /// Switch through OMP and clear a previously recorded temporary fallback on a manual switch.
@@ -504,7 +524,7 @@ pub async fn set_model(
 ) -> Result<Value, Error> {
     let out = relaunch_model(s, key, name, model, options).await?;
     // A model set by hand is permanent: the provider fallback's override is over, whatever it covered.
-    if !options.temporary {
+    if !options.keep && !options.temporary {
         drop_override(&s.db(), key, name)?;
     }
     Ok(out)
@@ -517,7 +537,7 @@ async fn inherited_model(
     key: &str,
     name: &str,
     t: &Target,
-) -> Result<Option<SessionModel>, Error> {
+) -> Result<(Option<SessionModel>, bool), Error> {
     let launch = {
         let db = s.db();
         let role = match t.profile {
@@ -528,7 +548,7 @@ async fn inherited_model(
         };
         RoleLaunch::read(&db, key, role)?
     };
-    launch.launch(&s.env).await
+    launch.launch_with_provenance(&s.env).await
 }
 
 async fn requested_model(
@@ -538,11 +558,15 @@ async fn requested_model(
     target: &Target,
     model: &str,
     named: Option<SessionModel>,
-) -> Result<Option<SessionModel>, Error> {
+) -> Result<(Option<SessionModel>, bool), Error> {
     match named {
-        Some(choice) => Ok(Some(choice)),
+        Some(choice) => Ok((Some(choice), true)),
         None if model.is_empty() => inherited_model(s, key, name, target).await,
-        None => s.models.resolve(model).await.map(Some),
+        None => {
+            let choice = s.models.resolve(model).await?;
+            let exact = choice.model.contains('/');
+            Ok((Some(choice), exact))
+        }
     }
 }
 
@@ -555,7 +579,9 @@ fn argv_selection(argv: &[String]) -> Option<SessionModel> {
 
 async fn resolve_argv_model(s: &Swarm, choice: SessionModel) -> Result<SessionModel, Error> {
     // Older launches encoded effort in the selector. A separately supplied effort makes the ID opaque.
+    // Unqualified legacy selectors go to OMP as-is.
     if choice.thinking.is_none()
+        && choice.model.contains('/')
         && choice
             .model
             .rsplit_once(':')
@@ -567,15 +593,13 @@ async fn resolve_argv_model(s: &Swarm, choice: SessionModel) -> Result<SessionMo
     }
 }
 
-/// A saved exact choice tracks live switches that do not rewrite the running process's argv. A legacy row still
-/// yields to the running agent's arguments when they name a model, and a row without a model inherits its role.
-async fn restart_model(
+/// Read the saved choice, refusing an exact pair that no longer exists before the caller can stop or start a child.
+async fn recorded_choice(
     s: &Swarm,
     key: &str,
     name: &str,
     target: &Target,
-    running: Option<&AgentProcess>,
-) -> Result<Option<SessionModel>, Error> {
+) -> Result<Option<(SessionModel, bool)>, Error> {
     let row = {
         let db = s.db();
         match target.profile {
@@ -583,7 +607,7 @@ async fn restart_model(
             Some(_) => read_session(&db, key, name)?,
         }
     };
-    let recorded = row.and_then(
+    let choice = row.and_then(
         |Session {
              model,
              model_effort,
@@ -602,14 +626,33 @@ async fn restart_model(
             })
         },
     );
-    match recorded {
-        Some((choice, true)) => Ok(Some(choice)),
-        Some((choice, false)) => {
-            if let Some(choice) = running.and_then(|r| argv_selection(&r.argv)) {
-                return resolve_argv_model(s, choice).await.map(Some);
+    if let Some((choice, true)) = &choice {
+        s.models.validate_choice(choice).await?;
+    }
+    Ok(choice)
+}
+
+/// A saved exact choice tracks live switches that do not rewrite the running process's argv. A legacy row still
+/// yields to the running agent's arguments when they name a model, and a row without a model inherits its role.
+async fn restart_model(
+    s: &Swarm,
+    key: &str,
+    name: &str,
+    target: &Target,
+    saved: Option<(SessionModel, bool)>,
+    running: Option<&AgentProcess>,
+) -> Result<(Option<SessionModel>, bool), Error> {
+    match saved {
+        Some((choice, true)) => Ok((Some(choice), true)),
+        Some((choice, false)) => match running.and_then(|r| argv_selection(&r.argv)) {
+            Some(choice) => Ok((Some(resolve_argv_model(s, choice).await?), false)),
+            None if choice.model.contains('/') => {
+                let choice = s.models.resolve(&choice.model).await?;
+                let exact = choice.model.contains('/');
+                Ok((Some(choice), exact))
             }
-            s.models.resolve(&choice.model).await.map(Some)
-        }
+            None => Ok((Some(choice), false)),
+        },
         // Clearing the override switches the running model without touching the old process's argv.
         None => inherited_model(s, key, name, target).await,
     }
@@ -645,6 +688,12 @@ pub async fn restart_session(
                 named,
             } => (target, pane_id, program, session, named),
         };
+    // Asking for the foreground can wake a hibernated child.
+    let saved = if model.is_none() {
+        recorded_choice(s, key, name, &target).await?
+    } else {
+        None
+    };
     let running = agent_pid(s.host.as_ref(), &pane_id).await?;
     let pid = running.as_ref().map(|r| r.pid);
     if pid.is_some() || program.is_some() {
@@ -671,12 +720,12 @@ pub async fn restart_session(
             session,
             pid: running.pid,
         };
-        let launch = match model {
+        let (launch, model_exact) = match model {
             Some(model) => requested_model(s, key, name, &run.target, model, named).await?,
-            None => restart_model(s, key, name, &run.target, Some(&running)).await?,
+            None => restart_model(s, key, name, &run.target, saved, Some(&running)).await?,
         };
         let record = recording.choice(model, launch.as_ref());
-        return stop_and_relaunch(s, &run, launch.as_ref(), record, options).await;
+        return stop_and_relaunch(s, &run, launch.as_ref(), model_exact, record, options).await;
     }
     let session = match session {
         Some(session) => Some(session),
@@ -687,9 +736,9 @@ pub async fn restart_session(
             "no session recorded for {name}; nothing to restore"
         )));
     };
-    let launch = match model {
+    let (launch, model_exact) = match model {
         Some(model) => requested_model(s, key, name, &target, model, named).await?,
-        None => restart_model(s, key, name, &target, None).await?,
+        None => restart_model(s, key, name, &target, saved, None).await?,
     };
     let launch = launch.as_ref();
     record_model(s, key, name, recording.choice(model, launch))?;
@@ -700,6 +749,7 @@ pub async fn restart_session(
         target: &target,
         pane: &pane_id,
         session: &session,
+        model_exact,
     };
     let (back, recorded) = relaunch(s, &seat, launch, timeout).await?;
     let launched = launch.map_or_else(String::new, SessionModel::label);
@@ -751,6 +801,7 @@ struct Seat<'a> {
     pane: &'a str,
     /// The agent's session file.
     session: &'a str,
+    model_exact: bool,
 }
 
 /// Start the agent on the seat's session and `model` in its pane, no agent having the session open, and wait for it.
@@ -768,6 +819,7 @@ async fn relaunch(
         target,
         pane,
         session,
+        model_exact,
     } = *seat;
     // The agent writes no session file before its first assistant message, so a session path can name a file that was
     // never there: nothing can resume from it, and it has no model to record.
@@ -779,7 +831,7 @@ async fn relaunch(
     start_session(
         s,
         pane,
-        &start_launch(s, key, name, target, selection, Some(session))?,
+        &start_launch(s, key, name, target, selection, model_exact, Some(session))?,
     )
     .await?;
     let window = if missing {
@@ -800,7 +852,7 @@ async fn relaunch(
             start_session(
                 s,
                 pane,
-                &start_launch(s, key, name, target, selection, None)?,
+                &start_launch(s, key, name, target, selection, model_exact, None)?,
             )
             .await?;
             match await_relaunch(s, pane, None, selection, timeout).await {
@@ -842,6 +894,7 @@ fn start_launch(
     name: &str,
     target: &Target,
     selection: Option<&SessionModel>,
+    model_exact: bool,
     session: Option<&str>,
 ) -> Result<Launch, Error> {
     let state = s.state_dir()?;
@@ -870,6 +923,7 @@ fn start_launch(
             brief: brief.as_deref(),
             model: selection.map(|selection| selection.model.clone()),
             thinking: selection.and_then(|selection| selection.thinking.clone()),
+            model_exact,
             cwd,
             restore: session.map(str::to_owned),
         },

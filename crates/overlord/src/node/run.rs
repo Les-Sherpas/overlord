@@ -270,7 +270,7 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
         &env,
     );
     let _ = sessions.set(Arc::clone(&node));
-    hosting.resume();
+    hosting.resume().await;
     let signals = crate::daemon::signals()?;
     let stop = async {
         tokio::select! {

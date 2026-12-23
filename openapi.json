@@ -10014,7 +10014,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/SettingBody"
+                "$ref": "#/components/schemas/ValueBody"
               }
             }
           },
@@ -10127,6 +10127,125 @@
             }
           }
         ]
+      }
+    },
+    "/api/settings/{id}/model": {
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The model setting after applying an exact choice",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingRow"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The choice or path does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The setting, model or effort is unavailable on the execution route",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The setting is Vigie's and Vigie does not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionModel"
+              }
+            }
+          },
+          "required": true
+        }
       }
     },
     "/api/settings/{id}/remove": {
@@ -27932,6 +28051,13 @@
             },
             "description": "Models the OMP gateway marks as unable to call tools."
           },
+          "no_messages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Catalog IDs that cannot be represented by the Messages transport's model selector."
+          },
           "efforts": {
             "type": "object",
             "description": "OMP picker levels in display order, by exact model ID. An empty list means no adjustable effort.",
@@ -35232,21 +35358,6 @@
           }
         }
       },
-      "SettingBody": {
-        "type": "object",
-        "description": "A setting still stores its existing text. Model pickers also attest the exact choice that text means.",
-        "required": [
-          "value"
-        ],
-        "properties": {
-          "value": {
-            "type": "string"
-          },
-          "modelChoice": {
-            "$ref": "#/components/schemas/SessionModel"
-          }
-        }
-      },
       "SettingDecl": {
         "oneOf": [
           {
@@ -35542,6 +35653,13 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/SettingRow"
+            }
+          },
+          "modelChoices": {
+            "type": "object",
+            "description": "Exact choices for the settings stored by Overlord, absent on legacy text writes.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SessionModel"
             }
           }
         }

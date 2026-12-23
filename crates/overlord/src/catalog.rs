@@ -401,12 +401,7 @@ async fn gateway_model_keys(
     select: impl Fn(&Value) -> bool,
 ) -> Result<BTreeSet<String>, String> {
     let program = omp_program(env);
-    let (call, _cwd) = catalog_call(
-        env,
-        &program,
-        &["auth-gateway", "stdio", "--exact-model"],
-        None,
-    )?;
+    let (call, _cwd) = catalog_call(env, &program, &["auth-gateway", "stdio"], None)?;
     let request = serde_json::json!({"id": 1, "path": "/v1/pi/models", "method": "GET"});
     let stdout = catalog_stdout(exec, &call.stdin(format!("{request}\n")), &program).await?;
     let frame = stdout

@@ -23,6 +23,9 @@ pub struct SpawnSpec {
     /// Configured thinking selector, separate from the model. When absent, the model may be a legacy selector.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thinking: Option<String>,
+    /// The model is a verified catalog ID, not a legacy selector.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_exact: bool,
     pub restore: Option<String>,
     /// The one file appended to the system prompt: the common prompt, then the session's profile (the agent keeps only
     /// the last `--append-system-prompt`).
@@ -62,6 +65,7 @@ impl SpawnSpec {
             label: None,
             model: None,
             thinking: None,
+            model_exact: false,
             restore: None,
             append_system_prompt: Vec::new(),
             config: Vec::new(),
@@ -101,7 +105,7 @@ pub struct SessionStatus {
     /// omp does not, and a session host older than the field never says it.
     #[serde(default)]
     pub composer_predictions: bool,
-    /// Why the session host stopped restarting its agent: it died too many times in a row, never ready for a minute.
+    /// Why the session host stopped restarting its agent: repeated early exits or an unavailable saved model choice.
     /// `None` while it runs or may still restart, and from a session host older than the field. A start clears it.
     #[serde(default)]
     pub failed: Option<String>,
@@ -488,7 +492,7 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_model_selector_round_trips_without_adding_a_thinking_field() {
+    fn a_legacy_model_selector_round_trips_without_exact_provenance() {
         let wire = json!({
             "session": "A", "cwd": null, "env": {}, "label": null, "model": "p/m:high",
             "restore": null, "appendSystemPrompt": [],
@@ -496,6 +500,20 @@ mod tests {
         let spec: SpawnSpec = serde_json::from_value(wire.clone()).unwrap();
         assert_eq!(spec.model.as_deref(), Some("p/m:high"));
         assert_eq!(spec.thinking, None);
+        assert!(!spec.model_exact);
+        assert_eq!(serde_json::to_value(spec).unwrap(), wire);
+    }
+
+    #[test]
+    fn an_exact_literal_model_round_trips_without_an_explicit_effort() {
+        let wire = json!({
+            "session": "A", "cwd": null, "env": {}, "label": null, "model": "p/m:high",
+            "model_exact": true, "restore": null, "appendSystemPrompt": [],
+        });
+        let spec: SpawnSpec = serde_json::from_value(wire.clone()).unwrap();
+        assert_eq!(spec.model.as_deref(), Some("p/m:high"));
+        assert_eq!(spec.thinking, None);
+        assert!(spec.model_exact);
         assert_eq!(serde_json::to_value(spec).unwrap(), wire);
     }
 

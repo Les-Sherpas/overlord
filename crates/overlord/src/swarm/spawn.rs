@@ -20,7 +20,9 @@ use crate::profile::{Profile, profile_mark};
 use crate::role_models::RoleLaunch;
 use crate::session_files::session::SessionModel;
 use crate::session_host::{Home, PROGRAM};
-use crate::store::sessions::{NewSession, live_standing, main_name, main_session, record_standing};
+use crate::store::sessions::{
+    NewSession, RecordedModel, live_standing, main_name, main_session, record_standing,
+};
 use crate::store::workspaces::{Workspace, read_workspace, workspace_label};
 use crate::vocab::vocabulary;
 
@@ -51,6 +53,7 @@ pub struct LaunchOptions {
     pub name: String,
     pub label: String,
     pub model: Option<SessionModel>,
+    pub model_exact: bool,
     /// The workspace's directory a special role starts in; a session starts in its own (`session_dir`).
     pub cwd: Option<String>,
     /// The workspace row; read when none.
@@ -159,6 +162,7 @@ pub async fn launch_session(
                 brief: Some(&brief),
                 model: o.model.as_ref().map(|m| m.model.clone()),
                 thinking: o.model.as_ref().and_then(|m| m.thinking.clone()),
+                model_exact: o.model_exact,
                 cwd: is_session.then(|| dir.clone()),
                 restore: None,
             },
@@ -181,15 +185,16 @@ pub struct Spawnable {
     pub main: String,
     pub cwd: String,
     pub model: Option<SessionModel>,
+    pub model_exact: bool,
 }
 
 /// The workspace row, its cwd (`workspace_cwd`) checked before anything spawns, and `profile`'s model: the special roles
 /// start there, while a session starts in its own directory, never in a checkout.
-pub async fn spawnable(
+pub(crate) async fn spawnable(
     s: &Swarm,
     key: &str,
     profile: Profile,
-    model: Option<SessionModel>,
+    model: Option<RecordedModel<'_>>,
 ) -> Result<Spawnable, Error> {
     let state = s.state_dir()?;
     let (workspace, main, launch) = {
@@ -209,15 +214,30 @@ pub async fn spawnable(
         (workspace, main.name, launch)
     };
     let cwd = workspace_cwd(key, workspace.cwd.as_deref(), state.path())?;
-    let model = match launch {
-        Some(launch) => launch.launch(&s.env).await?,
-        None => model,
+    let (model, model_exact) = match (model, launch) {
+        (Some(RecordedModel::Exact { model, effort }), _) => (
+            Some(SessionModel {
+                model: model.to_owned(),
+                thinking: effort.map(str::to_owned),
+            }),
+            true,
+        ),
+        (Some(RecordedModel::Legacy(model)), _) => (
+            Some(SessionModel {
+                model: model.to_owned(),
+                thinking: None,
+            }),
+            false,
+        ),
+        (None, Some(launch)) => launch.launch_with_provenance(&s.env).await?,
+        (None, None) => (None, false),
     };
     Ok(Spawnable {
         workspace,
         main,
         cwd,
         model,
+        model_exact,
     })
 }
 
@@ -276,10 +296,7 @@ pub async fn spawn_special(
     spec: &SpecialSpawn<'_>,
 ) -> Result<SpawnedSpecial, Error> {
     let profile = spec.profile;
-    let model = spec.model.map(|model| SessionModel {
-        model: model.to_owned(),
-        thinking: None,
-    });
+    let model = spec.model.map(RecordedModel::Legacy);
     let r = spawnable(s, key, profile, model).await?;
     let old = live_standing(&s.db(), key, profile)?;
     let who = profile.name();
@@ -306,6 +323,7 @@ pub async fn spawn_special(
             name: name.to_owned(),
             label,
             model: model.clone(),
+            model_exact: r.model_exact,
             cwd: Some(r.cwd.clone()),
             workspace: Some(r.workspace.clone()),
             node: None,
@@ -326,7 +344,7 @@ pub async fn spawn_special(
                         brief: Some(brief),
                         model: model.as_ref().map(|m| m.model.as_str()),
                         model_effort: model.as_ref().and_then(|m| m.thinking.as_deref()),
-                        model_exact: model.is_some() && spec.model.is_none(),
+                        model_exact: r.model_exact,
                     },
                     now,
                 )?;

@@ -6,7 +6,11 @@ import { createContext, useState } from "react";
  * What a model field names as the model it falls back to: the main session's row's value (empty: the agent's default) and the
  * workspace's words. The page provides it from every row, which a row alone does not hold.
  */
-export const MainModel = createContext<{ readonly main: string; readonly vocab: Vocab }>({
+export const MainModel = createContext<{
+  readonly main: string;
+  readonly modelChoices?: Readonly<Record<string, SessionModel>> | undefined;
+  readonly vocab: Vocab;
+}>({
   main: "",
   vocab: NO_VOCAB,
 });

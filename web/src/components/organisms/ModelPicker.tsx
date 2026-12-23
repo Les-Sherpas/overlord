@@ -5,9 +5,10 @@ import {
   type ModelGroup,
   modelName,
   modelSelection,
+  type PendingSelection,
   splitModelSelection,
 } from "@overlord/core/models";
-import { type ReactNode, useEffect, useId, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import {
   Select,
@@ -71,53 +72,21 @@ export function EffortPicker({
   const id = useId();
   const valid =
     value === null || (levels?.includes(value) === true && !conflicting?.includes(value));
-  const items = (levels ?? []).map((level) => ({ label: level, value: level }));
-  if (levels?.length && unsetLabel !== undefined) {
-    items.push({ label: unsetLabel, value: NO_OVERRIDE });
-  }
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
       <span className="text-sm" id={id}>
         Effort
       </span>
       {levels?.length ? (
-        <Select
-          items={items}
+        <EffortSelect
+          conflicting={conflicting}
+          disabled={disabled}
+          id={id}
+          levels={levels}
+          onPick={onPick}
+          unsetLabel={unsetLabel}
           value={valid ? (value ?? (unsetLabel === undefined ? null : NO_OVERRIDE)) : null}
-          onValueChange={(next, details) => {
-            // Base UI also reports a removed option via onValueChange, resetting it
-            // to the initial value. Only a pointer or keyboard item press is a write.
-            if (details.reason !== "item-press") {
-              details.cancel();
-              return;
-            }
-            if (next === NO_OVERRIDE && unsetLabel !== undefined) {
-              onPick(null);
-            } else if (
-              typeof next === "string" &&
-              levels.includes(next) &&
-              !conflicting?.includes(next)
-            ) {
-              onPick(next);
-            }
-          }}
-        >
-          <SelectTrigger aria-labelledby={id} className="min-w-0 max-w-full" disabled={disabled}>
-            <SelectValue placeholder="Choose effort" />
-          </SelectTrigger>
-          <SelectContent align="start">
-            {items.map((item) => (
-              <SelectItem
-                disabled={conflicting?.includes(item.value) === true}
-                key={item.value}
-                value={item.value}
-              >
-                {item.label}
-                {conflicting?.includes(item.value) ? " (conflicts with a model ID)" : ""}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        />
       ) : (
         <span className="text-sm text-muted-foreground" aria-live="polite">
           {pending
@@ -133,6 +102,129 @@ export function EffortPicker({
         </span>
       )}
     </div>
+  );
+}
+
+function EffortSelect({
+  conflicting,
+  disabled,
+  id,
+  levels,
+  onPick,
+  unsetLabel,
+  value,
+}: {
+  readonly conflicting: readonly string[] | undefined;
+  readonly disabled: boolean;
+  readonly id: string;
+  readonly levels: readonly string[];
+  readonly onPick: (effort: string | null) => void;
+  readonly unsetLabel: string | undefined;
+  readonly value: string | null;
+}) {
+  const [open, setOpen] = useState(false);
+  const typeahead = useRef<string | null>(null);
+  const items = levels.map((level) => ({ label: level, value: level }));
+  if (unsetLabel !== undefined) {
+    items.push({ label: unsetLabel, value: NO_OVERRIDE });
+  }
+  return (
+    <Select
+      items={items}
+      onOpenChange={(next) => {
+        typeahead.current = null;
+        setOpen(next);
+      }}
+      onValueChange={(next, details) => {
+        // Base UI reports removed options as `none`, not an explicit edit.
+        if (details.reason !== "item-press") {
+          details.cancel();
+          return;
+        }
+        if (next === NO_OVERRIDE && unsetLabel !== undefined) {
+          onPick(null);
+        } else if (
+          typeof next === "string" &&
+          levels.includes(next) &&
+          !conflicting?.includes(next)
+        ) {
+          onPick(next);
+        }
+      }}
+      open={open}
+      value={value}
+    >
+      <SelectTrigger
+        aria-labelledby={id}
+        className="min-w-0 max-w-full"
+        disabled={disabled}
+        onKeyDown={(event) => {
+          if (
+            open ||
+            disabled ||
+            event.nativeEvent.isComposing ||
+            event.key.length !== 1 ||
+            event.key === " " ||
+            event.altKey ||
+            event.ctrlKey ||
+            event.metaKey
+          ) {
+            return;
+          }
+          // Closed-trigger typeahead also reports `none`, without the key event.
+          // Open on the matching option instead and let Enter commit normally.
+          event.preventBaseUIHandler();
+          const prefix = event.key.toLowerCase();
+          const match = items.find(
+            (item) =>
+              !conflicting?.includes(item.value) && item.label.toLowerCase().startsWith(prefix),
+          );
+          if (match !== undefined) {
+            event.preventDefault();
+            typeahead.current = match.value;
+            setOpen(true);
+          }
+        }}
+      >
+        <SelectValue placeholder="Choose effort" />
+      </SelectTrigger>
+      <SelectContent
+        align="start"
+        onFocus={(event) => {
+          const match = typeahead.current;
+          if (match === null) {
+            return;
+          }
+          // Redirect Base UI's opening focus only once. Its normal option
+          // focus handler updates the navigation/highlight state.
+          typeahead.current = null;
+          for (const option of event.currentTarget.querySelectorAll<HTMLElement>(
+            "[data-effort-value]:not([aria-disabled=true])",
+          )) {
+            if (option.dataset.effortValue === match) {
+              option.focus();
+              break;
+            }
+          }
+        }}
+      >
+        {items.map((item) => {
+          const conflict = conflicting?.includes(item.value) === true;
+          return (
+            <SelectItem
+              data-effort-value={item.value}
+              disabled={conflict}
+              key={item.value}
+              label={item.label}
+              value={item.value}
+            >
+              {item.label}
+              {conflict ? " (conflicts with a model ID)" : ""}
+            </SelectItem>
+          );
+        })}
+      </SelectContent>
+    </Select>
   );
 }
 
@@ -172,6 +264,7 @@ type Choice =
 export function ModelPicker({
   attrs,
   listed,
+  catalogModels = listed,
   efforts,
   pending = false,
   value,
@@ -181,11 +274,15 @@ export function ModelPicker({
   off,
   unforced,
   onDraftChange,
+  pendingSelection,
+  onPendingSelectionChange,
   storesSelector = false,
   ...choice
 }: {
   readonly attrs: InputAttrs;
   readonly listed: readonly string[] | undefined;
+  /** All literal IDs in the route's catalog, even those not selectable by this caller. */
+  readonly catalogModels?: readonly string[] | undefined;
   readonly efforts?: ModelEfforts | undefined;
   readonly pending?: boolean;
   readonly value: string | null;
@@ -195,6 +292,9 @@ export function ModelPicker({
   readonly off?: string | undefined;
   readonly unforced?: readonly string[] | undefined;
   readonly onDraftChange?: (pending: boolean) => void;
+  /** Omit to keep the draft local; `null` starts a controlled picker with no pending switch. */
+  readonly pendingSelection?: PendingSelection | null;
+  readonly onPendingSelectionChange?: (pending: PendingSelection | null) => void;
   /** Settings that persist an encoded selector must refuse any pair ambiguous in that encoding. */
   readonly storesSelector?: boolean;
 } & Choice) {
@@ -209,10 +309,20 @@ export function ModelPicker({
       ? { model: value, effort: explicitEffort }
       : value === null
         ? { model: null, effort: null }
-        : splitModelSelection(value, listed);
-  const [draft, setDraft] = useState<{ model: string | null }>();
-  const changing = draft !== undefined;
+        : splitModelSelection(value, catalogModels);
+  const [localDraft, setLocalDraft] = useState<PendingSelection | null>(null);
+  const draft = pendingSelection === undefined ? localDraft : pendingSelection;
+  const changing = draft !== null;
   useEffect(() => onDraftChange?.(changing), [changing, onDraftChange]);
+  const setDraft = (next: PendingSelection | null) => {
+    if (draft?.model === next?.model) {
+      return;
+    }
+    if (pendingSelection === undefined) {
+      setLocalDraft(next);
+    }
+    onPendingSelectionChange?.(next);
+  };
   const model = changing ? draft.model : saved.model;
   const effort = saved.effort;
   const effective = model ?? inherited?.model;
@@ -223,7 +333,9 @@ export function ModelPicker({
   const conflicting =
     !encoded || effective === undefined || effective === null
       ? undefined
-      : levels?.filter((level) => listed?.includes(modelSelection(effective, level)) === true);
+      : levels?.filter(
+          (level) => catalogModels?.includes(modelSelection(effective, level)) === true,
+        );
   const known = model !== null && (model === off || listed?.includes(model) === true);
   const chosen = model ?? (fallback === undefined ? null : FALLBACK);
   const groups = useMemo(() => {
@@ -252,7 +364,7 @@ export function ModelPicker({
       key !== off &&
       listed?.includes(key) === true &&
       efforts?.[key]?.includes(level) === true &&
-      (!encoded || !listed.includes(modelSelection(key, level)))
+      (!encoded || catalogModels?.includes(modelSelection(key, level)) !== true)
     );
   };
   const pick = (next: string | null, level: string | null) => {
@@ -276,11 +388,11 @@ export function ModelPicker({
         choice.onPick(selector);
       }
     }
-    setDraft(undefined);
+    setDraft(null);
   };
   const pickModel = (next: string | null) => {
     if (next === saved.model) {
-      setDraft(undefined);
+      setDraft(null);
     } else if (
       effort !== null &&
       next !== off &&
@@ -371,7 +483,9 @@ export function ModelPicker({
       </Combobox>
       {model === null || known || listed === undefined ? null : (
         <p className="text-sm text-muted-foreground" role="status">
-          {changing ? "Draft" : "Saved"} model “{model}” is no longer listed. Search to replace it.
+          {changing ? "Draft" : "Saved"} model “{model}” is{" "}
+          {catalogModels?.includes(model) ? "unavailable here" : "no longer listed"}. Search to
+          replace it.
         </p>
       )}
       <EffortPicker
@@ -408,7 +522,7 @@ export function ModelPicker({
           >
             Switch without effort override
           </Button>
-          <Button onClick={() => setDraft(undefined)} size="dense" type="button" variant="ghost">
+          <Button onClick={() => setDraft(null)} size="dense" type="button" variant="ghost">
             Cancel model change
           </Button>
         </div>

@@ -9,7 +9,7 @@ use crate::swarm::restore::restore_one;
 use crate::swarm::set_model::{LiveCatalog, SetModelOptions, restart_session, set_model};
 
 fn with_efforts(fx: &mut Fx, efforts: &Value) {
-    let catalog = fx.world.state_dir().join("role-catalog.json");
+    let catalog = fx.world.state_dir().join(MODEL_CATALOG);
     std::fs::write(&catalog, json!({ "efforts": efforts }).to_string()).unwrap();
     fx.swarm.env = fx
         .swarm
@@ -220,4 +220,107 @@ async fn forced_restart_uses_a_live_exact_model_switch_instead_of_stale_argv() {
     let spec = specs.last().unwrap();
     assert_eq!(spec["model"], selector);
     assert!(spec["thinking"].is_null());
+}
+
+#[tokio::test]
+async fn forced_restart_does_not_stop_an_agent_if_its_exact_saved_choice_disappeared() {
+    for (model, effort, refused) in [
+        ("p/m:high", None, "unknown model 'p/m:high'"),
+        (
+            "p/m",
+            Some("persistent"),
+            "does not offer effort 'persistent'",
+        ),
+    ] {
+        let mut fx = Fx::new();
+        with_efforts(&mut fx, &json!({ "p/m": ["high"] }));
+        StandingPass::new(ORCHESTRATOR)
+            .run(&fx.swarm)
+            .await
+            .unwrap();
+        let row = fx.special(Profile::Orchestrator).unwrap();
+        let pane = row.pane.unwrap();
+        crate::store::sessions::write_model(&fx.db(), KEY, &row.name, Some(model), effort).unwrap();
+        let rpc = Arc::clone(&fx.rpc);
+        let stopped_pane = pane.clone();
+        let options = SetModelOptions {
+            force: true,
+            stop: Some(Arc::new(move |_| {
+                rpc.lock()
+                    .unwrap()
+                    .sessions
+                    .get_mut(&stopped_pane)
+                    .unwrap()
+                    .running = false;
+                Ok(())
+            })),
+            ..SetModelOptions::default()
+        };
+
+        let err = restart_session(&fx.swarm, KEY, &row.name, None, &options)
+            .await
+            .unwrap_err();
+        assert!(err.message().contains(refused), "{}", err.message());
+
+        let keep = SetModelOptions {
+            keep: true,
+            ..options
+        };
+        let err = set_model(&fx.swarm, KEY, &row.name, "", &keep)
+            .await
+            .unwrap_err();
+        assert!(err.message().contains(refused), "{}", err.message());
+        let rpc = fx.rpc.lock().unwrap();
+        assert!(rpc.sessions[&pane].running);
+        assert_eq!(rpc.specs.len(), 1, "the only start was the original child");
+    }
+}
+
+#[tokio::test]
+async fn a_denied_switch_keeps_the_saved_choice_and_a_success_saves_omps_actual_choice() {
+    let mut fx = Fx::new();
+    with_efforts(
+        &mut fx,
+        &json!({ "p/wanted": ["high"], "p/applied:high": ["fast"] }),
+    );
+    StandingPass::new(ORCHESTRATOR)
+        .run(&fx.swarm)
+        .await
+        .unwrap();
+    let row = fx.special(Profile::Orchestrator).unwrap();
+    let options = SetModelOptions {
+        catalog: Some(Arc::new(LiveCatalog {
+            env: fx.swarm.env.clone(),
+        })),
+        ..SetModelOptions::default()
+    };
+    let requested = "p/wanted:high";
+    *fx.sessions.next_switch.lock().unwrap() = Some(Err(Error::refused("a switch was denied")));
+    let e = set_model(&fx.swarm, KEY, &row.name, requested, &options)
+        .await
+        .unwrap_err();
+    assert_eq!(e.message(), "a switch was denied");
+    let still = fx.special(Profile::Orchestrator).unwrap();
+    assert_eq!(still.model, row.model);
+    assert_eq!(still.model_effort, row.model_effort);
+
+    *fx.sessions.next_switch.lock().unwrap() = Some(Ok(SessionModel {
+        model: "p/applied:high".to_owned(),
+        thinking: Some("fast".to_owned()),
+    }));
+    let switched = set_model(&fx.swarm, KEY, &row.name, requested, &options)
+        .await
+        .unwrap();
+    assert_eq!(switched["model"], "p/applied:high:fast");
+    let saved = fx.special(Profile::Orchestrator).unwrap();
+    assert_eq!(saved.model.as_deref(), Some("p/applied:high"));
+    assert_eq!(saved.model_effort.as_deref(), Some("fast"));
+    assert!(saved.model_exact);
+
+    set_model(&fx.swarm, KEY, &row.name, "", &options)
+        .await
+        .unwrap();
+    let cleared = fx.special(Profile::Orchestrator).unwrap();
+    assert!(cleared.model.is_none());
+    assert!(cleared.model_effort.is_none());
 }

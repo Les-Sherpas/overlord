@@ -1,7 +1,8 @@
 import { client } from "@overlord/api/client/client.gen";
-import type { SettingRow, Settings } from "@overlord/api/client/types.gen";
+import type { SessionModel, SettingRow, Settings } from "@overlord/api/client/types.gen";
 import { ROLES } from "@overlord/api/testing/roles";
 import { SETTLE_MS } from "@overlord/core/announce";
+import { modelSelection } from "@overlord/core/models";
 import { sectionMeta } from "@overlord/core/settings/story-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -162,7 +163,7 @@ const MODEL_LIST = {
   models: ["mimic/one", "mimic/two", "openrouter/three"],
   no_tool_choice: ["mimic/two"],
 };
-let servedModels: typeof MODEL_LIST & { no_tools?: string[] } = MODEL_LIST;
+let servedModels: typeof MODEL_LIST & { no_tools?: string[]; no_messages?: string[] } = MODEL_LIST;
 let calls: Call[] = [];
 /** What overlordd answers a write: the row as given back, or this refusal. */
 let refusal: string | null = null;
@@ -223,12 +224,17 @@ async function fakeOverlordd(input: RequestInfo | URL, init?: RequestInit): Prom
   if (url.pathname.endsWith("/remove")) {
     return Response.json({ removed: url.pathname.split("/").at(-2) });
   }
-  const id = decodeURIComponent(url.pathname.split("/").at(-1) ?? "");
-  if (id === "memory.api-model" && request.method === "PUT") {
-    const rows = served.rows.map((r) =>
-      r.id === id ? { ...r, value: body.value, changed: true } : r,
-    );
-    served = { ...served, rows };
+  const modelWrite = request.method === "PUT" && url.pathname.endsWith("/model");
+  const id = decodeURIComponent(url.pathname.split("/").at(modelWrite ? -2 : -1) ?? "");
+  if (modelWrite) {
+    const { model, thinking } = body as SessionModel;
+    const value = modelSelection(model, thinking);
+    const rows = served.rows.map((r) => (r.id === id ? { ...r, value, changed: true } : r));
+    served = {
+      ...served,
+      rows,
+      modelChoices: { ...served.modelChoices, [id]: { model, thinking } },
+    };
     return Response.json(rows.find((r) => r.id === id));
   }
   return Response.json(SETTINGS.rows.find((r) => r.id === id));
@@ -763,12 +769,9 @@ describe("the settings page", () => {
     await waitFor(() =>
       expect(writes()).toEqual([
         {
-          body: {
-            value: "openrouter/three",
-            modelChoice: { model: "openrouter/three", thinking: null },
-          },
+          body: { model: "openrouter/three", thinking: null },
           method: "PUT",
-          path: "/api/settings/model.agent.Ann",
+          path: "/api/settings/model.agent.Ann/model",
         },
       ]),
     );
@@ -822,8 +825,8 @@ describe("the settings page", () => {
     await userEvent.click(available);
     await waitFor(() =>
       expect(writes().at(-1)).toMatchObject({
-        body: { value: "example-embed-v2" },
-        path: "/api/settings/memory.api-model",
+        body: { model: "example-embed-v2", thinking: null },
+        path: "/api/settings/memory.api-model/model",
       }),
     );
     await waitFor(() => expect(model).toHaveProperty("value", "Example Embed V2"));
@@ -856,11 +859,99 @@ describe("the settings page", () => {
     expect(within(menu).queryByRole("option", { name: "off" })).toBeNull();
     await userEvent.click(within(menu).getByRole("option", { name: "high" }));
     await waitFor(() =>
-      expect(writes().at(-1)?.body).toEqual({
-        value: "mimic/two:high",
-        modelChoice: { model: "mimic/two", thinking: "high" },
+      expect(writes().at(-1)).toEqual({
+        body: { model: "mimic/two", thinking: "high" },
+        method: "PUT",
+        path: "/api/settings/watchers.model/model",
       }),
     );
+  });
+
+  it.each(["no_tools", "no_messages"] as const)(
+    "keeps a literal excluded by %s unavailable and prevents reusing its ID as an effort",
+    async (filter) => {
+      cleanup();
+      const base = "mimic/two";
+      const literal = `${base}:high`;
+      served = {
+        ...SETTINGS,
+        rows: SETTINGS.rows.map((r) => (r.id === "watchers.model" ? { ...r, value: literal } : r)),
+      };
+      servedModels = {
+        ...MODEL_LIST,
+        models: [...MODEL_LIST.models, literal],
+        [filter]: [literal],
+        thinking: { [base]: ["low", "high"] },
+      };
+      mount();
+      await open(/^Panel/u);
+      const model = screen.getByRole("combobox", { name: "Watchers: model" });
+      const rowScope = within(model.closest("[data-setting]") as HTMLElement);
+      expect(model).toHaveProperty("title", literal);
+      expect(
+        rowScope.getByText(`Saved model “${literal}” is unavailable here. Search to replace it.`),
+      ).toBeTruthy();
+      expect(rowScope.queryByRole("combobox", { name: "Effort" })).toBeNull();
+
+      await userEvent.click(model);
+      const list = await screen.findByRole("listbox");
+      expect(within(list).queryByText(literal)).toBeNull();
+      await userEvent.click(within(list).getByText(base));
+      await waitFor(() => expect(writes().at(-1)?.body).toEqual({ model: base, thinking: null }));
+      const effort = await rowScope.findByRole("combobox", { name: "Effort" });
+      await waitFor(() => expect(effort).toHaveProperty("disabled", false));
+      await userEvent.click(effort);
+      expect(
+        (
+          await screen.findByRole("option", { name: "high (conflicts with a model ID)" })
+        ).getAttribute("aria-disabled"),
+      ).toBe("true");
+      expect(screen.getByRole("option", { name: "low" }).getAttribute("aria-disabled")).not.toBe(
+        "true",
+      );
+    },
+  );
+
+  it("writes and reloads a fallback effort even if its encoded value is also a literal", async () => {
+    cleanup();
+    const base = "mimic/two";
+    const literal = `${base}:high`;
+    served = {
+      ...SETTINGS,
+      modelChoices: { "model.fallback": { model: base, thinking: null } },
+      rows: SETTINGS.rows.map((r) => (r.id === "model.fallback" ? { ...r, value: base } : r)),
+    };
+    servedModels = {
+      ...MODEL_LIST,
+      models: [...MODEL_LIST.models, literal],
+      efforts: { [base]: ["high"] },
+    };
+    mount();
+    await open(/^Panel/u);
+    const model = screen.getByRole("combobox", { name: "Fallback model" });
+    const rowScope = within(model.closest("[data-setting]") as HTMLElement);
+    await userEvent.click(rowScope.getByRole("combobox", { name: "Effort" }));
+    await userEvent.click(await screen.findByRole("option", { name: "high" }));
+    await waitFor(() =>
+      expect(writes()).toEqual([
+        {
+          body: { model: base, thinking: "high" },
+          method: "PUT",
+          path: "/api/settings/model.fallback/model",
+        },
+      ]),
+    );
+
+    cleanup();
+    mount();
+    await open(/^Panel/u);
+    const reloaded = screen.getByRole("combobox", { name: "Fallback model" });
+    expect(reloaded).toHaveProperty("title", base);
+    expect(
+      within(reloaded.closest("[data-setting]") as HTMLElement).getByRole("combobox", {
+        name: "Effort",
+      }).textContent,
+    ).toContain("high");
   });
 
   const terra = "openai-codex/gpt-6.1-terra";
@@ -944,14 +1035,11 @@ describe("the settings page", () => {
       expect(writes()).toEqual([
         {
           body: {
-            value: scenario.expected,
-            modelChoice: {
-              model: scenario.next,
-              thinking: scenario.expected === scenario.next ? null : "high",
-            },
+            model: scenario.next,
+            thinking: scenario.expected === scenario.next ? null : "high",
           },
           method: "PUT",
-          path: "/api/settings/watchers.model",
+          path: "/api/settings/watchers.model/model",
         },
       ]),
     );

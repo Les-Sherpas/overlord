@@ -345,6 +345,30 @@ async fn a_plain_shell_gets_its_agent_started_on_the_new_brief_when_the_caller_s
 }
 
 #[tokio::test]
+async fn rebrief_does_not_start_a_shell_on_a_missing_literal_model_as_an_effort_selector() {
+    let mut f = Fixture::new();
+    let catalog = f.world.root().join("rebrief-catalog.json");
+    std::fs::write(&catalog, r#"{"efforts":{"p/m":["high"]}}"#).unwrap();
+    f.swarm.models = Arc::new(CatalogModels {
+        env: f
+            .swarm
+            .env
+            .clone()
+            .with(crate::catalog::CATALOG_ENV, catalog.to_str().unwrap()),
+    });
+    stale(&session(&f, "Ann", true, true));
+    crate::store::sessions::write_model(&f.swarm.db(), KEY, "Ann", Some("p/m:high"), None).unwrap();
+
+    let e = rebrief_held(&f.swarm, KEY, true).await.unwrap_err();
+    assert!(
+        e.message().contains("unknown model 'p/m:high'"),
+        "{}",
+        e.message()
+    );
+    assert!(f.rpc.lock().unwrap().specs.is_empty());
+}
+
+#[tokio::test]
 async fn a_standing_session_whose_prompt_file_alone_differs_is_drift() {
     let f = Fixture::new();
     standing(&f, "Owl", Profile::Orchestrator);

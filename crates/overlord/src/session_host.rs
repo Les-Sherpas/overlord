@@ -112,6 +112,7 @@ pub struct Home {
 pub struct Launch {
     pub model: Option<String>,
     pub thinking: Option<String>,
+    pub model_exact: bool,
     /// Session file to resume, the same conversation continued.
     pub restore: Option<String>,
     /// Extra environment for the session process.
@@ -199,7 +200,11 @@ pub trait SessionHost: Send + Sync + std::fmt::Debug {
     /// home id → label.
     fn homes(&self) -> BoxFuture<'_, BTreeMap<String, String>>;
     /// Switch the agent running in `pane` to `want` in place, without restarting it.
-    fn switch_model<'a>(&'a self, pane: &'a str, want: &'a SessionModel) -> BoxFuture<'a, ()>;
+    fn switch_model<'a>(
+        &'a self,
+        pane: &'a str,
+        want: &'a SessionModel,
+    ) -> BoxFuture<'a, SessionModel>;
     /// The exact model and effort the agent of `pane` runs now, or `None` when the host cannot tell.
     fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionModel>> {
         let _ = pane;
@@ -385,6 +390,7 @@ impl SessionHost for RpcHost {
                 label: home.map(|(_, label)| label),
                 model,
                 thinking: launch.thinking.clone(),
+                model_exact: launch.model_exact,
                 restore: launch.restore.clone(),
                 fork: None,
             };
@@ -514,7 +520,11 @@ impl SessionHost for RpcHost {
     }
 
     /// The agent's `set_model` on the running child: same process, same turn, the session records the new model.
-    fn switch_model<'a>(&'a self, pane: &'a str, want: &'a SessionModel) -> BoxFuture<'a, ()> {
+    fn switch_model<'a>(
+        &'a self,
+        pane: &'a str,
+        want: &'a SessionModel,
+    ) -> BoxFuture<'a, SessionModel> {
         Box::pin(async move {
             self.backend
                 .set_model(
@@ -523,8 +533,7 @@ impl SessionHost for RpcHost {
                     Some(want.thinking.as_deref().unwrap_or("inherit")),
                     None,
                 )
-                .await?;
-            Ok(())
+                .await
         })
     }
 

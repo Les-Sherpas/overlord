@@ -1577,6 +1577,9 @@ pub struct Settings {
     /// Every group, in page order.
     pub sections: Vec<SettingsSection>,
     pub rows: Vec<SettingRow>,
+    /// Exact choices for the settings stored by Overlord, absent on legacy text writes.
+    #[serde(rename = "modelChoices", skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_choices: BTreeMap<String, crate::session_files::session::SessionModel>,
 }
 
 /// A group of the page: its name (the rows' `section`), its heading and its one-line purpose.
@@ -1596,6 +1599,9 @@ pub struct Models {
     /// Models the OMP gateway marks as unable to call tools.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub no_tools: Vec<String>,
+    /// Catalog IDs that cannot be represented by the Messages transport's model selector.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub no_messages: Vec<String>,
     /// OMP picker levels in display order, by exact model ID. An empty list means no adjustable effort.
     pub efforts: BTreeMap<String, Vec<String>>,
     /// OMP picker levels accepted by Watchers and Vigie: direct Messages for Mimic, exact Responses otherwise.
@@ -1626,16 +1632,6 @@ pub struct AllowlistChat {
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ValueBody {
     pub value: String,
-}
-
-/// A setting still stores its existing text. Model pickers also attest the exact choice that text means.
-#[derive(Debug, Deserialize, ToSchema)]
-#[serde(rename_all = "camelCase")]
-pub struct SettingBody {
-    pub value: String,
-    #[serde(default)]
-    #[schema(nullable = false)]
-    pub model_choice: Option<crate::session_files::session::SessionModel>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

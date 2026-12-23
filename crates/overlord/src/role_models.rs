@@ -307,16 +307,73 @@ impl RoleLaunch {
         Ok(current.into_choice())
     }
 
+    async fn launch_catalog(&self, env: &Env, prove_choice: bool) -> Result<RoleCatalog, Error> {
+        if self.setting.effort.is_some() || (prove_choice && self.inherited_exact().is_some()) {
+            RoleCatalog::load(env).await
+        } else if self.needs_catalog()
+            || (prove_choice
+                && self
+                    .configured_model()
+                    .is_some_and(|model| model.contains('/')))
+        {
+            Ok(RoleCatalog::for_legacy_launch(env).await)
+        } else {
+            Ok(RoleCatalog::default())
+        }
+    }
+
+    fn inherited_exact(&self) -> Option<&SessionModel> {
+        match (self.configured_model(), self.recorded.as_ref()) {
+            (None, Some((choice, true))) => Some(choice),
+            _ => None,
+        }
+    }
+
     /// Resolve a fresh launch's model and effort separately. None leaves the model to OMP.
     pub(crate) async fn launch(&self, env: &Env) -> Result<Option<SessionModel>, Error> {
-        let catalog = if self.setting.effort.is_some() {
-            RoleCatalog::load(env).await?
-        } else if self.needs_catalog() {
-            RoleCatalog::for_legacy_launch(env).await
-        } else {
-            RoleCatalog::default()
-        };
+        let catalog = self.launch_catalog(env, false).await?;
         Ok(self.checked_launch(&catalog)?.into_choice())
+    }
+
+    /// Prove the launch's final pair when possible; a legacy selector without a catalog match stays legacy.
+    pub(crate) async fn launch_with_provenance(
+        &self,
+        env: &Env,
+    ) -> Result<(Option<SessionModel>, bool), Error> {
+        let catalog = self.launch_catalog(env, true).await?;
+        if let Some(recorded) = self.inherited_exact() {
+            if catalog.efforts_for(&recorded.model).is_none() {
+                return Err(Error::refused(format!(
+                    "saved model {} is no longer in OMP's picker",
+                    repr(&recorded.model)
+                )));
+            }
+            if self.setting.effort.is_none()
+                && self.lead().effort.is_none()
+                && let Some(effort) = &recorded.thinking
+            {
+                catalog.check_effort(&recorded.model, effort)?;
+            }
+        }
+        let current = self.checked_launch(&catalog)?;
+        let exact = current.model.is_some_and(|model| {
+            model.contains('/')
+                && catalog.efforts_for(model).is_some_and(|levels| {
+                    current
+                        .effort
+                        .is_none_or(|effort| levels.iter().any(|e| e == effort))
+                })
+        });
+        let mut choice = current.into_choice();
+        // Keep a legacy effort suffix in the selector; a persisted separate effort signifies an exact pair.
+        if !exact
+            && let Some(choice) = &mut choice
+            && let Some(effort) = choice.thinking.take()
+        {
+            choice.model.push(':');
+            choice.model.push_str(&effort);
+        }
+        Ok((choice, exact))
     }
 
     fn checked_launch<'a>(&'a self, catalog: &'a RoleCatalog) -> Result<Selection<'a>, Error> {
@@ -676,9 +733,29 @@ mod tests {
 
         set(&db, Profile::Worker, None, Some("high"));
         let launch = RoleLaunch::read(&db, KEY, Profile::Worker).unwrap();
-        let choice = launch.launch(&env).await.unwrap().unwrap();
+        let (choice, exact) = launch.launch_with_provenance(&env).await.unwrap();
+        let choice = choice.unwrap();
+        assert!(exact);
         assert_eq!(choice.model, "p/main", "not the literal p/main:high");
         assert_eq!(choice.thinking.as_deref(), Some("high"));
+    }
+
+    #[tokio::test]
+    async fn inherited_bare_models_keep_legacy_selection_but_exact_literals_require_a_match() {
+        let db = workspace(None);
+        let fixture = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(fixture.path(), r#"{"efforts":{"p/main":["high"]}}"#).unwrap();
+        let env = Env::empty().with(catalog::CATALOG_ENV, fixture.path().to_str().unwrap());
+        crate::store::sessions::set_model(&db, KEY, "Lead", Some("main")).unwrap();
+        let launch = RoleLaunch::read(&db, KEY, Profile::Worker).unwrap();
+        let (choice, exact) = launch.launch_with_provenance(&env).await.unwrap();
+        assert!(!exact);
+        assert_eq!(choice.unwrap().model, "main");
+
+        crate::store::sessions::write_model(&db, KEY, "Lead", Some("p/main:high"), None).unwrap();
+        let launch = RoleLaunch::read(&db, KEY, Profile::Worker).unwrap();
+        let refusal = launch.launch_with_provenance(&env).await.unwrap_err();
+        assert!(refusal.message().contains("p/main:high"), "{refusal}");
     }
 
     #[test]

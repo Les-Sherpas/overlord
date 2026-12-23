@@ -15,8 +15,8 @@ use overlord_core::physical_path::physical_path;
 use serde_json::{Value, json};
 
 use super::{
-    COMMAND_TIMEOUT, Entry, IDLE_SWEEP, KILL_TIMEOUT, Mode, Nap, STOP_TIMEOUT, State, Supervisor,
-    Wake, spawn, tmpdir,
+    COMMAND_TIMEOUT, Entry, IDLE_SWEEP, KILL_TIMEOUT, Mode, Nap, RestartFailure, STOP_TIMEOUT,
+    State, Supervisor, Wake, spawn, tmpdir,
 };
 use crate::trim::{self, Descend, Trimmed};
 
@@ -40,6 +40,10 @@ impl Supervisor {
                 let now = self.0.opts.clock.now();
                 match state.entries.get_mut(session) {
                     None => Wake::Ready,
+                    Some(Entry {
+                        gave_up: Some(RestartFailure::SavedChoice(reason)),
+                        ..
+                    }) => Wake::Refuse(reason.clone()),
                     Some(entry) => match entry.nap {
                         Nap::Awake | Nap::Checking => {
                             entry.nap = Nap::Awake;
@@ -50,7 +54,7 @@ impl Supervisor {
                         Nap::Stopping | Nap::Waking => Wake::Wait,
                         Nap::Asleep => {
                             entry.nap = Nap::Waking;
-                            Wake::Start
+                            Wake::Start(entry.id)
                         }
                     },
                 }
@@ -61,42 +65,53 @@ impl Supervisor {
                 Wake::Wait => {
                     let _ = changes.changed().await;
                 }
-                Wake::Start => return self.wake(session, what).await,
+                Wake::Start(id) => {
+                    let sup = self.clone();
+                    let session = session.to_owned();
+                    let what = what.to_owned();
+                    // A client disconnect cannot strand this entry in Waking.
+                    return tokio::spawn(async move { sup.wake(&session, id, &what).await })
+                        .await
+                        .map_err(Error::internal)?;
+                }
+                Wake::Refuse(reason) => {
+                    return Err(Error::refused(format!("rpc {session}: {reason}")));
+                }
             }
         }
     }
 
-    /// Resume the hibernated `session` (its entry marked [`Nap::Waking`]) the way the boot does, then mark it awake;
-    /// a resume that started no child leaves it hibernated, for the next use to try again.
-    async fn wake(&self, session: &str, what: &str) -> Result<(), Error> {
-        // A session whose row is gone is forgotten, not woken: `drop_unrecorded` logged it, and the request then finds
-        // no session, as it would have without the hibernation.
-        if self.drop_unrecorded(session, "not woken") {
-            self.changed();
-            return Ok(());
-        }
-        let started = self.spawn_child(session, Mode::Resume).await;
-        {
+    /// Resume the hibernated entry and mark it awake. A failed launch leaves it hibernated; an unavailable saved
+    /// choice also leaves a refusal for later uses, until an explicit start or another boot.
+    async fn wake(&self, session: &str, id: u64, what: &str) -> Result<(), Error> {
+        let started = self.spawn_child(session, Mode::Wake(id)).await;
+        let woke = {
             let mut state = self.lock();
             let now = self.0.opts.clock.now();
             if let Some(entry) = state
                 .entries
                 .get_mut(session)
-                .filter(|e| e.nap == Nap::Waking)
+                .filter(|e| e.id == id && e.nap == Nap::Waking)
             {
-                if entry.child.is_some() {
+                let has_child = entry.child.is_some();
+                if has_child {
                     entry.nap = Nap::Awake;
                     entry.idle_since = now;
                 } else {
                     entry.nap = Nap::Asleep;
                 }
+                self.persist(&state);
+                has_child
+            } else {
+                false
             }
-            self.persist(&state);
-        }
+        };
         self.changed();
         match started {
             Ok(()) => {
-                self.log(&format!("rpc: {session} woke for {what}"));
+                if woke {
+                    self.log(&format!("rpc: {session} woke for {what}"));
+                }
                 Ok(())
             }
             Err(e) => {

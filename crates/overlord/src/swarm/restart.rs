@@ -154,6 +154,7 @@ pub async fn restart_main(s: &Swarm, key: &str, spec: &RestartSpec<'_>) -> Resul
             cwd: &cwd,
             session: &main_session,
             model: model.as_ref(),
+            model_exact: model.is_some(),
             label: workspace_name.as_deref(),
             name: None,
             restore: None,
@@ -289,11 +290,14 @@ pub async fn resume_main(s: &Swarm, key: &str, how: Resume) -> Result<Value, Err
         let db = s.db();
         (read_workspace(&db, key)?, sessions::main_model(&db, key)?)
     };
-    let model = if let Some((model, _)) = recorded {
-        Some(model)
+    let (model, model_exact) = if let Some((model, exact)) = recorded {
+        if exact {
+            s.models.validate_choice(&model).await?;
+        }
+        (Some(model), exact)
     } else {
         let launch = RoleLaunch::read(&s.db(), key, Profile::Lead)?;
-        launch.launch(&s.env).await?
+        launch.launch_with_provenance(&s.env).await?
     };
     let cwd = workspace_cwd(key, workspace.cwd.as_deref(), s.state_dir()?.path())?;
     if let Some(refused) = s.host.stop_for_relaunch(&main).await? {
@@ -308,6 +312,7 @@ pub async fn resume_main(s: &Swarm, key: &str, how: Resume) -> Result<Value, Err
             cwd: &cwd,
             session: &main,
             model: model.as_ref(),
+            model_exact,
             label: None,
             name: None,
             restore: Some(&file),

@@ -140,7 +140,10 @@ function useSettingsSearch({
 function useMainModel(project: string, data: Settings | undefined) {
   const roles = useRoles(project);
   const main = roles.data?.roles.find((r) => r.role === "lead")?.model.startsOn ?? "";
-  return useMemo(() => ({ main, vocab: rowsVocab(data?.rows ?? []) }), [main, data]);
+  return useMemo(
+    () => ({ main, modelChoices: data?.modelChoices, vocab: rowsVocab(data?.rows ?? []) }),
+    [main, data],
+  );
 }
 
 /**

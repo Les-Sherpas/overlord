@@ -1681,6 +1681,8 @@ END;",
             "ALTER TABLE model_overrides ADD COLUMN back_exact INTEGER NOT NULL DEFAULT 0;",
         )
     },
+    // 151: a picked model retains its exact ID and effort alongside the legacy setting text.
+    &|c: &Connection| c.execute_batch("ALTER TABLE settings ADD COLUMN model_choice TEXT;"),
 ];
 
 fn task_link_wakes(c: &Connection) -> rusqlite::Result<()> {

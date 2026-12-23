@@ -149,6 +149,7 @@ struct Session {
     profile: Option<Profile>,
     name: String,
     model: Option<SessionModel>,
+    model_exact: bool,
     pane: Option<String>,
     home: Option<String>,
     brief: Option<String>,
@@ -382,12 +383,9 @@ async fn launch(
     Ok(())
 }
 
-/// The home to start this session in: the session host's home of its name, else one opened under the label `spawn` gives
-/// it. A row still naming another home (an old pane id) is rewritten once the session starts.
-async fn home_for(s: &Swarm, key: &str, agent: &Session, cwd: &str) -> Result<SessionPane, Error> {
-    if let Some(own) = s.host.status(&agent.name).await? {
-        return Ok(own);
-    }
+/// Open a missing home under the label `spawn` gives it. A row still naming an old home is rewritten once the
+/// session starts.
+async fn open_home(s: &Swarm, key: &str, agent: &Session, cwd: &str) -> Result<SessionPane, Error> {
     let label = home_label(&s.db(), key, agent)?;
     let opened = s.host.open_home(cwd, &label, &agent.name).await?;
     s.host.status(&opened.pane).await?.ok_or_else(|| {
@@ -400,7 +398,13 @@ async fn home_for(s: &Swarm, key: &str, agent: &Session, cwd: &str) -> Result<Se
 
 /// Keep the rows on the home the session host shows for a running session: a child left running is never launched
 /// here, so `launch` never records it.
-fn keep_recorded(s: &Swarm, key: &str, agent: &Session, p: &SessionPane) -> Result<(), Error> {
+fn keep_running(
+    s: &Swarm,
+    key: &str,
+    agent: &Session,
+    p: &SessionPane,
+    running: &str,
+) -> Result<SessionOutcome, Error> {
     let home = p.home_id.clone().unwrap_or_else(|| p.pane_id.clone());
     if agent.pane.as_deref() != Some(p.pane_id.as_str())
         || agent.home.as_deref() != Some(home.as_str())
@@ -416,7 +420,11 @@ fn keep_recorded(s: &Swarm, key: &str, agent: &Session, p: &SessionPane) -> Resu
             },
         )?;
     }
-    Ok(())
+    Ok(SessionOutcome::new(
+        &agent.name,
+        Some(&p.pane_id),
+        format!("left: {running} runs there"),
+    ))
 }
 
 fn on_disk(path: Option<&str>) -> Option<String> {
@@ -432,6 +440,12 @@ async fn restore_session(
     cwd: &str,
     agent: &Session,
 ) -> Result<SessionOutcome, Error> {
+    let pane = s.host.status(&agent.name).await?;
+    if let Some(p) = &pane
+        && let Some(running) = p.session.as_deref()
+    {
+        return keep_running(s, key, agent, p, running);
+    }
     let session = on_disk(agent.session.as_deref());
     let brief = on_disk(agent.brief.as_deref());
     // A ticket session starts in its own directory; the main session and the standing profiles in the workspace's.
@@ -447,20 +461,23 @@ async fn restore_session(
     } else {
         "fresh session"
     };
-    let p = home_for(s, key, agent, &home).await?;
-    if let Some(running) = p.session.as_deref() {
-        keep_recorded(s, key, agent, &p)?;
-        return Ok(SessionOutcome::new(
-            &agent.name,
-            Some(&p.pane_id),
-            format!("left: {running} runs there"),
-        ));
-    }
-    let model = if let Some(model) = &agent.model {
-        Some(model.clone())
+    let (model, model_exact) = if let Some(model) = &agent.model {
+        if agent.model_exact {
+            s.models.validate_choice(model).await?;
+        }
+        (Some(model.clone()), agent.model_exact)
     } else {
         let launch = RoleLaunch::read(&s.db(), key, agent.role)?;
-        launch.launch(&s.env).await?
+        launch.launch_with_provenance(&s.env).await?
+    };
+    let p = if let Some(p) = pane {
+        p
+    } else {
+        let p = open_home(s, key, agent, &home).await?;
+        if let Some(running) = p.session.as_deref() {
+            return keep_running(s, key, agent, &p, running);
+        }
+        p
     };
     let (model, thinking) = model.map_or((None, None), |m| (Some(m.model), m.thinking));
     // Minted only for an agent restore starts: a new token revokes the session's earlier one, which a running agent
@@ -475,6 +492,7 @@ async fn restore_session(
             brief: brief.as_deref(),
             model,
             thinking,
+            model_exact,
             cwd: Some(home),
             restore: session,
         },
@@ -515,6 +533,7 @@ fn sessions_of(db: &Db, key: &str) -> Result<(Vec<Session>, Vec<Session>, Sessio
                 role,
                 profile: w.profile,
                 session: w.session_file,
+                model_exact: w.model_exact || w.model_effort.is_some(),
                 model: w.model.map(|model| SessionModel {
                     model,
                     thinking: w.model_effort,
@@ -534,6 +553,7 @@ fn sessions_of(db: &Db, key: &str) -> Result<(Vec<Session>, Vec<Session>, Sessio
                 role,
                 profile: Some(role),
                 name: a.name,
+                model_exact: a.model_exact || a.model_effort.is_some(),
                 model: a.model.map(|model| SessionModel {
                     model,
                     thinking: a.model_effort,
@@ -550,6 +570,7 @@ fn sessions_of(db: &Db, key: &str) -> Result<(Vec<Session>, Vec<Session>, Sessio
         profile: Some(Profile::Lead),
         session: main.session_file,
         name: main.name,
+        model_exact: main.model_exact || main.model_effort.is_some(),
         model: main.model.map(|model| SessionModel {
             model,
             thinking: main.model_effort,

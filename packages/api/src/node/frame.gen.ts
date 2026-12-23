@@ -1048,6 +1048,10 @@ export interface SpawnSpec {
    * Configured thinking selector, separate from the model. When absent, the model may be a legacy selector.
    */
   thinking?: string | null;
+  /**
+   * The model is a verified catalog ID, not a legacy selector.
+   */
+  model_exact?: boolean;
   restore?: string | null;
   /**
    * The one file appended to the system prompt: the common prompt, then the session's profile (the agent keeps only
@@ -1506,7 +1510,7 @@ export interface SessionStatus {
    */
   composer_predictions?: boolean;
   /**
-   * Why the session host stopped restarting its agent: it died too many times in a row, never ready for a minute.
+   * Why the session host stopped restarting its agent: repeated early exits or an unavailable saved model choice.
    * `None` while it runs or may still restart, and from a session host older than the field. A start clears it.
    */
   failed?: string | null;

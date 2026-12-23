@@ -1,6 +1,7 @@
 //! Local memory embeddings: in-process ONNX, Mimic's HTTP endpoint, or an exact OMP embedding model. When the
 //! chosen embedder is unavailable, memory can still search by keywords. The reranker runs locally.
 
+use std::borrow::Cow;
 use std::fmt::Debug;
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +29,28 @@ use crate::watcher::call::Transport;
 const API_TIMEOUT: Duration = Duration::from_secs(30);
 // A batch of 32 documents can return high-dimensional vectors as decimal JSON.
 const API_OUTPUT_LIMIT: usize = 16 * 1024 * 1024;
+
+const MIMIC_PREFIX: &str = "mimic/";
+
+/// Returns the persisted selector for a raw Mimic embedding ID, if it can round-trip unchanged.
+pub(crate) fn mimic_embedding_selector(raw: &str) -> Option<Cow<'_, str>> {
+    if raw.is_empty() || raw.trim() != raw {
+        None
+    } else if raw.contains('/') {
+        Some(Cow::Owned(format!("{MIMIC_PREFIX}{raw}")))
+    } else {
+        Some(Cow::Borrowed(raw))
+    }
+}
+
+/// Returns whether a native embedding ID can be persisted without selecting Mimic instead.
+pub(crate) fn is_native_embedding_selector(selector: &str) -> bool {
+    selector.trim() == selector
+        && !selector.starts_with(MIMIC_PREFIX)
+        && selector
+            .split_once('/')
+            .is_some_and(|(provider, model)| !provider.is_empty() && !model.is_empty())
+}
 
 /// Turns text into unit vectors, every one of an embedder's of one length (384 for BGE small; the API model's own).
 pub trait Embedder: Send + Sync + Debug {
@@ -126,7 +149,7 @@ impl Debug for ApiEmbedder {
 }
 
 impl ApiEmbedder {
-    /// `api_model` is the model id Mimic's route takes (`memory.api-model`). Vectors are recorded under
+    /// `api_model` is the raw ID Mimic's route takes. Vectors are recorded under
     /// `mimic:<api_model>`: another id embeds the corpus again, and a recall never compares vectors of two lengths.
     pub fn new(env: Env, http: Arc<dyn Transport>, api_model: &str) -> ApiEmbedder {
         ApiEmbedder {
@@ -297,6 +320,19 @@ impl Embedder for OmpEmbedder {
 
 /// The embedder workspace `key`'s `memory.embedder` names, or why there is none.
 pub fn embedder_for(env: &Env, db: &Db, key: &str) -> Result<Arc<dyn Embedder>, String> {
+    embedder_with_http(env, db, key, || {
+        Ok(Arc::new(
+            HttpClient::new(env).map_err(|e| e.message().to_owned())?,
+        ))
+    })
+}
+
+fn embedder_with_http(
+    env: &Env,
+    db: &Db,
+    key: &str,
+    http: impl FnOnce() -> Result<Arc<dyn Transport>, String>,
+) -> Result<Arc<dyn Embedder>, String> {
     let choice = stored_choice(db, key, MEMORY_EMBEDDER, MEMORY_EMBEDDERS, "local")
         .map_err(|e| e.message().to_owned())?;
     match choice {
@@ -309,15 +345,17 @@ pub fn embedder_for(env: &Env, db: &Db, key: &str) -> Result<Arc<dyn Embedder>, 
                 model => model,
             };
             let mimic_id = selected
-                .strip_prefix("mimic/")
+                .strip_prefix(MIMIC_PREFIX)
                 .or_else(|| (!selected.contains('/')).then_some(selected));
             if let Some(id) = mimic_id {
                 if id.is_empty() {
                     return Err(format!("{MEMORY_API_MODEL} must name a model"));
                 }
                 config::load(env).map_err(|e| e.report())?;
-                let http = Arc::new(HttpClient::new(env).map_err(|e| e.message().to_owned())?);
-                return Ok(Arc::new(ApiEmbedder::new(env.clone(), http, id)));
+                return Ok(Arc::new(ApiEmbedder::new(env.clone(), http()?, id)));
+            }
+            if !is_native_embedding_selector(selected) {
+                return Err(format!("{MEMORY_API_MODEL} must name a model"));
             }
             Ok(Arc::new(OmpEmbedder {
                 env: env.clone(),
@@ -485,7 +523,38 @@ mod tests {
         }
     }
 
+    #[test]
+    fn native_and_mimic_catalog_ids_cannot_select_the_wrong_backend() {
+        let (db, key) = test_db();
+        let home = tempfile::tempdir().unwrap();
+        let env = mimic_env(home.path());
+        store_value(&db, &key, MEMORY_EMBEDDER, "api", 0.0).unwrap();
+        for (raw, expected) in [
+            ("potion-base-8M", "potion-base-8M"),
+            ("vendor/embed", "mimic/vendor/embed"),
+            ("mimic/embed", "mimic/mimic/embed"),
+        ] {
+            let selector = mimic_embedding_selector(raw).unwrap();
+            assert_eq!(selector, expected);
+            store_value(&db, &key, MEMORY_API_MODEL, &selector, 0.0).unwrap();
+            assert_eq!(
+                embedder_for(&env, &db, &key).unwrap().model(),
+                format!("mimic:{raw}")
+            );
+        }
+
+        assert!(is_native_embedding_selector("vendor/embed"));
+        assert!(!is_native_embedding_selector("mimic/embed"));
+        assert!(mimic_embedding_selector(" ").is_none());
+        store_value(&db, &key, MEMORY_API_MODEL, "vendor/embed", 0.0).unwrap();
+        assert_eq!(
+            embedder_for(&env, &db, &key).unwrap().model(),
+            "omp:vendor/embed"
+        );
+    }
+
     async fn embed_with(
+        selector: &str,
         reply: Result<Reply, Error>,
     ) -> (Result<Vec<Vec<f32>>, Error>, Vec<(String, String, String)>) {
         let home = tempfile::tempdir().unwrap();
@@ -493,9 +562,11 @@ mod tests {
             reply: Mutex::new(Some(reply)),
             seen: Mutex::new(Vec::new()),
         });
-        let seam: Arc<dyn Transport> = transport.clone();
-        let embedder = ApiEmbedder::new(mimic_env(home.path()), seam, "potion-base-8M");
-        assert_eq!(embedder.model(), "mimic:potion-base-8M");
+        let (db, key) = test_db();
+        store_value(&db, &key, MEMORY_EMBEDDER, "api", 0.0).unwrap();
+        store_value(&db, &key, MEMORY_API_MODEL, selector, 0.0).unwrap();
+        let env = mimic_env(home.path());
+        let embedder = embedder_with_http(&env, &db, &key, || Ok(transport.clone())).unwrap();
         let out = embedder
             .embed(vec!["a".to_owned(), "b".to_owned()], true)
             .await;
@@ -514,35 +585,37 @@ mod tests {
     #[tokio::test]
     async fn the_api_embedder_posts_to_mimic_with_its_key_and_reads_the_vectors() {
         let body = answer(&[(0, 384), (1, 384)]).to_string();
-        let (out, seen) = embed_with(Ok(reply(200, &body))).await;
+        let selector = mimic_embedding_selector("vendor/embed").unwrap();
+        let (out, seen) = embed_with(&selector, Ok(reply(200, &body))).await;
         assert_eq!(out.unwrap().len(), 2);
         assert_eq!(seen[0].0, "http://mimic.test/v1/embeddings");
         assert_eq!(seen[0].1, "Bearer secret");
         assert_eq!(
-            seen[0].2,
-            api_request("potion-base-8M", &["a".to_owned(), "b".to_owned()]).to_string()
+            serde_json::from_str::<Value>(&seen[0].2).unwrap(),
+            json!({"model": "vendor/embed", "input": ["a", "b"]})
         );
     }
 
     #[tokio::test]
     async fn the_api_embedder_says_what_went_wrong_in_mimics_words() {
-        let (out, _) = embed_with(Ok(reply(401, "{}"))).await;
+        let model = "potion-base-8M";
+        let (out, _) = embed_with(model, Ok(reply(401, "{}"))).await;
         assert!(out.unwrap_err().message().contains("refused its key"));
-        let (out, _) = embed_with(Ok(reply(404, "{}"))).await;
+        let (out, _) = embed_with(model, Ok(reply(404, "{}"))).await;
         assert!(
             out.unwrap_err()
                 .message()
                 .contains("Mimic at http://mimic.test answered")
         );
-        let (out, _) = embed_with(Err(Error::refused("connection refused"))).await;
+        let (out, _) = embed_with(model, Err(Error::refused("connection refused"))).await;
         assert!(
             out.unwrap_err()
                 .message()
                 .contains("Mimic unreachable at http://mimic.test")
         );
-        let (out, _) = embed_with(Ok(reply(200, "not json"))).await;
+        let (out, _) = embed_with(model, Ok(reply(200, "not json"))).await;
         assert!(out.unwrap_err().message().contains("not JSON"));
-        let (out, _) = embed_with(Ok(reply(200, r#"{"data":[]}"#))).await;
+        let (out, _) = embed_with(model, Ok(reply(200, r#"{"data":[]}"#))).await;
         assert!(out.unwrap_err().message().contains("fewer vectors"));
     }
 }

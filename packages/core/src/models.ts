@@ -13,6 +13,9 @@ export function levelOf(model: string): string {
 
 export type ModelEfforts = Readonly<Record<string, readonly string[]>>;
 
+/** An unconfirmed model change awaiting a compatible effort or cancellation. */
+export type PendingSelection = { readonly model: string | null };
+
 /** Exact catalog ids (including IDs with colons) take precedence over a suffix. */
 export function splitModelSelection(
   selector: string,

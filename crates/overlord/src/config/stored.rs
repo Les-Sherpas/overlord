@@ -17,9 +17,11 @@ use super::row::{
     USAGE_RESET_DEFAULT, USAGE_RESETS, When, config_set, config_unset,
 };
 use crate::profile::Profile;
+use crate::session_files::session::SessionModel;
 use crate::store::sessions::SCALE_IN_MINUTES;
 use crate::store::stored::{
-    forget_value, is_stored, store_value, stored_choice, stored_int, stored_text,
+    forget_value, is_stored, model_value_of, store_value, store_value_with_choice, stored_choice,
+    stored_int, stored_text,
 };
 use crate::store::workspaces::assert_workspace;
 use crate::vocab::{Say, TermId, Vocabulary, WordCase, a_word, word};
@@ -337,6 +339,14 @@ const AUTO_MERGE_OPTIONS: &[StoredOption] = &[
 ];
 const AUTO_MERGE_CHOICES: [&str; 4] = ["yes", "no", "ask", "deploys-ask"];
 pub const FALLBACK_SETTING: &str = "model.fallback";
+/// Model settings whose consumers can run an exact picker choice without reparsing its label.
+pub const MODEL_CHOICE_SETTINGS: [&str; 5] = [
+    FALLBACK_SETTING,
+    FOOTPRINT_MODEL,
+    TITLES_MODEL,
+    SCHEDULES_MODEL,
+    WATCHERS_MODEL,
+];
 pub const PANEL_INTERVAL: &str = "panel.interval";
 pub const USAGE_RESET: &str = "panel.usage-reset";
 pub const CHAT_NOTICES: &str = "chat.internal-notices";
@@ -1695,6 +1705,18 @@ pub fn stored_value(db: &Db, key: &str, id: &str) -> Result<String, Error> {
     }
 }
 
+/// The exact picker choice of a model setting, when the execution route can preserve it.
+pub(crate) fn stored_model_choice(
+    db: &Db,
+    key: &str,
+    id: &str,
+) -> Result<Option<SessionModel>, Error> {
+    if !MODEL_CHOICE_SETTINGS.contains(&id) {
+        return Ok(None);
+    }
+    Ok(model_value_of(db, key, id)?.and_then(|row| row.choice))
+}
+
 /// The control a stored setting edits with: on/off choices flip, described choices open, numbers and text type.
 fn stored_control(spec: &StoredSpec) -> Control {
     match spec.id {
@@ -1794,7 +1816,23 @@ pub fn write_stored(
     v: &Vocabulary,
     now: f64,
 ) -> Result<(), Error> {
+    write_stored_with_choice(db, key, spec, value, v, now, None)
+}
+
+/// Persist a model setting's exact pair alongside its checked legacy selector label.
+pub(super) fn write_stored_with_choice(
+    db: &Db,
+    key: &str,
+    spec: &StoredSpec,
+    value: &str,
+    v: &Vocabulary,
+    now: f64,
+    choice: Option<&SessionModel>,
+) -> Result<(), Error> {
     let trimmed = js_trim(value);
+    if let Some(choice) = choice {
+        check_model_choice(spec.id, trimmed, choice)?;
+    }
     let stored = match spec.kind {
         StoredKind::Text { check, empty, .. } => {
             assert_workspace(db, key)?;
@@ -1841,8 +1879,36 @@ pub fn write_stored(
         }
     };
     assert_workspace(db, key)?;
-    store_value(db, key, spec.id, &stored, now)?;
+    store_value_with_choice(db, key, spec.id, &stored, now, choice)?;
     void_force_yeses_on(db, key, spec.id)
+}
+
+fn check_model_choice(id: &str, value: &str, choice: &SessionModel) -> Result<(), Error> {
+    let matches_choice = choice.thinking.as_deref().map_or_else(
+        || value == choice.model.as_str(),
+        |effort| {
+            value
+                .strip_prefix(choice.model.as_str())
+                .and_then(|suffix| suffix.strip_prefix(':'))
+                == Some(effort)
+        },
+    );
+    if value.is_empty() || (id == FALLBACK_SETTING && value == FALLBACK_OFF) || !matches_choice {
+        return Err(Error::refused(format!(
+            "{id} value must match the exact model and effort"
+        )));
+    }
+    if id == WATCHERS_MODEL
+        && choice
+            .model
+            .strip_prefix(crate::watcher::call::PREFIX)
+            .is_some_and(|model| model.contains(':'))
+    {
+        return Err(Error::refused(format!(
+            "{id} cannot use a literal colon in a Mimic Messages model ID"
+        )));
+    }
+    Ok(())
 }
 
 /// Give stored setting `id` its default back.

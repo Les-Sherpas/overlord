@@ -110,7 +110,7 @@ async fn boot_with(
     let hosting = Hosting::load(options(fake, clock, asks, log))
         .await
         .unwrap();
-    hosting.resume();
+    hosting.resume().await;
     (hosting, lines)
 }
 
@@ -544,7 +544,7 @@ async fn loading_relaunches_nothing_until_resume() {
             .status
             .is_some_and(|s| s.running)
     );
-    hosting.resume();
+    hosting.resume().await;
     until_ready(hosting.rpc.as_ref(), SESSION).await;
     assert_eq!(argvs(&fake).len(), 2);
     hosting.close().await;
@@ -571,7 +571,7 @@ async fn a_session_forgotten_before_resume_is_not_relaunched_and_leaves_the_stor
         .await
         .unwrap();
     assert!(hosting.forget(SESSION));
-    hosting.resume();
+    hosting.resume().await;
     assert!(hosting.rpc.homes().await.unwrap().is_empty());
     assert!(!stored(&fake).contains_key(SESSION));
     assert_eq!(argvs(&fake).len(), 1);
@@ -705,7 +705,7 @@ fn the_central_store_outlives_abandoned_runtime_work_but_not_idle_clients() {
 
 #[tokio::test]
 async fn resumes_a_session_on_the_model_it_was_switched_to_not_the_one_it_started_on() {
-    let fake = Fake::new();
+    let fake = Fake::new().with_picker(&serde_json::json!({ "openai/gpt-6:high": ["auto"] }));
     let clock = FakeClock::new(T0);
     let (host, _) = boot(&fake, &clock).await;
     host.rpc
@@ -874,7 +874,7 @@ async fn overlordd_hosting_keeps_a_mains_form_for_the_user_to_answer() {
     .unwrap();
     options.processes = fake.processes.clone();
     let overlordd = Hosting::load(options).await.unwrap();
-    overlordd.resume();
+    overlordd.resume().await;
     overlordd
         .rpc
         .home(SESSION, &fake.root().to_string_lossy(), "hosted agent")
@@ -941,7 +941,7 @@ async fn a_resumed_session_starts_with_the_access_saved_since_its_first_launch_n
         .unwrap();
         options.processes = fake.processes.clone();
         let overlordd = Hosting::load(options).await.unwrap();
-        overlordd.resume();
+        overlordd.resume().await;
         overlordd
     };
     let first = boot_daemon().await;

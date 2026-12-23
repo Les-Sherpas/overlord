@@ -257,6 +257,9 @@ mod tests {
         let path = dir.path().join("session-host.json");
         let mut spec = SpawnSpec::blank("Bob");
         spec.cwd = Some("/w".to_owned());
+        spec.model = Some("prov/base:high".to_owned());
+        spec.thinking = Some("auto".to_owned());
+        spec.model_exact = true;
         let mut sessions = BTreeMap::new();
         sessions.insert(
             "Bob".to_owned(),
@@ -288,6 +291,8 @@ mod tests {
         let value: Value = serde_json::from_str(&text).unwrap();
         assert_eq!(value["version"], json!(3));
         assert_eq!(value["sessions"]["Bob"]["spec"]["cwd"], json!("/w"));
+        assert_eq!(value["sessions"]["Bob"]["spec"]["model_exact"], json!(true));
+        assert!(value["sessions"]["Al"]["spec"].get("model_exact").is_none());
         let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
         assert!(!dir.path().join("session-host.json.tmp").exists());

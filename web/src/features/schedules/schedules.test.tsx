@@ -370,6 +370,58 @@ describe("a user schedule's panel", () => {
     expect(within(reopened).getByLabelText("Title")).toHaveProperty("value", DIGEST.title);
   });
 
+  it("keeps an unconfirmed model change and blocks Save when returning to its dock tab", async () => {
+    const user = userEvent.setup();
+    const model = "mimic/claude-haiku-5-5:steady";
+    const { calls } = await renderDockedSchedules({
+      schedules: [{ ...DIGEST, model }, PAUSED],
+      shown: "user:morning-digest",
+    });
+    let panel = await screen.findByRole("tabpanel", { name: DIGEST.title });
+    await user.click(within(panel).getByRole("button", { name: "Edit" }));
+    const choosePlain = async () => {
+      await user.click(within(panel).getByRole("combobox", { name: "Model" }));
+      await user.click(await screen.findByRole("option", { name: /example\/plain/u }));
+    };
+
+    await user.click(within(panel).getByRole("button", { name: "Explain" }));
+    const save = within(panel).getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveProperty("disabled", false));
+    await choosePlain();
+    expect(save).toHaveProperty("disabled", true);
+
+    await user.click(within(row(PAUSED.title)).getByRole("link", { name: PAUSED.title }));
+    await screen.findByRole("tabpanel", { name: PAUSED.title });
+    await user.click(screen.getByRole("tab", { name: DIGEST.title }));
+
+    panel = await screen.findByRole("tabpanel", { name: DIGEST.title });
+    expect(within(panel).getByRole("combobox", { name: "Model" })).toHaveProperty(
+      "title",
+      "example/plain",
+    );
+    expect(within(panel).getByText("Effort “steady” is unavailable for this model.")).toBeTruthy();
+    expect(within(panel).getByText("Finish choosing the model and effort.")).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
+    await user.click(within(panel).getByLabelText("Title"));
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+
+    await user.click(within(panel).getByRole("button", { name: "Cancel model change" }));
+    expect(within(panel).getByRole("button", { name: "Save" })).toHaveProperty("disabled", false);
+
+    await choosePlain();
+    await user.click(screen.getByRole("tab", { name: PAUSED.title }));
+    await user.click(await closeOfTab(DIGEST.title, `Close ${DIGEST.title} (Delete)`));
+    await user.click(within(row(DIGEST.title)).getByRole("link", { name: DIGEST.title }));
+    panel = await screen.findByRole("tabpanel", { name: DIGEST.title });
+    await user.click(within(panel).getByRole("button", { name: "Edit" }));
+    expect(within(panel).queryByRole("button", { name: "Cancel model change" })).toBeNull();
+    expect(within(panel).getByRole("combobox", { name: "Model" })).toHaveProperty(
+      "title",
+      "mimic/claude-haiku-5-5",
+    );
+  });
+
   it("closes a live schedule's editor when a delayed deletion reaches the list", async () => {
     const user = userEvent.setup();
     const refresh = holdResponse<SchedulesList>();
@@ -462,6 +514,30 @@ describe("a user schedule's panel", () => {
       "value",
       `${DIGEST.title} first and second`,
     );
+  });
+
+  it("keeps a model change started while an earlier save was in flight", async () => {
+    const user = userEvent.setup();
+    const { finish, pending } = holdResponse();
+    const schedule = { ...DIGEST, model: "mimic/claude-haiku-5-5:steady" };
+    const calls = renderSchedules(
+      { schedules: [schedule], shown: "user:morning-digest" },
+      { "PUT /api/schedules/:name": () => pending },
+    );
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveProperty("disabled", false));
+    await user.click(save);
+    await waitFor(() => expect(calls.some((call) => call.method === "PUT")).toBe(true));
+
+    await user.click(screen.getByRole("combobox", { name: "Model" }));
+    await user.click(await screen.findByRole("option", { name: /example\/plain/u }));
+    finish(schedule);
+    const saved = await screen.findByRole("button", { name: "Save" });
+    expect(saved).toHaveProperty("disabled", true);
+    await user.click(screen.getByRole("button", { name: "Cancel model change" }));
+    expect(saved).toHaveProperty("disabled", false);
   });
 
   it("does not interrupt the active editor when another tab finishes saving", async () => {

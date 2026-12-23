@@ -1240,11 +1240,8 @@ async fn panel_model_rows_refuse_unusable_routes_without_overwriting_saved_effor
     let refused = a
         .call(
             Method::PUT,
-            &format!("/settings/navigator.model?{}", p()),
-            Some(json!({
-                "value": "p/a:batch:low",
-                "modelChoice": {"model": "p/a:batch", "thinking": "low"}
-            })),
+            &format!("/settings/navigator.model/model?{}", p()),
+            Some(json!({"model": "p/a:batch", "thinking": "low"})),
             true,
         )
         .await;
@@ -1253,6 +1250,58 @@ async fn panel_model_rows_refuse_unusable_routes_without_overwriting_saved_effor
         row_of(&a.list().await, "navigator.model")["value"],
         "p/a:batch:low"
     );
+}
+
+#[tokio::test]
+async fn panel_fallback_saves_the_exact_pair_and_legacy_writes_clear_its_witness() {
+    let fixture = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        fixture.path(),
+        r#"{"models":[{"provider":"p","id":"m"},{"provider":"p","id":"m:high"},{"provider":"mimic","id":"vendor/model:high"}],
+            "efforts":{"p/m":["high"],"p/m:high":[],"mimic/vendor/model:high":[]}}"#,
+    )
+    .unwrap();
+    let a = api(Setup {
+        env: vec![(
+            crate::catalog::CATALOG_ENV,
+            fixture.path().to_string_lossy().into_owned(),
+        )],
+        agent_dir: Some(fixture.path().parent().unwrap().to_path_buf()),
+        ..Setup::default()
+    });
+    let selected = json!({"model": "p/m", "thinking": "high"});
+    let route = format!("/settings/model.fallback/model?{}", p());
+    let saved = a
+        .call(Method::PUT, &route, Some(selected.clone()), true)
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text);
+    assert_eq!(saved.json()["value"], "p/m:high");
+    assert_eq!(a.list().await["modelChoices"]["model.fallback"], selected);
+
+    let chat = a.call(Method::GET, "/models", None, false).await;
+    assert_eq!(
+        chat.json()["no_messages"],
+        json!(["mimic/vendor/model:high"])
+    );
+    let refused = a
+        .call(
+            Method::PUT,
+            &format!("/settings/watchers.model/model?{}", p()),
+            Some(json!({"model": "mimic/vendor/model:high", "thinking": null})),
+            true,
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    let unchanged = a
+        .call(
+            Method::PUT,
+            &format!("/settings/model.fallback?{}", p()),
+            Some(json!({"value": "p/m:high"})),
+            true,
+        )
+        .await;
+    assert_eq!(unchanged.status, StatusCode::OK, "{}", unchanged.text);
+    assert!(a.list().await.get("modelChoices").is_none());
 }
 
 #[tokio::test]
@@ -1272,6 +1321,7 @@ async fn embedding_picker_and_setting_accept_only_exact_advertised_embedding_ids
             "models": [
                 {"provider": "test-provider", "id": "vendor/native-embed:literal", "kind": "embedding"},
                 {"provider": "test-provider", "id": "native-chat", "kind": "chat"},
+                {"provider": "vendor", "id": "embed", "kind": "embedding"},
             ],
             "efforts": {"p/a:batch": [], "q/b": [], "mimic/one": []},
         })
@@ -1308,7 +1358,11 @@ async fn embedding_picker_and_setting_accept_only_exact_advertised_embedding_ids
                     "last_id": "zero-dim",
                 }),
                 Some("limit=1000&after_id=zero-dim") => json!({
-                    "data": [{"id": "raw-embedding-v1", "dimensions": 256}, {"id": "other-chat"}],
+                    "data": [
+                        {"id": "raw-embedding-v1", "dimensions": 256},
+                        {"id": "vendor/embed", "dimensions": 256},
+                        {"id": "other-chat"},
+                    ],
                     "has_more": false,
                 }),
                 query => panic!("unexpected catalog query: {query:?}"),
@@ -1363,9 +1417,9 @@ async fn embedding_picker_and_setting_accept_only_exact_advertised_embedding_ids
     assert_eq!(
         catalog.json(),
         json!({
-            "models": ["raw-embedding-v1", NATIVE],
+            "models": ["raw-embedding-v1", "mimic/vendor/embed", NATIVE, "vendor/embed"],
             "no_tool_choice": [],
-            "efforts": {"raw-embedding-v1": [], (NATIVE): []},
+            "efforts": {"raw-embedding-v1": [], "mimic/vendor/embed": [], (NATIVE): [], "vendor/embed": []},
         })
     );
     for invalid in [
@@ -1397,7 +1451,10 @@ async fn embedding_picker_and_setting_accept_only_exact_advertised_embedding_ids
     let native_only = a
         .call(Method::GET, "/models?kind=embedding", None, false)
         .await;
-    assert_eq!(native_only.json()["models"], json!([NATIVE]));
+    assert_eq!(
+        native_only.json()["models"],
+        json!([NATIVE, "vendor/embed"])
+    );
     let saved = a
         .call(Method::PUT, &path, Some(json!({"value": NATIVE})), true)
         .await;

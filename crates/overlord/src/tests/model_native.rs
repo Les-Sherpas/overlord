@@ -10,14 +10,15 @@ use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
 use overlord_core::Env;
 use overlord_core::exec::{FakeExec, Ran};
+use overlord_core::state::iso_millis;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt as _;
 
-use crate::config::settings::{Writer, set_setting};
+use crate::config::settings::{Writer, plan_set_with_model_choice, set_setting, unset_setting};
 use crate::config::stored::{
-    FALLBACK_SETTING, FOOTPRINT_MODEL, MEMORY_API_MODEL, MEMORY_EMBEDDER, SCHEDULES_MODEL,
-    TITLES_MODEL,
+    FALLBACK_DEFAULT, FALLBACK_SETTING, FOOTPRINT_MODEL, MEMORY_API_MODEL, MEMORY_EMBEDDER,
+    SCHEDULES_MODEL, TITLES_MODEL, stored_model_choice,
 };
 use crate::cron::explain::explain;
 use crate::footprint::analyse::{AnalyseDeps, analyse};
@@ -25,9 +26,12 @@ use crate::footprint::store::ranked_of;
 use crate::memory::embed::embedder_for;
 use crate::model::{Omp, OneShot};
 use crate::rpc::fake::FakeHost;
+use crate::session_files::session::SessionModel;
 use crate::session_host::RpcHost;
-use crate::store::sessions::{RecordedModel, read_session, write_model};
-use crate::swarm::fallback::{FallbackOps, SwarmFallback, fallback_model};
+use crate::store::sessions::{RecordedModel, move_home, read_session, write_model};
+use crate::swarm::fallback::{
+    FallbackEpisodes, FallbackOps, SwarmFallback, fallback_idle, fallback_model,
+};
 use crate::vigie::inference;
 
 use super::api_support::{Fixture, KEY, T0, app, post, running};
@@ -209,7 +213,10 @@ async fn the_native_fallback_pass_keeps_effort_without_replacing_the_sessions_ow
     swarm.host = Arc::new(RpcHost::new(Arc::new(host.clone()), Arc::clone(&swarm.db)));
     let fallback = SwarmFallback { swarm: &swarm };
     let stored = fallback_model(&db, KEY).unwrap().unwrap();
-    let choice = fallback.resolve(&stored).await.unwrap();
+    let choice = fallback
+        .resolve(&stored.value, stored.choice)
+        .await
+        .unwrap();
     assert_eq!(choice.model, MODEL);
     fallback
         .move_to(KEY, "Ann", (&choice).into())
@@ -239,6 +246,142 @@ async fn the_native_fallback_pass_keeps_effort_without_replacing_the_sessions_ow
     let row = read_session(&db, KEY, "Ann").unwrap().unwrap();
     assert_eq!(row.model.as_deref(), Some("openrouter/other/base"));
     assert_eq!(row.model_effort.as_deref(), Some("high"));
+}
+
+#[tokio::test]
+async fn a_saved_fallback_pair_survives_a_literal_selector_collision() {
+    let mut f = Fixture::new();
+    let catalog = f.world.root().join("fallback-picker.json");
+    let list = |efforts| {
+        std::fs::write(&catalog, json!({ "efforts": efforts }).to_string()).unwrap();
+    };
+    list(json!({ (MODEL): ["high"] }));
+    f.env = f
+        .env
+        .with(crate::catalog::CATALOG_ENV, catalog.to_string_lossy());
+    let writer = Writer::default();
+    let chosen = crate::swarm::models::check_launch_selector(&f.env, HIGH)
+        .await
+        .unwrap();
+    plan_set_with_model_choice(
+        &f.open_db(),
+        &f.env,
+        KEY,
+        FALLBACK_SETTING,
+        (HIGH, Some(&chosen)),
+        T0,
+        &writer,
+    )
+    .unwrap();
+
+    // A fresh picker now lists a literal ID with exactly the same selector label.
+    list(json!({ (MODEL): ["high"], (HIGH): [] }));
+    let db = f.open_db();
+    assert_eq!(fallback_model(&db, KEY).unwrap().unwrap().value, HIGH);
+    move_home(&db, KEY, "Ann", "p1", "p1").unwrap();
+    write_model(&db, KEY, "Ann", Some(HIGH), None).unwrap();
+    let file = f.world.root().join("literal-fallback.jsonl");
+    let turn = |stop_reason, at| {
+        let entry = json!({
+            "type": "message",
+            "timestamp": iso_millis(at).unwrap(),
+            "message": {
+                "role": "assistant", "provider": "openai-codex", "model": "gpt-6.1-terra:high",
+                "stopReason": stop_reason, "errorMessage": "service unavailable"
+            }
+        });
+        std::fs::write(&file, format!("{entry}\n")).unwrap();
+    };
+    turn("error", T0);
+    let host = FakeHost::new();
+    host.rpc().child("p1").session = Some(file.to_str().unwrap().to_owned());
+    let mut swarm = f.swarm(T0);
+    swarm.host = Arc::new(RpcHost::new(Arc::new(host.clone()), Arc::clone(&swarm.db)));
+    let fallback = SwarmFallback { swarm: &swarm };
+    let mut episodes = FallbackEpisodes::default();
+
+    let moved = fallback_idle(
+        &swarm.db,
+        &swarm.env,
+        KEY,
+        T0,
+        swarm.notify.as_ref(),
+        &fallback,
+        &mut episodes,
+    )
+    .await
+    .unwrap();
+    assert_eq!(moved.moved, ["Ann"]);
+    {
+        let rpc = host.rpc();
+        let live = &rpc.sessions["p1"];
+        assert_eq!(live.model.as_deref(), Some(MODEL));
+        assert_eq!(live.thinking.as_deref(), Some("high"));
+    }
+
+    // The automatic return must not rewrite the exact original row just because its ID equals the fallback label.
+    turn("stop", T0 + 1.0);
+    fallback_idle(
+        &swarm.db,
+        &swarm.env,
+        KEY,
+        T0 + 1.0,
+        swarm.notify.as_ref(),
+        &fallback,
+        &mut episodes,
+    )
+    .await
+    .unwrap();
+    assert_eq!(host.rpc().sessions["p1"].model.as_deref(), Some(HIGH));
+    let row = read_session(&db, KEY, "Ann").unwrap().unwrap();
+    assert_eq!(row.model.as_deref(), Some(HIGH));
+    assert_eq!(row.model_effort, None);
+    assert!(row.model_exact);
+
+    // Losing the exact effort must refuse the move, not silently run the literal ID.
+    list(json!({ (MODEL): [], (HIGH): [] }));
+    let stored = fallback_model(&db, KEY).unwrap().unwrap();
+    assert!(matches!(
+        fallback.resolve(&stored.value, stored.choice).await,
+        Err(overlord_core::Error::Refused { .. })
+    ));
+
+    // The same text from a legacy writer clears the pair and chooses the literal ID.
+    set_setting(&db, &f.env, KEY, FALLBACK_SETTING, HIGH, T0, &writer).unwrap();
+    assert_eq!(
+        stored_model_choice(&db, KEY, FALLBACK_SETTING).unwrap(),
+        None
+    );
+    let stored = fallback_model(&db, KEY).unwrap().unwrap();
+    assert_eq!(
+        fallback
+            .resolve(&stored.value, stored.choice)
+            .await
+            .unwrap(),
+        SessionModel {
+            model: HIGH.to_owned(),
+            thinking: None,
+        }
+    );
+
+    let exact = SessionModel {
+        model: HIGH.to_owned(),
+        thinking: None,
+    };
+    plan_set_with_model_choice(
+        &db,
+        &f.env,
+        KEY,
+        FALLBACK_SETTING,
+        (HIGH, Some(&exact)),
+        T0,
+        &writer,
+    )
+    .unwrap();
+    unset_setting(&db, &f.env, KEY, FALLBACK_SETTING, T0, &writer).unwrap();
+    let stored = fallback_model(&db, KEY).unwrap().unwrap();
+    assert_eq!(stored.value, FALLBACK_DEFAULT);
+    assert_eq!(stored.choice, None);
 }
 
 #[tokio::test]

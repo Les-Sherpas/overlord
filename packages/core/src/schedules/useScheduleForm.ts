@@ -4,7 +4,7 @@ import { modelsQuery } from "@overlord/api/models";
 import { useCronExplain, useScheduleSave } from "@overlord/api/schedules";
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
-import { isModelPairAvailable } from "../models";
+import { isModelPairAvailable, type PendingSelection } from "../models";
 import { checkSchedule } from "./cron";
 import {
   draftOf,
@@ -37,7 +37,9 @@ export type ScheduleFormState = {
   readonly blocker: string | null;
   /** A changed model choice that cannot be saved from the current catalog. */
   readonly modelError: string | null;
-  readonly setModelPending: (pending: boolean) => void;
+  /** A model the user has not yet confirmed with an available effort or no override. */
+  readonly pendingSelection: PendingSelection | null;
+  readonly setPendingSelection: (pending: PendingSelection | null) => void;
   readonly save: () => void;
   readonly saving: boolean;
   /** overlordd's refusal of the last save; null otherwise. */
@@ -48,6 +50,7 @@ type EditorState = {
   readonly draft: ScheduleDraft;
   readonly draftVersion: number;
   readonly enabledTouched: boolean;
+  readonly pendingSelection: PendingSelection | null;
   readonly preview: Preview | null;
   readonly reading: { readonly text: string } | null;
   readonly refusal: { readonly text: string; readonly error: string } | null;
@@ -79,6 +82,7 @@ export function createScheduleEditor(
     draft: draftOf(schedule),
     draftVersion: 0,
     enabledTouched: false,
+    pendingSelection: null,
     preview: null,
     reading: null,
     refusal: null,
@@ -184,15 +188,15 @@ export function useScheduleForm({
 }): ScheduleFormState {
   const queryClient = useQueryClient();
   const [editor] = useState(() => suppliedEditor ?? createScheduleEditor(schedule));
-  const [modelPending, setModelPending] = useState(false);
   const current = useSyncExternalStore(editor.subscribe, editor.read);
-  const { draft, preview, reading, refusal, saveError, saving } = current;
+  const { draft, pendingSelection, preview, reading, refusal, saveError, saving } = current;
   const modelError = modelProblem(current, models);
-  const modelBlocker = modelPending
-    ? "Finish choosing the model and effort."
-    : modelError === null
-      ? null
-      : "Fix the model choice to save.";
+  const modelBlocker =
+    pendingSelection !== null
+      ? "Finish choosing the model and effort."
+      : modelError === null
+        ? null
+        : "Fix the model choice to save.";
   const key = whenKey(draft.when);
   const read = useScheduleReading(project, editor, key);
   // Adopt the returned identity before the invalidated list can make the row editable.
@@ -204,12 +208,13 @@ export function useScheduleForm({
     explainError: refusal !== null && refusal.text === key ? refusal.error : null,
     explaining: reading !== null,
     modelError,
+    pendingSelection,
     preview,
     save: () => {
       const current = editor.read();
       if (
         current.saving ||
-        modelPending ||
+        current.pendingSelection !== null ||
         !previewFresh(current.preview, current.draft.when) ||
         saveBlocker(current.draft, current.preview) !== null ||
         // A catalog response can land before React commits the new disabled state.
@@ -241,7 +246,12 @@ export function useScheduleForm({
         enabledTouched: current.enabledTouched || change.enabled !== undefined,
       });
     },
-    setModelPending,
+    setPendingSelection: (pendingSelection) => {
+      const current = editor.read();
+      if (current.pendingSelection?.model !== pendingSelection?.model) {
+        editor.update({ draftVersion: current.draftVersion + 1, pendingSelection });
+      }
+    },
     stale: preview !== null && !previewFresh(preview, draft.when),
   };
 }

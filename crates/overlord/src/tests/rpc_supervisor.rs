@@ -1132,9 +1132,9 @@ async fn load_stored_drops_and_logs_a_session_whose_row_is_gone_and_never_starts
         )]
     );
     // Only the live entry holds an entry: the dropped one starts no child even when resumed by name.
-    sup.resume(&to_start);
+    sup.resume(&to_start).await;
     until_argvs(&fake, 1).await;
-    sup.resume(&["GhostAgent".to_owned()]);
+    sup.resume(&["GhostAgent".to_owned()]).await;
     assert_eq!(argvs(&fake).len(), 1);
     sup.shutdown().await;
 }
@@ -1171,9 +1171,9 @@ async fn load_stored_starts_one_child_for_two_entries_naming_one_row() {
         )]
     );
     // One child, whichever entry the load kept, and a resume of the dropped name starts nothing.
-    sup.resume(&to_start);
+    sup.resume(&to_start).await;
     until_argvs(&fake, 1).await;
-    sup.resume(&["SharedAgent".to_owned()]);
+    sup.resume(&["SharedAgent".to_owned()]).await;
     assert_eq!(argvs(&fake).len(), 1);
     sup.shutdown().await;
 }
@@ -1210,8 +1210,8 @@ async fn load_stored_keeps_an_entry_whose_row_cannot_be_read_and_still_starts_on
             ),
         ]
     );
-    sup.resume(&to_start);
-    sup.resume(&["SharedAgent".to_owned()]);
+    sup.resume(&to_start).await;
+    sup.resume(&["SharedAgent".to_owned()]).await;
     until_argvs(&fake, 1).await;
     assert_eq!(argvs(&fake).len(), 1);
     sup.shutdown().await;
@@ -1487,7 +1487,10 @@ async fn a_crash_restart_keeps_the_exact_active_model_and_effort_of_a_live_switc
         ("prov/m2", "m2", "high", "default"),
         ("prov/m2:high", "m2:high", "auto", "smol"),
     ] {
-        let fake = Fake::new();
+        let fake = Fake::new().with_picker(&json!({
+            "prov/m2": ["high"],
+            "prov/m2:high": ["auto"],
+        }));
         let clock = clock();
         let (sup, _, mut exits) = supervisor(&fake, &clock, |_| {});
         sup.start(&spec(&fake)).await.unwrap();
@@ -1526,13 +1529,68 @@ async fn a_crash_restart_keeps_the_exact_active_model_and_effort_of_a_live_switc
 }
 
 #[tokio::test]
+async fn a_removed_literal_live_selection_does_not_launch_as_a_base_with_effort() {
+    let literal = "prov/m2:high";
+    let fake = Fake::new().with_picker(&json!({ "prov/m2": ["high"], "prov/m2:high": [] }));
+    let clock = clock();
+    let store = fake.root().join("session-host.json");
+    let (before, logs, mut exits) = supervisor(&fake, &clock, |options| {
+        options.store = Some(store.clone());
+    });
+    before.start(&spec(&fake)).await.unwrap();
+    let selected = before
+        .set_model(SESSION, literal, Some("inherit"), None)
+        .await
+        .unwrap();
+    assert_eq!(selected.thinking, None);
+
+    fake.set_picker(&json!({ "prov/m2": ["high"] }));
+    fake.kill(pid_of(&before).await, Signal::KILL);
+    exits.next().await;
+    clock.advance(ms(1000));
+    before.tick().await;
+    clock.advance(ms(600_000));
+    before.tick().await;
+    let status = before.status(SESSION).await.unwrap().status.unwrap();
+    assert!(!status.running);
+    let unavailable = status.failed.unwrap();
+    assert!(unavailable.contains("saved model choice unavailable"));
+    assert!(unavailable.contains(literal));
+    assert_eq!(
+        logs.lines()
+            .iter()
+            .filter(|line| line.contains("saved model choice unavailable"))
+            .count(),
+        1,
+    );
+    let saved = read_store(&store, &logs.log_fn())[SESSION].spec.clone();
+    assert_eq!(saved.model.as_deref(), Some(literal));
+    assert_eq!(saved.thinking, None);
+    before.shutdown().await;
+
+    let (after, logs, _) = supervisor(&fake, &clock, |options| {
+        options.store = Some(store.clone());
+    });
+    let to_start = after.load_stored().await;
+    assert_eq!(to_start, [SESSION]);
+    after.resume(&to_start).await;
+    let status = after.status(SESSION).await.unwrap().status.unwrap();
+    assert!(!status.running);
+    assert_eq!(status.failed.as_deref(), Some(unavailable.as_str()));
+    assert_eq!(argvs(&fake).len(), 1);
+    assert_eq!(read_store(&store, &logs.log_fn())[SESSION].spec, saved);
+}
+
+#[tokio::test]
 async fn an_effort_only_switch_restores_auto_or_a_legacy_childs_fixed_effort_on_crash() {
     for (legacy, level, effective, restored) in [
         (false, "auto", Some("medium"), Some("auto")),
         (true, "high", Some("high"), Some("high")),
         (false, "inherit", None, None),
     ] {
-        let fake = Fake::new();
+        let fake = Fake::new().with_picker(&json!({
+            "openai-codex/gpt-6.1-terra:high": ["auto", "high", "low"],
+        }));
         let clock = clock();
         let (sup, _, mut exits) = supervisor(&fake, &clock, |o| {
             if legacy {
@@ -2252,7 +2310,7 @@ async fn a_stored_session_whose_row_is_gone_is_not_resumed_and_its_entry_leaves_
     });
     let to_start = next.load_stored().await;
     assert!(to_start.is_empty(), "{to_start:?}");
-    next.resume(&to_start);
+    next.resume(&to_start).await;
     assert_eq!(argvs(&fake).len(), 1, "only the first start ran a child");
     assert!(!tmpdir.exists(), "its temp directory goes with its entry");
     assert!(

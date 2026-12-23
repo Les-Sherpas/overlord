@@ -380,6 +380,11 @@ async fn named_switch_and_restart_use_one_listing_each_and_keep_its_resolved_mod
     }
 
     let fx = Fx::new();
+    std::fs::write(
+        fx.world.state_dir().join(MODEL_CATALOG),
+        json!({"efforts": {(MODEL): [], "openai-codex/gpt-6.2-sol": ["high"]}}).to_string(),
+    )
+    .unwrap();
     let exec = overlord_core::exec::FakeExec::new();
     let launched = dispatch(
         &fx.swarm,
@@ -427,12 +432,33 @@ async fn named_switch_and_restart_use_one_listing_each_and_keep_its_resolved_mod
 }
 
 #[tokio::test]
+async fn restart_keeps_an_unqualified_legacy_selector_with_no_separate_effort() {
+    let fx = Fx::new();
+    let selector = "legacy-model:high";
+    let spawned = spawn_session(&fx.swarm, KEY, Some(selector)).await.unwrap();
+    fx.swarm.host.stop(&spawned.pane).await.unwrap();
+    restart_session(
+        &fx.swarm,
+        KEY,
+        &spawned.name,
+        None,
+        &SetModelOptions::default(),
+    )
+    .await
+    .unwrap();
+
+    let specs = fx.specs();
+    let spec = specs.last().unwrap();
+    assert_eq!(spec["model"], selector);
+    assert!(spec["thinking"].is_null());
+}
+
+#[tokio::test]
 async fn provider_fallback_temporarily_switches_provider_and_effort_then_restores_the_original_pair()
  {
     use crate::config::stored::FALLBACK_SETTING;
     use crate::store::overrides::override_of;
     use crate::swarm::fallback::{FallbackEpisodes, SwarmFallback, fallback_idle};
-    use crate::swarm::models::CatalogModels;
     use overlord_core::state::iso_millis;
 
     let mut fx = Fx::new();
@@ -536,10 +562,39 @@ async fn provider_fallback_temporarily_switches_provider_and_effort_then_restore
     .await
     .unwrap();
     assert!(override_of(&fx.db(), KEY, &spawned.name).unwrap().is_none());
-    let rpc = fx.rpc.lock().unwrap();
-    let live = &rpc.sessions[&spawned.pane];
-    assert_eq!(live.model.as_deref(), Some(original_model));
-    assert_eq!(live.thinking.as_deref(), Some("high"));
+    {
+        let rpc = fx.rpc.lock().unwrap();
+        let live = &rpc.sessions[&spawned.pane];
+        assert_eq!(live.model.as_deref(), Some(original_model));
+        assert_eq!(live.thinking.as_deref(), Some("high"));
+    }
+
+    fx.swarm.host.stop(&spawned.pane).await.unwrap();
+    let refused = set_model(
+        &fx.swarm,
+        KEY,
+        &spawned.name,
+        fallback_model,
+        &SetModelOptions {
+            temporary: true,
+            exact_effort: Some("persistent".to_owned()),
+            ..SetModelOptions::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.message().contains("cannot temporarily switch"),
+        "{refused}"
+    );
+    assert!(
+        fx.rpc
+            .lock()
+            .unwrap()
+            .sessions
+            .get(&spawned.pane)
+            .is_none_or(|session| !session.running)
+    );
 }
 
 #[tokio::test]

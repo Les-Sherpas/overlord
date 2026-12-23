@@ -281,7 +281,7 @@ fn infer<'a>(
 ) -> impl Future<Output = Result<(TicketState, String), Error>> + 'a {
     let asked = (|| -> Result<_, Error> {
         let prompt = prompt(db, run.row, &window(lines), run.now)?;
-        let model = store::model(db, run.key)?;
+        let model = store::model_for_run(db, run.key)?;
         let schema = state::wire_schema()?;
         Ok((prompt, model, schema))
     })();
@@ -297,7 +297,7 @@ fn infer<'a>(
         )
         .await?;
         let state = state::parse(run.slug, value, run.now)?;
-        Ok((state, model))
+        Ok((state, model.value))
     }
 }
 

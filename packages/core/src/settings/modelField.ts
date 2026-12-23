@@ -44,34 +44,40 @@ export function useModelField({
 }: Pick<ControlProps, "row" | "write" | "reset" | "landed" | "disabled" | "error">) {
   const models = useQuery(CATALOG_BY_ROW[row.id] ?? modelsQuery);
   const catalog = models.data;
+  const catalogModels = catalog?.models;
+  const effortKind = EFFORTS_BY_ROW[row.id] ?? "efforts";
   const needsTools = ["watchers.model", "scout.model", "models.default"].includes(row.id);
   const noTools = needsTools ? catalog?.no_tools : undefined;
+  const noMessages = effortKind === "thinking" ? catalog?.no_messages : undefined;
   const listed = useMemo(
     () =>
-      noTools?.length
-        ? catalog?.models.filter((model) => !noTools.includes(model))
-        : catalog?.models,
-    [catalog, noTools],
+      noTools?.length || noMessages?.length
+        ? catalogModels?.filter(
+            (model) => !noTools?.includes(model) && !noMessages?.includes(model),
+          )
+        : catalogModels,
+    [catalogModels, noMessages, noTools],
   );
-  const efforts =
-    catalog === undefined
-      ? undefined
-      : (catalog[EFFORTS_BY_ROW[row.id] ?? "efforts"] ?? NO_EFFORTS);
-  const { main, vocab } = useContext(MainModel);
+  const efforts = catalog === undefined ? undefined : (catalog[effortKind] ?? NO_EFFORTS);
+  const { main, modelChoices, vocab } = useContext(MainModel);
   const inherited = inheritance(row, main, vocab);
   const serverValue = row.value ?? "";
   const stored = inherited !== null && inherits(row) ? "" : serverValue;
+  const storesSelector = row.id !== "model.fallback";
+  const configured = modelChoices?.[row.id];
   const [attempted, setAttempted] = useField<SessionModel | undefined>(
-    serverValue,
+    configured === undefined ? serverValue : JSON.stringify(configured),
     landed,
     undefined,
   );
   const off = row.control.k === "model" ? row.control.off : undefined;
-  const defaultModel = splitModelSelection(row.default ?? "", listed).model;
+  const defaultModel = splitModelSelection(row.default ?? "", catalogModels).model;
   const canWrite = (model: string, effort: string | null) =>
     (model === off && effort === null) ||
     (isModelPairAvailable(model, effort, listed, efforts) &&
-      (effort === null || listed?.includes(modelSelection(model, effort)) !== true));
+      (!storesSelector ||
+        effort === null ||
+        catalogModels?.includes(modelSelection(model, effort)) !== true));
   const pick = (model: string | null, thinking: string | null) => {
     if (model === null) {
       setAttempted(undefined);
@@ -82,12 +88,13 @@ export function useModelField({
       write(modelSelection(model, thinking), pair);
     }
   };
-  const draft = disabled || error !== undefined ? attempted : undefined;
+  const choice = (disabled || error !== undefined ? attempted : undefined) ?? configured;
   const value =
-    draft === undefined
-      ? splitModelSelection(stored, listed)
-      : { model: draft.model, effort: draft.thinking };
+    choice === undefined
+      ? splitModelSelection(stored, catalogModels)
+      : { model: choice.model, effort: choice.thinking };
   return {
+    catalogModels,
     efforts,
     fallback:
       reset === null
@@ -106,6 +113,7 @@ export function useModelField({
     revert: () => setAttempted(undefined),
     model: value.model || null,
     effort: value.effort,
+    storesSelector,
     unforced:
       row.control.k === "model" && row.control.enforce === "tool"
         ? models.data?.no_tool_choice
