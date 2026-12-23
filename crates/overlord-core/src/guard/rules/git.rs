@@ -382,8 +382,12 @@ fn git_handed(args: &[String], ctx: &mut Ctx<'_>, mut handed: HandedConfig) -> C
         return Ok(None);
     };
     let rest = args.get(at + 1..).unwrap_or_default();
-    // git turns only `git <sub> --help` into `git help <sub>`; a `-h` elsewhere may be an option's value.
-    if sub == "help" || matches!(rest.first().map(String::as_str), Some("--help" | "-h")) {
+    // `git grep -h` with a search disables filename output rather than asking for help.
+    let first = rest.first().map(String::as_str);
+    if sub == "help"
+        || first == Some("--help")
+        || (first == Some("-h") && (sub != "grep" || rest.len() == 1))
+    {
         return Ok(None);
     }
     if ctx.applies(Rule::DocumentalistDelivery)

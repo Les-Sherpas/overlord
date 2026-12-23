@@ -312,6 +312,9 @@ describe("overlord-merge-guard when `overlord guard check` cannot answer", () =>
     expect(
       await handler("bash", { command: "rg --glob '*.rs' -F /state/session-host.json crates" }),
     ).toEqual(unavailable);
+    expect(
+      await handler("bash", { command: "rg --ignore-file=/state/session-host.json Ready crates" }),
+    ).toEqual(unavailable);
     expect(await handler("read", { path: "/state/session-host.json.tmp" })).toEqual(refusal);
     expect(await handler("read", { path: "/work/session_host.rs" })).toBeUndefined();
     expect(

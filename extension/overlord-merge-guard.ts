@@ -84,6 +84,7 @@ function inputText(input: unknown, name: string): string | null {
 }
 
 const STORE_PATH_PARTS = /[\s'"`()<>;|&,]+/u;
+const STORE_PATH_OPTION = /^(?:--[^=]+|if)=/u;
 
 /** Literal paths are all the fallback can see; a basename elsewhere is not the host's restore store. */
 function mentionsLaunchStore(tool: string, text: string, cwd: string, isCode: boolean): boolean {
@@ -93,7 +94,9 @@ function mentionsLaunchStore(tool: string, text: string, cwd: string, isCode: bo
   const home = process.env["HOME"] ?? "";
   const state = process.env["OVERLORD_STATE_DIR"] ?? resolve(home, ".local/state/overlord");
   return (isCode ? text.split(STORE_PATH_PARTS) : text.split(";")).some((word) => {
-    const [path = ""] = word.trim().split(":", 1);
+    const trimmed = word.trim();
+    const operand = isCode ? trimmed.replace(STORE_PATH_OPTION, "") : trimmed;
+    const [path = ""] = operand.split(":", 1);
     const name = basename(path);
     if (name !== "session-host.json" && name !== "session-host.json.tmp") {
       return false;

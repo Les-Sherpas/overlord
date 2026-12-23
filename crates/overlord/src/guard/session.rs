@@ -271,8 +271,19 @@ impl<'a> Guard<'a> {
                 c == ';'
             }
         });
+        let paths = paths.map(|word| {
+            let word = word.trim();
+            let path = if field.is_some() {
+                word.split_once('=')
+                    .filter(|(flag, _)| flag.starts_with("--") || *flag == "if")
+                    .map_or(word, |(_, value)| value)
+            } else {
+                word
+            };
+            path.split(':').next().unwrap_or(path)
+        });
         overlord_core::guard::rules::channels::launch_store_paths(
-            paths.map(|p| p.trim().split(':').next().unwrap_or(p)),
+            paths,
             dir.as_deref().unwrap_or(cwd),
             self.probe,
         )

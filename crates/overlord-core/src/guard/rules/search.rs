@@ -36,7 +36,9 @@ impl Search {
             'f' => Some(Value::PatternsFile),
             'A' | 'B' | 'C' | 'm' => Some(Value::Text),
             'D' | 'd' if matches!(self, Self::Grep) => Some(Value::Text),
-            'E' | 'M' | 'd' | 'g' | 'j' | 'r' | 't' | 'T' if matches!(self, Self::Ripgrep) => {
+            'E' | 'G' | 'M' | 'd' | 'g' | 'j' | 'r' | 't' | 'T'
+                if matches!(self, Self::Ripgrep) =>
+            {
                 Some(Value::Text)
             }
             _ => None,
@@ -63,18 +65,26 @@ impl Search {
                     _ => None,
                 },
                 Self::Ripgrep => match flag {
-                    "--ignore-file" | "--pre" => Some(Value::OtherFile),
+                    "--ignore-file" | "--in" | "--in0" | "--hostname-bin" | "--pre" => {
+                        Some(Value::OtherFile)
+                    }
                     "--color"
                     | "--colors"
+                    | "--context-separator"
                     | "--dfa-size-limit"
                     | "--encoding"
                     | "--engine"
                     | "--field-context-separator"
                     | "--field-match-separator"
+                    | "--generate"
                     | "--glob"
+                    | "--glob-not"
+                    | "--hyperlink-format"
                     | "--iglob"
+                    | "--max-bytes"
                     | "--max-columns"
                     | "--max-depth"
+                    | "--maxdepth"
                     | "--max-filesize"
                     | "--path-separator"
                     | "--pre-glob"

@@ -909,6 +909,14 @@ fn session_host_diagnostics_refuse_the_restore_store_even_for_main() {
                 json!({"command": "rg --ignore-file /state/session-host.json Ready crates"}),
             ),
             (
+                "bash",
+                json!({"command": "rg --ignore-file=/state/session-host.json Ready crates"}),
+            ),
+            (
+                "bash",
+                json!({"command": "git grep -h Ready -- /state/session-host.json"}),
+            ),
+            (
                 "run_process",
                 json!({"command": "cat < session-host.json.tmp", "cwd": "/state"}),
             ),
@@ -951,6 +959,10 @@ fn session_host_diagnostics_refuse_the_restore_store_even_for_main() {
             (
                 "bash",
                 json!({"command": "rg --glob '*.rs' -F /state/session-host.json crates"}),
+            ),
+            (
+                "bash",
+                json!({"command": "rg --context-separator '---' -F /state/session-host.json crates"}),
             ),
             (
                 "bash",
