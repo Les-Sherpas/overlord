@@ -381,18 +381,26 @@ impl PlacedSessions {
         op: impl FnOnce() -> Result<T, Error>,
     ) -> Result<T, Error> {
         let sessions = self.sessions();
-        if !sessions.get(owner).is_some_and(|placed| {
-            placed.id == claim
-                && &placed.node == node
-                && placed.parked.is_none_or(|park| {
-                    phase == ReviewPlacement::Reply && park.reason == ParkReason::Silent
-                })
-                && placed.stopping.is_none()
-                && placed.stop_admission.is_none()
-        }) {
-            return Err(Error::refused(format!(
-                "{owner}'s owner review placement changed"
-            )));
+        let changed = || Error::refused(format!("{owner}'s owner review placement changed"));
+        let placed = sessions
+            .get(owner)
+            .filter(|placed| {
+                placed.id == claim
+                    && &placed.node == node
+                    && placed.parked.is_none_or(|park| {
+                        phase == ReviewPlacement::Reply && park.reason == ParkReason::Silent
+                    })
+                    && placed.stopping.is_none()
+            })
+            .ok_or_else(changed)?;
+        if placed.stop_admission.is_some() {
+            return Err(match phase {
+                ReviewPlacement::Start => changed(),
+                // A failed or dropped stop may leave this exact placement intact.
+                ReviewPlacement::Reply => {
+                    Error::Unavailable(format!("{owner}'s node stop is awaiting admission"))
+                }
+            });
         }
         op()
     }

@@ -2095,13 +2095,24 @@ async fn owner_review_delivers_one_native_completion_after_lookup_and_save_failu
         opts.hibernate_after = Some(Duration::from_secs(60));
     });
     let (tx, mut receipts) = tokio::sync::mpsc::unbounded_channel();
+    let (admit_tx, mut admissions) = tokio::sync::mpsc::unbounded_channel();
     let fail_save = AtomicBool::new(true);
-    sup.set_review_sink(ReviewSink::new(move |_, _, receipt, _| {
-        if fail_save.swap(false, Ordering::Relaxed) {
-            return Err(Error::internal("test store temporarily busy"));
-        }
-        tx.send(receipt.clone()).map_err(Error::internal)
-    }))
+    let fail_admit = AtomicBool::new(true);
+    sup.set_review_sink(
+        ReviewSink::new(move |_, _, receipt, _| {
+            if fail_save.swap(false, Ordering::Relaxed) {
+                return Err(Error::internal("test store temporarily busy"));
+            }
+            tx.send(receipt.clone()).map_err(Error::internal)
+        })
+        .with_admission(move |_, _, run_id, _| {
+            admit_tx.send(run_id.to_owned()).map_err(Error::internal)?;
+            if fail_admit.swap(false, Ordering::Relaxed) {
+                return Err(Error::internal("test admission store temporarily busy"));
+            }
+            Ok(())
+        }),
+    )
     .unwrap();
     let mut launch = spec(&fake);
     launch.env.insert("OVERLORD_SESSION".into(), SESSION.into());
@@ -2138,7 +2149,24 @@ async fn owner_review_delivers_one_native_completion_after_lookup_and_save_failu
             .contains("managed OCR delegate is unavailable")
     );
 
+    let wrong_workspace = OwnerReviewRequest {
+        workspace: "/another-project".to_owned(),
+        ..request.clone()
+    };
+    let refused = sup
+        .owner_review(SESSION, &wrong_workspace)
+        .await
+        .unwrap_err();
+    assert!(matches!(refused, Error::Refused { .. }));
+    assert!(refused.message().contains("not the managed owner session"));
+
+    let refused = sup.owner_review(SESSION, &request).await.unwrap_err();
+    assert_eq!(refused.message(), "test admission store temporarily busy");
+    let failed_run = admissions.try_recv().unwrap();
+
     let run_id = sup.owner_review(SESSION, &request).await.unwrap();
+    assert_ne!(failed_run, run_id);
+    assert_eq!(admissions.try_recv().unwrap(), run_id);
     let overlap = sup.owner_review(SESSION, &request).await.unwrap_err();
     assert!(matches!(overlap, Error::Refused { .. }));
     assert!(overlap.message().contains("already admitted"));
@@ -2219,6 +2247,13 @@ async fn owner_review_delivers_one_native_completion_after_lookup_and_save_failu
     })
     .await;
     assert_eq!(remote["expiresAtMs"], deadline);
+    assert!(
+        matches!(
+            admissions.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Empty)
+        ),
+        "an invalid, overlapping, or centrally admitted start must not register locally"
+    );
 
     // A genuine cached object from a different OMP conversation is not an owner review here.
     cached["runId"] = json!(next);

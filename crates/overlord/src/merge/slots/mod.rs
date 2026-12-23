@@ -46,7 +46,7 @@ pub use self_review::{
     NewSelfReview, ReviewTool, SelfReview, record_self_review, self_review_label, self_review_on,
 };
 pub(crate) use self_review::{
-    ReviewObservation, accept_review_receipt, canonical_repo, canonical_sha,
+    ReviewObservation, accept_review_receipt, admit_owner_review, canonical_repo, canonical_sha,
     invalidate_review_base, observe_review_base, observed_merge_base, owner_review_target,
     prepare_review_base, review_merge_base, review_missing, self_review_passes,
 };

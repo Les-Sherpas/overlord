@@ -768,6 +768,13 @@ impl Links {
                             "rpc {owner}: an owner review is already admitted or awaiting an answer"
                         )));
                     }
+                    crate::merge::slots::admit_owner_review(
+                        &crate::locks::lock(&self.db),
+                        owner,
+                        request,
+                        &run_id,
+                        self.clock.now(),
+                    )?;
                     self.send_on(
                         link,
                         node,
@@ -842,7 +849,7 @@ impl Links {
                 ),
             },
         );
-        if let Err(error @ Error::Internal(_)) = result {
+        if let Err(error @ (Error::Internal(_) | Error::Unavailable(_))) = result {
             return Err(error);
         }
         let keep = matches!(body, OwnerReviewBody::Started { .. }) && result.is_ok();

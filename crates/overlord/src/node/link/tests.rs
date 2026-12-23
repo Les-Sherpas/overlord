@@ -146,6 +146,7 @@ async fn owner_review_replays_its_original_completion_when_the_ack_wait_and_firs
              CREATE TEMP TRIGGER fail_review_save BEFORE INSERT ON merge_owner_review_receipts
              BEGIN SELECT RAISE(ABORT, 'temporarily unavailable'); END;",
         ).unwrap();
+        crate::store::sessions::set_session_node(&db, "/w", "A", Some(LAPTOP)).unwrap();
         let target = crate::merge::slots::owner_review_target(&db, "/w", "A", "o/r", 2).unwrap();
         OwnerReviewRequest {
             workspace: "/w".to_owned(),
@@ -209,14 +210,26 @@ async fn owner_review_replays_its_original_completion_when_the_ack_wait_and_firs
         "new starts must remain parked"
     );
 
-    node.send(
-        "started",
-        2,
-        Body::OwnerReview(OwnerReviewBody::Started {
-            owner: "A".to_owned(),
-            run_id: run_id.clone(),
-        }),
+    let reservation = central
+        .links
+        .placed
+        .begin_node_stop("A", claim, "/w")
+        .unwrap();
+    let started = Body::OwnerReview(OwnerReviewBody::Started {
+        owner: "A".to_owned(),
+        run_id: run_id.clone(),
+    });
+    node.send("started", 2, started.clone());
+    assert_eq!(
+        node.wire.rx.recv().await,
+        None,
+        "an unsettled stop must not acknowledge or consume a review reply"
     );
+    drop(reservation);
+
+    let mut node = NodeEnd::answer_sealed(central.connect(), &identity).await;
+    assert_eq!(node.ack().await, 1);
+    node.send("started", 2, started);
     assert_eq!(node.ack().await, 2);
 
     let completion = Body::OwnerReview(OwnerReviewBody::Completed {

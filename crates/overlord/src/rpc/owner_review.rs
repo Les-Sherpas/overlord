@@ -11,10 +11,14 @@ use overlord_node_proto::session::{
 
 use crate::merge::slots::{accept_review_receipt, owner_review_target};
 
-/// Deliver only a verified native completion, with the original host-side admission.
+/// Register local starts and deliver verified native completions.
 #[derive(Clone)]
-pub(crate) struct ReviewSink(Arc<ReceiveReview>);
+pub(crate) struct ReviewSink {
+    receive: Arc<ReceiveReview>,
+    admit: Option<Arc<AdmitReview>>,
+}
 
+type AdmitReview = dyn Fn(&str, &OwnerReviewRequest, &str, f64) -> Result<(), Error> + Send + Sync;
 type ReceiveReview =
     dyn Fn(&str, &OwnerReviewRequest, &OwnerReviewReceipt, f64) -> Result<(), Error> + Send + Sync;
 
@@ -31,7 +35,34 @@ impl ReviewSink {
         + Sync
         + 'static,
     ) -> Self {
-        Self(Arc::new(receive))
+        Self {
+            receive: Arc::new(receive),
+            admit: None,
+        }
+    }
+
+    pub(crate) fn with_admission(
+        mut self,
+        admit: impl Fn(&str, &OwnerReviewRequest, &str, f64) -> Result<(), Error>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.admit = Some(Arc::new(admit));
+        self
+    }
+
+    pub(super) fn admit(
+        &self,
+        owner: &str,
+        request: &OwnerReviewRequest,
+        run_id: &str,
+        now: f64,
+    ) -> Result<(), Error> {
+        let admit = self.admit.as_ref().ok_or_else(|| {
+            Error::refused(format!("rpc {owner}: local owner reviews are unavailable"))
+        })?;
+        admit(owner, request, run_id, now)
     }
 
     pub(super) fn receive(
@@ -41,7 +72,7 @@ impl ReviewSink {
         receipt: &OwnerReviewReceipt,
         now: f64,
     ) -> Result<(), Error> {
-        (self.0)(owner, request, receipt, now)
+        (self.receive)(owner, request, receipt, now)
     }
 }
 

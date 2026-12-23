@@ -95,6 +95,11 @@ fn session_id(state: &Value) -> Option<&str> {
     state.get("sessionId")?.as_str().filter(|id| !id.is_empty())
 }
 
+pub(super) enum ReviewOrigin {
+    Local,
+    CentrallyAdmitted { expires_at_ms: u64 },
+}
+
 impl Supervisor {
     pub(crate) fn set_review_sink(&self, sink: ReviewSink) -> Result<(), Error> {
         self.0
@@ -108,9 +113,13 @@ impl Supervisor {
         owner: &str,
         request: &OwnerReviewRequest,
         run_id: String,
-        expires_at_ms: Option<u64>,
+        origin: ReviewOrigin,
     ) -> Result<String, Error> {
         validate_review_method(request.method)?;
+        let expires_at_ms = match origin {
+            ReviewOrigin::Local => None,
+            ReviewOrigin::CentrallyAdmitted { expires_at_ms } => Some(expires_at_ms),
+        };
         let clock = self.0.opts.clock.as_ref();
         let remaining = |expires| remaining_before(clock, expires).ok_or_else(|| expired(owner));
         if let Some(expires_at_ms) = expires_at_ms {
@@ -123,7 +132,7 @@ impl Supervisor {
                 .await
                 .map_err(before_dispatch)?;
         }
-        let (entry_id, child_id, state_query, timeout) = {
+        let (entry_id, child_id, sink, state_query, timeout) = {
             let mut state = self.lock();
             let entry_id = ready_entry(&state, owner)?.id;
             let entry = state
@@ -143,16 +152,21 @@ impl Supervisor {
                     "rpc {owner}: not the managed owner session"
                 )));
             }
-            if self.0.review_sink.get().is_none()
-                || !entry
-                    .offered
-                    .as_ref()
-                    .is_some_and(|offer| offer.owner_review_receipt_v1)
-            {
-                return Err(Error::refused(format!(
-                    "rpc {owner}: managed OMP owner reviews are unavailable"
-                )));
-            }
+            let sink = self
+                .0
+                .review_sink
+                .get()
+                .filter(|_| {
+                    entry
+                        .offered
+                        .as_ref()
+                        .is_some_and(|offer| offer.owner_review_receipt_v1)
+                })
+                .ok_or_else(|| {
+                    Error::refused(format!(
+                        "rpc {owner}: managed OMP owner reviews are unavailable"
+                    ))
+                })?;
             if child.owner_review.is_some() {
                 return Err(overlapping(owner));
             }
@@ -168,7 +182,7 @@ impl Supervisor {
                 json!({"type": "get_state"}),
                 ReplyKind::OwnerReview("get_state"),
             )?;
-            (entry_id, child_id, pending, timeout)
+            (entry_id, child_id, sink, pending, timeout)
         };
         let state_reply = self
             .finish(owner, state_query, timeout)
@@ -197,6 +211,10 @@ impl Supervisor {
             let expires_at_ms =
                 expires_at_ms.map_or(native_limit, |expires| expires.min(native_limit));
             remaining(expires_at_ms)?;
+            if matches!(origin, ReviewOrigin::Local) {
+                // Keep the child and overlap fence held through registration and enqueue.
+                sink.admit(owner, request, &run_id, clock.now())?;
+            }
             let pending = self.begin_queued(
                 entry,
                 owner,

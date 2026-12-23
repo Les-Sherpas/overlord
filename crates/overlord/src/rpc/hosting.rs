@@ -93,8 +93,18 @@ impl HostingOptions {
         });
         let sessions_db = Arc::new(Mutex::new(sessions_db));
         let records = records_on(Arc::clone(&sessions_db));
+        let review_db = Arc::clone(&sessions_db);
         let review_sink = ReviewSink::new(move |owner, request, receipt, now| {
-            owner_review::save(&lock(&sessions_db), owner, request, receipt, now)
+            owner_review::save(&lock(&review_db), owner, request, receipt, now)
+        })
+        .with_admission(move |owner, request, run_id, now| {
+            crate::merge::slots::admit_owner_review(
+                &lock(&sessions_db),
+                owner,
+                request,
+                run_id,
+                now,
+            )
         });
         Ok(HostingOptions {
             store: StateDir::resolve(env)?.session_host_store(),

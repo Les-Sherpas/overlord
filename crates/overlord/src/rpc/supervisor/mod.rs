@@ -2631,8 +2631,13 @@ impl Backend for Supervisor {
         request: &'a overlord_node_proto::session::OwnerReviewRequest,
     ) -> BoxFuture<'a, String> {
         Box::pin(async move {
-            self.start_owner_review(owner, request, new_run_id()?, None)
-                .await
+            self.start_owner_review(
+                owner,
+                request,
+                new_run_id()?,
+                owner_review::ReviewOrigin::Local,
+            )
+            .await
         })
     }
 
@@ -2643,7 +2648,12 @@ impl Backend for Supervisor {
         run_id: &'a str,
         expires_at_ms: u64,
     ) -> BoxFuture<'a, String> {
-        Box::pin(self.start_owner_review(owner, request, run_id.to_owned(), Some(expires_at_ms)))
+        Box::pin(self.start_owner_review(
+            owner,
+            request,
+            run_id.to_owned(),
+            owner_review::ReviewOrigin::CentrallyAdmitted { expires_at_ms },
+        ))
     }
 
     fn notify<'a>(&'a self, session: &'a str, text: &'a str) -> BoxFuture<'a, ()> {

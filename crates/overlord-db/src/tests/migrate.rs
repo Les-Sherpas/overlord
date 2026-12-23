@@ -6595,3 +6595,70 @@ fn step_154_redoes_readiness_even_for_exact_owner_claims_without_a_receipt() {
         0
     );
 }
+
+#[test]
+fn step_154_pending_admissions_mask_only_their_exact_review_target() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..154]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO sessions (workspace, name, created_ts) VALUES ('/w', 'Ann', 0);
+         INSERT INTO subjects (workspace, slug, session, created_ts) VALUES ('/w', 't', 'Ann', 0);
+         INSERT INTO merge_slot
+           (workspace, slot_no, repo, pr, base, slug, session, head_sha, state, ordered_ts, updated_ts)
+         VALUES
+           ('/w', 1, 'o/r', 1, 'main', 't', 'Ann', 'head', 'preparing', 0, 0),
+           ('/w', 2, 'o/r', 2, 'main', 't', 'Ann', 'head', 'preparing', 0, 0);
+         INSERT INTO merge_review_targets (workspace, slot_no, repo, pr, head, base, base_tip, merge_base)
+           SELECT workspace, slot_no, repo, pr, head_sha, base, 'tip', 'mb' FROM merge_slot;",
+    )
+    .unwrap();
+
+    let admit = |run_id, slot_no| {
+        c.execute(
+            "INSERT INTO merge_owner_review_admissions
+               (run_id, workspace, slot_no, repo, pr, head, base, merge_base, owner, incarnation, epoch, tool, admitted_ts)
+             SELECT ?1, q.workspace, q.slot_no, q.repo, q.pr, q.head_sha, q.base, t.merge_base, q.session,
+                    a.incarnation, a.epoch, 'omp-review', 10
+               FROM merge_slot q JOIN merge_review_targets t USING (workspace, slot_no)
+               JOIN ticket_assignments a ON a.workspace=q.workspace AND a.slug=q.slug
+              WHERE q.workspace='/w' AND q.slot_no=?2",
+            rusqlite::params![run_id, slot_no],
+        )
+        .unwrap();
+    };
+    let receipt = |run_id: &str| {
+        c.execute(
+            "INSERT INTO merge_owner_review_receipts
+               (run_id, version, session_id, started_at, completed_at, verdict, findings, summary, received_ts)
+             VALUES (?1, 1, 'conversation', 'start', 'end', 'clean', 0, 'clean review', 20)",
+            [run_id],
+        )
+    };
+    assert!(receipt("not-admitted").is_err());
+    admit("clean", 1);
+    receipt("clean").unwrap();
+    c.execute_batch(
+        "INSERT INTO merge_self_reviews
+           (workspace, repo, pr, sha, tool, findings, summary, session, ts, receipt_run_id)
+         VALUES ('/w', 'o/r', 1, 'head', 'omp-review', 0, 'clean review', 'Ann', 30, 'clean');",
+    )
+    .unwrap();
+
+    admit("other-pr", 2);
+    c.execute_batch("UPDATE merge_review_targets SET merge_base='other' WHERE slot_no=1;")
+        .unwrap();
+    admit("other-base", 1);
+    c.execute_batch("UPDATE merge_review_targets SET merge_base='mb' WHERE slot_no=1;")
+        .unwrap();
+    let passing_runs = || {
+        rows_of(
+            &c,
+            "SELECT run_id FROM merge_current_owner_reviews WHERE findings=0 AND recorded_ts IS NOT NULL",
+        )
+    };
+    assert_eq!(passing_runs(), ["clean"]);
+
+    admit("current-target", 1);
+    assert_eq!(passing_runs(), Vec::<String>::new());
+}
