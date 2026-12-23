@@ -2,6 +2,22 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [17.10.0](https://github.com/Les-Sherpas/overlord/compare/v17.9.2...v17.10.0) (2026-12-23)
+
+
+### Features
+
+* **models:** share searchable model and effort pickers ([#482](https://github.com/Les-Sherpas/overlord/issues/482)) ([7d656d6](https://github.com/Les-Sherpas/overlord/commit/7d656d670911b6f28e44d0564ddf03d2c9b56067))
+
+
+### Bug Fixes
+
+* **blockers:** keep provider refusal clears durable ([#479](https://github.com/Les-Sherpas/overlord/issues/479)) ([2cedd8f](https://github.com/Les-Sherpas/overlord/commit/2cedd8f8504728e359ef878e7a0b51ecaaa3aa3a))
+* **dispatch:** persist the start brief with its ticket ([#486](https://github.com/Les-Sherpas/overlord/issues/486)) ([565f5ab](https://github.com/Les-Sherpas/overlord/commit/565f5ab8b86b9075380c6ae5d96d719b929d206c))
+* **models:** run configured OMP providers across Overlord ([#480](https://github.com/Les-Sherpas/overlord/issues/480)) ([1aaa353](https://github.com/Les-Sherpas/overlord/commit/1aaa353b2e24122c9d855c987e0e6f5c18843d78))
+* **supervisor:** track main-session handoff waits ([#485](https://github.com/Les-Sherpas/overlord/issues/485)) ([bd41126](https://github.com/Les-Sherpas/overlord/commit/bd41126601c4941c81ff98601b5ebe4ce6491ceb))
+* **waits:** make manual task-link notices durable ([#483](https://github.com/Les-Sherpas/overlord/issues/483)) ([6d9e55c](https://github.com/Les-Sherpas/overlord/commit/6d9e55c2421b79e0be2d9625f695f1b5f0c369ae))
+
 ## [17.9.2](https://github.com/Les-Sherpas/overlord/compare/v17.9.1...v17.9.2) (2026-12-22)
 
 
