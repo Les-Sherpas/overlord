@@ -497,7 +497,12 @@ async fn models(
                     .filter(|id| id.starts_with(watcher_call::PREFIX))
                 {
                     if let Some(levels) = picker.get(id) {
-                        answer.command_efforts.insert(id.clone(), levels.clone());
+                        let levels = levels
+                            .iter()
+                            .filter(|level| !picker.contains_key(&format!("{id}:{level}")))
+                            .cloned()
+                            .collect();
+                        answer.command_efforts.insert(id.clone(), levels);
                     } else {
                         answer.no_commands.push(id.clone());
                         answer.command_efforts.remove(id);
@@ -681,11 +686,12 @@ async fn check_panel_model(
     let mimic = model.starts_with(watcher_call::PREFIX);
     let bare_mimic = mimic && !vigie && id != FALLBACK_SETTING && id != WATCHERS_MODEL;
     let valid_effort = if bare_mimic {
-        bare_picker(call)
-            .await?
-            .get(model)
-            .map(Vec::as_slice)
-            .is_some_and(allows)
+        let print_models = bare_picker(call).await?;
+        (effort.is_none() || !print_models.contains_key(value))
+            && print_models
+                .get(model)
+                .map(Vec::as_slice)
+                .is_some_and(allows)
     } else {
         effort.is_none() || levels.get(model).map(Vec::as_slice).is_some_and(allows)
     };

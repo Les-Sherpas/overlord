@@ -19,7 +19,7 @@ use super::process::{Exit, Launch, Spawned};
 use super::{
     BRIEF_PROMPT_TIMEOUT, COMMAND_TIMEOUT, CUT_TURN_PROMPT, ChildRef, Entry, LogFn, Mode, Nap,
     QUIET_EVENTS, READY_TIMEOUT, ReassignTerm, ReplyKind, RestartFailure, State, Supervisor,
-    TermAdmission, configured_thinking, exited_mid_turn, str_of,
+    TermAdmission, exited_mid_turn, str_of,
 };
 use crate::daemon::events::DaemonEvent;
 use crate::locks::lock;
@@ -1563,10 +1563,15 @@ fn exact_state_error(spec: &SpawnSpec, state: &Value) -> Option<String> {
             repr(model)
         ));
     }
+    let configured = state.get("configuredThinkingLevel");
     if let Some(expected) = &spec.thinking
-        && configured_thinking(state) != Some(expected.as_str())
+        && configured.and_then(Value::as_str) != Some(expected.as_str())
     {
-        let actual = configured_thinking(state).map_or_else(|| "its default".to_owned(), repr);
+        let actual = match configured {
+            Some(Value::String(level)) => repr(level),
+            Some(Value::Null) => "its default".to_owned(),
+            _ => "unreported configured effort".to_owned(),
+        };
         return Some(format!(
             "saved model choice unavailable: OMP started on {} with effort {actual} instead of {}",
             repr(model),

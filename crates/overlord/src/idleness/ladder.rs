@@ -15,7 +15,9 @@ use crate::store::sessions::{ListOptions, RecordedModel, Session, sessions};
 use crate::store::stored::stored_text;
 use crate::swarm::Swarm;
 use crate::swarm::models::override_back;
-use crate::swarm::set_model::{CatalogSource, LiveCatalog, SetModelOptions, set_model};
+use crate::swarm::set_model::{
+    CatalogSource, LiveCatalog, SetModelOptions, lock_model, set_model, set_model_held,
+};
 
 /// The last rung: the user is told.
 pub const LAST_RUNG: i64 = 3;
@@ -94,7 +96,7 @@ impl LadderOps for SwarmLadder<'_> {
                 exact_effort: Some("inherit".to_owned()),
                 ..SetModelOptions::default()
             };
-            set_model(self.0, key, name, model, &options).await?;
+            set_model_held(self.0, key, name, model, &options).await?;
             Ok(())
         })
     }
@@ -354,6 +356,7 @@ async fn rescue(
     let Some(model) = rescue_model(&patterns, &catalog, None) else {
         return Ok(Err("no rescue model in the live catalog".to_owned()));
     };
+    let _guard = lock_model(&s.env, key, session).await?;
     let Some(row) = row_of(s, key, session)? else {
         return Ok(Err("its session is gone".to_owned()));
     };

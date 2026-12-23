@@ -38,6 +38,7 @@ use crate::store::overrides::{drop_override, override_of};
 use crate::store::sessions::{find_session, set_session_file, write_model};
 use crate::swarm::brief::session_prompt_path;
 use crate::swarm::panes::{brief_dir, session_home};
+use crate::swarm::set_model::lock_model;
 
 /// The most files `GET /files` answers.
 const MAX_FILES: usize = 50;
@@ -419,6 +420,7 @@ async fn session_model(
         return Err(Error::NotFound(format!("no session {}", repr(&name))).into());
     };
     refuse_bearer_to_main(&call.deps, &rec.name, &call.caller())?;
+    let _guard = lock_model(&call.deps.env, &rec.workspace, &rec.name).await?;
     let selector = body
         .model
         .as_deref()

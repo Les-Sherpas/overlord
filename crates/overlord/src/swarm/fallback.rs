@@ -33,7 +33,7 @@ use serde_json::{Map, Value};
 use super::Swarm;
 use super::hung::{PaneReader, agent_pane, session_file_now};
 use super::models::{check_launch_choice, check_launch_selector, override_back};
-use super::set_model::{CatalogSource, LiveCatalog, SetModelOptions, set_model};
+use super::set_model::{CatalogSource, LiveCatalog, SetModelOptions, lock_model, set_model_held};
 use crate::config::stored::{FALLBACK_DEFAULT, FALLBACK_OFF, FALLBACK_SETTING};
 use crate::daemon::boot::Pass;
 use crate::future::BoxFuture;
@@ -380,8 +380,7 @@ pub(crate) trait FallbackOps: PaneReader {
     ) -> BoxFuture<'a, SessionModel>;
     /// The pair currently running, when no inherited pair is available to restore.
     fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionModel>>;
-    /// set-model to `model`, recording nothing on the session's row (`store::overrides` holds the move); an error is
-    /// logged for the main session, and nothing moves that refusal again.
+    /// Switch under the session's model lock, leaving its permanent model row alone.
     fn move_to<'a>(
         &'a self,
         key: &'a str,
@@ -786,6 +785,18 @@ impl Run<'_> {
         if !over_now {
             return Ok(None);
         }
+        let _guard = lock_model(self.env, self.key, &agent.name).await?;
+        if override_of(&lock(self.db), self.key, &agent.name)?.as_ref() != Some(&over) {
+            return Ok(None);
+        }
+        let live = agent_pane(self.ops, &agent.pane, agent.home.as_deref()).await;
+        if over.unconfirmed()
+            && !live
+                .as_ref()
+                .is_some_and(|p| matches!(p.status.as_deref(), Some("idle" | "blocked")))
+        {
+            return Ok(None);
+        }
         let back = if over.back_exact
             || over.back_effort.is_some()
             || (agent.model_exact && agent.model.as_deref() == Some(over.back.as_str()))
@@ -811,9 +822,6 @@ impl Run<'_> {
             return Ok(None);
         }
         let db = lock(self.db);
-        if override_of(&db, self.key, &agent.name)?.as_ref() != Some(&over) {
-            return Ok(None);
-        }
         // Only repair a legacy row whose model the old fallback rewrote (migration 20's backfill).
         // An exact model ID can happen to equal the fallback's legacy label without being the same choice.
         if !agent.model_exact
@@ -890,7 +898,36 @@ impl Run<'_> {
             return Ok(());
         };
         let previous = override_of(&lock(self.db), self.key, &agent.name)?;
-        let handled = self.handle(agent, &r, fallback, previous.as_ref()).await?;
+        let handled = {
+            let _guard = lock_model(self.env, self.key, &agent.name).await?;
+            // A permanent switch or restart may have completed while we were reading the refusal or waiting.
+            // Neither the old row nor the old pane proves the current rollback in that case.
+            {
+                let db = lock(self.db);
+                if override_of(&db, self.key, &agent.name)? != previous
+                    || !sessions::read_session(&db, self.key, &agent.name)?.is_some_and(|row| {
+                        row.pane.as_deref() == Some(agent.pane.as_str())
+                            && row.model == agent.model
+                            && row.model_effort == agent.thinking
+                            && row.model_exact == agent.model_exact
+                    })
+                {
+                    return Ok(());
+                }
+            }
+            let Some(current) = agent_pane(self.ops, &agent.pane, agent.home.as_deref())
+                .await
+                .filter(|p| matches!(p.status.as_deref(), Some("idle" | "blocked")))
+            else {
+                return Ok(());
+            };
+            let current = session_file_now(self.ops, self.db, self.key, &agent.name, &current)
+                .and_then(|path| refusal_at(Path::new(&path), self.now));
+            if !current.is_some_and(|current| current == r) {
+                return Ok(());
+            }
+            self.handle(agent, &r, fallback, previous.as_ref()).await?
+        };
         if handled.session.is_some() {
             out.moved.push(agent.name.clone());
         }
@@ -1021,7 +1058,7 @@ impl FallbackOps for SwarmFallback<'_> {
                 catalog,
                 ..SetModelOptions::default()
             };
-            set_model(self.swarm, key, name, model, &options).await?;
+            set_model_held(self.swarm, key, name, model, &options).await?;
             Ok(())
         })
     }

@@ -153,8 +153,8 @@ pub fn put_override(db: &Db, key: &str, over: &ModelOverride) -> Result<(), Erro
     Ok(())
 }
 
-/// Record the original rollback before sending a switch. A crash or unanswered switch leaves it recoverable;
-/// a confirmed refusal restores the previous override, including its scope and timestamp.
+/// Under the session's model lock, record the original rollback before sending a switch. A crash or unanswered
+/// switch leaves it recoverable; a confirmed refusal restores the previous override's scope and timestamp.
 pub(crate) async fn move_under_override(
     db: &Mutex<Db>,
     key: &str,

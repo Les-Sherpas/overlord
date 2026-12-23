@@ -4,11 +4,13 @@
 //!
 //! Light ticket model: a session has no dispatch role, so no role procedure is appended to a relaunch.
 
+use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use overlord_core::json::{js_number, repr};
+use overlord_core::state::{StateDir, open_lock_file};
 use overlord_core::{Env, Error};
 use overlord_db::Db;
 use serde_json::{Value, json};
@@ -514,8 +516,37 @@ async fn relaunch_model(
     stop_and_relaunch(s, &run, launch.as_ref(), model_exact, record, options).await
 }
 
+/// Model mutations also run in CLI child processes with separate DB connections. Lock just this session
+/// across processes, until the child switch/relaunch and its DB record are both done.
+pub(crate) async fn lock_model(env: &Env, key: &str, name: &str) -> Result<File, Error> {
+    let path = StateDir::resolve(env)?
+        .path()
+        .join("model-locks")
+        .join(crate::digest::sha256_hex(key.as_bytes()))
+        .join(crate::digest::sha256_hex(name.as_bytes()));
+    tokio::task::spawn_blocking(move || {
+        let file = open_lock_file(&path)?;
+        file.lock().map_err(|e| Error::io(&path, &e))?;
+        Ok(file)
+    })
+    .await
+    .map_err(Error::internal)?
+}
+
 /// Switch through OMP and clear a previously recorded temporary fallback on a manual switch.
 pub async fn set_model(
+    s: &Swarm,
+    key: &str,
+    name: &str,
+    model: &str,
+    options: &SetModelOptions,
+) -> Result<Value, Error> {
+    let _guard = lock_model(&s.env, key, name).await?;
+    set_model_held(s, key, name, model, options).await
+}
+
+/// As `set_model`, when the caller already holds this session's model lock.
+pub(crate) async fn set_model_held(
     s: &Swarm,
     key: &str,
     name: &str,
@@ -669,6 +700,7 @@ pub async fn restart_session(
     model: Option<&str>,
     options: &SetModelOptions,
 ) -> Result<Value, Error> {
+    let _guard = lock_model(&s.env, key, name).await?;
     // A model of none starts it on the recorded one and records nothing: `keep`.
     let recording = if model.is_none() {
         Recording::Keep

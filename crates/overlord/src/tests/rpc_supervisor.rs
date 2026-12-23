@@ -1691,7 +1691,7 @@ async fn a_removed_literal_live_selection_does_not_launch_as_a_base_with_effort(
 }
 
 #[tokio::test]
-async fn an_effort_only_switch_restores_auto_or_a_legacy_childs_fixed_effort_on_crash() {
+async fn an_effort_only_switch_restores_the_saved_effort_only_if_the_child_confirms_it() {
     for (legacy, level, effective, restored) in [
         (false, "auto", Some("medium"), Some("auto")),
         (true, "high", Some("high"), Some("high")),
@@ -1737,7 +1737,20 @@ async fn an_effort_only_switch_restores_auto_or_a_legacy_childs_fixed_effort_on_
         };
         assert_eq!(after("--model"), Some(model), "{level}");
         assert_eq!(after("--thinking"), restored, "{level}");
-        sup.stop(SESSION).await.unwrap();
+        if legacy {
+            // Effective `high` is not proof of configured `high`.
+            exits.next().await;
+            let status = sup.status(SESSION).await.unwrap().status.unwrap();
+            assert!(!status.running);
+            assert!(
+                status
+                    .failed
+                    .unwrap()
+                    .contains("unreported configured effort")
+            );
+        } else {
+            sup.stop(SESSION).await.unwrap();
+        }
     }
 }
 

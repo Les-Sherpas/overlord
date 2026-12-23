@@ -1196,7 +1196,7 @@ async fn panel_model_rows_refuse_unusable_routes_without_overwriting_saved_effor
     std::fs::write(
         fixture.path(),
         r#"{"efforts":{"p/a:batch":["off","low"],"q/b":[],"mimic/one":["auto","high"]},
-            "bare_efforts":{"mimic/one":["auto"]},"no_tools":["q/b"]}"#,
+            "bare_efforts":{"mimic/one":["auto","high"],"mimic/one:high":[]},"no_tools":["q/b"]}"#,
     )
     .unwrap();
     let a = api(Setup {

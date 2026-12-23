@@ -561,6 +561,130 @@ async fn a_saved_fallback_pair_survives_a_literal_selector_collision() {
 }
 
 #[tokio::test]
+async fn a_queued_fallback_restore_cannot_switch_a_permanent_restart_back() {
+    use std::future::{Future as _, poll_fn};
+    use std::task::Poll;
+
+    use tokio::sync::Notify;
+
+    use crate::future::BoxFuture;
+    use crate::swarm::models::Catalog;
+    use crate::swarm::set_model::{CatalogSource, SetModelOptions, restart_session};
+
+    const BACK: &str = "openrouter/original";
+    const REPLACEMENT: &str = "openrouter/replacement";
+
+    #[derive(Debug, Default)]
+    struct GatedCatalog {
+        entered: Notify,
+        release: Notify,
+    }
+
+    impl CatalogSource for GatedCatalog {
+        fn catalog(&self) -> BoxFuture<'_, Catalog> {
+            Box::pin(async {
+                self.entered.notify_one();
+                self.release.notified().await;
+                Ok(Catalog::from([(
+                    REPLACEMENT.to_owned(),
+                    vec!["low".to_owned()],
+                )]))
+            })
+        }
+    }
+
+    let mut f = Fixture::new();
+    let picker = f.world.root().join("restore-race-picker.json");
+    std::fs::write(
+        &picker,
+        json!({ "efforts": { (BACK): ["high"], (REPLACEMENT): ["low"] } }).to_string(),
+    )
+    .unwrap();
+    f.env = f
+        .env
+        .with(crate::catalog::CATALOG_ENV, picker.to_string_lossy());
+    let file = f.world.root().join("restore-race.jsonl");
+    std::fs::write(&file, "").unwrap();
+    let db = f.open_db();
+    move_home(&db, KEY, "Ann", "p1", "p1").unwrap();
+    write_model(&db, KEY, "Ann", Some(BACK), Some("high")).unwrap();
+    crate::store::overrides::put_override(
+        &db,
+        KEY,
+        &ModelOverride {
+            session: "Ann".to_owned(),
+            slug: Some("finished-ticket".to_owned()),
+            configured: Some(BACK.to_owned()),
+            back: BACK.to_owned(),
+            back_effort: Some("high".to_owned()),
+            back_exact: true,
+            model: MODEL.to_owned(),
+            reason: "service unavailable".to_owned(),
+            since: T0,
+        },
+    )
+    .unwrap();
+    let host = FakeHost::new();
+    {
+        let mut rpc = host.rpc();
+        let child = rpc.child("p1");
+        child.session = Some(file.to_str().unwrap().to_owned());
+        child.model = Some(MODEL.to_owned());
+    }
+    let mut permanent = f.swarm(T0);
+    permanent.host = Arc::new(RpcHost::new(
+        Arc::new(host.clone()),
+        Arc::clone(&permanent.db),
+    ));
+    let mut daemon = f.swarm(T0);
+    daemon.host = Arc::new(RpcHost::new(Arc::new(host.clone()), Arc::clone(&daemon.db)));
+    let gate = Arc::new(GatedCatalog::default());
+    let options = SetModelOptions {
+        force: true,
+        catalog: Some(gate.clone()),
+        stop: Some(Arc::new({
+            let host = host.clone();
+            move |pid| host.rpc().kill(pid).map_err(overlord_core::Error::refused)
+        })),
+        ..SetModelOptions::default()
+    };
+    let mut restart = Box::pin(restart_session(
+        &permanent,
+        KEY,
+        "Ann",
+        Some("openrouter/replacement:low"),
+        &options,
+    ));
+    tokio::select! {
+        () = gate.entered.notified() => {}
+        result = &mut restart => panic!("restart did not wait for its picker: {result:?}"),
+    }
+
+    let fallback = SwarmFallback { swarm: &daemon };
+    let mut episodes = FallbackEpisodes::default();
+    let mut restore = Box::pin(fallback_idle(
+        &daemon.db,
+        &daemon.env,
+        KEY,
+        T0 + 1.0,
+        daemon.notify.as_ref(),
+        &fallback,
+        &mut episodes,
+    ));
+    let pending = poll_fn(|cx| Poll::Ready(restore.as_mut().poll(cx).is_pending())).await;
+    gate.release.notify_one();
+    restart.await.unwrap();
+    restore.await.unwrap();
+
+    assert!(pending, "the rollback must wait for the in-flight restart");
+    assert!(override_of(&db, KEY, "Ann").unwrap().is_none());
+    let rpc = host.rpc();
+    assert_eq!(rpc.sessions["p1"].model.as_deref(), Some(REPLACEMENT));
+    assert_eq!(rpc.sessions["p1"].thinking.as_deref(), Some("low"));
+    assert!(!rpc.calls.iter().any(|call| call.starts_with("setModel ")));
+}
+
+#[tokio::test]
 async fn native_auth_and_model_errors_do_not_surface_as_mimic_failures() {
     let f = Fixture::new();
     let root = f.world.root();
