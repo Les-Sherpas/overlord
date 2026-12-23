@@ -20,7 +20,8 @@ use overlord_core::Error;
 use overlord_core::exec::Exec;
 use overlord_core::github::PrState;
 
-use super::gh::{PrView, close_pr_with_comment, holds_changes, holds_commit};
+use super::execution::legacy::{LegacyPermit, LegacyWrite};
+use super::gh::{PrView, holds_changes, holds_commit};
 use super::pass::pr_now;
 use super::slots::{
     Slot, SlotState, count_events, event, event_logged, slot_of_no, tell_orchestrator, tell_worker,
@@ -95,21 +96,28 @@ async fn train_holds(
     }
 }
 
-/// Close the carried pull request `m` names with "Merged in #<train>". True once GitHub shows it closed or merged; a
-/// failure is recorded on its log and told to the orchestrator the third time, then tried again next round.
+/// Close a legacy member after proving inclusion. A lost acknowledgement is not replayed; repeated unresolved
+/// observations produce one escalation. Fenced or strict lanes never take this compatibility path.
 async fn close_carried(
-    s: &Swarm,
-    exec: &Arc<dyn Exec>,
-    key: &str,
-    m: &Member,
-    train: &Slot,
+    context: &Carriage<'_>,
+    carried: &Slot,
+    permit: LegacyPermit,
     view: &PrView,
+    train_view: &PrView,
     auth: &GhAuth,
 ) -> bool {
+    let Carriage {
+        s,
+        exec,
+        key,
+        m,
+        train,
+        now,
+    } = *context;
     if view.state != PrState::Open {
         return true;
     }
-    let (Some(_), Ok(number)) = (m.pr, u64::try_from(m.pr.unwrap_or(0))) else {
+    let Some(number) = m.pr.and_then(|pr| u64::try_from(pr).ok()) else {
         tracing::warn!("overlordd: trains: {}: no pull request to close", m.name());
         return false;
     };
@@ -121,19 +129,61 @@ async fn close_carried(
         );
         return false;
     }
+    if permit.verify_read(train_view.identity.as_ref()).is_err() {
+        tracing::warn!(
+            "overlordd: trains: {}: merged train repository is not bound to the member's lane",
+            m.name()
+        );
+        return false;
+    }
     let (reader, repo, auth) = (Arc::clone(exec), m.repo.clone(), auth.clone());
     let comment = format!("Merged in #{}", m.train_pr.unwrap_or_default());
-    let closed = tokio::task::spawn_blocking(move || {
-        close_pr_with_comment(reader.as_ref(), &repo, number, &comment, &auth)
+    let closed = tokio::task::spawn_blocking({
+        let db = Arc::clone(&s.db);
+        let carried = carried.clone();
+        let member = m.clone();
+        let current_head = view.head.clone();
+        let identity = view.identity.clone();
+        move || -> Result<_, Error> {
+            let write = LegacyWrite::CloseMember {
+                repo: &repo,
+                pr: number,
+                comment: &comment,
+            };
+            let mut observed = carried.clone();
+            observed.head_sha.clone_from(&current_head);
+            let prepared = write.prepare(&permit, &observed, reader.as_ref(), &auth)?;
+            prepared.verify_read(identity.as_ref())?;
+            let reservation = {
+                let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                db.atomically(|| -> Result<_, Error> {
+                    if permit.comparison() {
+                        return prepared.reserve(&db, &carried, now);
+                    }
+                    let observed = super::train::observe_landed_member_head(
+                        &db,
+                        &carried,
+                        &member,
+                        &current_head,
+                        now,
+                    )?;
+                    prepared.reserve(&db, &observed, now)
+                })?
+            };
+            prepared
+                .dispatch(reservation, reader.as_ref(), &auth)
+                .record(&db.lock().unwrap_or_else(std::sync::PoisonError::into_inner))?
+                .map_err(Error::from)
+        }
     })
     .await
     .map_err(Error::internal)
-    .and_then(|r| r);
+    .and_then(std::convert::identity);
     let Err(e) = closed else {
         return true;
     };
     tracing::warn!(
-        "overlordd: trains: {}: not closed, tried again next round: {}",
+        "overlordd: trains: {}: close not confirmed: {}",
         m.name(),
         e.message()
     );
@@ -156,7 +206,7 @@ async fn close_carried(
             "close failed",
             &format!(
                 "`{}` merged without GitHub letting overlord close `{}` ({}): close it by hand with the comment \
-                 \"Merged in #{}\"; overlord keeps trying.",
+                 \"Merged in #{}\"; Overlord will not replay an uncertain write.",
                 m.train_name(),
                 m.name(),
                 e.message(),
@@ -245,14 +295,18 @@ struct Carriage<'a> {
 
 /// Settle one carried slot against its train's slot and the train's pull request as read this round.
 async fn settle_member(
-    s: &Swarm,
-    exec: &Arc<dyn Exec>,
-    key: &str,
-    m: &Member,
-    train: &Slot,
+    carriage: &Carriage<'_>,
     train_view: Option<&PrView>,
-    now: f64,
+    lanes: &mut super::ecluse::Lanes,
 ) {
+    let Carriage {
+        s,
+        exec,
+        key,
+        m,
+        train,
+        now,
+    } = *carriage;
     let Ok(Some(carried)) = slot_of_no(&s.db(), key, m.slot_no) else {
         tracing::warn!("overlordd: trains {key}: {} has no slot", m.name());
         return;
@@ -261,26 +315,20 @@ async fn settle_member(
     let Ok(Some(_)) = super::train::carrying_slot(&s.db(), key, m.slot_no) else {
         return;
     };
-    let Some(pr) = m.pr else {
+    if m.pr.is_none() {
         // Ordered before its pull request exists: nothing to read until the session attaches it.
         return;
-    };
+    }
     let Some((view, auth)) = pr_now(s, exec, &carried).await else {
         return;
-    };
-    let carriage = Carriage {
-        s,
-        exec,
-        key,
-        m,
-        train,
-        now,
     };
     let ended = matches!(train.state, SlotState::Expired);
     let train_merged = train.state == SlotState::Merged
         || (ended && train_view.is_some_and(|v| v.state == PrState::Merged));
     if train_merged {
-        carriage.in_merged_train(train_view, &view, &auth, pr).await;
+        carriage
+            .in_merged_train(train_view, &view, &auth, &carried, lanes)
+            .await;
         return;
     }
     match view.state {
@@ -301,17 +349,22 @@ impl Carriage<'_> {
         train_view: Option<&PrView>,
         view: &PrView,
         auth: &GhAuth,
-        pr: i64,
+        carried: &Slot,
+        lanes: &mut super::ecluse::Lanes,
     ) {
+        let Some(pr) = carried.pr else { return };
         let key = self.key;
         let name = self.m.name();
         let train_name = self.m.train_name();
-        let Some((train_head, sha)) = train_view
-            .filter(|v| v.state == PrState::Merged)
-            .and_then(|v| Some((v.head.as_str(), v.merge_sha.as_deref()?)))
+        let Some(train_view) =
+            train_view.filter(|v| v.state == PrState::Merged && v.base == self.train.base)
         else {
             return;
         };
+        let Some(sha) = train_view.merge_sha.as_deref() else {
+            return;
+        };
+        let train_head = train_view.head.as_str();
         // The train's row is `merged` once its pull request is: what a carriage's `landed_sha` hangs off, and what makes
         // the panel draw one whose own pull request stays open as landed.
         if let Err(e) = merged_in(&self.s.db(), self.key, self.train, self.now) {
@@ -320,21 +373,37 @@ impl Carriage<'_> {
         }
         // Whatever the slot's state and however many rounds the close took: a carried pull request is closed or counted
         // merged only while the merged train's commit holds its changes.
-        if view.state != PrState::Merged {
-            match train_holds(self.exec, self.m, sha, &view.head, train_head, auth, pr).await {
-                Some(true) => {}
-                Some(false) if view.state == PrState::Open => {
-                    leave_behind(self.s, self.key, self.train, self.m, &view.head, self.now).await;
-                    return;
-                }
-                Some(false) => {
-                    settle_outside(self.s, self.key, self.train, self.m, false, self.now).await;
-                    return;
-                }
-                None => return,
-            }
+        if view.state == PrState::Merged {
+            settle_outside(self.s, self.key, self.train, self.m, true, self.now).await;
+            return;
         }
-        if !close_carried(self.s, self.exec, self.key, self.m, self.train, view, auth).await {
+        match train_holds(self.exec, self.m, sha, &view.head, train_head, auth, pr).await {
+            Some(true) => {}
+            Some(false) if view.state == PrState::Open => {
+                leave_behind(self.s, self.key, self.train, self.m, &view.head, self.now).await;
+                return;
+            }
+            Some(false) => {
+                settle_outside(self.s, self.key, self.train, self.m, false, self.now).await;
+                return;
+            }
+            None => return,
+        }
+        // Historical inclusion can be settled read-only. Only the unchanged compatibility route may close.
+        if view.state == PrState::Open
+            && view.base == carried.base
+            && let Ok((_, permit)) = lanes
+                .of(
+                    &self.s.db,
+                    self.exec,
+                    &self.s.github,
+                    key,
+                    carried,
+                    self.now,
+                )
+                .await
+            && !close_carried(self, carried, permit, view, train_view, auth).await
+        {
             return;
         }
         if let Err(e) = carried_merged(&self.s.db(), self.key, self.m, sha, self.now) {
@@ -522,7 +591,13 @@ async fn end_abandoned(s: &Swarm, key: &str, now: f64) {
 
 /// Settle every carried slot of `key`'s trains against GitHub and its train's slot, after ending the declared trains
 /// nothing will finish.
-pub(super) async fn settle_trains(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now: f64) {
+pub(super) async fn settle_trains(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    key: &str,
+    now: f64,
+    lanes: &mut super::ecluse::Lanes,
+) {
     end_abandoned(s, key, now).await;
     let members = match active_members(&s.db(), key) {
         Ok(members) => members,
@@ -579,7 +654,19 @@ pub(super) async fn settle_trains(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, no
             continue;
         }
         for m in &group {
-            settle_member(s, exec, key, m, &train, train_view.as_ref(), now).await;
+            settle_member(
+                &Carriage {
+                    s,
+                    exec,
+                    key,
+                    m,
+                    train: &train,
+                    now,
+                },
+                train_view.as_ref(),
+                lanes,
+            )
+            .await;
         }
     }
 }

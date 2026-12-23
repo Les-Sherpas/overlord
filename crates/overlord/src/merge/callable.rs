@@ -171,7 +171,7 @@ async fn tell_one(
     let Some(t) = slot_of_no(&s.db(), key, slot_no)? else {
         return Ok(false);
     };
-    let lane = lanes.of(&s.db, exec, &s.github, key, &t).await?;
+    let (lane, permit) = lanes.of(&s.db, exec, &s.github, key, &t, now).await?;
     let awaiting =
         auto_merge_for(&s.db(), key, &t.repo)? == AutoMerge::Ask && !approved(&s.db(), key, &t)?;
     let keep_ask = || Ok(awaiting && approval_already_asked(&s.db(), &t)?);
@@ -202,7 +202,16 @@ async fn tell_one(
     }
     match &lane {
         Lane::Label(file) => {
-            super::ecluse::label(s, exec, &t, file, &read.branch, &read.sequenced, now).await?;
+            super::ecluse::label(
+                s,
+                exec,
+                &t,
+                (file, &permit),
+                &read.branch,
+                &read.sequenced,
+                now,
+            )
+            .await?;
             return Ok(false);
         }
         Lane::Land => {}

@@ -99,7 +99,7 @@ async fn a_repository_that_declares_nothing_has_no_path_checked_and_its_slot_is_
     orchestrator(&fx);
     open_green(&fx, HEAD_A, "MERGEABLE");
     diff(&fx, HEAD_A, MIGRATIONS, "step 58");
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     assert_eq!(told(&fx, "Orch"), [ready_to_call()]);
@@ -118,7 +118,7 @@ async fn a_declared_path_the_base_changed_since_the_branch_point_is_logged_and_n
     declare(&fx, &format!("sequenced = [\"{MIGRATIONS}\"]"));
     diff(&fx, HEAD_A, MIGRATIONS, "step 58");
     base_step(&fx, HEAD_A, "diverged");
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     let slot = merge_slot_now(&fx);
@@ -157,7 +157,7 @@ async fn a_declared_path_whose_base_change_the_branch_holds_is_clear() {
         &format!("compare/{BASE_STEP}...{HEAD_A} --jq .status"),
         Ran::ok("ahead"),
     );
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     assert_eq!(
@@ -185,7 +185,7 @@ async fn another_live_slot_changing_the_same_declared_path_is_logged_as_a_claim(
          INSERT INTO merge_head_facts (workspace, repo, pr, sha, patch_id, files, changed_lines, ts)
            VALUES ('{KEY}', '{MERGE_REPO}', 6, '{HEAD_B}', 'p6', '[\"{MIGRATIONS}\"]', 1, {T0});"
     ));
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     assert_eq!(count_events(&fx.db(), KEY, 1, CLAIMED).unwrap(), 1);
@@ -238,7 +238,7 @@ async fn a_called_slot_whose_declared_path_collides_is_renumbered_by_the_orchest
     declare(&fx, &format!("sequenced = [\"{MIGRATIONS}\"]"));
     diff(&fx, HEAD_A, MIGRATIONS, "step 58");
     base_step(&fx, HEAD_A, "diverged");
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     let orch = told(&fx, "Orch");

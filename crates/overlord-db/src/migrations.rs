@@ -1693,6 +1693,82 @@ END;",
     &wait_wake_observations,
     // 154: stream open workspace tasks and attest Main samples recorded by the existing post-merge reader.
     &atlas_read_observations,
+    // 155: execution authority, journal and claims survive the tickets and workspaces that created them.
+    &|c: &Connection| {
+        c.execute_batch(
+            "CREATE TABLE merge_execution_lanes (
+                id INTEGER PRIMARY KEY,
+                forge TEXT NOT NULL,
+                repo INTEGER NOT NULL,
+                target TEXT NOT NULL,
+                record TEXT NOT NULL,
+                UNIQUE (forge, repo, target)
+             );
+             CREATE TABLE merge_execution_operations (
+                forge TEXT NOT NULL,
+                repo INTEGER NOT NULL,
+                operation_id TEXT NOT NULL,
+                target TEXT NOT NULL,
+                record TEXT NOT NULL,
+                PRIMARY KEY (forge, repo, operation_id)
+             ) WITHOUT ROWID;
+             CREATE INDEX merge_execution_operations_lane
+               ON merge_execution_operations (forge, repo, target, operation_id);
+             CREATE TABLE merge_execution_groups (
+                forge TEXT NOT NULL,
+                repo INTEGER NOT NULL,
+                group_id TEXT NOT NULL,
+                target TEXT NOT NULL,
+                record TEXT NOT NULL,
+                PRIMARY KEY (forge, repo, group_id)
+             ) WITHOUT ROWID;
+             CREATE TABLE merge_execution_legacy_effects (
+                id INTEGER PRIMARY KEY,
+                forge TEXT NOT NULL,
+                repo INTEGER NOT NULL,
+                target TEXT NOT NULL,
+                workspace TEXT NOT NULL,
+                slot INTEGER NOT NULL,
+                pr INTEGER NOT NULL,
+                head TEXT NOT NULL,
+                effect TEXT NOT NULL,
+                sent_at REAL NOT NULL,
+                legacy_reply INTEGER NOT NULL DEFAULT 0 CHECK (legacy_reply IN (0,1))
+             );
+             CREATE INDEX merge_execution_legacy_effects_lane
+                ON merge_execution_legacy_effects (forge, repo, target, id DESC);
+             CREATE TABLE merge_execution_claims (
+                forge TEXT NOT NULL,
+                identity TEXT NOT NULL,
+                record TEXT NOT NULL,
+                PRIMARY KEY (forge, identity)
+             ) WITHOUT ROWID;",
+        )
+    },
+    // 156: immutable compatibility effects reserve a single send; a PR has at most one label owner.
+    &|c: &Connection| {
+        c.execute_batch(
+            "ALTER TABLE merge_execution_legacy_effects ADD COLUMN pr_node TEXT;
+             ALTER TABLE merge_execution_legacy_effects ADD COLUMN label TEXT;
+             ALTER TABLE merge_execution_legacy_effects ADD COLUMN label_id TEXT;
+             ALTER TABLE merge_execution_legacy_effects ADD COLUMN offer_id INTEGER;
+             ALTER TABLE merge_execution_legacy_effects ADD COLUMN retired INTEGER NOT NULL DEFAULT 0;
+             ALTER TABLE merge_execution_legacy_effects ADD COLUMN reply_value TEXT;
+             ALTER TABLE merge_execution_legacy_effects ADD COLUMN projected INTEGER NOT NULL DEFAULT 0;
+             CREATE UNIQUE INDEX merge_execution_legacy_label_owner
+                ON merge_execution_legacy_effects(forge, repo, pr)
+                WHERE label_id IS NOT NULL AND offer_id IS NULL AND retired=0;
+             CREATE UNIQUE INDEX merge_execution_legacy_withdrawal
+                ON merge_execution_legacy_effects(offer_id) WHERE offer_id IS NOT NULL;
+             CREATE UNIQUE INDEX merge_execution_legacy_direct
+                ON merge_execution_legacy_effects(forge, repo, pr, effect,
+                   CASE WHEN effect='\"close_member\"' THEN '' ELSE head END)
+                WHERE pr_node IS NOT NULL AND label_id IS NULL;
+             CREATE INDEX merge_execution_legacy_projection
+                ON merge_execution_legacy_effects(workspace, id)
+                WHERE reply_value IS NOT NULL AND projected=0;",
+        )
+    },
 ];
 
 fn atlas_read_observations(c: &Connection) -> rusqlite::Result<()> {

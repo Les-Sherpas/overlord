@@ -1,11 +1,10 @@
 //! What a merge slot reads off GitHub through `gh`: a pull request's state, base and head, the checks on its head, and
-//! the repository facts it merges by (its name, default branch and merge method), read at each use and never kept; and
-//! what the land ([`super::land`]) reads and asks of a called slot's pull request ([`LandView`], [`update_branch`],
-//! [`merge_pr`]). Sync over [`Exec`]; async callers wrap it once in `spawn_blocking`.
+//! the repository facts it merges by (its name, default branch and merge method), read at each use and never kept;
+//! and what the land ([`super::land`]) reads of a called slot's pull request ([`LandView`]).
+//! Sync over [`Exec`]; async callers wrap it once in `spawn_blocking`.
 
 use overlord_core::Error;
-use overlord_core::conventional::SquashMessage;
-use overlord_core::exec::{Call, Exec, Ran};
+use overlord_core::exec::{Call, Exec};
 use overlord_core::github::{PrChecks, PrState, RollupItem, checks_of};
 use overlord_core::json::js_trim;
 use overlord_db::Db;
@@ -21,6 +20,7 @@ use crate::github_app::daemon::GhAuth;
 /// once merged, the files it changes, and the checks on its head that gate a call.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrView {
+    pub(super) identity: Option<super::gh_rest::PullIdentity>,
     pub state: PrState,
     /// Its title: the squash merge's subject (`overlord_core::conventional`).
     pub title: String,
@@ -125,39 +125,6 @@ pub fn read_pr(exec: &dyn Exec, repo: &str, pr: u64, auth: &GhAuth) -> Result<Pr
         Error::internal(format!("{repo}#{pr}: GitHub knows no such pull request"))
     })?;
     super::gh_rest::view(exec, auth, repo, found, now)
-}
-
-/// Close `repo#pr` with `comment`, as `account` (`None`: the active one): what a carried pull request gets once its
-/// train merged.
-pub fn close_pr_with_comment(
-    exec: &dyn Exec,
-    repo: &str,
-    pr: u64,
-    comment: &str,
-    auth: &GhAuth,
-) -> Result<(), Error> {
-    let env = auth.env();
-    let number = pr.to_string();
-    let closed = exec.run(&call_with(
-        &[
-            "gh",
-            "pr",
-            "close",
-            &number,
-            "--repo",
-            repo,
-            "--comment",
-            comment,
-        ],
-        env,
-    ));
-    if closed.code != 0 {
-        return Err(Error::internal(format!(
-            "gh pr close {repo}#{pr}: {}",
-            js_trim(&closed.err)
-        )));
-    }
-    Ok(())
 }
 
 /// Whether `head` holds `commit` on GitHub (`compare/<commit>...<head>` says `ahead` or `identical`), as `account`
@@ -411,6 +378,7 @@ pub fn repo_name_of_id(exec: &dyn Exec, id: i64, auth: &GhAuth) -> Result<Option
 /// A pull request as the land reads it: what the merge depends on, over REST.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LandView {
+    pub(super) identity: Option<super::gh_rest::PullIdentity>,
     pub state: PrState,
     pub head: String,
     pub base: String,
@@ -435,7 +403,7 @@ pub(crate) fn read_land_view(
     pr: i64,
 ) -> Result<LandView, Error> {
     let now = crate::github_quota::wall_now();
-    let found = super::gh_rest::pull(exec, auth, repo, pr, now)?.ok_or_else(|| {
+    let mut found = super::gh_rest::pull(exec, auth, repo, pr, now)?.ok_or_else(|| {
         Error::internal(format!("{repo}#{pr}: GitHub knows no such pull request"))
     })?;
     let rollup = super::gh_rest::checks(exec, auth, repo, &found.head.sha, now)?;
@@ -445,6 +413,7 @@ pub(crate) fn read_land_view(
         None => "UNKNOWN",
     };
     Ok(LandView {
+        identity: found.take_identity(),
         state: found.pr_state(),
         is_draft: found.draft,
         mergeable: mergeable.to_owned(),
@@ -691,49 +660,6 @@ fn ci_evidence_of(
         }))
 }
 
-/// What GitHub answered an update-branch or a merge the land asked for.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Asked {
-    /// Done: for a merge, the commit it made.
-    Done(String),
-    /// The branch conflicts with its base.
-    Conflict(String),
-    /// Refused for another reason, in GitHub's words.
-    Refused(String),
-}
-
-fn refused_text(err: &str) -> String {
-    let text = js_trim(err);
-    if text.is_empty() {
-        "no reason given".to_owned()
-    } else {
-        text.to_owned()
-    }
-}
-
-/// `PUT /repos/<repo>/pulls/<pr>/update-branch`, pinned to `head`: GitHub merges the base into the branch.
-pub(crate) fn update_branch(exec: &dyn Exec, env: &Env, repo: &str, pr: i64, head: &str) -> Asked {
-    let path = format!("repos/{repo}/pulls/{pr}/update-branch");
-    let expected = format!("expected_head_sha={head}");
-    let ran = exec.run(&call_with(
-        &[
-            "gh",
-            "api",
-            "--include",
-            "-X",
-            "PUT",
-            &path,
-            "-f",
-            &expected,
-        ],
-        env,
-    ));
-    match written(&ran) {
-        Ok(_) => Asked::Done(String::new()),
-        Err(not) => not,
-    }
-}
-
 /// A `gh api --include` reply as gh prints it on stdout: the status line (`HTTP/2.0 405 Method Not Allowed`), each
 /// header ending `\r\n`, an empty `\r\n` line, then the body. gh prints the status line and headers before it reads
 /// the body, so they survive a body gh cannot parse.
@@ -756,7 +682,7 @@ impl HttpReply<'_> {
     }
 }
 
-/// `out` read as a [`HttpReply`]; `None` when gh printed no status line (it never reached GitHub).
+/// `out` read as a [`HttpReply`]; `None` when gh printed no recognizable HTTP reply.
 pub(crate) fn http_reply(out: &str) -> Option<HttpReply<'_>> {
     let (status_line, rest) = out.split_once('\n')?;
     let mut words = status_line.trim_end().splitn(3, ' ');
@@ -777,89 +703,6 @@ pub(crate) fn http_reply(out: &str) -> Option<HttpReply<'_>> {
     })
 }
 
-/// What a `gh api --include` write answered: the body of a 2xx reply, else why it was not done. GitHub's own words
-/// when gh read them (gh then names the status, `… (HTTP 405)`); else the status and body gh could not read: for a
-/// JSON-typed error reply whose body is empty or no JSON, gh's only words are its parser's (`unexpected end of JSON
-/// input`), which name neither.
-fn written(ran: &Ran) -> Result<&str, Asked> {
-    match http_reply(&ran.out) {
-        Some(reply) if ran.code == 0 && (200..300).contains(&reply.status) => Ok(reply.body),
-        Some(reply) if !js_trim(&ran.err).contains(&format!("HTTP {}", reply.status)) => {
-            Err(Asked::Refused(unread_refusal(&reply, &ran.err)))
-        }
-        _ => Err(not_done(&ran.err)),
-    }
-}
-
-/// The refusal of a reply whose words gh did not read: its status, its body clipped, and what gh said.
-fn unread_refusal(reply: &HttpReply<'_>, err: &str) -> String {
-    let body = js_trim(reply.body);
-    let body = if body.is_empty() {
-        "an empty body".to_owned()
-    } else {
-        format!("the body {:?}", crate::clip::clip_chars(body, 300))
-    };
-    let status = format!("HTTP {} {}", reply.status, reply.reason);
-    let gh_said = js_trim(err);
-    if gh_said.is_empty() {
-        format!("{} with {body}", status.trim_end())
-    } else {
-        format!("{} with {body} (gh: {gh_said})", status.trim_end())
-    }
-}
-
-/// A refused update-branch or merge: a conflict when GitHub's words say so.
-fn not_done(err: &str) -> Asked {
-    let why = refused_text(err);
-    if why.to_ascii_lowercase().contains("conflict") {
-        Asked::Conflict(why)
-    } else {
-        Asked::Refused(why)
-    }
-}
-
-#[derive(Deserialize)]
-struct MergeReply {
-    sha: String,
-}
-
-/// `PUT /repos/<repo>/pulls/<pr>/merge` by `method`, pinned to `head`, with `message` for a squash.
-pub(crate) fn merge_pr(
-    exec: &dyn Exec,
-    env: &Env,
-    repo: &str,
-    pr: i64,
-    head: &str,
-    method: MergeMethod,
-    message: Option<&SquashMessage>,
-) -> Asked {
-    let path = format!("repos/{repo}/pulls/{pr}/merge");
-    let mut fields = vec![
-        format!("merge_method={}", method.as_str()),
-        format!("sha={head}"),
-    ];
-    if let Some(m) = message {
-        fields.push(format!("commit_title={}", m.subject));
-        if !m.body.is_empty() {
-            fields.push(format!("commit_message={}", m.body));
-        }
-    }
-    let mut argv: Vec<&str> = vec!["gh", "api", "--include", "-X", "PUT", &path];
-    for f in &fields {
-        argv.push("-f");
-        argv.push(f);
-    }
-    let ran = exec.run(&call_with(&argv, env));
-    let body = match written(&ran) {
-        Ok(body) => body,
-        Err(not) => return not,
-    };
-    match serde_json::from_str::<MergeReply>(body) {
-        Ok(reply) => Asked::Done(reply.sha),
-        Err(e) => Asked::Refused(format!("merged, but its reply is malformed: {e}")),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(
@@ -876,6 +719,7 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::merge::execution::legacy::{LegacyRefusal, LegacyWrite};
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
 
     const KEY: &str = "/test/facts";
@@ -969,6 +813,7 @@ mod tests {
             )
             .unwrap(),
             PrView {
+                identity: None,
                 state: PrState::Merged,
                 title: "fix(dock): one tab per item".to_owned(),
                 body: "Ticket: dock-tabs".to_owned(),
@@ -1192,9 +1037,16 @@ mod tests {
         .with_err(err)
     }
 
-    fn merge(ran: Ran) -> (Asked, FakeExec) {
+    fn merge(ran: Ran) -> (Result<String, LegacyRefusal>, FakeExec) {
         let exec = FakeExec::new().on("pulls/7/merge", ran);
-        let asked = merge_pr(&exec, &[], "o/r", 7, "h1", MergeMethod::Squash, None);
+        let write = LegacyWrite::Land {
+            repo: "o/r",
+            pr: 7,
+            head: "h1",
+            method: MergeMethod::Squash,
+            message: None,
+        };
+        let asked = write.fixture_reply(&exec.run(&write.fixture_command(&GhAuth::active())));
         (asked, exec)
     }
 
@@ -1207,10 +1059,10 @@ mod tests {
         ));
         assert_eq!(
             asked,
-            Asked::Refused(
+            Err(LegacyRefusal::Refused(
                 "HTTP 405 Method Not Allowed with an empty body (gh: unexpected end of JSON input)"
                     .to_owned()
-            )
+            ))
         );
         let (asked, _) = merge(exit1(
             included("409 Conflict", "<html>busy</html>"),
@@ -1218,11 +1070,11 @@ mod tests {
         ));
         assert_eq!(
             asked,
-            Asked::Refused(
+            Err(LegacyRefusal::Refused(
                 "HTTP 409 Conflict with the body \"<html>busy</html>\" (gh: invalid character '<' looking for \
                  beginning of value)"
                     .to_owned()
-            ),
+            )),
             "a status gh could not explain is no conflict with the base"
         );
     }
@@ -1238,7 +1090,9 @@ mod tests {
         ));
         assert_eq!(
             asked,
-            Asked::Refused(format!("gh: {message} (HTTP 405)").trim().to_owned())
+            Err(LegacyRefusal::Refused(
+                format!("gh: {message} (HTTP 405)").trim().to_owned()
+            ))
         );
         let body = json!({ "message": "Merge conflict" }).to_string();
         let (asked, _) = merge(exit1(
@@ -1247,7 +1101,9 @@ mod tests {
         ));
         assert_eq!(
             asked,
-            Asked::Conflict("gh: Merge conflict (HTTP 409)".to_owned())
+            Err(LegacyRefusal::Conflict(
+                "gh: Merge conflict (HTTP 409)".to_owned()
+            ))
         );
     }
 
@@ -1257,7 +1113,9 @@ mod tests {
             merge(Ran::code(1).with_err("dial tcp: lookup api.github.com: no such host\n"));
         assert_eq!(
             asked,
-            Asked::Refused("dial tcp: lookup api.github.com: no such host".to_owned())
+            Err(LegacyRefusal::Refused(
+                "dial tcp: lookup api.github.com: no such host".to_owned()
+            ))
         );
     }
 
@@ -1266,7 +1124,7 @@ mod tests {
         let body =
             json!({ "sha": "m1", "merged": true, "message": "Pull Request successfully merged" });
         let (asked, exec) = merge(Ran::ok(included("200 OK", &body.to_string())));
-        assert_eq!(asked, Asked::Done("m1".to_owned()));
+        assert_eq!(asked, Ok("m1".to_owned()));
         assert!(
             exec.calls()[0].argv.iter().any(|a| a == "--include"),
             "without --include gh hides the status of a reply it cannot parse"
@@ -1384,22 +1242,27 @@ mod tests {
     fn an_update_branch_accepted_is_done_and_one_refused_bare_names_its_status() {
         let update = |ran: Ran| {
             let exec = FakeExec::new().on("update-branch", ran);
-            update_branch(&exec, &[], "o/r", 7, "h1")
+            let write = LegacyWrite::UpdateBranch {
+                repo: "o/r",
+                pr: 7,
+                head: "h1",
+            };
+            write.fixture_reply(&exec.run(&write.fixture_command(&GhAuth::active())))
         };
         let accepted = json!({ "message": "Updating pull request branch." }).to_string();
         assert_eq!(
             update(Ran::ok(included("202 Accepted", &accepted))),
-            Asked::Done(String::new())
+            Ok(String::new())
         );
         assert_eq!(
             update(exit1(
                 included("502 Bad Gateway", ""),
                 "unexpected end of JSON input\n"
             )),
-            Asked::Refused(
+            Err(LegacyRefusal::Refused(
                 "HTTP 502 Bad Gateway with an empty body (gh: unexpected end of JSON input)"
                     .to_owned()
-            )
+            ))
         );
     }
 }

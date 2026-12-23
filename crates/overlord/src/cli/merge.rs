@@ -966,8 +966,9 @@ async fn call(mut ctx: Ctx) -> Result<Output, Error> {
     };
     let repo = before.repo.clone();
     let github = DaemonGithub::shared(&ctx.env);
+    // A call is a local reservation for the planner, not an execution admission or a provider grant.
     let lane = crate::merge::ecluse::Lanes::default()
-        .of(&k.db, &ctx.exec, &github, &k.key, &before)
+        .discover(&k.db, &ctx.exec, &github, &k.key, &before, false)
         .await
         .map_err(|e| Error::refused(e.message().to_owned()))?;
     let by = match lane {

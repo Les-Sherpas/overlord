@@ -58,7 +58,7 @@ pub fn slot_json(db: &Db, slot: &Slot, now: f64) -> Result<Value, Error> {
         .transpose()?
         .flatten()
         .map(|f| f.files);
-    Ok(json!({
+    let mut value = json!({
         "slot": slot.slot_no,
         "label": slot.label(),
         "repo": slot.repo,
@@ -96,7 +96,17 @@ pub fn slot_json(db: &Db, slot: &Slot, now: f64) -> Result<Value, Error> {
         "train": train.as_ref().map(|r| r.id),
         "train_state": train.as_ref().map(|r| r.state.as_str()),
         "train_driver": train.as_ref().map(|r| r.driver.as_str()),
-    }))
+    });
+    if let Some(status) = super::super::execution::status_for_slot(db, slot)?
+        && let Some(fields) = value.as_object_mut()
+    {
+        fields.insert("execution_status".to_owned(), json!(status.description()));
+        fields.insert(
+            "execution".to_owned(),
+            serde_json::to_value(status).map_err(Error::internal)?,
+        );
+    }
+    Ok(value)
 }
 
 /// What the board says of a slot's sequenced paths on its head: the base changed one since its branch point (the
@@ -194,8 +204,10 @@ pub fn slot_line(db: &Db, slot: &Slot, now: f64) -> Result<String, Error> {
     } else {
         String::new()
     };
+    let execution = super::super::execution::status_for_slot(db, slot)?
+        .map_or_else(String::new, |status| format!(" · {}", status.description()));
     Ok(format!(
-        "{} {} {}m{expires} · self-review: {}{train} · {session} · {}{note}",
+        "{} {} {}m{expires} · self-review: {}{train} · {session} · {}{note}{execution}",
         slot.label(),
         slot.name(),
         minutes(now - slot.ordered_ts).max(0),

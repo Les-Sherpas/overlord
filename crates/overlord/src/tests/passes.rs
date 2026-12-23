@@ -3134,7 +3134,7 @@ async fn a_merged_slot_tells_its_holder_what_of_its_task_is_still_to_land() {
     ));
     fx.exec.on("gh auth token", Ran::ok("token"));
     fx.exec.on("gh pr view", merged_on_head_a(HEAD_B));
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     pass.run(&fx.swarm).await.unwrap();
     assert_eq!(link_state(&fx, 5), "merged");
     let told = holder_notices(&fx);
@@ -3161,7 +3161,10 @@ async fn the_last_pull_request_of_a_task_to_merge_tells_its_holder_every_one_mer
     ));
     fx.exec.on("gh auth token", Ran::ok("token"));
     fx.exec.on("gh pr view", merged_on_head_a(HEAD_B));
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     let told = holder_notices(&fx);
     assert_eq!(told.len(), 1, "{told:?}");
     assert_eq!(told[0].0, "[fix] task link: every pull request merged");
@@ -3194,7 +3197,10 @@ async fn a_slot_whose_pull_request_was_closed_unmerged_tells_its_holder() {
                 .to_string(),
         ),
     );
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     assert_eq!(merge_slot_now(&fx).state, SlotState::Cancelled);
     assert_eq!(link_state(&fx, 5), "closed");
     let told = holder_notices(&fx);
@@ -3216,7 +3222,7 @@ async fn a_merge_notice_its_holder_refused_is_sent_again_next_round_and_then_nev
     orchestrator(&fx);
     fx.exec.on("gh auth token", Ran::ok("token"));
     fx.exec.on("gh pr view", merged_on_head_a(HEAD_B));
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     fx.told.refuse(Some("rpc Ann is not running"));
     pass.run(&fx.swarm).await.unwrap();
     assert_eq!(merge_slot_now(&fx).state, SlotState::Merged);
@@ -3271,7 +3277,7 @@ async fn a_push_pipeline_red_on_a_merge_commit_is_told_to_its_holder_once() {
     let fx = Fx::new();
     orchestrator(&fx);
     merged_with_red_push(&fx);
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     pass.run(&fx.swarm).await.unwrap();
     let told = holder_notices(&fx);
     assert_eq!(told.len(), 1, "{told:?}");
@@ -3302,7 +3308,10 @@ async fn the_merge_commits_push_pipeline_is_recorded_as_the_links_main_ci() {
     let fx = Fx::new();
     orchestrator(&fx);
     merged_with_red_push(&fx);
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     let links = crate::swarm::links::task_links(&fx.db(), KEY, &["fix".to_owned()]).unwrap();
     let link = &links["fix"].links[0];
     assert_eq!(link.trunk.len(), 1, "{:?}", link.trunk);
@@ -3332,7 +3341,10 @@ async fn a_link_merged_more_than_a_day_ago_is_not_watched_though_it_was_read_sin
     let fx = Fx::new();
     orchestrator(&fx);
     merged_with_red_push_at(&fx, T0 - crate::merge::post_merge::WINDOW_SECONDS - 1.0);
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     none(&holder_notices(&fx));
     none(&fx.exec.calls("history(first:"));
 }
@@ -3345,7 +3357,10 @@ async fn a_push_pipeline_red_after_a_closed_tasks_merge_is_told_to_the_orchestra
     fx.sql(&format!(
         "UPDATE subjects SET closed_ts={T0} WHERE workspace='{KEY}' AND slug='fix'"
     ));
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     none(&holder_notices(&fx));
     let orch: Vec<(String, String)> = fx
         .told
@@ -3379,7 +3394,7 @@ async fn an_expired_call_settles_though_its_notice_is_refused_and_is_told_once()
     let fx = Fx::new();
     merge_slot(&fx, "called");
     fx.at(T0 + 120.0);
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     fx.told.fail_next("rpc Ann is not running");
     pass.run(&fx.swarm).await.unwrap();
     assert_eq!(merge_slot_now(&fx).state, SlotState::Expired);
@@ -3408,7 +3423,10 @@ async fn an_expired_call_of_a_retired_worker_is_told_to_the_orchestrator_alone()
         "UPDATE sessions SET retired_ts={T0} WHERE workspace='{KEY}' AND name='Ann'"
     ));
     fx.at(T0 + 120.0);
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     assert_eq!(merge_slot_now(&fx).state, SlotState::Expired);
     assert_eq!(
         fx.told.sent(),
@@ -3442,7 +3460,10 @@ async fn one_round_reads_every_slot_of_a_repository_in_one_github_call() {
         &format!("gh pr view 6 --repo {MERGE_REPO}"),
         Ran::ok(open(HEAD_B)),
     );
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     none(&fx.exec.calls("gh api graphql"));
     none(&fx.exec.calls("gh pr view"));
     for pr in [5, 6] {
@@ -3476,7 +3497,10 @@ async fn a_merged_slot_whose_orchestrator_refuses_is_told_to_the_main_session() 
         ),
     );
     fx.told.fail_next("rpc Orch is not running");
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     assert_eq!(merge_slot_now(&fx).state, SlotState::Merged);
     let sent = fx.told.sent();
     assert_eq!(sent.len(), 2, "the main session, then its holder: {sent:?}");
@@ -3537,7 +3561,7 @@ async fn a_ready_slot_whose_head_turns_red_goes_back_to_preparing_and_its_sessio
         "gh pr view",
         open_with_checks(HEAD_A, &[("pr / rust", "FAILURE"), ("pr / web", "SUCCESS")]),
     );
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     pass.run(&fx.swarm).await.unwrap();
     let slot = merge_slot_now(&fx);
     assert_eq!(slot.state, SlotState::Preparing);
@@ -3590,7 +3614,7 @@ async fn a_cancelled_run_beside_its_passing_replacement_on_the_head_tells_nothin
             ],
         ),
     );
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     pass.run(&fx.swarm).await.unwrap();
     pass.run(&fx.swarm).await.unwrap();
     assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
@@ -3620,7 +3644,7 @@ async fn a_head_whose_only_run_was_cancelled_is_running_not_red() {
             &[("pr / rust", "CANCELLED"), ("pr / web", "SUCCESS")],
         ),
     );
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     pass.run(&fx.swarm).await.unwrap();
     assert_eq!(count_events(&fx.db(), KEY, 1, "ci-red").unwrap(), 0);
     assert_eq!(fx.told.sent(), Vec::new(), "no check-red notice");
@@ -3638,7 +3662,7 @@ async fn a_slot_marked_ready_over_its_red_checks_stays_ready_on_that_head() {
         "gh pr view",
         open_with_checks(HEAD_A, &[("pr / rust", "FAILURE")]),
     );
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     pass.run(&fx.swarm).await.unwrap();
     pass.run(&fx.swarm).await.unwrap();
     assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
@@ -3662,7 +3686,10 @@ async fn another_check_turning_red_demotes_a_slot_marked_ready_over_the_first() 
         "gh pr view",
         open_with_checks(HEAD_A, &[("pr / rust", "FAILURE"), ("pr / web", "FAILURE")]),
     );
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     let slot = merge_slot_now(&fx);
     assert_eq!(slot.state, SlotState::Preparing);
     assert_eq!(
@@ -3681,7 +3708,10 @@ async fn a_ready_slot_whose_checks_are_green_or_still_running_stays_ready() {
         "gh pr view",
         open_with_checks(HEAD_A, &[("pr / rust", "PENDING"), ("pr / web", "SUCCESS")]),
     );
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
     assert_eq!(count_events(&fx.db(), KEY, 1, "ci-red").unwrap(), 0);
 }
@@ -3710,7 +3740,12 @@ async fn a_check_red_on_a_live_slots_head_tells_the_orchestrator_once_per_head_a
     fx.exec.on("gh auth token", Ran::ok("token"));
     let round = |checks: &[(&str, &str)], head: &str| {
         fx.exec.on("gh pr view", open_with_checks(head, checks));
-        async { SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap() }
+        async {
+            SlotsPass::compatibility_fixture(fx.exec())
+                .run(&fx.swarm)
+                .await
+                .unwrap();
+        }
     };
     round(&[("pr / rust", "FAILURE"), ("pr / web", "PENDING")], HEAD_A).await;
     assert_eq!(ci_red_heads(&fx), [ci_red_head(HEAD_A, "rust")]);
@@ -3783,7 +3818,7 @@ async fn a_push_to_a_ready_slot_wakes_its_owner_and_still_notifies_the_orchestra
         "gh pr view",
         open_with_checks(HEAD_B, &[("pr / rust", "SUCCESS")]),
     );
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     pass.run(&fx.swarm).await.unwrap();
     pass.run(&fx.swarm).await.unwrap();
 
@@ -3815,7 +3850,10 @@ async fn green_or_running_checks_tell_the_orchestrator_nothing() {
         "gh pr view",
         open_with_checks(HEAD_A, &[("pr / rust", "PENDING"), ("pr / web", "SUCCESS")]),
     );
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     assert!(ci_red_heads(&fx).is_empty(), "{:?}", fx.told.sent());
 }
 
@@ -3828,7 +3866,7 @@ async fn with_no_orchestrator_a_red_check_is_told_to_the_main_session_once() {
         "gh pr view",
         open_with_checks(HEAD_A, &[("pr / rust", "FAILURE")]),
     );
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     pass.run(&fx.swarm).await.unwrap();
     pass.run(&fx.swarm).await.unwrap();
     let sent: Vec<_> = fx
@@ -3858,7 +3896,7 @@ async fn the_slot_pass_records_the_red_checks_and_since_when_until_the_head_is_g
         open_with_checks(HEAD_A, &[("pr / rust", "FAILURE")]),
     );
     fx.at(T0 + 100.0);
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     pass.run(&fx.swarm).await.unwrap();
     fx.at(T0 + 400.0);
     pass.run(&fx.swarm).await.unwrap();
@@ -3989,7 +4027,10 @@ async fn a_train_that_merged_closes_what_it_carried_on_github_and_their_tickets_
     on_pr(&fx, 6, "OPEN", HEAD_B, None);
     fx.exec.on("gh pr close", Ran::ok(""));
     fx.exec.on("compare/", Ran::ok("ahead"));
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     assert_eq!(slot_with_pr(&fx, 30).state, SlotState::Merged);
     for pr in [5, 6] {
         assert_eq!(slot_with_pr(&fx, pr).state, SlotState::Merged, "#{pr}");
@@ -4017,7 +4058,10 @@ async fn a_train_that_merged_closes_what_it_carried_on_github_and_their_tickets_
         "{sent:?}"
     );
     // A later round closes nothing twice.
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     assert_eq!(fx.exec.calls("gh pr close").len(), 2);
 }
 
@@ -4029,7 +4073,10 @@ async fn a_close_github_refuses_is_tried_again_and_the_ticket_merges_once_it_clo
     on_pr(&fx, 5, "OPEN", HEAD_A, None);
     on_pr(&fx, 6, "CLOSED", HEAD_B, None);
     fx.exec.on("compare/", Ran::ok("identical"));
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     assert_eq!(
         slot_with_pr(&fx, 5).state,
         SlotState::Ready,
@@ -4043,7 +4090,10 @@ async fn a_close_github_refuses_is_tried_again_and_the_ticket_merges_once_it_clo
         1
     );
     fx.exec.on("gh pr close", Ran::ok(""));
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Merged);
     none(&crate::merge::train::active_members(&fx.db(), KEY).unwrap());
     assert_eq!(fx.exec.calls("gh pr close 5 ").len(), 2);
@@ -4063,7 +4113,10 @@ async fn a_retried_close_checks_the_head_again_and_a_closed_pull_request_the_tra
         .on(&format!("compare/{HEAD_C}"), Ran::ok("diverged"));
     patches_differ(&fx);
     // The first close fails; before the next round #5 gets a commit the train lacks.
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Ready);
     // #6 was closed unmerged on a head the train never held: closed outside, no merged-in-train event.
     assert_eq!(slot_with_pr(&fx, 6).state, SlotState::Cancelled);
@@ -4076,7 +4129,10 @@ async fn a_retried_close_checks_the_head_again_and_a_closed_pull_request_the_tra
     );
     on_pr(&fx, 5, "OPEN", HEAD_C, None);
     fx.exec.on("gh pr close", Ran::ok(""));
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Preparing);
     assert_eq!(
         fx.exec.calls("gh pr close 5 ").len(),
@@ -4102,8 +4158,14 @@ async fn a_carried_pull_request_with_new_commits_is_told_once_and_left_open_when
     on_pr(&fx, 30, "OPEN", HEAD_A, None);
     on_pr(&fx, 5, "OPEN", HEAD_C, None);
     on_pr(&fx, 6, "OPEN", HEAD_B, None);
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     let sent = fx.told.sent();
     let to = |who: &str| sent.iter().filter(|(t, _)| t == who).count();
     assert_eq!((to("Ann"), to("Orch")), (1, 1), "{sent:?}");
@@ -4116,7 +4178,10 @@ async fn a_carried_pull_request_with_new_commits_is_told_once_and_left_open_when
     // The train merges without #5's new commits: #5 stays open and needs review; #6 is closed with the train.
     on_pr(&fx, 30, "MERGED", HEAD_A, Some("m30"));
     fx.exec.on("gh pr close", Ran::ok(""));
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     let five = slot_with_pr(&fx, 5);
     assert_eq!(
         (five.state, five.head_sha.as_str()),
@@ -4147,7 +4212,10 @@ async fn a_carried_pull_request_whose_head_the_train_does_not_hold_is_never_clos
     fx.exec
         .on(&format!("compare/{HEAD_B}"), Ran::ok("diverged"));
     patches_differ(&fx);
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Merged);
     assert_eq!(slot_with_pr(&fx, 6).state, SlotState::Ready);
     assert_eq!(fx.exec.calls("gh pr close 5 ").len(), 1);
@@ -4159,7 +4227,10 @@ async fn a_carried_pull_request_whose_head_the_train_does_not_hold_is_never_clos
     on_pr(&fx, 5, "OPEN", HEAD_A, None);
     on_pr(&fx, 6, "OPEN", HEAD_B, None);
     fx.exec.on("gh pr close", Ran::ok(""));
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Ready);
     none(&fx.exec.calls("gh pr close"));
 }
@@ -4189,7 +4260,10 @@ async fn a_train_merged_by_squash_lands_its_carried_pull_requests_by_patch_and_n
         "pulls/6",
         Ran::ok("diff --git a/g b/g\n--- a/g\n+++ b/g\n@@ -1 +1 @@\n-p\n+q\n"),
     );
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     for pr in [5, 6] {
         assert_eq!(slot_with_pr(&fx, pr).state, SlotState::Merged, "#{pr}");
         assert_eq!(
@@ -4210,7 +4284,10 @@ async fn a_train_merged_by_squash_lands_its_carried_pull_requests_by_patch_and_n
     assert_eq!(fx.exec.calls("gh pr close").len(), 2);
     none(&crate::merge::train::active_members(&fx.db(), KEY).unwrap());
     // A later round finds nothing to settle: no carried slot is ready again.
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     for pr in [5, 6] {
         assert_eq!(slot_with_pr(&fx, pr).state, SlotState::Merged, "#{pr}");
     }
@@ -4226,7 +4303,10 @@ async fn a_train_whose_call_ended_and_whose_pull_request_then_merged_or_closed_s
     on_pr(&fx, 6, "OPEN", HEAD_B, None);
     fx.exec.on("gh pr close", Ran::ok(""));
     fx.exec.on("compare/", Ran::ok("ahead"));
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     for pr in [5, 6] {
         assert_eq!(slot_with_pr(&fx, pr).state, SlotState::Merged, "#{pr}");
     }
@@ -4237,7 +4317,10 @@ async fn a_train_whose_call_ended_and_whose_pull_request_then_merged_or_closed_s
     on_pr(&fx, 30, "CLOSED", HEAD_A, None);
     on_pr(&fx, 5, "OPEN", HEAD_A, None);
     on_pr(&fx, 6, "OPEN", HEAD_B, None);
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     for pr in [5, 6] {
         assert_eq!(slot_with_pr(&fx, pr).state, SlotState::Ready, "#{pr}");
     }
@@ -4252,7 +4335,10 @@ async fn a_train_closed_unmerged_returns_its_pull_requests_to_the_queue_and_tell
     on_pr(&fx, 30, "CLOSED", HEAD_A, None);
     on_pr(&fx, 5, "OPEN", HEAD_A, None);
     on_pr(&fx, 6, "OPEN", HEAD_B, None);
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
     assert_eq!(slot_with_pr(&fx, 30).state, SlotState::Cancelled);
     assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Ready);
     assert_eq!(slot_with_pr(&fx, 6).state, SlotState::Preparing);
