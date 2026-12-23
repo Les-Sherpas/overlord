@@ -297,7 +297,13 @@ async fn gate_session(
     Ok(())
 }
 
-fn clear_explained_stop(db: &Db, key: &str, slug: &str, last: f64, now: f64) -> Result<bool, Error> {
+fn clear_explained_stop(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    last: f64,
+    now: f64,
+) -> Result<bool, Error> {
     // Missing review is actionable, not a held wait; the supervisor owns its deduplicated nudges.
     if !blockers::handoff_wake_explains_stop(db, key, slug, last)?
         && !needs_review_for_gate(db, key, slug, now)?
@@ -407,7 +413,10 @@ mod tests {
     use crate::swarm::waiting_on::{WaitingKind, waiting_on_one};
 
     #[test]
-    #[expect(clippy::unwrap_used, reason = "invalid gate fixtures must fail the test")]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "invalid gate fixtures must fail the test"
+    )]
     fn actionable_review_clears_a_stale_undeclared_stop_and_forgets_its_rung() {
         let db = testdb();
         let key = "/test/gate-review";
@@ -488,7 +497,11 @@ mod tests {
             Some(11.0)
         );
         assert_eq!(
-            blockers::get(&db, key, old).unwrap().unwrap().outcome.as_deref(),
+            blockers::get(&db, key, old)
+                .unwrap()
+                .unwrap()
+                .outcome
+                .as_deref(),
             Some("declared after recovered: working again")
         );
         assert_eq!(

@@ -339,7 +339,9 @@ impl NodeSessions {
                     let reply = match result {
                         Ok(_) => OwnerReviewBody::Started { owner, run_id },
                         Err(error @ Error::Unanswered(_)) => {
-                            tracing::warn!("node: owner review admission for {owner} is uncertain: {error}");
+                            tracing::warn!(
+                                "node: owner review admission for {owner} is uncertain: {error}"
+                            );
                             return;
                         }
                         Err(error) => OwnerReviewBody::Refused {

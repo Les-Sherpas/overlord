@@ -103,7 +103,13 @@ async fn is_refused_on_every_route_the_allowlist_leaves_out_writes_first() {
             continue;
         }
         let status = a.as_session(method, &fill(path, SESSION)).await;
-        if status != StatusCode::FORBIDDEN {
+        // The Écluse route does not recognize client tokens at all.
+        let expected = if path == "/internal/ecluse/v1/review-eligibility" {
+            StatusCode::UNAUTHORIZED
+        } else {
+            StatusCode::FORBIDDEN
+        };
+        if status != expected {
             opened.push(format!("{method} {path} {}", status.as_u16()));
         }
     }

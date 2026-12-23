@@ -517,7 +517,8 @@ fn read_land_inputs(
         }
         SlotState::Preparing => {
             let head = Some(slot.head_sha.as_str());
-            let Some(adopted_at) = event_since(&db, key, slot_no, ADOPTED, head, f64::NEG_INFINITY)?
+            let Some(adopted_at) =
+                event_since(&db, key, slot_no, ADOPTED, head, f64::NEG_INFINITY)?
             else {
                 return Ok(None);
             };
@@ -990,7 +991,8 @@ async fn tell_update_ci_missing(
         })?
     };
     if written {
-        let worker = tell_worker(&s.db, s.notify.as_ref(), slot, None, &why.worker_body(slot)).await;
+        let worker =
+            tell_worker(&s.db, s.notify.as_ref(), slot, None, &why.worker_body(slot)).await;
         let body = format!(
             "slot {} (`{}`) is still preparing on its branch update: {reason}. Its owner must get CI running and \
              record a clean review before it is ready again.",

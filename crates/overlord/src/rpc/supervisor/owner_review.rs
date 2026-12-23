@@ -5,12 +5,13 @@
 
 use std::time::Duration;
 
-use overlord_core::clock::MILLIS_PER_SECOND;
 use overlord_core::{Clock, Error};
 use overlord_node_proto::session::{OwnerReviewReceipt, OwnerReviewRequest};
 use serde_json::{Map, Value, json};
 
-use super::{COMMAND_TIMEOUT, Entry, ReplyKind, ReviewStart, State, Supervisor, ready_entry, spawn};
+use super::{
+    COMMAND_TIMEOUT, Entry, ReplyKind, ReviewStart, State, Supervisor, ready_entry, spawn,
+};
 use crate::daemon::events::DaemonEvent;
 use crate::rpc::owner_review::{ReviewSink, matches_target, validate_review_method};
 
@@ -18,13 +19,16 @@ use crate::rpc::owner_review::{ReviewSink, matches_target, validate_review_metho
 const SAVE_RETRY: Duration = Duration::from_secs(1);
 
 pub(super) fn remaining_before(clock: &dyn Clock, expires_at_ms: u64) -> Option<Duration> {
-    Duration::try_from_secs_f64(expires_at_ms as f64 / MILLIS_PER_SECOND - clock.now())
-        .ok()
+    let now = Duration::try_from_secs_f64(clock.now()).ok()?;
+    Duration::from_millis(expires_at_ms)
+        .checked_sub(now)
         .filter(|remaining| !remaining.is_zero())
 }
 
 fn expired(owner: &str) -> Error {
-    Error::refused(format!("rpc {owner}: the owner review start expired before dispatch"))
+    Error::refused(format!(
+        "rpc {owner}: the owner review start expired before dispatch"
+    ))
 }
 
 fn clear_admission(entry: &mut Entry, run_id: &str) {
@@ -151,13 +155,16 @@ impl Supervisor {
             )?;
             (entry_id, child_id, pending, timeout)
         };
-        let state_reply = self.finish(owner, state_query, timeout).await.map_err(|error| {
-            // The state query may have crossed the pipe, but the review definitely has not.
-            match error {
-                Error::Unanswered(detail) => Error::refused(detail),
-                error => error,
-            }
-        })?;
+        let state_reply = self
+            .finish(owner, state_query, timeout)
+            .await
+            .map_err(|error| {
+                // The state query may have crossed the pipe, but the review definitely has not.
+                match error {
+                    Error::Unanswered(detail) => Error::refused(detail),
+                    error => error,
+                }
+            })?;
         let omp_session = session_id(&state_reply)
             .ok_or_else(|| Error::refused(format!("rpc {owner}: no registered OMP session ID")))?;
         let pending = {
@@ -220,7 +227,7 @@ impl Supervisor {
         owner: &str,
         entry_id: u64,
         child_id: u64,
-        start: ReviewStart,
+        start: &ReviewStart,
     ) {
         let reply = {
             let mut state = self.lock();
@@ -232,7 +239,9 @@ impl Supervisor {
         if let Some(reply) = reply
             && reply.tx.send(Err(expired(owner))).is_err()
         {
-            self.log(&format!("rpc {owner}: expired owner review start was not dispatched"));
+            self.log(&format!(
+                "rpc {owner}: expired owner review start was not dispatched"
+            ));
         }
     }
 
@@ -307,16 +316,22 @@ impl Supervisor {
                 }
                 let receipt: OwnerReviewReceipt = serde_json::from_value(receipt)?;
                 loop {
-                    match sup.confirm_receipt(&owner, entry_id, child_id, &run_id, &receipt).await {
+                    match sup
+                        .confirm_receipt(&owner, entry_id, child_id, &run_id, &receipt)
+                        .await
+                    {
                         Err(error @ (Error::Internal(_) | Error::Unanswered(_))) => {
                             let retry = sup.0.opts.clock.sleep(SAVE_RETRY);
-                            sup.log(&format!("rpc {owner}: retrying owner review receipt delivery: {error}"));
+                            sup.log(&format!(
+                                "rpc {owner}: retrying owner review receipt delivery: {error}"
+                            ));
                             retry.await;
                         }
                         result => return result,
                     }
                 }
-            }.await;
+            }
+            .await;
             if let Some(entry) = current_child(&mut sup.lock(), &owner, entry_id, child_id) {
                 clear_admission(entry, &run_id);
             }

@@ -30,7 +30,6 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use overlord_core::clock::to_ms;
 use overlord_core::{Clock, Error};
 use overlord_db::Db;
 use overlord_node_proto::enroll::{
@@ -738,7 +737,10 @@ impl Links {
     ) -> Result<String, Error> {
         owner_review::validate_review_method(request.method)?;
         let run_id = owner_review::new_run_id()?;
-        let expires_at_ms = to_ms(self.clock.now() + REVIEW_START_WITHIN.as_secs_f64()) as u64;
+        let expires_at =
+            Duration::try_from_secs_f64(self.clock.now() + REVIEW_START_WITHIN.as_secs_f64())
+                .map_err(Error::internal)?;
+        let expires_at_ms = u64::try_from(expires_at.as_millis()).map_err(Error::internal)?;
         let wait = self.clock.sleep(REVIEW_START_WITHIN);
         let (started, answer) = oneshot::channel();
         {
@@ -756,7 +758,11 @@ impl Links {
                 )));
             }
             self.placed.with_owner_review(owner, claim, node, || {
-                if link.owner_reviews.get(owner).is_some_and(|pending| pending.claim == claim) {
+                if link
+                    .owner_reviews
+                    .get(owner)
+                    .is_some_and(|pending| pending.claim == claim)
+                {
                     return Err(Error::refused(format!(
                         "rpc {owner}: an owner review is already admitted or awaiting an answer"
                     )));
@@ -796,7 +802,12 @@ impl Links {
     }
 
     /// The completion is consumed only if its save committed or its admission is definitively invalid.
-    fn review_answer(&self, node: &NodeId, link: &mut NodeLink, body: &OwnerReviewBody) -> Result<bool, Error> {
+    fn review_answer(
+        &self,
+        node: &NodeId,
+        link: &mut NodeLink,
+        body: &OwnerReviewBody,
+    ) -> Result<bool, Error> {
         if !link.conn.as_ref().is_some_and(|conn| conn.sealed) {
             return Ok(false);
         }
@@ -1577,7 +1588,10 @@ impl Links {
                 Err(error) => {
                     // There is no negative ack that leaves a single message eligible for replay:
                     // disconnect before taking its seq, so the node resends its existing outbox.
-                    tracing::warn!("node {}: owner review receipt not saved; requesting replay: {error}", link.name);
+                    tracing::warn!(
+                        "node {}: owner review receipt not saved; requesting replay: {error}",
+                        link.name
+                    );
                     return Next::Close;
                 }
             }
@@ -1635,7 +1649,10 @@ impl Links {
             }
             Body::Load(load) => {
                 if let Some(conn) = link.conn.as_mut() {
-                    conn.owner_review = load.capabilities.iter().any(|c| c == CAPABILITY_OWNER_REVIEW);
+                    conn.owner_review = load
+                        .capabilities
+                        .iter()
+                        .any(|c| c == CAPABILITY_OWNER_REVIEW);
                 }
                 self.vault.loaded(node, &link.name, &load.windows);
                 if let Some(failed) = load

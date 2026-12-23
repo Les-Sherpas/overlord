@@ -691,7 +691,13 @@ impl Supervisor {
             terms,
         } = io;
         let log = Arc::clone(&self.0.opts.log);
-        tokio::spawn(pump_stdin(self.clone(), session.to_owned(), ids, stdin, queued));
+        tokio::spawn(pump_stdin(
+            self.clone(),
+            session.to_owned(),
+            ids,
+            stdin,
+            queued,
+        ));
         let reader = tokio::spawn(self.clone().read_frames(session.to_owned(), ids, stdout));
         tokio::spawn(collect_stderr(session.to_owned(), stderr, stderr_ring, log));
         tokio::spawn(self.clone().await_exit(
@@ -1513,10 +1519,13 @@ async fn pump_stdin(
 ) {
     while let Some(line) = queued.recv().await {
         if let Some(start) = line.review_start
-            && super::owner_review::remaining_before(supervisor.0.opts.clock.as_ref(), start.expires_at_ms)
-                .is_none()
+            && super::owner_review::remaining_before(
+                supervisor.0.opts.clock.as_ref(),
+                start.expires_at_ms,
+            )
+            .is_none()
         {
-            supervisor.expired_review_start(&name, ids.entry_id, ids.child_id, start);
+            supervisor.expired_review_start(&name, ids.entry_id, ids.child_id, &start);
             continue;
         }
         let written = async {
@@ -1678,12 +1687,12 @@ mod tests {
     use crate::rpc::supervisor::ReviewStart;
     use crate::tests::rpc_support::{Fake, SESSION, T0, supervisor};
     use overlord_core::FakeClock;
-    use overlord_core::clock::to_ms;
     use overlord_node_proto::session::{Fork, SpawnSpec};
     use tokio::io::AsyncReadExt as _;
 
     #[tokio::test]
-    async fn a_remote_owner_review_that_expires_in_the_stdin_queue_is_not_written() -> std::io::Result<()> {
+    async fn a_remote_owner_review_that_expires_in_the_stdin_queue_is_not_written()
+    -> std::io::Result<()> {
         let clock = FakeClock::new(T0);
         let fake = Fake::new();
         let (supervisor, _, _) = supervisor(&fake, &clock, |_| {});
@@ -1694,17 +1703,24 @@ mod tests {
             review_start: Some(ReviewStart {
                 request_id: "request".to_owned(),
                 run_id: "run".to_owned(),
-                expires_at_ms: to_ms(T0 + 1.0) as u64,
+                expires_at_ms: 1_800_000_001_000,
             }),
         };
         assert!(tx.send(line).is_ok());
-        assert!(tx.send(StdinLine {
-            text: "{\"type\":\"get_state\"}\n".to_owned(),
-            review_start: None,
-        }).is_ok());
+        assert!(
+            tx.send(StdinLine {
+                text: "{\"type\":\"get_state\"}\n".to_owned(),
+                review_start: None,
+            })
+            .is_ok()
+        );
         drop(tx);
         clock.advance(std::time::Duration::from_secs(1));
-        let ids = ChildIds { entry_id: 1, child_id: 1, pid: 1 };
+        let ids = ChildIds {
+            entry_id: 1,
+            child_id: 1,
+            pid: 1,
+        };
         pump_stdin(supervisor, SESSION.to_owned(), ids, Box::new(writer), queue).await;
         let mut written = String::new();
         reader.read_to_string(&mut written).await?;

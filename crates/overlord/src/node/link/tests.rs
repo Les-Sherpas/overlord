@@ -160,18 +160,30 @@ async fn owner_review_replays_its_original_completion_when_the_ack_wait_and_firs
         }
     };
     let waiting = {
-        let (links, id, request) = (central.links.clone(), identity.node().clone(), request.clone());
+        let (links, id, request) = (
+            central.links.clone(),
+            identity.node().clone(),
+            request.clone(),
+        );
         tokio::spawn(async move { links.owner_review(&id, "A", claim, &request).await })
     };
-    let Body::OwnerReview(OwnerReviewBody::Start { run_id, expires_at_ms, .. }) =
-        node.frame().await.body
+    let Body::OwnerReview(OwnerReviewBody::Start {
+        run_id,
+        expires_at_ms,
+        ..
+    }) = node.frame().await.body
     else {
         panic!("no review start");
     };
-    assert!(expires_at_ms > 1_090_000, "a waking child gets longer than the old 90s");
+    assert!(
+        expires_at_ms > 1_090_000,
+        "a waking child gets longer than the old 90s"
+    );
     let overlap = tokio::time::timeout(
         Duration::from_secs(2),
-        central.links.owner_review(identity.node(), "A", claim, &request),
+        central
+            .links
+            .owner_review(identity.node(), "A", claim, &request),
     )
     .await
     .unwrap()
@@ -200,17 +212,39 @@ async fn owner_review_replays_its_original_completion_when_the_ack_wait_and_firs
         },
     });
     node.send("review", 2, completion.clone());
-    assert_eq!(node.wire.rx.recv().await, None, "a failed save closes without ack");
-    central.links.db.lock().unwrap().conn()
+    assert_eq!(
+        node.wire.rx.recv().await,
+        None,
+        "a failed save closes without ack"
+    );
+    central
+        .links
+        .db
+        .lock()
+        .unwrap()
+        .conn()
         .execute_batch("DROP TRIGGER fail_review_save;")
         .unwrap();
 
     let mut node = NodeEnd::answer_sealed(central.connect(), &identity).await;
-    assert_eq!(node.ack().await, 1, "the native completion was not consumed");
+    assert_eq!(
+        node.ack().await,
+        1,
+        "the native completion was not consumed"
+    );
     node.send("review", 2, completion);
     assert_eq!(node.ack().await, 2, "the saved completion is acknowledged");
-    let stored: String = central.links.db.lock().unwrap().conn()
-        .query_row("SELECT run_id FROM merge_owner_review_receipts", [], |row| row.get(0))
+    let stored: String = central
+        .links
+        .db
+        .lock()
+        .unwrap()
+        .conn()
+        .query_row(
+            "SELECT run_id FROM merge_owner_review_receipts",
+            [],
+            |row| row.get(0),
+        )
         .unwrap();
     assert_eq!(stored, run_id);
 
@@ -225,12 +259,18 @@ async fn owner_review_replays_its_original_completion_when_the_ack_wait_and_firs
         }
         let unsupported = tokio::time::timeout(
             Duration::from_secs(2),
-            central.links.owner_review(identity.node(), "A", claim, &request),
+            central
+                .links
+                .owner_review(identity.node(), "A", claim, &request),
         )
         .await
         .unwrap()
         .unwrap_err();
-        assert!(unsupported.message().contains("does not support owner review receipts"));
+        assert!(
+            unsupported
+                .message()
+                .contains("does not support owner review receipts")
+        );
     }
 }
 
@@ -320,7 +360,9 @@ impl NodeEnd {
             &handshake,
             &accept
         ));
-        let keys = ephemeral.agree(&handshake.central_ephemeral, &handshake, Side::Node).unwrap();
+        let keys = ephemeral
+            .agree(&handshake.central_ephemeral, &handshake, Side::Node)
+            .unwrap();
         NodeEnd {
             wire: sealed(wire, keys),
             node: identity.node().clone(),

@@ -766,6 +766,10 @@ export type OwnerReviewBody =
       owner: string;
       run_id: string;
       request: OwnerReviewRequest;
+      /**
+       * UTC epoch milliseconds: the node must not dispatch the native review at or after this time.
+       */
+      expires_at_ms: number;
     }
   | {
       kind: "started";

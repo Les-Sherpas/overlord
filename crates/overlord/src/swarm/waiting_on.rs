@@ -107,7 +107,12 @@ pub fn waiting_on_one(
 }
 
 /// Whether review is actionable apart from the stop card the gate itself would clear.
-pub(crate) fn needs_review_for_gate(db: &Db, key: &str, slug: &str, now: f64) -> Result<bool, Error> {
+pub(crate) fn needs_review_for_gate(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    now: f64,
+) -> Result<bool, Error> {
     Ok(read_waiting_on_one(db, key, slug, now, |card| {
         !(card.kind == BlockerKind::BrokenAgent && card.name == UNDECLARED_STOP)
     })?

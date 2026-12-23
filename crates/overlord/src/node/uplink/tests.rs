@@ -761,9 +761,14 @@ fn an_owner_review_completion_is_replayed_after_a_full_outbox_until_its_ack() {
     let ordinary_id = FrameId("ordinary".to_owned());
     let receipt_id = FrameId("review".to_owned());
     let ordinary = event("A", 1);
-    let cap = serde_json::to_string(&Frame::new(ordinary_id.clone(), 1, node.clone(), ordinary.clone()))
-        .unwrap()
-        .len();
+    let cap = serde_json::to_string(&Frame::new(
+        ordinary_id.clone(),
+        1,
+        node.clone(),
+        ordinary.clone(),
+    ))
+    .unwrap()
+    .len();
     let mut outbox = Outbox::new(node, cap);
     outbox.push(ordinary_id, ordinary).unwrap();
     let completion = Body::OwnerReview(OwnerReviewBody::Completed {
@@ -789,7 +794,11 @@ fn an_owner_review_completion_is_replayed_after_a_full_outbox_until_its_ack() {
     let replayed = decode(outbox.replay().next().unwrap()).unwrap();
     assert_eq!(replayed.id, receipt_id);
     assert_eq!(replayed.body, completion);
-    assert!(outbox.push(FrameId("ordinary-2".to_owned()), event("A", 2)).is_err());
+    assert!(
+        outbox
+            .push(FrameId("ordinary-2".to_owned()), event("A", 2))
+            .is_err()
+    );
 
     outbox.ack_through(receipt_seq);
     assert!(outbox.replay().next().is_none());

@@ -118,7 +118,9 @@ async fn review_eligibility(
             .and_then(|value| value.strip_prefix("Bearer "))
             .filter(|value| !value.is_empty())
             .ok_or_else(unauthorized)?;
-        if values.next().is_some() || has_client_token_prefix(given) || same_token(given, &deps.token)
+        if values.next().is_some()
+            || has_client_token_prefix(given)
+            || same_token(given, &deps.token)
         {
             return Err(unauthorized());
         }

@@ -3408,8 +3408,7 @@ async fn the_slots_pass_attaches_and_adopts_a_new_head_without_scheduling_review
                 message.0 == "Ann"
                     && text.contains(notice)
                     && text.contains("`merge_review_start`")
-                    && text.contains("`/review`")
-                    && text.contains("`ocr delegate`")
+                    && text.contains("`omp-review`")
                     && text.contains("`merge_review`")
             }),
             "{sent:?}"
@@ -4089,9 +4088,9 @@ async fn a_retried_close_checks_the_head_again_and_a_closed_pull_request_the_tra
     fx.exec
         .on(&format!("compare/{HEAD_C}"), Ran::ok("diverged"));
     patches_differ(&fx);
-    // The first close fails; before the next round #5 gets a commit the train lacks.
+    // The first close fails; the carriage retains its head until a new push.
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
-    assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Preparing);
+    assert_eq!(slot_with_pr(&fx, 5).head_sha, HEAD_A);
     // #6 was closed unmerged on a head the train never held: closed outside, no merged-in-train event.
     assert_eq!(slot_with_pr(&fx, 6).state, SlotState::Cancelled);
     assert!(

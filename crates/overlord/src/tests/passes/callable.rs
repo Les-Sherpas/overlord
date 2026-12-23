@@ -394,7 +394,7 @@ async fn under_ask_reassignment_reopens_only_the_withdrawn_approval_prompt_on_th
         crate::store::tickets::assign(&fx.db(), KEY, "fix", "Bob", T0 + 3.0).unwrap();
         round(&fx, T0 + 4.0).await;
         assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
-        assert!(approval_questions(&fx).is_empty());
+        assert_eq!(approval_questions(&fx), Vec::<Question>::new());
 
         record_passing_review(&fx, HEAD_A, T0 + 5.0);
         round(&fx, T0 + 6.0).await;
@@ -416,7 +416,7 @@ async fn under_ask_reassignment_reopens_only_the_withdrawn_approval_prompt_on_th
             );
         } else {
             assert_eq!(current.id, original.id, "the user's answer stands");
-            assert!(approval_questions(&fx).is_empty());
+            assert_eq!(approval_questions(&fx), Vec::<Question>::new());
         }
         assert_eq!(
             told_orch(&fx).contains(&ready_to_call(HEAD_A)),

@@ -763,7 +763,8 @@ mod tests {
     }
 
     #[test]
-    fn new_unresolved_base_hides_the_prior_receipt_and_blocks_older_snapshots() -> Result<(), Error> {
+    fn new_unresolved_base_hides_the_prior_receipt_and_blocks_older_snapshots() -> Result<(), Error>
+    {
         let (db, slot) = attached()?;
         test_record_review(&db, KEY, &slot, &claim(), 10.0)?;
         let older = ReviewObservation::begin(&db, &slot)?.unwrap();
@@ -775,14 +776,28 @@ mod tests {
         assert!(review_merge_base(&db, &slot)?.is_none());
         assert!(!self_review_passes(&db, KEY, &slot)?);
         assert!(
-            observe_review_base(&db, &slot, older, TEST_REVIEW_BASE_TIP, TEST_REVIEW_BASE, 11.0)
-                .is_err()
+            observe_review_base(
+                &db,
+                &slot,
+                older,
+                TEST_REVIEW_BASE_TIP,
+                TEST_REVIEW_BASE,
+                11.0
+            )
+            .is_err()
         );
 
         invalidate_review_base(&db, &slot, newer, 12.0)?;
         assert!(
-            observe_review_base(&db, &slot, older, TEST_REVIEW_BASE_TIP, TEST_REVIEW_BASE, 13.0)
-                .is_err()
+            observe_review_base(
+                &db,
+                &slot,
+                older,
+                TEST_REVIEW_BASE_TIP,
+                TEST_REVIEW_BASE,
+                13.0
+            )
+            .is_err()
         );
         assert!(owner_review_target(&db, KEY, "Ann", "o/r", 2).is_err());
         Ok(())

@@ -3384,13 +3384,20 @@
             },
             "request": {
               "$ref": "#/$defs/OwnerReviewRequest"
+            },
+            "expires_at_ms": {
+              "description": "UTC epoch milliseconds: the node must not dispatch the native review at or after this time.",
+              "type": "integer",
+              "format": "uint64",
+              "minimum": 0
             }
           },
           "required": [
             "kind",
             "owner",
             "run_id",
-            "request"
+            "request",
+            "expires_at_ms"
           ]
         },
         {

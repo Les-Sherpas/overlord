@@ -45,14 +45,14 @@ pub use rows::*;
 pub use self_review::{
     NewSelfReview, ReviewTool, SelfReview, record_self_review, self_review_label, self_review_on,
 };
+pub(crate) use self_review::{
+    ReviewObservation, accept_review_receipt, canonical_repo, canonical_sha,
+    invalidate_review_base, observe_review_base, observed_merge_base, owner_review_target,
+    prepare_review_base, review_merge_base, review_missing, self_review_passes,
+};
 #[cfg(test)]
 pub(crate) use self_review::{
     TEST_REVIEW_BASE, TEST_REVIEW_BASE_TIP, test_record_review, test_seed_review_receipt,
-};
-pub(crate) use self_review::{
-    ReviewObservation, accept_review_receipt, canonical_repo, canonical_sha, invalidate_review_base,
-    observe_review_base, observed_merge_base, owner_review_target, prepare_review_base,
-    review_merge_base, review_missing, self_review_passes,
 };
 pub use settle::*;
 pub use stalled::*;

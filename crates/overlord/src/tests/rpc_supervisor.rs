@@ -2123,6 +2123,17 @@ async fn owner_review_delivers_the_native_completion_after_overlap_and_transient
     assert!(matches!(expired, Error::Refused { .. }));
     assert!(expired.message().contains("expired before dispatch"));
 
+    let unsupported = OwnerReviewRequest {
+        method: OwnerReviewMethod::OcrDelegate,
+        ..request.clone()
+    };
+    let refused = sup.owner_review(SESSION, &unsupported).await.unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("managed OCR delegate is unavailable")
+    );
+
     let run_id = sup.owner_review(SESSION, &request).await.unwrap();
     let overlap = sup.owner_review(SESSION, &request).await.unwrap_err();
     assert!(matches!(overlap, Error::Refused { .. }));

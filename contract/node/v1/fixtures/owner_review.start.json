@@ -8,6 +8,7 @@
     "kind": "start",
     "owner": "Worker",
     "run_id": "8c689acc-f52e-4ab1-98cb-04b4c221e771",
+    "expires_at_ms": 1734658140000,
     "request": {
       "workspace": "/workspace/project",
       "repository": "example-co/example-repo",

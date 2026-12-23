@@ -629,7 +629,10 @@ async fn an_adopted_branch_update_warns_its_owner_when_required_ci_never_starts(
     record_passing_review(&fx, HEAD_B, deadline + 3.0);
     round(&fx, &mut pass, deadline + 4.0).await;
     assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
-    assert!(merges(&fx).is_empty(), "ready does not restore the former call");
+    assert!(
+        merges(&fx).is_empty(),
+        "ready does not restore the former call"
+    );
 }
 
 /// A check the base requires holds the land until it reports. If it never does, the slot returns to its owner
