@@ -13,7 +13,6 @@ import { SidebarProvider } from "@/components/organisms/Sidebar";
 import { getReaderRequest } from "@/features/dock/readerRequests";
 import { setSingleKeys } from "@/lib/keys";
 import { lastNotice } from "@/test/notices";
-import type { TasksMode } from "./graph/graphStore";
 import { TICKETS_VIEW, TicketsPage } from "./TicketsPage";
 
 const PROJECT = "/test/workspace";
@@ -83,21 +82,16 @@ beforeEach(() => {
 function Harness({
   snapshot,
   open,
-  mode,
 }: {
   readonly snapshot: Snapshot;
   readonly open: (link: unknown) => void;
-  /** The view the route asks for (its URL or the stored preference); null, the page offers no Graph view. */
-  readonly mode: TasksMode | null;
 }) {
   const [view, setView] = useState(TICKETS_VIEW);
   const [shown, setShown] = useState<string | null>(null);
-  const [current, setMode] = useState<TasksMode>(mode ?? "table");
   return (
     <TicketsPage
       hrefOf={() => "#"}
       hrefOfTicket={() => "#"}
-      {...(mode === null ? {} : { mode: current, onMode: setMode })}
       now={NOW}
       readAt={NOW}
       onView={setView}
@@ -111,7 +105,7 @@ function Harness({
   );
 }
 
-function renderPanel(snapshot: Snapshot = SNAPSHOT, mode: TasksMode | null = null) {
+function renderPanel(snapshot: Snapshot = SNAPSHOT) {
   const open = vi.fn();
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   // The snapshot the shell keeps in the cache, as the shell keeps it.
@@ -120,7 +114,7 @@ function renderPanel(snapshot: Snapshot = SNAPSHOT, mode: TasksMode | null = nul
     <QueryClientProvider client={client}>
       <SidebarProvider>
         <div id="page">
-          <Harness mode={mode} open={open} snapshot={s} />
+          <Harness open={open} snapshot={s} />
         </div>
       </SidebarProvider>
     </QueryClientProvider>
@@ -157,35 +151,6 @@ function heldByMain(slug: string): Snapshot {
   );
   return snapshotOf({ ...fixture, table: { ...fixture.table, subjects } });
 }
-
-describe("the Tasks page's Graph view behind its experimental flag", () => {
-  const graphFlag = (on: boolean) =>
-    snapshotOf({ ...fixture, sections: { ...fixture.sections, graph: on } });
-
-  it("hides the Table | Graph switch and draws the table while the flag is off, though the route asks for Graph", () => {
-    renderPanel(graphFlag(false), "graph");
-    expect(screen.queryByRole("group", { name: "View" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Graph" })).toBeNull();
-    expect(table()).toBeTruthy();
-    expect(screen.queryByLabelText(/^Graph of /u)).toBeNull();
-  });
-
-  it("treats a snapshot without the flag as off", () => {
-    expect("graph" in fixture.sections).toBe(false);
-    renderPanel(SNAPSHOT, "graph");
-    expect(screen.queryByRole("button", { name: "Graph" })).toBeNull();
-    expect(table()).toBeTruthy();
-  });
-
-  it("offers the switch and draws the Graph the route asks for while the flag is on", async () => {
-    renderPanel(graphFlag(true), "graph");
-    expect(screen.getByRole("button", { name: "Graph" })).toBeTruthy();
-    expect(screen.getByLabelText(/^Graph of /u)).toBeTruthy();
-    expect(screen.queryByRole("table", { name: "Tasks" })).toBeNull();
-    await userEvent.click(screen.getByRole("button", { name: "Table" }));
-    expect(table()).toBeTruthy();
-  });
-});
 
 describe("the Tasks page", () => {
   it("lists the tickets flat, open ones first by what needs the eye, the closed ones folded", () => {

@@ -226,7 +226,7 @@ pub enum PanelFlag {
     Todos,
     /// The watcher's progress: the Tasks table's Progress column and a task's panel Progress row.
     Progress,
-    /// The Tasks page's Graph view: its Table | Graph switch; off draws the Table whatever the URL or stored view says.
+    /// Dependency Atlas on the Tasks page; off offers only the Table.
     Graph,
     /// The Agentation annotation toolbar: on mounts Agentation in the panel and lets lenses and artifacts be
     /// annotated, every annotation reaching the main session through the `/agentation/{project}/…` proxy
@@ -244,11 +244,10 @@ impl PanelFlag {
     ];
 
     /// The section-visibility preferences: `Section::Panel` rows, on by default.
-    pub const SECTIONS: [PanelFlag; 2] = [PanelFlag::Roles, PanelFlag::Todos];
+    pub const SECTIONS: [PanelFlag; 3] = [PanelFlag::Roles, PanelFlag::Todos, PanelFlag::Graph];
 
     /// The experimental flags, the progress flag first: `Section::Experimental` rows, off by default.
-    pub const EXPERIMENTAL: [PanelFlag; 3] =
-        [PanelFlag::Progress, PanelFlag::Graph, PanelFlag::Agentation];
+    pub const EXPERIMENTAL: [PanelFlag; 2] = [PanelFlag::Progress, PanelFlag::Agentation];
 
     pub const fn name(self) -> &'static str {
         match self {
@@ -274,8 +273,8 @@ impl PanelFlag {
     /// What the workspace stores nothing for: the preferences on, an experimental flag off until it is ready.
     pub const fn fallback(self) -> &'static str {
         match self {
-            PanelFlag::Roles | PanelFlag::Todos => "on",
-            PanelFlag::Progress | PanelFlag::Graph | PanelFlag::Agentation => "off",
+            PanelFlag::Roles | PanelFlag::Todos | PanelFlag::Graph => "on",
+            PanelFlag::Progress | PanelFlag::Agentation => "off",
         }
     }
 }

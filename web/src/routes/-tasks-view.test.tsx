@@ -1,6 +1,7 @@
 import type * as AuthModule from "@overlord/api/auth";
 import { serve } from "@overlord/api/testing/fakeOverlordd";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import atlas from "@overlord/api/testing/fixtures/task-atlas.json";
 import { QueryClient, QueryClientProvider, queryOptions } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
@@ -22,14 +23,25 @@ vi.mock("@/features/shell/Shell", () => ({
   Shell: ({ children }: { readonly children: ReactNode }) => children,
 }));
 
-const PROJECT = "/test/tasks-view";
+const PROJECT = atlas.shared.workspace;
 const TASKS = `/tasks?${new URLSearchParams({ project: PROJECT })}`;
 
-beforeEach(() => {
-  serve({
-    "GET /api/snapshot": () => ({ ...fixture, sections: { ...fixture.sections, graph: true } }),
+function fixtureReads(graph: boolean | undefined, reply: () => unknown) {
+  return serve({
+    "GET /api/snapshot": () => ({
+      ...fixture,
+      sections: graph === undefined ? fixture.sections : { ...fixture.sections, graph },
+    }),
+    "GET /api/tasks/atlas": ({ query }) => {
+      expect(query.project).toBe(PROJECT);
+      return reply();
+    },
     "GET /api/workspaces": () => [{ key: PROJECT, name: "Test" }],
   });
+}
+
+beforeEach(() => {
+  fixtureReads(true, () => atlas.shared);
 });
 
 async function openAt(path: string) {
@@ -50,9 +62,9 @@ async function openAt(path: string) {
 
 describe("the Tasks view", () => {
   it("restores an explicit Table link even when the browser prefers Graph", async () => {
-    writeMode(PROJECT, "graph");
     const router = await openAt(TASKS);
-    expect(await screen.findByLabelText("Graph of 3 open tasks")).toBeTruthy();
+    expect(await screen.findByRole("heading", { name: "Dependency Atlas" })).toBeTruthy();
+    await screen.findByText("3 tasks · 2 blockages");
     fireEvent.click(screen.getByRole("button", { name: "Table" }));
     await screen.findByRole("table", { name: "Tasks" });
     const link = router.state.location.href;
@@ -61,7 +73,7 @@ describe("the Tasks view", () => {
     writeMode(PROJECT, "graph");
     await openAt(link);
     expect(await screen.findByRole("table", { name: "Tasks" })).toBeTruthy();
-    expect(screen.queryByLabelText(/^Graph of/u)).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Dependency Atlas" })).toBeNull();
   });
 
   it("only offers table search in Table and keeps it when switching back", async () => {
@@ -69,12 +81,62 @@ describe("the Tasks view", () => {
     expect((await screen.findByRole<HTMLInputElement>("textbox", { name: "Search" })).value).toBe(
       "login",
     );
-    fireEvent.click(screen.getByRole("button", { name: "Graph" }));
-    expect(await screen.findByLabelText("Graph of 3 open tasks")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Atlas" }));
+    expect(await screen.findByRole("heading", { name: "Dependency Atlas" })).toBeTruthy();
     expect(screen.queryByRole("textbox", { name: "Search" })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Table" }));
     expect((await screen.findByRole<HTMLInputElement>("textbox", { name: "Search" })).value).toBe(
       "login",
     );
   });
+
+  it.each([undefined, false])(
+    "preserves plain Table without fetching Atlas when graph is %s",
+    async (graph) => {
+      const calls = fixtureReads(graph, () => atlas.shared);
+      await openAt(`${TASKS}&view=graph`);
+      await screen.findByRole("table", { name: "Tasks" });
+      expect(screen.queryByRole("button", { name: "Atlas" })).toBeNull();
+      expect(calls.some(({ path }) => path === "/api/tasks/atlas")).toBe(false);
+    },
+  );
+
+  it("keeps an opaque blockage trace and both independent binding records when switching to Table", async () => {
+    const blockage = atlas.shared.blockages.find((one) => one.case === "catalog_pr_merged");
+    if (!blockage) throw new Error("Missing synthetic merge milestone");
+    const router = await openAt(`${TASKS}&trace=blockage:${blockage.blockage_key}`);
+    await screen.findByRole("heading", { name: "Trace evidence: Pull request merged" });
+    expect(screen.getByText("Direct waiting tasks · 2")).toBeTruthy();
+    expect(screen.getByText("Further downstream · 1")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Table" }));
+    await screen.findByRole("table", { name: "Tasks" });
+    expect(
+      screen.getByRole("heading", { name: "Trace evidence: Pull request merged" }),
+    ).toBeTruthy();
+    expect(
+      screen
+        .getAllByText(/B24[12]/u)
+        .map((text) => text.textContent)
+        .sort(),
+    ).toEqual(["B241", "B242"]);
+    expect(router.state.location.search.trace).toBe(`blockage:${blockage.blockage_key}`);
+  });
+
+  it.each([
+    [{ ...atlas.over_limit, workspace: PROJECT }, "Workspace exceeds the Atlas limit"],
+    [503, "Dependency Atlas unavailable"],
+    [{ ...atlas.shared, workspace: "/test/not-current" }, "Dependency Atlas unavailable"],
+  ] as const)(
+    "separates over-limit, unavailable and wrong-scope reads (%#)",
+    async (reply, message) => {
+      fixtureReads(true, () =>
+        reply === 503 ? Response.json({ error: "unavailable" }, { status: 503 }) : reply,
+      );
+      await openAt(TASKS);
+      await screen.findByText(message);
+      expect(screen.queryByRole("group", { name: "Dependency map" })).toBeNull();
+      fireEvent.click(screen.getByRole("button", { name: "Table" }));
+      await screen.findByRole("table", { name: "Tasks" });
+    },
+  );
 });
