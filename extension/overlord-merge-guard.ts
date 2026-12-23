@@ -85,7 +85,7 @@ function inputText(input: unknown, name: string): string | null {
 }
 
 // First simple shell command; keep quoted jq filters intact and leave later stages alone. Mirrors guard/session.rs.
-const FIRST_DIAGNOSTIC_COMMAND = /^(?:[^'"\\|;&\n]|\\[^\n]|'[^']*'|"(?:[^"\\]|\\[^\n])*")*/u;
+const FIRST_DIAGNOSTIC_COMMAND = /^(?:[^'"\\|;&\n]|\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*")*/u;
 const STORE_PATH_PARTS = /[\s'"`()<>;|&,]+/u;
 const SHELL_SPACE = /\s+/u;
 

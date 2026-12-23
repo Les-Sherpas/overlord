@@ -724,7 +724,7 @@ fn a_checker_failure_falls_back_to_the_plain_text_and_warns_once() {
     );
     let diagnostic = check(
         &request(
-            "jq '.sessions | keys' /nonexistent/state/session-host.json",
+            "jq '.sessions | keys' \\\n /nonexistent/state/session-host.json",
             Value::Null,
         ),
         &env,

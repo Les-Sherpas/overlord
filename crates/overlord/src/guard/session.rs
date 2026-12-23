@@ -93,7 +93,7 @@ pub(crate) const LAUNCH_STORE_CHECKER_UNAVAILABLE: &str = "overlord guard: refus
 
 /// First simple shell command, stopping at an unquoted pipeline or list separator. Mirrored by the extension fallback.
 static FIRST_DIAGNOSTIC_COMMAND: LazyLock<Regex> =
-    LazyLock::new(|| pattern(r#"^(?:[^'"\\|;&\n]|\\[^\n]|'[^']*'|"(?:[^"\\]|\\[^\n])*")*"#));
+    LazyLock::new(|| pattern(r#"^(?:[^'"\\|;&\n]|\\[\s\S]|'[^']*'|"(?:[^"\\]|\\[\s\S])*")*"#));
 
 /// The tool input field that holds the text the fallback reads.
 fn fallback_field(tool: &str) -> Option<&'static str> {

@@ -307,7 +307,7 @@ describe("overlord-merge-guard when `overlord guard check` cannot answer", () =>
     const refusal = { block: true, reason: expect.stringContaining("/sessions/<name>/status") };
     const unavailable = { block: true, reason: expect.stringContaining("checker is unavailable") };
     expect(
-      await handler("bash", { command: "jq '.sessions | keys' /state/session-host.json" }),
+      await handler("bash", { command: "jq '.sessions | keys' \\\n /state/session-host.json" }),
     ).toEqual(unavailable);
     expect(
       await handler("bash", { command: "jq '.' notes.json | rg -F /state/session-host.json" }),
