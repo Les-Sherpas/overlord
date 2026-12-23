@@ -26,6 +26,8 @@ pub struct Member {
     pub pos: i64,
     /// The carried pull request's head when the train took it: what the train branch contains of it.
     pub head_sha: String,
+    /// Row incarnation: a drop and re-add may restore every other field.
+    added_ts_bits: u64,
 }
 
 impl Member {
@@ -70,11 +72,13 @@ fn member_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
         pr: row.get(4)?,
         pos: row.get(5)?,
         head_sha: row.get(6)?,
+        added_ts_bits: row.get::<_, f64>(7)?.to_bits(),
     })
 }
 
 /// A member row with its train's pull request resolved, whatever the train is.
-const MEMBER_COLUMNS: &str = "m.repo, t.train_pr, m.train_id, m.slot_no, s.pr, m.pos, m.head_sha";
+const MEMBER_COLUMNS: &str =
+    "m.repo, t.train_pr, m.train_id, m.slot_no, s.pr, m.pos, m.head_sha, m.added_ts";
 const MEMBER_FROM: &str = "merge_train_member m
     JOIN merge_train t ON t.workspace = m.workspace AND t.id = m.train_id
     LEFT JOIN merge_slot s ON s.workspace = m.workspace AND s.slot_no = m.slot_no";
@@ -111,6 +115,22 @@ fn active_members_where(
         .query_map(args, member_of)?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
+}
+
+pub(super) fn member_matches(db: &Db, key: &str, member: &Member) -> Result<bool, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            &format!(
+                "SELECT {MEMBER_COLUMNS} FROM {MEMBER_FROM}
+             WHERE m.workspace=?1 AND m.train_id=?2 AND m.slot_no=?3 AND m.ended_ts IS NULL"
+            ),
+            params![key, member.train_id, member.slot_no],
+            member_of,
+        )
+        .optional()?
+        .as_ref()
+        == Some(member))
 }
 
 /// The active members of train `repo#train_pr`, in order.

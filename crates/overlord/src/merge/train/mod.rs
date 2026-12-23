@@ -25,8 +25,8 @@ mod views;
 pub use carried::*;
 pub use carries::*;
 pub(crate) use holds::{
-    hold_blocker, member_held_in, pause_in, pending_removal, reconcile_removal_in,
-    record_land_dispatch_in,
+    declared_output, hold_blocker, member_held_in, pause_in, record_land_dispatch_in,
+    refuse_retired_attachment,
 };
 pub use lifecycle::*;
 pub use rows::*;

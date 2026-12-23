@@ -190,7 +190,7 @@ fn train_add_rechecks_train_after_read() {
     let db = s.db();
     let train = train_of_pr(&db, KEY, REPO, 20).unwrap().unwrap();
     s.gh.after_pr_read(REPO, 11, move || {
-        end_train(&db, KEY, train.id, "concurrent end", None, T0 + 1.0).unwrap();
+        end_train(&db, KEY, train.id, "concurrent end", T0 + 1.0).unwrap();
     });
 
     let refused = s.train(Some(ANN), "add", &["--slot", "2", "--carried", "3"]);
@@ -210,7 +210,7 @@ fn train_add_refuses_a_declaration_ended_during_pr_read() {
     let slot = s.slot(2);
     let db = s.db();
     s.gh.after_pr_read(REPO, 11, move || {
-        end_train(&db, KEY, id, "concurrent end", None, T0 + 1.0).unwrap();
+        end_train(&db, KEY, id, "concurrent end", T0 + 1.0).unwrap();
     });
 
     let refused = s.train(
@@ -274,7 +274,7 @@ fn train_drop_rechecks_carriage_after_read() {
     let db = s.db();
     let train = train_of_pr(&db, KEY, REPO, 20).unwrap().unwrap();
     s.gh.after_pr_read(REPO, 20, move || {
-        crate::merge::train::drop_carried(&db, KEY, &train, 1, "concurrent drop", None, T0 + 1.0)
+        crate::merge::train::drop_carried(&db, KEY, &train, 1, "concurrent drop", T0 + 1.0)
             .unwrap();
     });
 

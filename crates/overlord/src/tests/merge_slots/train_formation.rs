@@ -409,9 +409,9 @@ fn a_member_hold_blocks_train_readiness_and_call_until_released() {
 }
 
 #[test]
-fn dropping_a_held_carriage_fences_the_remote_head_even_if_the_slot_has_not_seen_it() {
+fn dropping_a_held_carriage_ends_only_its_train_and_blocks_every_head_of_its_pr() {
     let s = Suite::new();
-    s.declared_from_ordered_slots();
+    let id = s.declared_from_ordered_slots();
     let train = s.train_slot_adopting_the_declaration();
     assert_eq!(s.update(train, &["--ready"]).code, 0);
     assert_eq!(s.call(train).code, 0);
@@ -435,25 +435,47 @@ fn dropping_a_held_carriage_fences_the_remote_head_even_if_the_slot_has_not_seen
     );
     assert_eq!(dropped.code, 0, "{}", dropped.out);
     assert_eq!(s.slot(1).hold.as_deref(), Some("wait for approval"));
-    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #11\n");
-    let refused = s.update(train, &["--ready"]);
+    assert_eq!(
+        train_of_id(&s.db(), KEY, id).unwrap().unwrap().state,
+        TrainState::Ended
+    );
+    assert_eq!(s.slot(1).state.as_str(), "preparing");
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD3, "Ticket: fix-two\n");
+    let refused = s.update(train, &["--head", HEAD3, "--ready"]);
     assert!(
-        refused.error().contains("remove its commits"),
+        refused
+            .error()
+            .contains("train ended after a held carriage left"),
         "{}",
         refused.out
     );
-
-    s.pr_body(REPO, 20, "OPEN", "main", HEAD3, "Carries #11\n");
-    let refused = s.update(train, &["--head", HEAD3, "--ready"]);
-    assert!(refused.error().contains("remove its commits"));
-    s.pr_body(REPO, 20, "OPEN", "main", HEAD2, "Carries #11\n");
-    assert_eq!(s.update(train, &["--head", HEAD2, "--ready"]).code, 0);
-    assert_eq!(s.call(train).code, 0);
-    assert_eq!(s.slot(1).state.as_str(), "preparing");
+    assert_eq!(
+        s.call(2).code,
+        0,
+        "the unheld member can still land on its own"
+    );
+    let other = s.ready("fix-two", 30, HEAD2, &[]);
+    let refused = s.train(
+        Some(ANN),
+        "add",
+        &[
+            "--slot",
+            &other.to_string(),
+            "--carried",
+            &train.to_string(),
+        ],
+    );
+    assert!(
+        refused
+            .error()
+            .contains("train ended after a held carriage left"),
+        "{}",
+        refused.out
+    );
 }
 
 #[test]
-fn a_held_drop_during_assembly_fences_the_first_attached_train_head() {
+fn a_held_drop_during_assembly_retires_its_output_even_without_carries_prose() {
     let s = Suite::new();
     let id = s.declared_from_ordered_slots().to_string();
     assert_eq!(
@@ -476,18 +498,21 @@ fn a_held_drop_during_assembly_fences_the_first_attached_train_head() {
     assert_eq!(dropped.code, 0, "{}", dropped.out);
     s.pr_body(REPO, 11, "OPEN", "main", HEAD2, "Ticket: fix-one\n");
     assert_eq!(s.attach(2, 11).code, 0);
-    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #11\n");
-    let train = s.order("fix-two", &[]).slot();
-    assert_eq!(s.attach(train, 20).code, 0);
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Ticket: fix-two\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
+    let train = s.order("fix-two", &["--branch", "train/fix-two"]).slot();
+    let refused = s.attach(train, 20);
     assert!(
-        s.update(train, &["--ready"])
+        refused
             .error()
-            .contains("remove its commits")
+            .contains("train ended after a held carriage left"),
+        "{}",
+        refused.out
     );
-    s.pr_body(REPO, 20, "OPEN", "main", HEAD3, "Carries #11\n");
-    assert_eq!(s.update(train, &["--head", HEAD3, "--ready"]).code, 0);
-    assert_eq!(s.call(train).code, 0);
     assert_eq!(s.slot(1).hold.as_deref(), Some("wait for approval"));
+    assert_eq!(s.update(2, &["--ready"]).code, 0);
+    assert_eq!(s.call(2).code, 0);
 }
 
 #[test]

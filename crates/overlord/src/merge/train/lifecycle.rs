@@ -19,6 +19,9 @@ use crate::store::sessions::{GONE_SECONDS, read_session};
 /// carrying anything, keeps its rows and its `landed_sha`s. Runs inside the caller's transaction. A declared train of
 /// the session that owns the slot adopts it and becomes `live`; that is [`attach_in`]'s job, so this only makes one.
 pub fn ensure_train_of_slot(db: &Db, key: &str, slot: &Slot, now: f64) -> Result<Train, Error> {
+    if super::holds::retired_slot(db, slot)? {
+        return Err(Error::refused(super::holds::RETIRED));
+    }
     // The slot's own train, else the train of its pull request: a pull request that comes back on a new slot (the
     // old one cancelled, or closed and reopened) is the same train, and `merge_train_pr` allows one row per pull request.
     if let Some(row) = train_matching_slot(db, key, slot)? {
@@ -115,16 +118,14 @@ pub fn attach_in(
                 .map(|m| m.slot_no)
                 .collect();
             drop_carried_depends(db, key, slot_no, &carried, now)?;
-            if let Some(attached) = slot_of_no(db, key, slot_no)? {
-                super::holds::fence_declared_drop_at_attach_in(db, train.id, &attached, now)?;
-                if super::hold_blocker(db, &attached)?.is_some()
-                    && super::holds::land_dispatched(db, &attached)?
-                {
-                    return Err(Error::refused(format!(
-                        "{} already entered a landing lane: the held declaration needs a new pull request",
-                        attached.name()
-                    )));
-                }
+            if let Some(attached) = slot_of_no(db, key, slot_no)?
+                && super::hold_blocker(db, &attached)?.is_some()
+                && super::holds::land_dispatched(db, &attached)?
+            {
+                return Err(Error::refused(format!(
+                    "{} already entered a landing lane: the held declaration needs a new pull request",
+                    attached.name()
+                )));
             }
         }
         return Ok(true);
@@ -240,7 +241,7 @@ pub fn end_trains_shadowed_in(
         .query_map(params![key, from, to], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     ids.into_iter()
-        .map(|id| end_train(db, key, id, note, None, now))
+        .map(|id| end_train(db, key, id, note, now))
         .collect()
 }
 
@@ -323,6 +324,7 @@ pub fn declare_train(
             };
             carried.push(s);
         }
+        super::holds::record_declared_branches_in(db, &row, now)?;
         let taken = register_carried(db, key, &row, &carried, true, now)?;
         Ok((row, taken))
     })
@@ -335,7 +337,6 @@ pub fn end_train(
     key: &str,
     id: i64,
     note: &str,
-    observed_train_head: Option<&str>,
     now: f64,
 ) -> Result<(Train, Vec<Slot>), Error> {
     db.atomically(|| {
@@ -349,29 +350,56 @@ pub fn end_train(
                 row.state.as_str()
             )));
         }
-        let mut out = Vec::new();
-        for m in members_of_train(db, key, row.id)? {
-            let why = format!("{}: {note}", row.name());
-            if let Some(back) = requeue_carried(db, key, &m, CarriageExit {
-                outcome: "dissolved", kind: "train-ended", why: &why, observed_train_head,
-            }, now)?
-            {
-                out.push(back);
-            }
-        }
-        db.conn().execute(
-            &format!(
-                "UPDATE merge_train SET state='{ended}', ended_ts=?1, updated_ts=?1, note=?2 WHERE id=?3",
-                ended = TrainState::Ended.as_str(),
-            ),
-            params![now, note, row.id],
-        )?;
-        let ended = train_of_id(db, key, id)?.unwrap_or(row);
-        if let Some(slot_no) = ended.slot_no {
-            event(db, key, slot_no, now, event_kind::TRAIN_ENDED, note)?;
-        }
-        Ok((ended, out))
+        finish_train_in(db, key, &row, note, "train-ended", now)
     })
+}
+
+/// End first, then release membership in the same writer. An automatic member exit cannot recurse once ended.
+pub(super) fn finish_train_in(
+    db: &Db,
+    key: &str,
+    row: &Train,
+    note: &str,
+    kind: &str,
+    now: f64,
+) -> Result<(Train, Vec<Slot>), Error> {
+    let members = members_of_train(db, key, row.id)?;
+    for m in &members {
+        if super::carried::departure_requires_end(db, key, m.slot_no)? {
+            super::holds::retire_output_in(db, row, now)?;
+            break;
+        }
+    }
+    db.conn().execute(
+        &format!(
+            "UPDATE merge_train SET state='{ended}', ended_ts=?1, updated_ts=?1, note=?2 WHERE id=?3",
+            ended = TrainState::Ended.as_str(),
+        ),
+        params![now, note, row.id],
+    )?;
+    let why = format!("{}: {note}", row.name());
+    let mut out = Vec::with_capacity(members.len());
+    for m in members {
+        if let Some(back) = requeue_carried(
+            db,
+            key,
+            &m,
+            CarriageExit {
+                outcome: "dissolved",
+                kind,
+                why: &why,
+            },
+            now,
+        )? {
+            out.push(back);
+        }
+    }
+    if let Some(slot_no) = row.slot_no {
+        event(db, key, slot_no, now, event_kind::TRAIN_ENDED, note)?;
+    }
+    let ended = train_of_id(db, key, row.id)?
+        .ok_or_else(|| Error::internal(format!("train {} vanished during end", row.id)))?;
+    Ok((ended, out))
 }
 
 /// The train merged: its row says `merged`, which is what a carriage's `landed_sha` hangs off.

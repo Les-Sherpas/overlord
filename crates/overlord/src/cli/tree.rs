@@ -473,7 +473,7 @@ Cases: `pr-checks-done` checks on your pull request (`target` its URL); `trunk-c
                     Opt::int("id").help("a declared train's id, when it has no slot of its own yet"),
                     Opt::int("carried").required().help("the slot to carry"),
                 ])),
-                ("drop", keyed_verb("Take a slot off a merge train when it cannot be fixed on the train: it returns to its own head and readiness gate. Then remove its commits from the train branch.\n\nName the train by its own `slot` or a declared train's `id`. Run by its driver, the orchestrator or the main session; refused for a train already ended or merged.", vec![
+                ("drop", keyed_verb("Take a slot off a merge train when it cannot be fixed on the train: it returns to its own head and readiness gate. Then remove its commits from the train branch. If that slot is held, only this train ends, its combined branch and pull request cannot be reused, and all its slots return to their own pull requests without clearing their holds.\n\nName the train by its own `slot` or a declared train's `id`. Run by its driver, the orchestrator or the main session; refused for a train already ended or merged.", vec![
                     Opt::int("slot").help("the train's own slot; omit it and name a declared train by `id`"),
                     Opt::int("id").help("a declared train's id, when it has no slot of its own yet"),
                     Opt::int("carried").required().help("the carried slot to take off"),

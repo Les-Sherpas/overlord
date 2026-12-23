@@ -167,7 +167,7 @@ async fn a_train_with_a_held_ordered_carriage_only_auto_readies_after_release() 
 }
 
 #[tokio::test]
-async fn cancelling_a_held_carriage_fences_the_first_reconciled_remote_head() {
+async fn cancelling_a_held_carriage_ends_the_train_and_new_heads_stay_blocked() {
     use crate::merge::slots::{HoldEdit, Update, cancel, refresh};
 
     let fx = Fx::new();
@@ -200,12 +200,22 @@ async fn cancelling_a_held_carriage_fences_the_first_reconciled_remote_head() {
         T0 + 4.0,
     )
     .unwrap_err();
-    assert!(err.message().contains("remove its commits"));
+    assert!(
+        err.message()
+            .contains("train ended after a held carriage left")
+    );
 
     open_for_gate(&fx, HEAD_C, "SUCCESS", "MERGEABLE");
     self_reviewed(&fx, HEAD_C, 0, T0 + 5.0);
     round(&fx, T0 + 6.0).await;
-    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+    assert_eq!(
+        crate::merge::train::train_of_id(&fx.db(), KEY, 1)
+            .unwrap()
+            .unwrap()
+            .state,
+        crate::merge::train::TrainState::Ended
+    );
 }
 
 #[tokio::test]

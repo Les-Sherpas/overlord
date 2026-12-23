@@ -1412,17 +1412,17 @@ impl AddTrain {
 
 /// Refused when GitHub already shows the train merged: what it carried settles on the next pass, and a verb that
 /// changed the train now would send slots whose commits are in the base back to the queue. A declared train has no
-/// pull request to read. Return the observed head so a drop can fence it even if the cached slot has not seen the push.
-async fn unmerged_train_head(
+/// pull request to read.
+async fn refuse_merged_train(
     db: &Arc<Mutex<Db>>,
     exec: &Arc<dyn Exec>,
     github: &DaemonGithub,
     key: &str,
     repo: &str,
     pr: Option<i64>,
-) -> Result<Option<String>, Error> {
+) -> Result<(), Error> {
     let Some(pr) = pr else {
-        return Ok(None);
+        return Ok(());
     };
     let read = read_now(db, exec, github, key, repo, pr).await?;
     if read.state == PrState::Merged {
@@ -1430,7 +1430,7 @@ async fn unmerged_train_head(
             "{repo}#{pr} is already merged on GitHub: what it carried settles on overlord's next pass"
         )));
     }
-    Ok(Some(read.head))
+    Ok(())
 }
 
 async fn train_add(mut ctx: Ctx) -> Result<Output, Error> {
@@ -1455,7 +1455,7 @@ async fn train_add(mut ctx: Ctx) -> Result<Output, Error> {
     };
     let github = DaemonGithub::shared(&ctx.env);
     let (repo, pr) = before_train.pull_request();
-    let _ = unmerged_train_head(&k.db, &ctx.exec, &github, &k.key, repo, pr).await?;
+    refuse_merged_train(&k.db, &ctx.exec, &github, &k.key, repo, pr).await?;
     // The train takes the head of the carriage's own open pull request, not the same number in another repository.
     let head = match before_slot.pr {
         Some(pr) => {
@@ -1479,7 +1479,7 @@ async fn train_add(mut ctx: Ctx) -> Result<Output, Error> {
                 return Err(train_changed(&crate::merge::train::train_name(repo, pr)));
             }
             let mut slot = train_slot_named(&db, &k.key, carried)?;
-            crate::merge::train::refuse_held_carriage(&slot)?;
+            crate::merge::train::refuse_held_carriage(&db, &slot)?;
             if !same_slot_revision(&before_slot, &slot) {
                 return Err(train_changed(&format!("slot {}", slot.label())));
             }
@@ -1577,7 +1577,7 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
         (train, member)
     };
     let github = DaemonGithub::shared(&ctx.env);
-    let observed_head = unmerged_train_head(
+    refuse_merged_train(
         &k.db,
         &ctx.exec,
         &github,
@@ -1593,18 +1593,37 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
             if member(&db, train.id)? != before_member {
                 return Err(train_changed(&format!("slot #{carried}")));
             }
-            let back = drop_carried(
-                &db,
-                &k.key,
-                &train,
-                carried,
-                &note,
-                observed_head.as_deref(),
-                ctx.now,
-            )?;
+            let back = drop_carried(&db, &k.key, &train, carried, &note, ctx.now)?;
             Ok((train, own, back, orchestrator_name(&db, &k.key)?))
         })?
     };
+    let dropped = back;
+    let back = dropped.slot;
+    if let Some(others) = dropped.ended {
+        let body = format!(
+            "train `{}` ended locally after held slot {} was dropped: {note}. Do not reuse the combined branch or PR. \
+             Its slots return to their own pull requests; the hold is unchanged.",
+            train.name(),
+            back.label()
+        );
+        best_effort(
+            "merge train drop: train driver",
+            tell_train(&k.db, &notify, &train, Some(&caller), &body, "train drop").await,
+        );
+        best_effort(
+            "merge train drop: orchestrator",
+            tell_train_orchestrator(&k.db, &notify, &train, Some(&caller), &body).await,
+        );
+        for slot in std::iter::once(&back).chain(&others) {
+            let body = format!("{body}\n\n{}", train_return_state(slot));
+            best_effort(
+                "merge train drop: returned session",
+                tell_worker(&k.db, &notify, slot, Some(&caller), &body).await,
+            );
+        }
+        let out = slot_json(&k.db(), &back, ctx.now)?;
+        return Ok(Output::Json(out));
+    }
     let returned = train_return_state(&back);
     let body = format!(
         "slot {} (`{}`) was dropped from the merge train `{}` by {caller}: {note}\n\n{returned} \
@@ -1654,6 +1673,9 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
 }
 
 fn train_return_state(slot: &Slot) -> String {
+    if let Some(reason) = slot.hold.as_deref() {
+        return format!("It remains held on its own slot: {reason}.");
+    }
     match slot.state {
         SlotState::Ready => "It is ready again on its own head.".to_owned(),
         SlotState::Preparing => {
@@ -1780,7 +1802,7 @@ async fn train_end(mut ctx: Ctx) -> Result<Output, Error> {
     let name = TrainName::of(&ctx)?;
     let (before, _) = name.recorded(&k.db(), &k.key, &caller)?;
     let github = DaemonGithub::shared(&ctx.env);
-    let observed_head = unmerged_train_head(
+    refuse_merged_train(
         &k.db,
         &ctx.exec,
         &github,
@@ -1793,14 +1815,7 @@ async fn train_end(mut ctx: Ctx) -> Result<Output, Error> {
         let db = k.db();
         db.tx(|_| {
             let (train, _) = name.reread(&db, &k.key, &caller, &before)?;
-            end_train(
-                &db,
-                &k.key,
-                train.id,
-                &note,
-                observed_head.as_deref(),
-                ctx.now,
-            )
+            end_train(&db, &k.key, train.id, &note, ctx.now)
         })?
     };
     for s in &back {

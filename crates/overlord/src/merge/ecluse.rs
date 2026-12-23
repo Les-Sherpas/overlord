@@ -228,26 +228,36 @@ async fn app_of(
     }))
 }
 
-/// Add `label` to `repo#pr`, as overlordd's App.
-pub(super) async fn add_label(
+enum LabelAttempt {
+    Applied,
+    Rejected(Error),
+    Unknown(Error),
+}
+
+/// Distinguish an origin refusal that did not mutate the PR from a response that might have been lost.
+async fn add_label(
     exec: &Arc<dyn Exec>,
     auth: &GhAuth,
     repo: &str,
     pr: i64,
     label: &str,
-) -> Result<(), Error> {
+) -> LabelAttempt {
     let path = format!("repos/{repo}/issues/{pr}/labels");
     let field = format!("labels[]={label}");
     let ran = gh(
         exec,
         auth,
-        &["gh", "api", "-X", "POST", &path, "-f", &field],
+        &["gh", "api", "--include", "-X", "POST", &path, "-f", &field],
     )
     .await;
-    if ran.code != 0 {
-        return Err(gh_error(&format!("gh api {path} (add `{label}`)"), &ran));
+    if ran.code == 0 {
+        return LabelAttempt::Applied;
     }
-    Ok(())
+    let error = gh_error(&format!("gh api {path} (add `{label}`)"), &ran);
+    match super::gh::http_reply(&ran.out).map(|reply| reply.status) {
+        Some(401 | 403 | 404 | 422) => LabelAttempt::Rejected(error),
+        _ => LabelAttempt::Unknown(error),
+    }
 }
 
 /// Remove `label` from `repo#pr`; false if no label was there to remove.
@@ -343,8 +353,24 @@ pub const LABELLED: &str = "ecluse-labelled";
 /// [`LABELLED`]'s.
 pub const UNLABELLED: &str = "ecluse-unlabelled";
 
-/// A POST can be in flight or have failed without a definitive response. Until confirmed, withdraw it before retry.
+/// A POST can be in flight or have failed without a definitive response. Reconcile the label without retrying it.
 const LABEL_REQUESTED: &str = "ecluse-label-requested";
+const ADMISSION_ATTEMPT: &str = "ecluse-admission-attempt";
+const ADMISSION_REJECTED: &str = "ecluse-admission-rejected";
+const AMBIGUOUS_WITHDRAWN: &str = "ecluse-ambiguous-admission-withdrawn";
+
+/// Admission may be in flight or have happened already. Label withdrawal is neither proof of rejection nor
+/// cancellation, and a definite rejection closes only the corresponding attempt.
+pub(super) fn admission_dispatched(db: &Db, repo: &str, pr: i64) -> Result<bool, Error> {
+    Ok(db.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM merge_event e WHERE kind=?3 AND detail=lower(?1) || '#' || ?2
+          AND NOT EXISTS(SELECT 1 FROM merge_event r WHERE r.kind=?4 AND r.detail=CAST(e.id AS TEXT))
+          UNION ALL SELECT 1 FROM merge_slot s JOIN merge_event e ON e.workspace=s.workspace AND e.slot_no=s.slot_no
+          WHERE s.repo=lower(?1) AND s.pr=?2 AND e.kind=?5)",
+        rusqlite::params![repo, pr, ADMISSION_ATTEMPT, ADMISSION_REJECTED, LABELLED],
+        |r| r.get(0),
+    )?)
+}
 
 const LATEST_LABEL_EVENT: &str = "e.id=(SELECT max(last.id) FROM merge_event last
     WHERE last.workspace=e.workspace AND last.slot_no=e.slot_no AND last.detail=e.detail
@@ -354,7 +380,8 @@ const LATEST_LABEL_EVENT: &str = "e.id=(SELECT max(last.id) FROM merge_event las
 fn label_on_pr(db: &Db, slot: &Slot) -> Result<bool, Error> {
     Ok(db.conn().query_row(
         &format!(
-            "SELECT EXISTS(SELECT 1 FROM merge_slot s
+            "SELECT EXISTS(SELECT 1 FROM merge_event WHERE kind=:ambiguous AND detail=lower(:repo) || '#' || :pr
+          UNION ALL SELECT 1 FROM merge_slot s
           JOIN merge_event e ON e.workspace=s.workspace AND e.slot_no=s.slot_no
           WHERE s.repo=lower(:repo) AND s.pr=:pr
             AND e.kind IN (:labelled,:requested) AND {LATEST_LABEL_EVENT})"
@@ -365,6 +392,7 @@ fn label_on_pr(db: &Db, slot: &Slot) -> Result<bool, Error> {
             ":unlabelled": UNLABELLED,
             ":repo": slot.repo,
             ":pr": slot.pr,
+            ":ambiguous": AMBIGUOUS_WITHDRAWN,
         },
         |r| r.get(0),
     )?)
@@ -449,21 +477,46 @@ pub async fn label(
     };
     // A review or member hold can send the slot back while the GitHub reads are in flight. Once dispatch
     // wins, a member's hold cannot be acknowledged on a head that Écluse may already be landing.
-    {
+    let attempt = {
         let db = s.db();
-        let admitted = db.tx(|_| {
+        db.tx(|_| {
             if !still_ready(&db, slot)? || label_on_pr(&db, slot)? {
-                return Ok::<_, Error>(false);
+                return Ok::<_, Error>(None);
             }
-            super::train::record_land_dispatch_in(&db, slot, now)?;
             event(&db, key, slot.slot_no, now, LABEL_REQUESTED, &detail)?;
-            Ok(true)
-        })?;
-        if !admitted {
-            return Ok(());
+            event(
+                &db,
+                key,
+                slot.slot_no,
+                now,
+                ADMISSION_ATTEMPT,
+                &format!("{}#{pr}", slot.repo),
+            )?;
+            Ok(Some(db.conn().last_insert_rowid()))
+        })?
+    };
+    let Some(attempt) = attempt else {
+        return Ok(());
+    };
+    match add_label(exec, &auth, &slot.repo, pr, label).await {
+        LabelAttempt::Applied => {}
+        LabelAttempt::Unknown(error) => return Err(error),
+        LabelAttempt::Rejected(error) => {
+            let db = s.db();
+            db.tx(|_| {
+                event(
+                    &db,
+                    key,
+                    slot.slot_no,
+                    now,
+                    ADMISSION_REJECTED,
+                    &attempt.to_string(),
+                )?;
+                event(&db, key, slot.slot_no, now, UNLABELLED, &detail)
+            })?;
+            return Err(error);
         }
     }
-    add_label(exec, &auth, &slot.repo, pr, label).await?;
     let keep_label = {
         let db = s.db();
         event(&db, key, slot.slot_no, now, LABELLED, &detail)?;
@@ -568,7 +621,23 @@ async fn withdraw(
         // A 404 can precede a timed-out POST taking effect. Keep reconciling and don't submit another POST.
         return Ok(());
     }
-    event(&s.db(), key, slot_no, now, UNLABELLED, detail)?;
+    {
+        let db = s.db();
+        db.tx(|_| {
+            if !confirmed {
+                // A positive DELETE removes the label, but cannot settle the possibly accepted queue attempt.
+                event(
+                    &db,
+                    key,
+                    slot_no,
+                    now,
+                    AMBIGUOUS_WITHDRAWN,
+                    &format!("{}#{pr}", slot.repo),
+                )?;
+            }
+            event(&db, key, slot_no, now, UNLABELLED, detail)
+        })?;
+    }
     tracing::info!(
         "overlordd: slots {key}: {} unlabelled `{label}` ({}, head {})",
         slot.label(),
