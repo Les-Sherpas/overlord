@@ -897,6 +897,24 @@ fn a_scan_overlordd_cannot_answer_refuses_a_worker_s_commit_and_lets_the_main_se
 }
 
 #[test]
+fn diagnostic_paths_treat_an_empty_state_override_as_the_default() {
+    let env = env_with(&[("OVERLORD_SESSION", "Ann"), ("OVERLORD_STATE_DIR", "")]);
+    let exec = FakeExec::new().otherwise(Ran::code(1));
+    let request =
+        |path: &str| json!({"tool": "read", "input": {"path": path}, "cwd": "/w", "state": null});
+    let private = check(
+        &request("/nonexistent/.local/state/overlord/session-host.json"),
+        &env,
+        &exec,
+    )
+    .unwrap();
+    assert_eq!(private["block"], true, "{private}");
+    assert_eq!(private["rule"], Value::Null, "{private}");
+    let source = check(&request("/w/session-host.json"), &env, &exec).unwrap();
+    assert_eq!(source["block"], false, "{source}");
+}
+
+#[test]
 fn session_host_diagnostics_refuse_the_restore_store_even_for_main() {
     for main in [false, true] {
         let env = env_with(&[("OVERLORD_SESSION", "Ann")]);

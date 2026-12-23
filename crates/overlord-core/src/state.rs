@@ -133,8 +133,16 @@ impl StateDir {
     /// As `env` says: `$OVERLORD_STATE_DIR` (absolute, else refused), else the live dir; `refuse_live` either way.
     /// Refused in a process that [`StateDir::forbid`] made overlordd's client.
     pub fn resolve(env: &Env) -> Result<StateDir, Error> {
-        let dir = env_path("OVERLORD_STATE_DIR", env)?.unwrap_or_else(|| live_state_dir(env));
-        refuse_live(&dir, env).map(StateDir)
+        refuse_live(&Self::configured_path(env)?, env).map(StateDir)
+    }
+
+    /// The configured state path, without opening it or granting access to it.
+    ///
+    /// # Errors
+    ///
+    /// The configured override is not an absolute path.
+    pub fn configured_path(env: &Env) -> Result<PathBuf, Error> {
+        Ok(env_path("OVERLORD_STATE_DIR", env)?.unwrap_or_else(|| live_state_dir(env)))
     }
 
     /// From now on, this process is overlordd's client: [`refuse_live`] refuses every path (`StateDir::resolve`,

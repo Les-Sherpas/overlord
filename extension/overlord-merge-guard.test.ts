@@ -326,6 +326,15 @@ describe("overlord-merge-guard when `overlord guard check` cannot answer", () =>
     ).toBeUndefined();
   });
 
+  it("uses the default restore directory when the state override is empty", async () => {
+    const { handler } = failing(true, "synthetic checker outage");
+    process.env["OVERLORD_STATE_DIR"] = "";
+    expect(
+      await handler("read", { path: "/nonexistent/.local/state/overlord/session-host.json" }),
+    ).toEqual({ block: true, reason: expect.stringContaining("/sessions/<name>/status") });
+    expect(await handler("read", { path: "session-host.json" })).toBeUndefined();
+  });
+
   it("warns once per failure, not once per call, and again after the checker has answered in between", async () => {
     let failure: string | null = "boom";
     const handler = handlerOf(WORKER, () =>

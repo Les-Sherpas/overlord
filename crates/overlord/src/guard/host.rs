@@ -19,6 +19,7 @@ use overlord_core::guard::{
     ScanHit, ScanKind, Standing, collect_defs,
 };
 use overlord_core::physical_path::physical_path;
+use overlord_core::state::StateDir;
 use serde_json::{Value, json};
 
 use crate::cli::is_success;
@@ -591,6 +592,12 @@ impl Probe for HostProbe<'_> {
 
     fn state_dir(&self) -> Result<String, ProbeError> {
         Ok(state_dir(self.env).to_string_lossy().into_owned())
+    }
+
+    fn execution_state_dir(&self) -> Result<Option<String>, ProbeError> {
+        StateDir::configured_path(self.env)
+            .map(|path| Some(path.to_string_lossy().into_owned()))
+            .map_err(|error| ProbeError(error.message().to_owned()))
     }
 
     fn physical_path(&self, path: &str) -> Result<String, ProbeError> {

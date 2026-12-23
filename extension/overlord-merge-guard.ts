@@ -48,7 +48,8 @@
 // every plain merge form (any `gh pr merge`, the merge API, a `git push` naming main or master) is refused here, and
 // for any session but the main one every command or code naming a guarded program (`guard-unavailable`): it fails
 // closed.
-import { basename, resolve } from "node:path";
+import { homedir } from "node:os";
+import { basename, isAbsolute, resolve } from "node:path";
 import process from "node:process";
 import type {
   ExtensionAPI,
@@ -89,8 +90,11 @@ function mentionsLaunchStore(tool: string, text: string, cwd: string): boolean {
   if (tool.startsWith("mcp__") || !text.includes("session-host.json")) {
     return false;
   }
-  const home = process.env["HOME"] ?? "";
-  const state = process.env["OVERLORD_STATE_DIR"] ?? resolve(home, ".local/state/overlord");
+  const home = process.env["HOME"] || homedir();
+  const state = process.env["OVERLORD_STATE_DIR"] || resolve(home, ".local/state/overlord");
+  if (!isAbsolute(state)) {
+    return false;
+  }
   return text.split(";").some((word) => {
     const [path = ""] = word.trim().split(":", 1);
     const name = basename(path);
