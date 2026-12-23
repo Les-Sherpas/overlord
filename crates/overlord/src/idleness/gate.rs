@@ -13,6 +13,7 @@ use rusqlite::OptionalExtension as _;
 
 use super::ladder::{LAST_RUNG, LadderOps, alert_prefix, step};
 use super::records::{Covered, clear_broken, covered, main_watch_clear_since, open_broken};
+use super::wake;
 use crate::config::stored::{GATE_GRACE_SECONDS, GATE_GRACE_SETTING};
 use crate::store::asks::handoff_end_since;
 use crate::store::blockers::{self, BlockerKind, BlockerRow};
@@ -176,6 +177,11 @@ async fn gate_session(
     grace: f64,
     now: f64,
 ) -> Result<(), Error> {
+    let sampled_at = s.now();
+    let Some(route) = wake::sampled_route(&s.db(), key, &h.name, &h.pane, h.home.as_deref())?
+    else {
+        return Ok(());
+    };
     let pane = s.host.status(&h.pane).await.ok().flatten();
     let live = live_of(pane.as_ref(), h.home.as_deref());
     if live == Live::Gone {
@@ -256,21 +262,29 @@ async fn gate_session(
                     return Ok(());
                 }
             }
-            if cleared_at(&s.db(), key, &slug)?.is_some_and(|cleared| stop <= cleared) {
-                return Ok(());
-            }
-            let prose = format!("{} stopped without declaring what it waits on", h.name);
-            let id = open_broken(
-                &s.db(),
-                key,
-                &slug,
-                BlockerKind::BrokenAgent,
-                UNDECLARED_STOP,
-                &prose,
-                None,
-                now,
-            )?;
-            let Some(card) = blockers::get(&s.db(), key, id)? else {
+            let card = {
+                let db = s.db();
+                db.tx(|_| {
+                    if wake::idle_sample_superseded(&db, key, &h.name, route, sampled_at, s.now())?
+                        || cleared_at(&db, key, &slug)?.is_some_and(|cleared| stop <= cleared)
+                    {
+                        return Ok(None);
+                    }
+                    let prose = format!("{} stopped without declaring what it waits on", h.name);
+                    let id = open_broken(
+                        &db,
+                        key,
+                        &slug,
+                        BlockerKind::BrokenAgent,
+                        UNDECLARED_STOP,
+                        &prose,
+                        None,
+                        now,
+                    )?;
+                    blockers::get(&db, key, id)
+                })?
+            };
+            let Some(card) = card else {
                 return Ok(());
             };
             let card = carry_rung(&s.db(), key, card)?;
