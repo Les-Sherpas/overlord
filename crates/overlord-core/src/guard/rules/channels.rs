@@ -175,7 +175,12 @@ fn jq_diagnostic_files(args: &[String]) -> &[String] {
         | "--monochrome-output"
         | "--color-output"
         | "--join-output"
-        | "--ascii-output" => true,
+        | "--ascii-output"
+        | "--tab"
+        | "--unbuffered"
+        | "--stream"
+        | "--stream-errors"
+        | "--seq" => true,
         short => short
             .strip_prefix('-')
             .is_some_and(|s| !s.is_empty() && s.bytes().all(|c| b"cRrseSaCMj".contains(&c))),
@@ -245,5 +250,19 @@ mod tests {
     fn jq_input_files_preserve_stdin_and_a_named_input_after_the_filter() {
         let args = ["-r", "keys", "-", "source-notes.json"].map(str::to_owned);
         assert_eq!(jq_diagnostic_files(&args), ["-", "source-notes.json"]);
+    }
+
+    #[test]
+    fn jq_formatting_and_streaming_switches_preserve_named_inputs() {
+        let args = [
+            "--tab",
+            "--unbuffered",
+            "--stream-errors",
+            "--seq",
+            ".",
+            "source-notes.json",
+        ]
+        .map(str::to_owned);
+        assert_eq!(jq_diagnostic_files(&args), ["source-notes.json"]);
     }
 }
