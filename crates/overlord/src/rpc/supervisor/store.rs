@@ -264,6 +264,10 @@ mod tests {
         spec.model = Some("prov/base:high".to_owned());
         spec.thinking = Some("auto".to_owned());
         spec.model_exact = true;
+        let synthetic = "invented-launch-value-for-restore-test";
+        spec.env
+            .insert("OVERLORD_TOKEN".to_owned(), synthetic.to_owned());
+        assert!(!format!("{spec:?}").contains(synthetic));
         let mut sessions = BTreeMap::new();
         sessions.insert(
             "Bob".to_owned(),
