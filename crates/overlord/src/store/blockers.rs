@@ -325,7 +325,8 @@ pub(crate) fn raise_provider_refusal(
 
 /// Raise a card. Idempotent on an open `(slug, kind, name, target)`: the open card's id comes back with `false`.
 pub fn raise(db: &Db, key: &str, b: &NewBlocker<'_>, now: f64) -> Result<(i64, bool), Error> {
-    let (id, fresh) = db.tx(|conn| -> Result<(i64, bool), Error> {
+    let (id, fresh) = db.atomically(|| -> Result<(i64, bool), Error> {
+        let conn = db.conn();
         let open: Option<i64> = conn
             .query_row(
                 "SELECT id FROM blockers WHERE workspace=?1 AND slug=?2 AND kind=?3 AND name=?4 AND target IS ?5

@@ -110,30 +110,55 @@ pub(crate) fn held(
     )?)
 }
 
-/// A wake for any of the session's current tickets can change its pane status. Do not act on an idle sample
-/// taken across a dispatch, including one whose receipt is uncertain.
-pub(crate) fn ordinary_wake_crosses_status_sample(
+/// Which recorded route an asynchronous pane status read is observing.
+pub(crate) fn sampled_route(
     db: &Db,
     key: &str,
     session: &str,
+    pane: &str,
+    home: Option<&str>,
+) -> Result<Option<i64>, Error> {
+    Ok(db.conn().query_row(
+        "SELECT r.id FROM session_route_generations r
+           JOIN sessions s ON s.workspace=r.workspace AND s.name=r.session
+          WHERE r.workspace=?1 AND r.session=?2 AND s.pane=?3 AND s.home IS ?4 AND s.retired_ts IS NULL",
+        params![key, session, pane, home],
+        |r| r.get(0),
+    ).optional()?)
+}
+
+/// Can a possibly stale idle sample admit a watchdog action? Once a send is admitted, only its addressed
+/// route and original claim cutoff matter here; transfer cannot undo its effect on that route.
+pub(crate) fn idle_sample_superseded(
+    db: &Db,
+    key: &str,
+    session: &str,
+    route: i64,
     sampled_at: f64,
     now: f64,
 ) -> Result<bool, Error> {
     Ok(db.conn().query_row(
         &format!(
-            "SELECT EXISTS(SELECT 1 FROM task_link_wakes w
-             JOIN blockers b ON b.workspace=w.workspace AND b.slug=w.slug AND b.id=w.card_id
-             JOIN subjects s ON s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
-             JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
-                       AND a.incarnation=w.incarnation AND a.epoch=w.epoch
-             LEFT JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
-             WHERE w.workspace=?1 AND w.session=?2 AND {ORDINARY_SETTLEMENT} AND {OPEN_TICKET_SQL}
-               AND (
-                 (w.deadline>?4 AND (w.state='claimed' OR (session.name IS NOT NULL AND {LIVE})))
-                 OR (w.terminal_ts>=?3 AND w.state IN ('accepted', 'unconfirmed'))
+            "SELECT NOT EXISTS(SELECT 1 FROM session_route_generations r
+                               JOIN sessions s ON s.workspace=r.workspace AND s.name=r.session
+                               WHERE r.workspace=?1 AND r.session=?2 AND r.id=?3 AND s.retired_ts IS NULL)
+                 OR EXISTS(SELECT 1 FROM task_link_wakes w
+               WHERE w.workspace=?1 AND w.session=?2 AND (
+                 (w.observe_route=?3 AND w.observe_until>?5 AND (
+                   w.state='claimed' OR (w.state IN ('accepted', 'unconfirmed')
+                     AND w.terminal_ts BETWEEN ?4 AND ?5)))
+                 OR (w.observe_route IS NULL AND w.deadline>?5 AND EXISTS (
+                   SELECT 1 FROM blockers b
+                   JOIN subjects s ON s.workspace=b.workspace AND s.slug=b.slug AND s.session=w.session
+                   JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
+                             AND a.incarnation=w.incarnation AND a.epoch=w.epoch
+                   JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
+                   WHERE b.workspace=w.workspace AND b.slug=w.slug AND b.id=w.card_id
+                     AND {ORDINARY_SETTLEMENT} AND {OPEN_TICKET_SQL} AND {LIVE}
+                 ))
                ))"
         ),
-        params![key, session, sampled_at, now],
+        params![key, session, route, sampled_at, now],
         |r| r.get(0),
     )?)
 }
@@ -282,22 +307,38 @@ fn finish(db: &Db, claim: &Claim, clock: &dyn Clock, receipt: Receipt) -> Result
     })
 }
 
-/// The inline route can cross an unrelated CLI/RPC setup boundary after clearing. Recheck authority before either
-/// invocation, in one DB statement (even another connection's reassignment is visible, without holding the writer).
-fn still_eligible(db: &Db, claim: &Claim, now: f64) -> Result<bool, Error> {
-    Ok(db.conn().query_row(
-        &format!(
-            "SELECT EXISTS(SELECT 1 FROM task_link_wakes w
-             JOIN subjects s ON s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
-             JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
-                       AND a.incarnation=w.incarnation AND a.epoch=w.epoch
-             JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
-             WHERE w.card_id=?1 AND w.workspace=?2 AND w.state='claimed'
-               AND w.deadline=?3 AND w.deadline>?4 AND {OPEN_TICKET_SQL} AND {LIVE})"
-        ),
-        params![claim.card_id, claim.key, claim.deadline, now],
-        |r| r.get(0),
-    )?)
+/// Recheck exact authority immediately before transport and record that an ordinary send may start on this route.
+/// Gate admission and this write serialize; neither transport nor watchdog I/O runs with the transaction open.
+fn admit(db: &Db, claim: &Claim, clock: &dyn Clock) -> Result<Option<f64>, Error> {
+    db.tx(|conn| {
+        let now = clock.now();
+        let eligible: Option<(i64, bool)> = conn.query_row(
+            &format!(
+                "SELECT route.id, EXISTS(SELECT 1 FROM blockers b
+                   WHERE b.workspace=w.workspace AND b.slug=w.slug AND b.id=w.card_id AND {ORDINARY_SETTLEMENT})
+                 FROM task_link_wakes w
+                 JOIN subjects s ON s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
+                 JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
+                           AND a.incarnation=w.incarnation AND a.epoch=w.epoch
+                 JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
+                 JOIN session_route_generations route ON route.workspace=w.workspace AND route.session=w.session
+                 WHERE w.card_id=?1 AND w.workspace=?2 AND w.state='claimed'
+                   AND w.deadline=?3 AND w.deadline>?4 AND {OPEN_TICKET_SQL} AND {LIVE}"
+            ),
+            params![claim.card_id, claim.key, claim.deadline, now],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?;
+        let Some((route, ordinary)) = eligible else {
+            return Ok(None);
+        };
+        if ordinary {
+            conn.execute(
+                "UPDATE task_link_wakes SET observe_route=?2, observe_until=deadline WHERE card_id=?1",
+                params![claim.card_id, route],
+            )?;
+        }
+        Ok(Some(now))
+    })
 }
 
 /// Run the CLI's unchanged transport wait for a committed claim; report only an accepted receipt for this B id.
@@ -317,9 +358,9 @@ async fn dispatch(
     claim: Claim,
     background: bool,
 ) -> Result<Option<String>, Error> {
-    {
+    let dispatched_at = {
         let db = lock(db);
-        if !still_eligible(&db, &claim, clock.now())? {
+        let Some(dispatched_at) = admit(&db, &claim, clock)? else {
             finish(&db, &claim, clock, Receipt::Ineligible)?;
             if background {
                 crate::daemon::events::publish(
@@ -328,9 +369,9 @@ async fn dispatch(
                 );
             }
             return Ok(None);
-        }
-    }
-    let dispatched_at = clock.now();
+        };
+        dispatched_at
+    };
     let send = notify.notify(&claim.session, &claim.text);
     let result = if background {
         tokio::select! {
@@ -811,15 +852,17 @@ mod tests {
 
         let mut pool = DispatchPool::default();
         in_round(async { pool.tick_and_join(&fx.swarm).await }).await;
-        assert!(fx.sent().is_empty());
+        assert_eq!(fx.sent(), []);
         assert_eq!(state(&fx.db(), eligible).as_deref(), Some("pending"));
         assert_eq!(drain(&fx.db()).unwrap(), [DaemonEvent::BlockerMoved]);
 
         in_round(async { pool.tick_and_join(&fx.swarm).await }).await;
         assert_eq!(state(&fx.db(), eligible).as_deref(), Some("accepted"));
         let sent = fx.sent();
-        assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0].0, "Ira");
+        let [(recipient, _)] = sent.as_slice() else {
+            panic!("expected one wake: {sent:?}");
+        };
+        assert_eq!(recipient, "Ira");
     }
 
     #[tokio::test]

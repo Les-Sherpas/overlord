@@ -6390,3 +6390,52 @@ fn step_152_keeps_existing_split_role_models_as_legacy() {
         ["lead:m:high:0", "worker:p/m:high:-:0"],
     );
 }
+
+#[test]
+fn step_153_tracks_recorded_route_changes_and_does_not_mark_legacy_wakes_admitted() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..152]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO sessions (workspace, name, pane, created_ts) VALUES ('/w', 'Ann', 'pane', 0);
+         INSERT INTO task_link_wakes (card_id, workspace, slug, session, incarnation, epoch, state, deadline, text)
+           VALUES (1, '/w', 'ticket', 'Ann', 1, 0, 'claimed', 10, 'synthetic notice');",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..153]).unwrap();
+    let route = || {
+        count(
+            &c,
+            "SELECT id FROM session_route_generations WHERE workspace='/w' AND session='Ann'",
+        )
+    };
+    let original = route();
+    assert_eq!(
+        count(
+            &c,
+            "SELECT COUNT(*) FROM task_link_wakes WHERE observe_route IS NULL AND observe_until IS NULL"
+        ),
+        1
+    );
+    c.execute_batch("UPDATE sessions SET gone_ts=1 WHERE name='Ann'")
+        .unwrap();
+    assert_eq!(route(), original);
+    c.execute_batch("UPDATE sessions SET retired_ts=2 WHERE name='Ann'")
+        .unwrap();
+    let retired = route();
+    assert!(retired > original);
+    c.execute_batch("UPDATE sessions SET retired_ts=NULL WHERE name='Ann'")
+        .unwrap();
+    let revived = route();
+    assert!(revived > retired);
+    c.execute_batch("UPDATE sessions SET pane='new pane' WHERE name='Ann'")
+        .unwrap();
+    let moved = route();
+    assert!(moved > revived);
+    c.execute_batch(
+        "DELETE FROM sessions WHERE name='Ann';
+         INSERT INTO sessions (workspace, name, pane, created_ts) VALUES ('/w', 'Ann', 'new pane', 0);",
+    )
+    .unwrap();
+    assert!(route() > moved);
+}

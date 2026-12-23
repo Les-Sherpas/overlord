@@ -1689,7 +1689,40 @@ END;",
             "ALTER TABLE role_models ADD COLUMN model_exact INTEGER NOT NULL DEFAULT 0;",
         )
     },
+    // 153: a send that may have started can invalidate a watchdog sample of its destination, not a successor's.
+    &wait_wake_observations,
 ];
+
+fn wait_wake_observations(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "ALTER TABLE task_link_wakes ADD COLUMN observe_route INTEGER;
+         ALTER TABLE task_link_wakes ADD COLUMN observe_until REAL;
+         CREATE INDEX wait_wake_session ON task_link_wakes(workspace, session);
+         CREATE TABLE session_route_generations (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            workspace TEXT NOT NULL REFERENCES workspaces(key) ON DELETE CASCADE,
+            session TEXT NOT NULL,
+            UNIQUE (workspace, session)
+         );
+         INSERT INTO session_route_generations (workspace, session) SELECT workspace, name FROM sessions;
+         CREATE TRIGGER wait_wake_route_insert AFTER INSERT ON sessions BEGIN
+           DELETE FROM session_route_generations WHERE workspace=NEW.workspace AND session=NEW.name;
+           INSERT INTO session_route_generations (workspace, session) VALUES (NEW.workspace, NEW.name);
+         END;
+         CREATE TRIGGER wait_wake_route_delete AFTER DELETE ON sessions BEGIN
+           DELETE FROM session_route_generations WHERE workspace=OLD.workspace AND session=OLD.name;
+         END;
+         CREATE TRIGGER wait_wake_route_move AFTER UPDATE OF workspace, name, pane, home, node, instance, retired_ts ON sessions
+           WHEN OLD.workspace IS NOT NEW.workspace OR OLD.name IS NOT NEW.name OR OLD.pane IS NOT NEW.pane
+             OR OLD.home IS NOT NEW.home OR OLD.node IS NOT NEW.node OR OLD.instance IS NOT NEW.instance
+             OR OLD.retired_ts IS NOT NEW.retired_ts BEGIN
+           DELETE FROM session_route_generations
+             WHERE (workspace=OLD.workspace AND session=OLD.name)
+                OR (workspace=NEW.workspace AND session=NEW.name);
+           INSERT INTO session_route_generations (workspace, session) VALUES (NEW.workspace, NEW.name);
+         END;",
+    )
+}
 
 fn task_link_wakes(c: &Connection) -> rusqlite::Result<()> {
     // NULL generation is the historic/automatic wake timestamp. Manual stamps outlive the compact outbox receipt.
