@@ -864,6 +864,12 @@ async fn an_ambiguous_ecluse_admission_blocks_a_hold_but_a_fresh_head_can_reente
 
 #[tokio::test]
 async fn a_definite_ecluse_rejection_does_not_strand_the_train_or_prevent_a_hold() {
+    for (status, reason) in [(410, "Gone"), (429, "Too Many Requests")] {
+        assert_label_rejection_leaves_hold_available(status, reason).await;
+    }
+}
+
+async fn assert_label_rejection_leaves_hold_available(status: u16, reason: &str) {
     use crate::merge::slots::{HoldEdit, Update, refresh};
 
     let mut fx = Fx::new();
@@ -873,8 +879,8 @@ async fn a_definite_ecluse_rejection_does_not_strand_the_train_or_prevent_a_hold
         "-X POST",
         Ran {
             code: 1,
-            out: "HTTP/2.0 410 Gone\n\r\n{}".to_owned(),
-            err: "Gone (HTTP 410)".to_owned(),
+            out: format!("HTTP/2.0 {status} {reason}\n\r\n{{}}"),
+            err: format!("{reason} (HTTP {status})"),
             ..Ran::default()
         },
     );

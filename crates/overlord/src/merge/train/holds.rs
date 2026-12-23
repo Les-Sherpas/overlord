@@ -436,6 +436,16 @@ fn train_output_prs(db: &Db, id: i64) -> Result<Vec<(String, i64)>, Error> {
 /// In the hold writer, reject irreversible handoffs and revoke outstanding authorizations for every affected PR.
 pub(crate) fn member_held_in(db: &Db, member: &Slot, reason: &str, now: f64) -> Result<(), Error> {
     let parents = parents_of_slot(db, member)?;
+    let mut is_merged = db.conn().prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM merge_train WHERE id=?1 AND state='merged')",
+    )?;
+    for id in &parents {
+        if is_merged.query_row([id], |r| r.get::<_, bool>(0))? {
+            return Err(Error::refused(
+                "this carriage's train already merged; wait for its settlement",
+            ));
+        }
+    }
     let repo = slot_repo(db, member)?;
     let reason = format!(
         "slot #{} is held by {}: {reason}",
@@ -444,10 +454,7 @@ pub(crate) fn member_held_in(db: &Db, member: &Slot, reason: &str, now: f64) -> 
     let mut affected = std::collections::BTreeSet::new();
     let own_outputs = output_trains(db, member)?;
     if let Some(pr) = member.pr {
-        let is_train_related = !parents.is_empty() || !own_outputs.is_empty();
-        if (is_train_related && dispatched(db, &repo, pr)?)
-            || (!is_train_related && crate::merge::ecluse::admission_dispatched(db, &repo, pr)?)
-        {
+        if dispatched(db, &repo, pr)? {
             return Err(dispatched_refusal());
         }
         affected.insert((repo, pr));

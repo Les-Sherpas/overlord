@@ -255,7 +255,7 @@ async fn add_label(
     }
     let error = gh_error(&format!("gh api {path} (add `{label}`)"), &ran);
     match super::gh::http_reply(&ran.out).map(|reply| reply.status) {
-        Some(401 | 403 | 404 | 410 | 422) => LabelAttempt::Rejected(error),
+        Some(401 | 403 | 404 | 410 | 422 | 429) => LabelAttempt::Rejected(error),
         _ => LabelAttempt::Unknown(error),
     }
 }

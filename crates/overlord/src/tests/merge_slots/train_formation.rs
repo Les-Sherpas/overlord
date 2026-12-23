@@ -529,6 +529,73 @@ fn a_held_drop_during_assembly_retires_its_output_even_without_carries_prose() {
 }
 
 #[test]
+fn an_active_carriage_cannot_acknowledge_a_hold_after_the_train_merges() {
+    let s = Suite::new();
+    s.declared_from_ordered_slots();
+    let no = s.train_slot_adopting_the_declaration();
+    let train_slot = s.slot(no);
+    let db = s.db();
+    merged_in(&db, KEY, &train_slot, T0).unwrap();
+    let refused = crate::merge::slots::refresh(
+        &db,
+        KEY,
+        1,
+        &crate::merge::slots::Update {
+            hold: Some(crate::merge::slots::HoldEdit::Hold("wait".to_owned())),
+            ..Default::default()
+        },
+        T0 + 1.0,
+    )
+    .unwrap_err();
+    assert!(refused.message().contains("train already merged"));
+    assert!(
+        crate::merge::slots::slot_of_no(&db, KEY, 1)
+            .unwrap()
+            .unwrap()
+            .hold
+            .is_none()
+    );
+}
+
+#[test]
+fn an_ordinary_native_dispatch_fences_late_holds_on_its_pr_alias() {
+    let s = Suite::new();
+    let original = s.ready("fix-two", 20, HEAD20, &[]);
+    let db = s.db();
+    let alias = "/other";
+    init_workspace(&db, alias, "Al", T0, &WorkspaceFields::default()).unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO subjects (workspace,slug,title,session,created_ts)
+        VALUES (?1,'alias','','Al',?2)",
+            rusqlite::params![alias, T0],
+        )
+        .unwrap();
+    db.conn().execute(
+        "INSERT INTO merge_slot (workspace,slot_no,repo,pr,base,slug,session,state,head_sha,ordered_ts,phase_ts,updated_ts)
+         VALUES (?1,1,?2,20,'main','alias','Al','preparing',?3,?4,?4,?4)",
+        rusqlite::params![alias, STORED, HEAD20, T0],
+    ).unwrap();
+    crate::merge::train::record_land_dispatch_in(&db, &s.slot(original), T0).unwrap();
+    let refused = crate::merge::slots::refresh(
+        &db,
+        alias,
+        1,
+        &crate::merge::slots::Update {
+            hold: Some(crate::merge::slots::HoldEdit::Hold("wait".to_owned())),
+            ..Default::default()
+        },
+        T0 + 1.0,
+    )
+    .unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("already handed this pull request off")
+    );
+}
+
+#[test]
 fn an_assembling_output_cannot_acknowledge_a_hold_after_handoff() {
     let s = Suite::new();
     s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Ticket: fix-two\n");
