@@ -114,6 +114,9 @@ pub fn attach_in(
                 .map(|m| m.slot_no)
                 .collect();
             drop_carried_depends(db, key, slot_no, &carried, now)?;
+            if let Some(attached) = slot_of_no(db, key, slot_no)? {
+                super::holds::fence_declared_drop_at_attach_in(db, train.id, &attached, now)?;
+            }
         }
         return Ok(true);
     }

@@ -207,12 +207,11 @@ async fn a_train_called_while_a_member_was_held_never_dispatches_its_merge() {
 }
 
 #[tokio::test]
-async fn a_train_member_cannot_be_held_after_native_dispatch_on_the_same_head() {
+async fn a_pr_dispatched_as_an_ordinary_slot_cannot_later_acknowledge_a_carriage_hold() {
     use crate::merge::slots::{HoldEdit, Update, refresh};
 
     let fx = Fx::new();
     called(&fx);
-    carry_ordered_slot(&fx);
     open(
         &fx,
         HEAD_A,
@@ -222,12 +221,27 @@ async fn a_train_member_cannot_be_held_after_native_dispatch_on_the_same_head() 
     );
     round(&fx, &mut SlotsPass::new(fx.exec()), T0 + 1.0).await;
     assert_eq!(merges(&fx).len(), 1);
+    carry_ordered_slot(&fx);
+    refresh(
+        &fx.db(),
+        KEY,
+        1,
+        &Update {
+            head: Some(HEAD_B.to_owned()),
+            ..Update::default()
+        },
+        T0 + 1.5,
+    )
+    .unwrap();
     let hold = Update {
         hold: Some(HoldEdit::Hold("wait for approval".to_owned())),
         ..Update::default()
     };
     let err = refresh(&fx.db(), KEY, 2, &hold, T0 + 2.0).unwrap_err();
-    assert!(err.message().contains("already handed this head off"));
+    assert!(
+        err.message()
+            .contains("already handed this pull request off")
+    );
     assert!(
         slot_of_no(&fx.db(), KEY, 2)
             .unwrap()

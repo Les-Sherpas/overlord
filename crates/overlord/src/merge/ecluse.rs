@@ -345,25 +345,24 @@ const LABEL_REQUESTED: &str = "ecluse-label-requested";
 
 const LATEST_LABEL_EVENT: &str = "e.id=(SELECT max(last.id) FROM merge_event last
     WHERE last.workspace=e.workspace AND last.slot_no=e.slot_no AND last.detail=e.detail
-      AND last.kind IN (?2,?3,?4))";
+      AND last.kind IN (:labelled,:requested,:unlabelled))";
 
-/// A label applies to the whole PR, not the recorded head. An older or still-in-flight label must come off first.
-pub(super) fn label_on_pr(db: &Db, slot: &Slot) -> Result<bool, Error> {
+/// A label applies to the whole PR, not the recorded head or workspace. An outstanding label must come off first.
+fn label_on_pr(db: &Db, slot: &Slot) -> Result<bool, Error> {
     Ok(db.conn().query_row(
         &format!(
             "SELECT EXISTS(SELECT 1 FROM merge_slot s
           JOIN merge_event e ON e.workspace=s.workspace AND e.slot_no=s.slot_no
-          WHERE s.workspace=?1 AND s.repo=lower(?5) AND s.pr=?6
-            AND e.kind IN (?2,?3) AND {LATEST_LABEL_EVENT})"
+          WHERE s.repo=lower(:repo) AND s.pr=:pr
+            AND e.kind IN (:labelled,:requested) AND {LATEST_LABEL_EVENT})"
         ),
-        rusqlite::params![
-            slot.workspace,
-            LABELLED,
-            LABEL_REQUESTED,
-            UNLABELLED,
-            slot.repo,
-            slot.pr
-        ],
+        rusqlite::named_params! {
+            ":labelled": LABELLED,
+            ":requested": LABEL_REQUESTED,
+            ":unlabelled": UNLABELLED,
+            ":repo": slot.repo,
+            ":pr": slot.pr,
+        },
         |r| r.get(0),
     )?)
 }
@@ -371,12 +370,17 @@ pub(super) fn label_on_pr(db: &Db, slot: &Slot) -> Result<bool, Error> {
 /// Labels confirmed or requested in workspace `key` and not taken off: slot, `<head> <label>`, and confirmation.
 fn labels_on(db: &Db, key: &str) -> Result<Vec<(i64, String, bool)>, Error> {
     let mut stmt = db.conn().prepare(&format!(
-        "SELECT e.slot_no, e.detail, e.kind=?2 FROM merge_event e
-         WHERE e.workspace=?1 AND e.kind IN (?2,?3) AND {LATEST_LABEL_EVENT}"
+        "SELECT e.slot_no, e.detail, e.kind=:labelled FROM merge_event e
+         WHERE e.workspace=:workspace AND e.kind IN (:labelled,:requested) AND {LATEST_LABEL_EVENT}"
     ))?;
     let rows = stmt
         .query_map(
-            rusqlite::params![key, LABELLED, LABEL_REQUESTED, UNLABELLED],
+            rusqlite::named_params! {
+                ":workspace": key,
+                ":labelled": LABELLED,
+                ":requested": LABEL_REQUESTED,
+                ":unlabelled": UNLABELLED,
+            },
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;

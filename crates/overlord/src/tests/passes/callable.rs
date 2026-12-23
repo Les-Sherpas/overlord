@@ -766,7 +766,7 @@ async fn a_legacy_ecluse_label_is_withdrawn_while_a_carriage_is_held() {
 }
 
 #[tokio::test]
-async fn a_carriage_hold_is_refused_until_the_submitted_ecluse_head_and_label_are_gone() {
+async fn a_carriage_hold_is_refused_after_ecluse_handoff_even_with_a_new_head_and_no_label() {
     use crate::merge::slots::{HoldEdit, Update, refresh};
 
     let mut fx = Fx::new();
@@ -780,7 +780,10 @@ async fn a_carriage_hold_is_refused_until_the_submitted_ecluse_head_and_label_ar
     };
     let refuse = |at| {
         let err = refresh(&fx.db(), KEY, 2, &hold, at).unwrap_err();
-        assert!(err.message().contains("already handed this head off"));
+        assert!(
+            err.message()
+                .contains("already handed this pull request off")
+        );
         assert!(
             slot_of_no(&fx.db(), KEY, 2)
                 .unwrap()
@@ -807,13 +810,13 @@ async fn a_carriage_hold_is_refused_until_the_submitted_ecluse_head_and_label_ar
     open_with_checks(&fx, HEAD_B, "SUCCESS");
     round(&fx, T0 + 5.0).await;
     assert_eq!(removed_labels(&fx).len(), 1);
-    refresh(&fx.db(), KEY, 2, &hold, T0 + 6.0).unwrap();
-    round(&fx, T0 + 7.0).await;
-    assert_eq!(added_labels(&fx).len(), 1);
+    refuse(T0 + 6.0); // Écluse could have read HEAD_B before it observed withdrawal.
 }
 
 #[tokio::test]
 async fn a_failed_ecluse_admission_is_withdrawn_before_retrying_the_train() {
+    use crate::merge::slots::{HoldEdit, Update, refresh};
+
     let mut fx = Fx::new();
     let _app = labelled_lane_slot(&mut fx);
     carry_ordered_slot(&fx);
@@ -825,14 +828,88 @@ async fn a_failed_ecluse_admission_is_withdrawn_before_retrying_the_train() {
     round(&fx, T0 + 1.0).await;
     assert_eq!((added_labels(&fx).len(), removed_labels(&fx).len()), (1, 1));
 
-    fx.exec.on("-X DELETE", Ran::ok(""));
+    fx.exec.on("-X DELETE", Ran::code(1).with_err("HTTP 404"));
     round(&fx, T0 + 2.0).await;
     assert_eq!((added_labels(&fx).len(), removed_labels(&fx).len()), (1, 2));
+    let hold = Update {
+        hold: Some(HoldEdit::Hold("wait for approval".to_owned())),
+        ..Update::default()
+    };
+    let err = refresh(&fx.db(), KEY, 2, &hold, T0 + 2.5).unwrap_err();
+    assert!(
+        err.message()
+            .contains("already handed this pull request off")
+    );
 
     fx.exec.on("-X POST", Ran::ok("[]"));
     round(&fx, T0 + 3.0).await;
     round(&fx, T0 + 4.0).await;
     assert_eq!((added_labels(&fx).len(), removed_labels(&fx).len()), (2, 2));
+}
+
+#[tokio::test]
+async fn hold_and_handoff_fence_the_same_train_pr_across_workspaces() {
+    use crate::merge::slots::{Call, HoldEdit, Update, call, refresh};
+
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx);
+    carry_ordered_slot(&fx);
+    init_workspace(&fx.db(), "/other", "Al", T0, &WorkspaceFields::default()).unwrap();
+    fx.sql(&format!(
+        "INSERT INTO subjects (workspace, slug, title, session, created_ts) VALUES ('/other', 'a', '', 'Al', {T0});
+         INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, state, ordered_ts, phase_ts, updated_ts)
+           VALUES ('/other', 1, '{MERGE_REPO}', 5, 'main', 'a', 'Al', 'ready', {T0}, {T0}, {T0});"
+    ));
+    let hold = Update {
+        hold: Some(HoldEdit::Hold("wait for approval".to_owned())),
+        ..Update::default()
+    };
+    refresh(&fx.db(), KEY, 2, &hold, T0).unwrap();
+    let refused = call(
+        &fx.db(),
+        "/other",
+        &Call {
+            slot_no: 1,
+            caller: "Orch",
+            current_head: HEAD_A,
+            depends: false,
+            ttl_minutes: 20,
+        },
+        T0,
+    )
+    .unwrap_err();
+    assert!(refused.message().contains("held in another workspace"));
+    assert!(!refused.message().contains("wait for approval"));
+    refresh(
+        &fx.db(),
+        KEY,
+        2,
+        &Update {
+            hold: Some(HoldEdit::Release),
+            ..Update::default()
+        },
+        T0,
+    )
+    .unwrap();
+    crate::merge::slots::event(
+        &fx.db(),
+        "/other",
+        1,
+        T0,
+        crate::merge::ecluse::LABELLED,
+        &format!("{HEAD_A} queue"),
+    )
+    .unwrap();
+    let err = refresh(&fx.db(), KEY, 2, &hold, T0 + 1.0).unwrap_err();
+    assert!(
+        err.message()
+            .contains("already handed this pull request off")
+    );
+    super::auto_ready::self_reviewed(&fx, HEAD_A, 0, T0 + 1.0);
+    super::auto_ready::open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
+    round(&fx, T0 + 2.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    assert_eq!(added_labels(&fx), Vec::<String>::new());
 }
 
 #[tokio::test]

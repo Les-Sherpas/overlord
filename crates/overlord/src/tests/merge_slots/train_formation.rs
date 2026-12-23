@@ -409,7 +409,7 @@ fn a_member_hold_blocks_train_readiness_and_call_until_released() {
 }
 
 #[test]
-fn dropping_a_held_carriage_requires_a_new_train_head_without_releasing_its_hold() {
+fn dropping_a_held_carriage_fences_the_remote_head_even_if_the_slot_has_not_seen_it() {
     let s = Suite::new();
     s.declared_from_ordered_slots();
     let train = s.train_slot_adopting_the_declaration();
@@ -420,6 +420,7 @@ fn dropping_a_held_carriage_requires_a_new_train_head_without_releasing_its_hold
             .code,
         0
     );
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD3, "Carries #10, #11\n");
     let dropped = s.train(
         Some(ANN),
         "drop",
@@ -434,16 +435,59 @@ fn dropping_a_held_carriage_requires_a_new_train_head_without_releasing_its_hold
     );
     assert_eq!(dropped.code, 0, "{}", dropped.out);
     assert_eq!(s.slot(1).hold.as_deref(), Some("wait for approval"));
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #11\n");
+    let refused = s.update(train, &["--ready"]);
+    assert!(
+        refused.error().contains("remove its commits"),
+        "{}",
+        refused.out
+    );
+
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD3, "Carries #11\n");
+    let refused = s.update(train, &["--head", HEAD3, "--ready"]);
+    assert!(refused.error().contains("remove its commits"));
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD2, "Carries #11\n");
+    assert_eq!(s.update(train, &["--head", HEAD2, "--ready"]).code, 0);
+    assert_eq!(s.call(train).code, 0);
+    assert_eq!(s.slot(1).state.as_str(), "preparing");
+}
+
+#[test]
+fn a_held_drop_during_assembly_fences_the_first_attached_train_head() {
+    let s = Suite::new();
+    let id = s.declared_from_ordered_slots().to_string();
+    assert_eq!(
+        s.update(1, &["--hold=true", "--reason", "wait for approval"])
+            .code,
+        0
+    );
+    let dropped = s.train(
+        Some(ANN),
+        "drop",
+        &[
+            "--id",
+            &id,
+            "--carried",
+            "1",
+            "--note",
+            "ship the other patch",
+        ],
+    );
+    assert_eq!(dropped.code, 0, "{}", dropped.out);
+    s.pr_body(REPO, 11, "OPEN", "main", HEAD2, "Ticket: fix-one\n");
+    assert_eq!(s.attach(2, 11).code, 0);
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #11\n");
+    let train = s.order("fix-two", &[]).slot();
+    assert_eq!(s.attach(train, 20).code, 0);
     assert!(
         s.update(train, &["--ready"])
             .error()
             .contains("remove its commits")
     );
-
     s.pr_body(REPO, 20, "OPEN", "main", HEAD3, "Carries #11\n");
     assert_eq!(s.update(train, &["--head", HEAD3, "--ready"]).code, 0);
     assert_eq!(s.call(train).code, 0);
-    assert_eq!(s.slot(1).state.as_str(), "preparing");
+    assert_eq!(s.slot(1).hold.as_deref(), Some("wait for approval"));
 }
 
 #[test]
