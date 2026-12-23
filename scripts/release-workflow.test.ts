@@ -19,7 +19,7 @@ type Step = {
   id?: string;
   run?: string;
   "working-directory"?: string;
-  with?: Record<string, string>;
+  with?: Record<string, string | number>;
 };
 
 async function releaseWorkflow() {
@@ -372,6 +372,14 @@ it("puts deb attachment and APT behind both image builds without a dependency cy
   for (const build of ["deb", "servers", "server-arm64"]) {
     requiresSuccess("publish", build);
   }
+});
+
+it("retains the debs through GitHub's failed-job rerun window", async () => {
+  const { jobs } = await releaseWorkflow();
+  const upload = jobs["deb"]?.steps.find(
+    (step) => step.with?.["name"] === "deb-$" + "{{ matrix.arch }}",
+  );
+  expect(Number(upload?.with?.["retention-days"])).toBeGreaterThanOrEqual(30);
 });
 
 it.each([

@@ -252,7 +252,8 @@ jobs:
           name: deb-${{ matrix.arch }}
           path: dist/deb/*.deb
           if-no-files-found: error
-          retention-days: 7
+          # Failed-image reruns reuse these debs before they are attached. GitHub allows reruns for 30 days.
+          retention-days: 35
 
   publish:
     name: publish
