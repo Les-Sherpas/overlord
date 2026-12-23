@@ -406,16 +406,38 @@ impl Db {
     ///
     /// Returns an error if this handle has no usable on-disk filename or the sibling cannot be opened or configured.
     pub fn open_read_only_sibling(&self) -> Result<Db, Error> {
-        let path = self
-            .conn
-            .path()
-            .filter(|path| !path.is_empty())
-            .ok_or_else(|| {
-                Error::refused("a read-only sibling requires an on-disk database path")
-            })?;
-        let db = Self::read_only_connection(Path::new(path))?;
+        let db = self.sibling_connection()?;
         db.conn.pragma_update(None, "query_only", true)?;
         Ok(db)
+    }
+
+    fn sibling_connection(&self) -> Result<Db, Error> {
+        match self.conn.path() {
+            Some(path) if !path.is_empty() => return Self::read_only_connection(Path::new(path)),
+            #[cfg(unix)]
+            None => {
+                use std::ffi::OsStr;
+                use std::os::unix::ffi::OsStrExt;
+
+                // `Connection::path()` cannot express non-UTF-8 filenames. Use the bytes of SQLite's
+                // resolved main filename, not the original open argument (which can be a URI).
+                let mut stmt = self.conn.prepare("PRAGMA database_list")?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    if row.get_ref(1)?.as_bytes().map_err(Error::internal)? == b"main" {
+                        let file = row.get_ref(2)?.as_bytes().map_err(Error::internal)?;
+                        if !file.is_empty() {
+                            return Self::read_only_connection(Path::new(OsStr::from_bytes(file)));
+                        }
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Err(Error::refused(
+            "a read-only sibling requires an on-disk database path",
+        ))
     }
 
     fn read_only_connection(path: &Path) -> Result<Db, Error> {

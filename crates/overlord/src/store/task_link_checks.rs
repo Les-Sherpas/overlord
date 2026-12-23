@@ -508,8 +508,17 @@ fn attest_main_sample(
     Ok(())
 }
 
+/// Whether the poll identified a different repository than the link's recorded repository.
+pub(crate) fn main_repo_mismatch(link: &MergedLink, provider_repo_id: Option<i64>) -> bool {
+    matches!(
+        (provider_repo_id, link.repo_id),
+        (Some(provider), Some(recorded)) if provider > 0 && provider != recorded
+    )
+}
+
 /// Record Main checks only while the link and its merged slot still match the poll's local snapshot.
-/// An exact, nonempty provider observation also authenticates the rows for Atlas.
+/// An exact, nonempty observation authenticates the rows for Atlas; a known repository mismatch
+/// revokes that proof without changing the owner checks.
 pub(crate) fn record_main_observation(
     db: &Db,
     key: &str,
@@ -519,16 +528,20 @@ pub(crate) fn record_main_observation(
     now: f64,
 ) -> Result<(), Error> {
     let provider_repo_id = provider_repo_id.filter(|id| *id > 0);
-    if let (Some(provider), Some(recorded)) = (provider_repo_id, link.repo_id)
-        && provider != recorded
-    {
-        return Ok(());
-    }
-
     db.atomically(|| {
         let Some(CurrentMainLink { sample_key }) = current_main_link(db, key, link)? else {
             return Ok(());
         };
+
+        if main_repo_mismatch(link, provider_repo_id) {
+            if let Some(sample_key) = sample_key {
+                db.conn().execute(
+                    "DELETE FROM task_link_main_observations WHERE workspace=?1 AND link_id=?2 AND sample_key=?3",
+                    params![key, link.link_id, sample_key],
+                )?;
+            }
+            return Ok(());
+        }
 
         let record = || {
             record_trunk(
@@ -578,9 +591,7 @@ pub(crate) fn record_main_step(
     step: &str,
 ) -> Result<(), Error> {
     let provider_repo_id = provider_repo_id.filter(|id| *id > 0);
-    if let (Some(provider), Some(recorded)) = (provider_repo_id, link.repo_id)
-        && provider != recorded
-    {
+    if main_repo_mismatch(link, provider_repo_id) {
         return Ok(());
     }
     db.atomically(|| {
@@ -1048,6 +1059,24 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_main_mismatch_cannot_revoke_a_replacement_links_proof() {
+        let db = merged_db();
+        let old = merged_link(&db);
+        db.conn()
+            .execute("UPDATE task_links SET repo_id=43", [])
+            .unwrap();
+        let replacement = merged_link(&db);
+        let checks = [read("web", CheckState::Pending)];
+        record_main_observation(&db, "w", &replacement, Some(43), &checks, 20.0).unwrap();
+        let before = trunk(&db);
+        assert!(before[0].sample_key.is_some());
+
+        record_main_observation(&db, "w", &old, Some(43), &[], 30.0).unwrap();
+
+        assert_eq!(trunk(&db), before);
+    }
+
+    #[test]
     fn a_reused_branch_link_never_inherits_a_prior_repositorys_failure_details() {
         let db = merged_db();
         let mut failure = read("rust", CheckState::Fail);
@@ -1107,13 +1136,6 @@ mod tests {
         );
         assert_eq!(main.checks[1].since, 10.0);
         assert_eq!(main.checks[2].check.name, "z");
-
-        record_main_observation(&db, "w", &link, Some(43), &[], 25.0).unwrap();
-        assert_eq!(
-            trunk(&db),
-            before,
-            "a different provider identity cannot clear valid checks"
-        );
 
         record_main_observation(&db, "w", &link, Some(42), &[], 30.0).unwrap();
         assert_eq!(trunk(&db), []);

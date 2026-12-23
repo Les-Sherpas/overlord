@@ -16,17 +16,20 @@ use std::sync::Arc;
 use overlord_core::Error;
 use overlord_core::exec::Exec;
 use overlord_core::github::CiCheck;
+use overlord_db::Db;
 
 use super::attach::repo_auth;
 use super::ci_red::{CiRed, FailedStep, RedOn, failed_step_for_job};
 use super::link_notice::{PostMergeOn, tell_post_merge_red};
 use super::slots::{event, event_logged, slot_of_no, tell_orchestrator_on};
 use crate::ci_main::actions::exact_job;
-use crate::ci_main::github::{Check, Commit, main_history_with_repo_id};
+use crate::ci_main::github::{Check, Commit, HistoryRead, main_history_with_repo_id};
 use crate::ci_main::pass::{BRANCH, REPO_SETTING};
 use crate::sha::short;
 use crate::store::stored::stored_text;
-use crate::store::task_link_checks::{record_main_observation, record_main_step};
+use crate::store::task_link_checks::{
+    main_repo_mismatch, record_main_observation, record_main_step,
+};
 use crate::store::task_links::{MergedLink, merged_since};
 use crate::swarm::Swarm;
 
@@ -128,7 +131,7 @@ pub async fn watch_post_merge(
             }
         };
         let env = auth.env();
-        let (repo_id, history) =
+        let HistoryRead { repo_id, commits } =
             match main_history_with_repo_id(exec.as_ref(), env, &repo, &base).await {
                 Ok(read) => read,
                 Err(e) => {
@@ -139,9 +142,26 @@ pub async fn watch_post_merge(
                     continue;
                 }
             };
+        let history: &[Commit] = match &commits {
+            Ok(history) => history,
+            Err(e) => {
+                tracing::info!(
+                    "overlordd: post-merge CI {key}: {repo}#{base}: {}",
+                    e.message()
+                );
+                &[]
+            }
+        };
         for link in &links {
-            record_main_ci(s, key, link, repo_id, &history, now);
-            for red in reds_of(&history, &link.merge_sha) {
+            if let Err(e) = record_main_ci(&s.db(), key, link, repo_id, history, now) {
+                tracing::warn!(
+                    "overlordd: post-merge CI {key}: {}#{}: main CI: {}",
+                    link.repo,
+                    link.pr,
+                    e.message()
+                );
+            }
+            for red in reds_of(history, &link.merge_sha) {
                 let told = tell_red(
                     s,
                     exec,
@@ -168,28 +188,23 @@ pub async fn watch_post_merge(
     Ok(())
 }
 
-/// Record the gate checks `history` shows on `link`'s merge commit as its `main` trunk CI; nothing when that commit is
-/// older than what was read. A failure to record is logged.
+/// Record Main checks on the merge commit, or revoke its proof when the poll identified another repository.
 fn record_main_ci(
-    s: &Swarm,
+    db: &Db,
     key: &str,
     link: &MergedLink,
     repo_id: Option<i64>,
     history: &[Commit],
     now: f64,
-) {
+) -> Result<(), Error> {
+    if main_repo_mismatch(link, repo_id) {
+        return record_main_observation(db, key, link, repo_id, &[], now);
+    }
     let Some(commit) = history.iter().find(|c| c.sha == link.merge_sha) else {
-        return;
+        return Ok(());
     };
     let reads: Vec<_> = commit.checks.iter().map(Check::read).collect();
-    if let Err(e) = record_main_observation(&s.db(), key, link, repo_id, &reads, now) {
-        tracing::warn!(
-            "overlordd: post-merge CI {key}: {}#{}: main CI: {}",
-            link.repo,
-            link.pr,
-            e.message()
-        );
-    }
+    record_main_observation(db, key, link, repo_id, &reads, now)
 }
 
 /// Tell `red` to `link`'s holder, else to the orchestrator (not for the base `ci_main` watches); logged once told, so it
@@ -306,6 +321,56 @@ mod tests {
             checks,
             release_checks,
         }
+    }
+
+    #[test]
+    #[allow(clippy::indexing_slicing, clippy::unwrap_used)]
+    fn a_main_repo_mismatch_without_the_merge_commit_revokes_only_the_proof() {
+        use crate::store::task_link_checks::trunk_of_tasks;
+
+        let db = overlord_db::testdb();
+        db.conn()
+            .execute_batch(
+                "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('w', 0, 0);
+                 INSERT INTO subjects (workspace, slug, title, created_ts) VALUES ('w', 't', '', 0);
+                 INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, state, ordered_ts, updated_ts)
+                 VALUES ('w', 1, 'o/r', 'main', 't', 'Ann', 1, 'merged', 0, 0);
+                 INSERT INTO merge_event (workspace, slot_no, ts, kind) VALUES ('w', 1, 5, 'merged');
+                 INSERT INTO task_links (workspace, link_id, slug, repo, repo_id, pr, state, how, slot_no, merge_sha, seen_ts)
+                 VALUES ('w', 1, 't', 'o/r', 42, 1, 'merged', 'merge-slot', 1, 'landed', 5);",
+            )
+            .unwrap();
+        let link = merged_since(&db, "w", 0.0).unwrap().pop().unwrap();
+        let shown = || {
+            trunk_of_tasks(&db, "w", &["t".to_owned()])
+                .unwrap()
+                .remove(&1)
+                .unwrap()
+        };
+        let exact = [commit(
+            "landed",
+            vec![check("main / rust", CheckState::Pending)],
+            vec![],
+        )];
+        let absent = [commit("another-commit", vec![], vec![])];
+
+        record_main_ci(&db, "w", &link, Some(42), &exact, 10.0).unwrap();
+        let before = shown();
+        let initial_key = before[0].sample_key.as_deref().unwrap();
+
+        for repo_id in [None, Some(42)] {
+            record_main_ci(&db, "w", &link, repo_id, &absent, 20.0).unwrap();
+            assert_eq!(shown(), before, "absence alone cannot revoke proof");
+        }
+        record_main_ci(&db, "w", &link, Some(43), &absent, 30.0).unwrap();
+        let revoked = shown();
+        assert_eq!(revoked[0].sample_key, None);
+        assert_eq!(revoked[0].checks, before[0].checks);
+
+        record_main_ci(&db, "w", &link, Some(42), &exact, 40.0).unwrap();
+        let restored = shown();
+        assert_ne!(restored[0].sample_key.as_deref().unwrap(), initial_key);
+        assert_eq!(restored[0].checks[0].since, 40.0);
     }
 
     #[test]
