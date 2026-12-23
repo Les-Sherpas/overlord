@@ -61,3 +61,16 @@ regexes = [
   '''^sEW2eAjg1YU5cR_xuzKDm6azZk7aQaff5q309pdADcQ$''',
   '''^ytK7xTAlPyDHsmIsfZjJabi9zsZ2LOtuls2N1chURd4$''',
 ]
+
+[[allowlists]]
+description = "Invented Atlas Main observation IDs used to prove an exact match and a rejection"
+condition = "AND"
+paths = [
+  '''^crates/overlord/src/tests/api_task_atlas\.rs$''',
+  '''^packages/api/src/testing/(taskAtlas\.test\.ts|fixtures/task-atlas\.json)$''',
+]
+regexTarget = "secret"
+regexes = [
+  '''^abf40db0ae564ca3a1c824b60a17442c$''',
+  '''^0123456789abcdef0123456789abcdef$''',
+]
