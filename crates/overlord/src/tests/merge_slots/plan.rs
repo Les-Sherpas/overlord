@@ -1139,6 +1139,7 @@ fn a_slot_riding_a_train_is_out_of_the_order_and_the_train_s_own_slot_is_in_it()
         KEY,
         &crate::merge::train::NewTrain {
             repo: REPO,
+            repo_id: None,
             base: "main",
             driver: ANN,
             branch: Some("train/fix"),

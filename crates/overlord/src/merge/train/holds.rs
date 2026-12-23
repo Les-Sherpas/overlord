@@ -6,11 +6,12 @@ use rusqlite::{OptionalExtension as _, params};
 
 use super::{Train, assembling_of};
 use crate::merge::{
-    repo_moves::fence_repo,
+    repo_moves::{fence_repo, fence_repo_expr},
     slots::{Slot, SlotState, event, event_kind, slot_of_no},
 };
 
 const DECLARED_BRANCH: &str = "train-output-branch";
+const DECLARED_REPO: &str = "train-output-repository";
 const RETIRED_PR: &str = "held-train-retired-pr";
 const RETIRED_BRANCH: &str = "held-train-retired-branch";
 const LAND_DISPATCHED: &str = "land-dispatched";
@@ -25,6 +26,7 @@ pub(super) fn record_declared_branch_in(
     db: &Db,
     train: &Train,
     named: Option<&str>,
+    repo_id: Option<i64>,
     slots: &[Slot],
     now: f64,
 ) -> Result<(), Error> {
@@ -51,23 +53,37 @@ pub(super) fn record_declared_branch_in(
                 })
                 .map(|slug| format!("train/{slug}"))
         })
-        .ok_or_else(|| {
-            Error::refused("name the driver's dedicated output with `--branch train/<slug>`")
-        })?;
+        .unwrap_or_else(|| format!("train/overlord-{}", train.id));
     if !branch.starts_with("train/") || branch.len() == "train/".len() {
         return Err(Error::refused(
             "a declared train's output branch must be `train/<slug>`",
         ));
     }
-    let repo = fence_repo(db, &train.workspace, &train.repo, None)?;
+    let repo = if let Some(id) = repo_id {
+        let identity = format!("id:{id}");
+        event(
+            db,
+            &train.workspace,
+            -train.id,
+            now,
+            DECLARED_REPO,
+            &identity,
+        )?;
+        identity
+    } else {
+        fence_repo(db, &train.workspace, &train.repo, None)?
+    };
     if branch_retired(db, &repo, &branch)? {
         return Err(Error::refused(RETIRED));
     }
     let carried: bool = db.conn().query_row(
-        "SELECT EXISTS(SELECT 1 FROM merge_train_member m JOIN task_links l
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM merge_train_member m JOIN task_links l
          ON l.workspace=m.workspace AND l.slot_no=m.slot_no
-         WHERE m.ended_ts IS NULL AND m.repo=?1 AND l.branch=?2)",
-        params![train.repo, branch],
+         WHERE m.ended_ts IS NULL AND {}=?1 AND l.branch=?2)",
+            fence_repo_expr("l.workspace", "l.repo", "l.slot_no")
+        ),
+        params![repo, branch],
         |r| r.get(0),
     )?;
     if carried {
@@ -76,9 +92,12 @@ pub(super) fn record_declared_branch_in(
         )));
     }
     let in_use: bool = db.conn().query_row(
-        "SELECT EXISTS(SELECT 1 FROM merge_train t JOIN merge_event e ON e.workspace=t.workspace AND e.slot_no=-t.id
-         WHERE t.repo=?1 AND t.id<>?2 AND t.state IN ('assembling','live') AND e.kind=?3 AND e.detail=?4)",
-        params![train.repo, train.id, DECLARED_BRANCH, branch], |r| r.get(0),
+        &format!(
+            "{} SELECT EXISTS(SELECT 1 FROM outputs WHERE repo_key=?1 AND id<>?2 AND branch=?3)",
+            outputs_sql()
+        ),
+        params![repo, train.id, branch],
+        |r| r.get(0),
     )?;
     if in_use {
         return Err(Error::refused(format!(
@@ -104,13 +123,31 @@ pub(crate) fn declared_output(db: &Db, slot: &Slot, branch: &str) -> Result<bool
     else {
         return Ok(false);
     };
-    crate::merge::slots::event_logged(db, &slot.workspace, -train.id, DECLARED_BRANCH, branch)
+    Ok(declared_branch(db, &train)?.as_deref() == Some(branch))
+}
+
+pub(crate) fn declared_branch(db: &Db, train: &Train) -> Result<Option<String>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT detail FROM merge_event WHERE workspace=?1 AND slot_no=-?2 AND kind=?3 LIMIT 1",
+            params![train.workspace, train.id, DECLARED_BRANCH],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 /// A retired output has no recovery transition. The identities in these events do not join through the old slot,
 /// so deleting/repointing a link or slot cannot clear them. Slot zero is the non-slot log for these identities.
 pub(super) fn retire_output_in(db: &Db, train: &Train, now: f64) -> Result<(), Error> {
-    let repo = fence_repo(db, &train.workspace, &train.repo, train.slot_no)?;
+    let repo: String = db.conn().query_row(
+        &format!(
+            "SELECT {} FROM merge_train t WHERE t.id=?1",
+            train_repo_expr()
+        ),
+        params![train.id],
+        |r| r.get(0),
+    )?;
     let mut branches = db.conn().prepare(
         "SELECT detail FROM merge_event WHERE workspace=?1 AND slot_no=-?2 AND kind=?3
          UNION SELECT branch FROM task_links WHERE workspace=?1 AND slot_no=?4 AND branch IS NOT NULL AND branch<>''",
@@ -125,10 +162,10 @@ pub(super) fn retire_output_in(db: &Db, train: &Train, now: f64) -> Result<(), E
     if let Some(pr) = train.train_pr {
         prs.insert(pr);
     }
-    let mut aliases = db.conn().prepare(
-        "SELECT DISTINCT pr FROM task_links WHERE branch=?1 AND pr IS NOT NULL
-           AND coalesce('id:' || repo_id, lower(repo))=?2",
-    )?;
+    let mut aliases = db.conn().prepare(&format!(
+        "SELECT DISTINCT l.pr FROM task_links l WHERE l.branch=?1 AND l.pr IS NOT NULL AND {}=?2",
+        fence_repo_expr("l.workspace", "l.repo", "l.slot_no"),
+    ))?;
     for branch in branches {
         event(
             db,
@@ -153,7 +190,7 @@ pub(super) fn retire_output_in(db: &Db, train: &Train, now: f64) -> Result<(), E
             RETIRED_PR,
             &format!("{repo}#{pr}"),
         )?;
-        pause_pr_in(db, &train.workspace, &train.repo, pr, RETIRED, now)?;
+        pause_pr_in(db, &train.workspace, &repo, pr, RETIRED, now)?;
     }
     Ok(())
 }
@@ -217,14 +254,20 @@ pub(crate) fn record_land_dispatch_in(db: &Db, slot: &Slot, now: f64) -> Result<
 
 pub(super) fn land_dispatched(db: &Db, slot: &Slot) -> Result<bool, Error> {
     let Some(pr) = slot.pr else { return Ok(false) };
-    if crate::merge::ecluse::admission_dispatched(db, slot, pr)? {
+    dispatched(db, &slot_repo(db, slot)?, pr)
+}
+
+fn dispatched(db: &Db, repo: &str, pr: i64) -> Result<bool, Error> {
+    if crate::merge::ecluse::admission_dispatched(db, repo, pr)? {
         return Ok(true);
     }
+    let slot_repo = fence_repo_expr("s.workspace", "s.repo", "s.slot_no");
     Ok(db.conn().query_row(
-        "SELECT EXISTS(SELECT 1 FROM merge_event WHERE kind=?1 AND detail=?5 || '#' || ?3
+        &format!("SELECT EXISTS(SELECT 1 FROM merge_event WHERE kind=?1 AND detail=?2 || '#' || ?3
          UNION ALL SELECT 1 FROM merge_slot s JOIN merge_event e ON e.workspace=s.workspace AND e.slot_no=s.slot_no
-         WHERE s.repo=lower(?2) AND s.pr=?3 AND e.kind=?4)",
-        params![LAND_DISPATCHED, slot.repo, pr, crate::merge::land::MERGED, slot_repo(db, slot)?], |r| r.get(0),
+         WHERE s.pr=?3 AND {slot_repo}=?2 AND e.kind=?4)"),
+        params![LAND_DISPATCHED, repo, pr, crate::merge::land::MERGED],
+        |r| r.get(0),
     )?)
 }
 
@@ -243,165 +286,207 @@ fn hold_reason(row: &rusqlite::Row<'_>) -> rusqlite::Result<String> {
 
 // A held cancelled carriage must still be recognized by its own departure; a cancelled duplicate slot is not a
 // hold on a different live slot for the same PR.
-const HELD_ALIAS: &str =
-    "h.hold_reason IS NOT NULL AND ((h.workspace=c.workspace AND h.slot_no=c.slot_no)
-    OR (h.repo=c.repo AND h.pr=c.pr AND h.state IN ('preparing','ready','called','expired')))";
-
 pub(super) fn carriage_hold(db: &Db, slot: &Slot) -> Result<Option<String>, Error> {
+    let repo = slot_repo(db, slot)?;
+    let alias = fence_repo_expr("s.workspace", "s.repo", "s.slot_no");
     Ok(db
         .conn()
         .query_row(
-            "SELECT workspace=?1, slot_no, session, hold_reason FROM merge_slot
-         WHERE hold_reason IS NOT NULL AND ((workspace=?1 AND slot_no=?2)
-           OR (repo=lower(?3) AND pr=?4 AND state IN ('preparing','ready','called','expired')))
-         ORDER BY (workspace=?1 AND slot_no=?2) DESC, workspace, slot_no LIMIT 1",
-            params![slot.workspace, slot.slot_no, slot.repo, slot.pr],
+            &format!(
+                "SELECT s.workspace=?1, s.slot_no, s.session, s.hold_reason FROM merge_slot s
+          WHERE s.hold_reason IS NOT NULL AND ((s.workspace=?1 AND s.slot_no=?2)
+             OR (s.pr=?4 AND s.state IN ('preparing','ready','called','expired') AND {alias}=?3))
+          ORDER BY (s.workspace=?1 AND s.slot_no=?2) DESC, s.workspace, s.slot_no LIMIT 1"
+            ),
+            params![slot.workspace, slot.slot_no, repo, slot.pr],
             hold_reason,
         )
         .optional()?)
 }
 
-const OUTPUT_MATCH: &str =
-    "t.repo=c.repo AND (t.slot_no=c.slot_no AND t.workspace=c.workspace OR t.train_pr=c.pr OR
-    (t.state='assembling' AND EXISTS (
-       SELECT 1 FROM merge_event e JOIN task_links l ON e.detail=l.branch
-       WHERE e.workspace=t.workspace AND e.slot_no=-t.id AND e.kind='train-output-branch'
-         AND l.workspace=c.workspace AND l.slot_no=c.slot_no AND lower(l.repo)=t.repo)))";
+fn train_repo_expr() -> String {
+    format!(
+        "coalesce((SELECT detail FROM merge_event WHERE workspace=t.workspace AND slot_no=-t.id AND kind='{DECLARED_REPO}' LIMIT 1), {})",
+        fence_repo_expr("t.workspace", "t.repo", "t.slot_no")
+    )
+}
+
+/// Both sides of the authorization compare the same open-train bindings: a PR survives a missing slot, and a
+/// branch survives adoption. An attached train can have its declared branch and a separately registered branch.
+fn outputs_sql() -> String {
+    format!("WITH trains AS (
+        SELECT t.id,t.workspace,t.slot_no,t.train_pr,{} AS repo_key
+        FROM merge_train t WHERE t.state IN ('assembling','live')
+      ), outputs AS (
+        SELECT id,workspace,repo_key,train_pr AS pr,NULL AS branch FROM trains WHERE train_pr IS NOT NULL
+        UNION ALL SELECT t.id,t.workspace,t.repo_key,NULL,e.detail FROM trains t
+          JOIN merge_event e ON e.workspace=t.workspace AND e.slot_no=-t.id AND e.kind='{DECLARED_BRANCH}'
+        UNION ALL SELECT t.id,t.workspace,t.repo_key,NULL,l.branch FROM trains t
+          JOIN task_links l ON l.workspace=t.workspace AND l.slot_no=t.slot_no WHERE l.branch IS NOT NULL
+      )", train_repo_expr())
+}
+
+fn output_trains(db: &Db, slot: &Slot) -> Result<Vec<(String, i64)>, Error> {
+    let mut stmt = db.conn().prepare(&format!(
+        "{} SELECT DISTINCT o.workspace,o.id FROM outputs o WHERE o.repo_key=?1 AND (
+           o.pr=?2 OR o.branch IN (SELECT branch FROM task_links WHERE workspace=?3 AND slot_no=?4))",
+        outputs_sql(),
+    ))?;
+    Ok(stmt
+        .query_map(
+            params![slot_repo(db, slot)?, slot.pr, slot.workspace, slot.slot_no],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?
+        .collect::<rusqlite::Result<_>>()?)
+}
 
 pub(super) fn train_output(db: &Db, slot: &Slot) -> Result<bool, Error> {
-    Ok(db.conn().query_row(
-        &format!("SELECT EXISTS(SELECT 1 FROM merge_train t JOIN merge_slot c ON {OUTPUT_MATCH}
-                                WHERE c.workspace=?1 AND c.slot_no=?2 AND t.state IN ('assembling','live'))"),
-        params![slot.workspace, slot.slot_no], |r| r.get(0),
-    )?)
+    Ok(!output_trains(db, slot)?.is_empty())
+}
+
+fn parents_of_slot(db: &Db, slot: &Slot) -> Result<Vec<i64>, Error> {
+    let alias = fence_repo_expr("s.workspace", "s.repo", "s.slot_no");
+    let mut stmt = db.conn().prepare(&format!(
+        "SELECT DISTINCT m.train_id FROM merge_train_member m
+          JOIN merge_slot s ON s.workspace=m.workspace AND s.slot_no=m.slot_no
+          WHERE m.ended_ts IS NULL AND ((s.workspace=?1 AND s.slot_no=?2) OR (s.pr=?3 AND {alias}=?4))",
+    ))?;
+    Ok(stmt
+        .query_map(
+            params![slot.workspace, slot.slot_no, slot.pr, slot_repo(db, slot)?],
+            |r| r.get(0),
+        )?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 pub(super) fn output_rides_train(db: &Db, slot: &Slot) -> Result<bool, Error> {
-    Ok(db.conn().query_row(
-        "SELECT EXISTS(SELECT 1 FROM merge_train_member m
-         JOIN merge_slot c ON c.workspace=m.workspace AND c.slot_no=m.slot_no
-         WHERE m.ended_ts IS NULL
-           AND ((c.workspace=?1 AND c.slot_no=?2) OR (c.repo=?3 AND c.pr=?4)))",
-        params![slot.workspace, slot.slot_no, slot.repo, slot.pr],
-        |r| r.get(0),
-    )?)
+    Ok(!parents_of_slot(db, slot)?.is_empty())
 }
 
 /// Every landing path asks this under its normal writer. Include held PR aliases and retired outputs, whether
 /// submitted directly or through another train. Nested rows from older versions fail closed.
 pub(crate) fn hold_blocker(db: &Db, slot: &Slot) -> Result<Option<String>, Error> {
-    let Some(pr) = slot.pr else { return Ok(None) };
+    if slot.pr.is_none() {
+        return Ok(None);
+    }
     if retired_slot(db, slot)? {
         return Ok(Some(RETIRED.to_owned()));
     }
     if let Some(reason) = carriage_hold(db, slot)? {
         return Ok(Some(reason));
     }
-    if let Some(reason) = db
+    for (workspace, id) in output_trains(db, slot)? {
+        for (repo, pr) in train_output_prs(db, id)? {
+            if let Some(reason) = held_pr(db, &slot.workspace, &repo, pr)? {
+                return Ok(Some(reason));
+            }
+        }
+        for member in super::members_of_train(db, &workspace, id)? {
+            let Some(carriage) = slot_of_no(db, &workspace, member.slot_no)? else {
+                continue;
+            };
+            if let Some(reason) = carriage_hold(db, &carriage)? {
+                return Ok(Some(if slot.workspace == workspace {
+                    reason
+                } else {
+                    "this pull request or a carriage is held in another workspace".to_owned()
+                }));
+            }
+            if retired_slot(db, &carriage)? || train_output(db, &carriage)? {
+                return Ok(Some(
+                    "this train carries another train or retired output; end the affected train"
+                        .to_owned(),
+                ));
+            }
+        }
+    }
+    Ok(None)
+}
+
+fn held_pr(db: &Db, workspace: &str, repo: &str, pr: i64) -> Result<Option<String>, Error> {
+    let alias = fence_repo_expr("s.workspace", "s.repo", "s.slot_no");
+    Ok(db
         .conn()
         .query_row(
             &format!(
-                "SELECT h.workspace=?1, h.slot_no, h.session, h.hold_reason FROM merge_train t
-          JOIN merge_train_member m ON m.workspace=t.workspace AND m.train_id=t.id
-          JOIN merge_slot c ON c.workspace=m.workspace AND c.slot_no=m.slot_no
-          JOIN merge_slot h ON {HELD_ALIAS}
-          WHERE m.ended_ts IS NULL AND ((t.repo=lower(?2) AND (t.train_pr=?3 OR
-            (t.state='assembling' AND EXISTS (
-              SELECT 1 FROM merge_event e JOIN task_links l ON e.detail=l.branch
-              WHERE e.workspace=t.workspace AND e.slot_no=-t.id AND e.kind=?4
-                AND l.workspace=?1 AND l.slot_no=?5 AND lower(l.repo)=t.repo))))
-            OR (c.repo=lower(?2) AND c.pr=?3))
-          ORDER BY (h.workspace=?1) DESC, t.id, m.pos LIMIT 1"
+                "SELECT s.workspace=?1,s.slot_no,s.session,s.hold_reason FROM merge_slot s
+          WHERE s.pr=?2 AND {alias}=?3 AND s.hold_reason IS NOT NULL
+            AND s.state IN ('preparing','ready','called','expired')
+          ORDER BY (s.workspace=?1) DESC,s.workspace,s.slot_no LIMIT 1"
             ),
-            params![slot.workspace, slot.repo, pr, DECLARED_BRANCH, slot.slot_no],
+            params![workspace, pr, repo],
             hold_reason,
         )
-        .optional()?
-    {
-        return Ok(Some(reason));
-    }
-    let forbidden = db.conn().query_row(
-        &format!("SELECT EXISTS(SELECT 1 FROM merge_train t
-         JOIN merge_slot c ON {OUTPUT_MATCH}
-         JOIN merge_train_member m ON m.workspace=t.workspace AND m.train_id=t.id
-         JOIN merge_slot carriage ON carriage.workspace=m.workspace AND carriage.slot_no=m.slot_no
-         WHERE c.workspace=?1 AND c.slot_no=?2 AND t.state IN ('assembling','live') AND m.ended_ts IS NULL AND (
-           EXISTS(SELECT 1 FROM merge_train t JOIN merge_slot c
-                     ON c.workspace=carriage.workspace AND c.slot_no=carriage.slot_no AND {OUTPUT_MATCH}
-                     WHERE t.state IN ('assembling','live'))
-           OR EXISTS(SELECT 1 FROM task_links l JOIN merge_event e
-                  ON (e.kind=?3 AND e.detail=coalesce('id:' || l.repo_id, lower(l.repo)) || '#' || l.pr)
-                  OR (e.kind=?4 AND e.detail=coalesce('id:' || l.repo_id, lower(l.repo)) || ' ' || l.branch)
-                  WHERE l.workspace=carriage.workspace AND l.slot_no=carriage.slot_no)))"),
-        params![slot.workspace, slot.slot_no, RETIRED_PR, RETIRED_BRANCH], |r| r.get::<_, bool>(0),
-    )?;
-    Ok(forbidden.then(|| {
-        "this train carries another train or retired output; end the affected train".to_owned()
-    }))
+        .optional()?)
 }
 
-/// In the hold writer, reject irreversible handoffs and retire all outstanding authorizations for the affected PRs.
+fn train_output_prs(db: &Db, id: i64) -> Result<Vec<(String, i64)>, Error> {
+    let alias = fence_repo_expr("l.workspace", "l.repo", "l.slot_no");
+    let mut stmt = db.conn().prepare(&format!(
+        "{} SELECT repo_key,pr FROM outputs WHERE id=?1 AND pr IS NOT NULL
+            UNION SELECT o.repo_key,l.pr FROM outputs o JOIN task_links l ON l.branch=o.branch
+            WHERE o.id=?1 AND l.pr IS NOT NULL AND {alias}=o.repo_key",
+        outputs_sql(),
+    ))?;
+    Ok(stmt
+        .query_map(params![id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// In the hold writer, reject irreversible handoffs and revoke outstanding authorizations for every affected PR.
 pub(crate) fn member_held_in(db: &Db, member: &Slot, reason: &str, now: f64) -> Result<(), Error> {
-    let mut stmt = db.conn().prepare(
-        "WITH parents AS (
-           SELECT DISTINCT t.id,t.workspace,t.slot_no,t.repo,t.state FROM merge_train t
-           JOIN merge_train_member m ON m.workspace=t.workspace AND m.train_id=t.id
-           JOIN merge_slot c ON c.workspace=m.workspace AND c.slot_no=m.slot_no
-           WHERE m.ended_ts IS NULL AND ((c.workspace=?1 AND c.slot_no=?2) OR (c.repo=lower(?3) AND c.pr=?4))
-         )
-         SELECT workspace, slot_no FROM parents
-         UNION SELECT l.workspace, l.slot_no FROM parents p
-         JOIN merge_event e ON e.workspace=p.workspace AND e.slot_no=-p.id AND e.kind=?5
-         JOIN task_links l ON lower(l.repo)=p.repo AND l.branch=e.detail
-         WHERE p.state='assembling' AND l.slot_no IS NOT NULL",
-    )?;
-    let parents = stmt
-        .query_map(
-            params![
-                member.workspace,
-                member.slot_no,
-                member.repo,
-                member.pr,
-                DECLARED_BRANCH
-            ],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    if parents.is_empty() && !train_output(db, member)? {
-        return Ok(());
-    }
-    refuse_dispatched_hold(db, member)?;
+    let parents = parents_of_slot(db, member)?;
+    let repo = slot_repo(db, member)?;
     let reason = format!(
         "slot #{} is held by {}: {reason}",
         member.slot_no, member.session
     );
+    let mut affected = std::collections::BTreeSet::new();
+    let own_outputs = output_trains(db, member)?;
     if let Some(pr) = member.pr {
-        pause_pr_in(db, &member.workspace, &member.repo, pr, &reason, now)?;
+        let is_train_related = !parents.is_empty() || !own_outputs.is_empty();
+        if (is_train_related && dispatched(db, &repo, pr)?)
+            || (!is_train_related && crate::merge::ecluse::admission_dispatched(db, &repo, pr)?)
+        {
+            return Err(dispatched_refusal());
+        }
+        affected.insert((repo, pr));
     }
-    for (workspace, no) in parents {
-        let Some(no) = no else { continue };
-        if let Some(slot) = slot_of_no(db, &workspace, no)? {
-            if output_rides_train(db, &slot)? {
+    for id in parents
+        .into_iter()
+        .chain(own_outputs.into_iter().map(|(_, id)| id))
+    {
+        for (repo, pr) in train_output_prs(db, id)? {
+            let alias = fence_repo_expr("s.workspace", "s.repo", "s.slot_no");
+            if db.conn().query_row(
+                &format!(
+                    "SELECT EXISTS(SELECT 1 FROM merge_train_member m
+                  JOIN merge_slot s ON s.workspace=m.workspace AND s.slot_no=m.slot_no
+                  WHERE m.ended_ts IS NULL AND s.pr=?1 AND {alias}=?2)"
+                ),
+                params![pr, repo],
+                |r| r.get::<_, bool>(0),
+            )? {
                 return Err(Error::refused(
                     "a train output rides another train; end the outer train before retrying the hold",
                 ));
             }
-            refuse_dispatched_hold(db, &slot)?;
-            if let Some(pr) = slot.pr {
-                pause_pr_in(db, &member.workspace, &slot.repo, pr, &reason, now)?;
+            if dispatched(db, &repo, pr)? {
+                return Err(dispatched_refusal());
             }
+            affected.insert((repo, pr));
         }
+    }
+    for (repo, pr) in affected {
+        pause_pr_in(db, &member.workspace, &repo, pr, &reason, now)?;
     }
     Ok(())
 }
 
-fn refuse_dispatched_hold(db: &Db, slot: &Slot) -> Result<(), Error> {
-    if land_dispatched(db, slot)? {
-        return Err(Error::refused(
-            "already handed this pull request off to GitHub or Écluse; a hold cannot stop a merge already dispatched",
-        ));
-    }
-    Ok(())
+fn dispatched_refusal() -> Error {
+    Error::refused(
+        "already handed this pull request off to GitHub or Écluse; a hold cannot stop a merge already dispatched",
+    )
 }
 
 fn pause_pr_in(
@@ -412,9 +497,10 @@ fn pause_pr_in(
     reason: &str,
     now: f64,
 ) -> Result<(), Error> {
-    let mut stmt = db.conn().prepare(
-        "SELECT workspace, slot_no FROM merge_slot WHERE repo=lower(?1) AND pr=?2 AND state IN ('ready','called')",
-    )?;
+    let alias = fence_repo_expr("s.workspace", "s.repo", "s.slot_no");
+    let mut stmt = db.conn().prepare(&format!(
+        "SELECT workspace, slot_no FROM merge_slot s WHERE pr=?2 AND state IN ('ready','called') AND {alias}=?1",
+    ))?;
     let slots = stmt
         .query_map(params![repo, pr], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))

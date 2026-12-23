@@ -814,7 +814,8 @@ async fn a_carriage_hold_is_refused_after_ecluse_handoff_even_with_a_new_head_an
 }
 
 #[tokio::test]
-async fn an_ambiguous_ecluse_admission_is_withdrawn_but_never_retried() {
+async fn an_ambiguous_ecluse_admission_blocks_a_hold_but_a_fresh_head_can_reenter_after_withdrawal()
+{
     use crate::merge::slots::{HoldEdit, Update, refresh};
 
     let mut fx = Fx::new();
@@ -849,6 +850,16 @@ async fn an_ambiguous_ecluse_admission_is_withdrawn_but_never_retried() {
     assert_eq!((added_labels(&fx).len(), removed_labels(&fx).len()), (1, 4));
     round(&fx, T0 + 5.0).await;
     assert_eq!((added_labels(&fx).len(), removed_labels(&fx).len()), (1, 4));
+    let err = refresh(&fx.db(), KEY, 2, &hold, T0 + 5.5).unwrap_err();
+    assert!(
+        err.message()
+            .contains("already handed this pull request off")
+    );
+    super::auto_ready::self_reviewed(&fx, HEAD_B, 0, T0 + 5.5);
+    super::auto_ready::open_for_gate(&fx, HEAD_B, "SUCCESS", "MERGEABLE");
+    round(&fx, T0 + 6.0).await;
+    round(&fx, T0 + 7.0).await;
+    assert_eq!((added_labels(&fx).len(), removed_labels(&fx).len()), (2, 4));
 }
 
 #[tokio::test]
@@ -862,8 +873,8 @@ async fn a_definite_ecluse_rejection_does_not_strand_the_train_or_prevent_a_hold
         "-X POST",
         Ran {
             code: 1,
-            out: "HTTP/2.0 403 Forbidden\n\r\n{}".to_owned(),
-            err: "permission denied (HTTP 403)".to_owned(),
+            out: "HTTP/2.0 410 Gone\n\r\n{}".to_owned(),
+            err: "Gone (HTTP 410)".to_owned(),
             ..Ran::default()
         },
     );
@@ -913,6 +924,33 @@ async fn a_definite_ecluse_rejection_does_not_strand_the_train_or_prevent_a_hold
         err.message()
             .contains("already handed this pull request off")
     );
+}
+
+#[tokio::test]
+async fn an_ordinary_slot_cannot_acknowledge_a_hold_after_ecluse_handoff() {
+    use crate::merge::slots::{HoldEdit, Update, refresh};
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx);
+    fx.exec.on("-X POST", Ran::ok("[]"));
+    round(&fx, T0).await;
+    assert_eq!(added_labels(&fx).len(), 1);
+    let refused = refresh(
+        &fx.db(),
+        KEY,
+        1,
+        &Update {
+            hold: Some(HoldEdit::Hold("too late".to_owned())),
+            ..Update::default()
+        },
+        T0 + 1.0,
+    )
+    .unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("already handed this pull request off")
+    );
+    assert!(merge_slot_now(&fx).hold.is_none());
 }
 
 #[tokio::test]

@@ -255,7 +255,7 @@ async fn add_label(
     }
     let error = gh_error(&format!("gh api {path} (add `{label}`)"), &ran);
     match super::gh::http_reply(&ran.out).map(|reply| reply.status) {
-        Some(401 | 403 | 404 | 422) => LabelAttempt::Rejected(error),
+        Some(401 | 403 | 404 | 410 | 422) => LabelAttempt::Rejected(error),
         _ => LabelAttempt::Unknown(error),
     }
 }
@@ -361,14 +361,14 @@ const AMBIGUOUS_WITHDRAWN: &str = "ecluse-ambiguous-admission-withdrawn";
 
 /// Admission may be in flight or have happened already. Label withdrawal is neither proof of rejection nor
 /// cancellation, and a definite rejection closes only the corresponding attempt.
-pub(super) fn admission_dispatched(db: &Db, slot: &Slot, pr: i64) -> Result<bool, Error> {
-    let identity = admission_identity(db, slot, pr)?;
+pub(super) fn admission_dispatched(db: &Db, repo: &str, pr: i64) -> Result<bool, Error> {
+    let slot_repo = super::repo_moves::fence_repo_expr("s.workspace", "s.repo", "s.slot_no");
     Ok(db.conn().query_row(
-        "SELECT EXISTS(SELECT 1 FROM merge_event e WHERE kind=?3 AND detail=?6
+        &format!("SELECT EXISTS(SELECT 1 FROM merge_event e WHERE kind=?3 AND detail=?1 || '#' || ?2
           AND NOT EXISTS(SELECT 1 FROM merge_event r WHERE r.kind=?4 AND r.detail=CAST(e.id AS TEXT))
           UNION ALL SELECT 1 FROM merge_slot s JOIN merge_event e ON e.workspace=s.workspace AND e.slot_no=s.slot_no
-          WHERE s.repo=lower(?1) AND s.pr=?2 AND e.kind=?5)",
-        rusqlite::params![slot.repo, pr, ADMISSION_ATTEMPT, ADMISSION_REJECTED, LABELLED, identity],
+          WHERE s.pr=?2 AND {slot_repo}=?1 AND e.kind=?5)"),
+        rusqlite::params![repo, pr, ADMISSION_ATTEMPT, ADMISSION_REJECTED, LABELLED],
         |r| r.get(0),
     )?)
 }
@@ -385,23 +385,25 @@ const LATEST_LABEL_EVENT: &str = "e.id=(SELECT max(last.id) FROM merge_event las
 /// A label applies to the whole PR, not the recorded head or workspace. An outstanding label must come off first.
 fn label_on_pr(db: &Db, slot: &Slot) -> Result<bool, Error> {
     let Some(pr) = slot.pr else { return Ok(false) };
-    let identity = admission_identity(db, slot, pr)?;
+    let repo = super::repo_moves::fence_repo(db, &slot.workspace, &slot.repo, Some(slot.slot_no))?;
+    let slot_repo = super::repo_moves::fence_repo_expr("s.workspace", "s.repo", "s.slot_no");
+    let previous = format!("{repo}#{pr} {}", slot.head_sha);
     Ok(db.conn().query_row(
         &format!(
             "SELECT EXISTS(SELECT 1 FROM merge_event WHERE kind=:ambiguous AND detail=:identity
           UNION ALL SELECT 1 FROM merge_slot s
           JOIN merge_event e ON e.workspace=s.workspace AND e.slot_no=s.slot_no
-          WHERE s.repo=lower(:repo) AND s.pr=:pr
+          WHERE s.pr=:pr AND {slot_repo}=:repo
             AND e.kind IN (:labelled,:requested) AND {LATEST_LABEL_EVENT})"
         ),
         rusqlite::named_params! {
             ":labelled": LABELLED,
             ":requested": LABEL_REQUESTED,
             ":unlabelled": UNLABELLED,
-            ":repo": slot.repo,
+            ":repo": repo,
             ":pr": slot.pr,
             ":ambiguous": AMBIGUOUS_WITHDRAWN,
-            ":identity": identity,
+            ":identity": previous,
         },
         |r| r.get(0),
     )?)
@@ -635,7 +637,7 @@ async fn withdraw(
                     slot_no,
                     now,
                     AMBIGUOUS_WITHDRAWN,
-                    &admission_identity(&db, &slot, pr)?,
+                    &format!("{} {head}", admission_identity(&db, &slot, pr)?),
                 )?;
             }
             event(&db, key, slot_no, now, UNLABELLED, detail)

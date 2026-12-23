@@ -460,7 +460,7 @@ Cases: `pr-checks-done` checks on your pull request (`target` its URL); `trunk-c
                     Opt::string("repo").help("the repository as owner/name, e.g. acme/app (the CLI defaults to its checkout's origin)"),
                     Opt::string("base").help("the branch the train merges into, e.g. main; default: the repository's default branch"),
                     Opt::string("driver").help("the session building the train branch; default: this caller"),
-                    Opt::string("branch").help("the dedicated train/<slug> output; defaults to the driver's only open ticket, or their last named carriage"),
+                    Opt::string("branch").help("the dedicated train/<slug> output; when omitted, the declaration returns the reserved branch to use"),
                     Opt::strings("slots").help("a slot to carry, one per value, in the order the train merges them, e.g. [\"451\", \"452\"]"),
                     Opt::string("note").help("one line on why the train is declared, shown with it"),
                 ])),

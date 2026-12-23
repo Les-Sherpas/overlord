@@ -247,6 +247,7 @@ async fn a_carried_slot_whose_pull_request_opens_after_the_train_is_declared_att
         KEY,
         &crate::merge::train::NewTrain {
             repo: MERGE_REPO,
+            repo_id: None,
             base: "main",
             driver: "Ann",
             branch: Some("train/fix"),

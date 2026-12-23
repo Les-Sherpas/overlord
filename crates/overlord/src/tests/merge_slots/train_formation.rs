@@ -359,6 +359,7 @@ fn train_declaration_rolls_back_if_an_ordered_or_preparing_carriage_is_held() {
         let db = s.db();
         let new = crate::merge::train::NewTrain {
             repo: REPO,
+            repo_id: None,
             base: "main",
             driver: ANN,
             branch: None,
@@ -559,6 +560,90 @@ fn an_assembling_output_cannot_acknowledge_a_hold_after_handoff() {
 }
 
 #[test]
+fn a_live_train_matches_renamed_repo_and_branch_aliases_even_with_no_local_slot() {
+    let s = Suite::new();
+    let id = s.declared_from_ordered_slots();
+    let own = s.train_slot_adopting_the_declaration();
+    let db = s.db();
+    let repo_id = db
+        .conn()
+        .query_row(
+            "SELECT repo_id FROM task_links WHERE workspace=?1 AND slot_no=?2",
+            rusqlite::params![KEY, own],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap();
+    let renamed = "renamed/repo";
+    let key = "/other";
+    init_workspace(&db, key, "Al", T0, &WorkspaceFields::default()).unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO subjects (workspace,slug,title,session,created_ts)
+        VALUES (?1,'alias','','Al',?2)",
+            rusqlite::params![key, T0],
+        )
+        .unwrap();
+    for (pr, branch) in [(20, "another-head"), (21, "train/fix-two")] {
+        db.conn().execute(
+            "INSERT INTO merge_slot (workspace,slot_no,repo,pr,base,slug,session,state,head_sha,ordered_ts,phase_ts,updated_ts)
+             VALUES (?1,?2,?3,?2,'release','alias','Al','called',?4,?5,?5,?5)",
+            rusqlite::params![key, pr, renamed, HEAD20, T0],
+        ).unwrap();
+        db.conn().execute(
+            "INSERT INTO task_links (workspace,slug,repo,pr,state,branch,how,slot_no,seen_ts,repo_id)
+             VALUES (?1,'alias',?2,?3,'open',?4,'merge-slot',?3,?5,?6)",
+            rusqlite::params![key, renamed, pr, branch, T0, repo_id],
+        ).unwrap();
+    }
+    db.conn()
+        .execute("UPDATE merge_train SET slot_no=NULL WHERE id=?1", [id])
+        .unwrap();
+    let hold = crate::merge::slots::Update {
+        hold: Some(crate::merge::slots::HoldEdit::Hold("wait".to_owned())),
+        ..Default::default()
+    };
+    crate::merge::slots::refresh(&db, KEY, 1, &hold, T0 + 1.0).unwrap();
+    for pr in [20, 21] {
+        let slot = crate::merge::slots::slot_of_no(&db, key, pr)
+            .unwrap()
+            .unwrap();
+        assert_eq!(slot.state.as_str(), "preparing");
+        assert!(
+            crate::merge::train::hold_blocker(&db, &slot)
+                .unwrap()
+                .unwrap()
+                .contains("held in another workspace")
+        );
+    }
+    crate::merge::slots::refresh(
+        &db,
+        KEY,
+        1,
+        &crate::merge::slots::Update {
+            hold: Some(crate::merge::slots::HoldEdit::Release),
+            ..Default::default()
+        },
+        T0 + 2.0,
+    )
+    .unwrap();
+    crate::merge::slots::event(
+        &db,
+        key,
+        20,
+        T0 + 3.0,
+        crate::merge::ecluse::LABELLED,
+        &format!("{HEAD20} queue"),
+    )
+    .unwrap();
+    let refused = crate::merge::slots::refresh(&db, KEY, 1, &hold, T0 + 4.0).unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("already handed this pull request off")
+    );
+}
+
+#[test]
 fn merging_a_held_carriage_outside_ends_its_train_and_keeps_the_output_fenced_after_repo_rename() {
     let s = Suite::new();
     let id = s.declared_from_ordered_slots();
@@ -687,6 +772,7 @@ fn a_train_never_carries_a_slot_of_another_repository() {
         KEY,
         &crate::merge::train::NewTrain {
             repo: REPO,
+            repo_id: None,
             base: "main",
             driver: ANN,
             branch: None,

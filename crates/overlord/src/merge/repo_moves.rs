@@ -27,6 +27,17 @@ const CARRIED: &str = "workspace=?1 AND repo=lower(?2)
 
 /// Identity for side-effect fences. Use the slot's attached link first, then a single known repository in this
 /// workspace. An unobserved repository uses its name until `adopt_repo` stamps the first known ID.
+pub(super) fn fence_repo_expr(workspace: &str, repo: &str, slot: &str) -> String {
+    format!("coalesce(
+        (SELECT 'id:' || repo_id FROM task_links
+         WHERE workspace={workspace} AND repo=lower({repo}) AND slot_no={slot} AND repo_id IS NOT NULL LIMIT 1),
+        (SELECT 'id:' || min(repo_id) FROM task_links
+         WHERE workspace={workspace} AND repo=lower({repo}) HAVING count(DISTINCT repo_id)=1),
+        (SELECT 'id:' || min(repo_id) FROM task_links
+         WHERE repo=lower({repo}) HAVING count(DISTINCT repo_id)=1),
+        lower({repo}))")
+}
+
 pub(super) fn fence_repo(
     db: &Db,
     key: &str,
@@ -34,12 +45,7 @@ pub(super) fn fence_repo(
     slot_no: Option<i64>,
 ) -> Result<String, Error> {
     Ok(db.conn().query_row(
-        "SELECT coalesce(
-            (SELECT 'id:' || repo_id FROM task_links
-             WHERE workspace=?1 AND repo=lower(?2) AND slot_no=?3 AND repo_id IS NOT NULL LIMIT 1),
-            (SELECT 'id:' || min(repo_id) FROM task_links
-             WHERE workspace=?1 AND repo=lower(?2) HAVING count(DISTINCT repo_id)=1),
-            lower(?2))",
+        &format!("SELECT {}", fence_repo_expr("?1", "?2", "?3")),
         params![key, repo, slot_no],
         |r| r.get(0),
     )?)
@@ -87,7 +93,9 @@ fn stamp_fences_in(db: &Db, key: &str, repo: &str, id: i64) -> Result<(), Error>
     // The rejection event refers to the attempt's row id. Rewrite the attempt without duplicating it.
     db.conn().execute(
             "UPDATE merge_event SET detail='id:' || ?3 || substr(detail, length(?2)+1)
-             WHERE workspace=?1 AND (
+             WHERE (workspace=?1 OR NOT EXISTS (
+                 SELECT 1 FROM task_links l WHERE l.workspace=merge_event.workspace AND l.repo=lower(?2)
+                   AND l.repo_id IS NOT NULL AND l.repo_id<>?3)) AND (
                  (kind IN ('held-train-retired-pr','land-dispatched','ecluse-admission-attempt','ecluse-ambiguous-admission-withdrawn')
                     AND substr(detail,1,length(?2)+1)=lower(?2) || '#')
                  OR (kind='held-train-retired-branch' AND substr(detail,1,length(?2)+1)=lower(?2) || ' '))",

@@ -1056,6 +1056,7 @@ mod tests {
             KEY,
             &crate::merge::train::NewTrain {
                 repo: REPO,
+                repo_id: None,
                 base: "main",
                 driver: "Bob",
                 branch: Some("train/i"),

@@ -274,6 +274,7 @@ pub fn rename_driver_in(
 #[derive(Debug, Clone, Copy)]
 pub struct NewTrain<'a> {
     pub repo: &'a str,
+    pub repo_id: Option<i64>,
     pub base: &'a str,
     pub driver: &'a str,
     pub branch: Option<&'a str>,
@@ -291,6 +292,7 @@ pub fn declare_train(
 ) -> Result<(Train, Vec<Slot>), Error> {
     let NewTrain {
         repo,
+        repo_id,
         base,
         driver,
         branch,
@@ -327,7 +329,7 @@ pub fn declare_train(
             carried.push(s);
         }
         let taken = register_carried(db, key, &row, &carried, true, now)?;
-        super::holds::record_declared_branch_in(db, &row, branch, &taken, now)?;
+        super::holds::record_declared_branch_in(db, &row, branch, repo_id, &taken, now)?;
         Ok((row, taken))
     })
 }

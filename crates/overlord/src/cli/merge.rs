@@ -1702,6 +1702,13 @@ fn slot_numbers(texts: Option<&[String]>) -> Result<Vec<i64>, Error> {
 
 /// `merge train declare`: record a train on a repository's base before its own pull request exists.
 async fn train_declare(mut ctx: Ctx) -> Result<Output, Error> {
+    #[derive(serde::Serialize)]
+    struct Declared {
+        #[serde(flatten)]
+        train: crate::merge::train::TrainView,
+        branch: String,
+    }
+
     let k = Keyed::of(&mut ctx)?;
     let notify = RpcNotify::new(ctx.rpc()?);
     let repo_arg = ctx.args.str("repo").map(str::to_owned);
@@ -1723,12 +1730,9 @@ async fn train_declare(mut ctx: Ctx) -> Result<Output, Error> {
     let repo = target_repo(&k.db, &ctx.exec, &k.key, repo_arg, &ctx.inputs).await?;
     let github = DaemonGithub::shared(&ctx.env);
     merge_auth(&k.db, &ctx.exec, &github, &k.key, &repo).await?;
-    let (repo, base) = if let Some(base) = base_arg {
-        (repo, base)
-    } else {
-        let facts = read_repo_now(&k.db, &ctx.exec, &github, &k.key, &repo).await?;
-        (facts.repo, facts.default_branch)
-    };
+    let facts = read_repo_now(&k.db, &ctx.exec, &github, &k.key, &repo).await?;
+    let repo = facts.repo;
+    let base = base_arg.unwrap_or(facts.default_branch);
     let driver = driver_arg.unwrap_or_else(|| caller.clone());
     // A session declares its own train; naming another driver is the main session's or the orchestrator's.
     if driver != caller {
@@ -1746,6 +1750,7 @@ async fn train_declare(mut ctx: Ctx) -> Result<Output, Error> {
         &k.key,
         &NewTrain {
             repo: &repo,
+            repo_id: Some(facts.id),
             base: &base,
             driver: &driver,
             branch: branch.as_deref(),
@@ -1769,9 +1774,11 @@ async fn train_declare(mut ctx: Ctx) -> Result<Output, Error> {
             tell_worker(&k.db, &notify, s, Some(&caller), &body).await,
         );
     }
+    let branch = crate::merge::train::declared_branch(&k.db(), &train)?
+        .ok_or_else(|| Error::internal(format!("train {} has no output binding", train.id)))?;
     let body = format!(
-        "{caller} declared the merge train `{}` on {repo} {base}: it carries {} and has no pull request yet. It \
-         becomes live when {driver} attaches its pull request to a slot.",
+        "{caller} declared the merge train `{}` on {repo} {base}: it carries {} and has no pull request yet. \
+         {driver} builds it on `{branch}` and attaches its pull request to a slot.",
         train.name(),
         if slots.is_empty() {
             "nothing yet".to_owned()
@@ -1787,8 +1794,10 @@ async fn train_declare(mut ctx: Ctx) -> Result<Output, Error> {
         "merge train declare: orchestrator",
         tell_train_orchestrator(&k.db, &notify, &train, Some(&caller), &body).await,
     );
-    let out = train_view(&k.db(), &k.key, &train, ctx.now)?;
-    crate::cli::json(out)
+    crate::cli::json(Declared {
+        train: train_view(&k.db(), &k.key, &train, ctx.now)?,
+        branch,
+    })
 }
 
 /// `merge train end`: end a train nothing will finish; what it carried goes back to the queue on its own heads.
