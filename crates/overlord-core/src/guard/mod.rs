@@ -447,6 +447,10 @@ pub trait Probe {
     /// overlord's state directory as the session's environment names it (`OVERLORD_STATE_DIR`, else
     /// `~/.local/state/overlord`).
     fn state_dir(&self) -> Result<String, ProbeError>;
+    /// The state directory on the filesystem where the command will run, if the probe can identify it.
+    fn execution_state_dir(&self) -> Result<Option<String>, ProbeError> {
+        self.state_dir().map(Some)
+    }
     /// Whether a plain `git push` to `branch` (its short name) of `repo` (`owner/name`) may run: the workspace's
     /// `guard.push` level, and the authorisation an ask stored for that branch and the calling session, read at each
     /// check. The default (`on`) refuses it.

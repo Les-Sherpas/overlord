@@ -33,13 +33,16 @@ pub fn launch_store_paths<'a>(
         if name != SESSION_HOST_STORE && name.strip_suffix(".tmp") != Some(SESSION_HOST_STORE) {
             continue;
         }
+        let Some(state) = probe.execution_state_dir()? else {
+            return Ok(None);
+        };
         let home = if path.starts_with("~/") {
             probe.env("HOME")?
         } else {
             None
         };
         let path = resolve(cwd, &tilde(path, home.as_deref()));
-        if path == resolve(&resolve(cwd, &probe.state_dir()?), name) {
+        if path == resolve(&resolve(cwd, &state), name) {
             return Ok(Some(Hit {
                 rule: Rule::SessionHostReach,
                 matched: SESSION_HOST_STORE.to_owned(),
