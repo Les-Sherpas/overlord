@@ -60,7 +60,8 @@ fn exact_link(
         crate::merge::slots::link_settled_by_slot_sql!(),
         " AND (p.slot_no IS NULL OR (q.state<>'cancelled' AND q.head_sha=p.checks_head))
                   AND EXISTS (SELECT 1 FROM task_link_checks c WHERE c.workspace=p.workspace
-                     AND c.link_id=p.link_id AND c.head=p.checks_head)
+                     AND c.link_id=p.link_id GROUP BY c.link_id
+                     HAVING min(c.head)=p.checks_head AND max(c.head)=p.checks_head)
                   THEN p.checks_head END,
              CASE WHEN p.state='merged' AND EXISTS (SELECT 1 FROM task_link_trunk_checks c
                      WHERE c.workspace=p.workspace AND c.link_id=p.link_id AND c.kind='main'

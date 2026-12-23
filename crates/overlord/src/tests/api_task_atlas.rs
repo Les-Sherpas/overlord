@@ -617,6 +617,19 @@ async fn distinct_merge_check_release_slack_and_unknown_records_never_share_by_l
     w.own_pr("a", Some(21));
     let native = w.card_with("a", "pr-merged", None, None, "Ann");
     let catalog = w.catalog_merge("b");
+    let mixed_url = "https://github.com/Atlas-Example/Imaginary/pull/42";
+    let mixed = w.card(
+        "a",
+        "probe:pr-merged",
+        &json!({"pr": mixed_url}).to_string(),
+    );
+    let owner_scoped = w.catalog_merge("a");
+    w.db.conn()
+        .execute(
+            "UPDATE blockers SET owner='user' WHERE id=?1",
+            [owner_scoped],
+        )
+        .unwrap();
     let pinned = w.card_with(
         "a",
         "pr-checks-done",
@@ -663,6 +676,8 @@ async fn distinct_merge_check_release_slack_and_unknown_records_never_share_by_l
     for (id, case) in [
         (native, "pr_merged"),
         (catalog, "catalog_pr_merged"),
+        (mixed, "catalog_pr_merged"),
+        (owner_scoped, "catalog_pr_merged"),
         (pinned, "pr_checks_done"),
         (tag, "release_tag"),
         (slack_one, "slack_reply"),
@@ -676,6 +691,11 @@ async fn distinct_merge_check_release_slack_and_unknown_records_never_share_by_l
         assert_eq!(binding["condition"]["case"], case);
     }
     assert_eq!(binding_for(&first, pinned).1["condition"]["head"], HEAD);
+    assert_eq!(
+        binding_for(&first, mixed).1["condition"]["target"],
+        mixed_url
+    );
+    assert_eq!(binding_for(&first, mixed).1["provenance"]["url"], PR);
     for id in [custom_a, custom_b] {
         assert_eq!(binding_for(&first, id).1["phase"], "pending_review");
     }
@@ -702,7 +722,15 @@ async fn distinct_merge_check_release_slack_and_unknown_records_never_share_by_l
             .iter()
             .any(|b| b["blockage_key"] == pinned_source)
     );
-    for id in [native, catalog, tag, slack_one, slack_two] {
+    for id in [
+        native,
+        catalog,
+        mixed,
+        owner_scoped,
+        tag,
+        slack_one,
+        slack_two,
+    ] {
         assert_eq!(binding_for(&first, id).0, binding_for(&changed, id).0);
     }
     assert!(

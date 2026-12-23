@@ -22734,7 +22734,7 @@
           },
           {
             "type": "object",
-            "description": "An authorized limit was exceeded. No partial data or counts are returned.",
+            "description": "An authorized limit was exceeded (including a stored routing key over 1,024 UTF-8 bytes).\nNo partial data or counts are returned.",
             "required": [
               "workspace",
               "as_of",

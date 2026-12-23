@@ -29,7 +29,8 @@ pub(super) enum AtlasResponse {
         coverage: AtlasCoverage,
         vocab: AtlasVocabulary,
     },
-    /// An authorized limit was exceeded. No partial data or counts are returned.
+    /// An authorized limit was exceeded (including a stored routing key over 1,024 UTF-8 bytes).
+    /// No partial data or counts are returned.
     OverLimit {
         workspace: String,
         #[schema(format = DateTime)]

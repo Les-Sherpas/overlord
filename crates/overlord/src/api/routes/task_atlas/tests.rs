@@ -11,6 +11,7 @@ use super::{BoundedJson, BuildError, Visibility, read_snapshot};
 use crate::store::task_link_checks::{self, TrunkCiKind};
 use crate::store::tickets::{self, NewTicket};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
+use crate::store::{blockers, task_deps};
 use std::io::Write as _;
 
 const KEY: &str = "/atlas/synthetic";
@@ -358,6 +359,23 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
 
     db.conn()
         .execute(
+            "INSERT INTO task_link_checks (workspace,link_id,head,name,state,url,since)
+          VALUES (?1,4,?2,'Synthetic old-head check','pass','',?3)",
+            (KEY, OTHER_HEAD, NOW),
+        )
+        .unwrap();
+    let mixed = snapshot(&db, Visibility::OWNER);
+    assert_eq!(
+        refs(&mixed)[0]["phase"],
+        "queue",
+        "mixed branch heads cannot produce a branch reference"
+    );
+    assert_eq!(refs(&mixed).as_array().unwrap().len(), 1);
+    assert_eq!(mixed["topology_revision"], branch["topology_revision"]);
+    task_link_checks::record(&db, KEY, 4, HEAD, &checks, NOW).unwrap();
+
+    db.conn()
+        .execute(
             "UPDATE merge_slot SET head_sha=?2 WHERE workspace=?1 AND slot_no=1",
             (KEY, OTHER_HEAD),
         )
@@ -422,6 +440,112 @@ fn the_byte_writer_caps_actual_utf8_and_json_escaping_instead_of_character_count
         }
     }
     assert!(encoded.len() > value.chars().count());
+}
+
+fn unconfirmed_wake(db: &Db, id: i64, waiter: &str) {
+    db.conn().execute(
+        "INSERT INTO task_link_wakes (card_id,workspace,slug,incarnation,epoch,session,state,terminal_ts)
+         SELECT ?2,s.workspace,s.slug,i.incarnation,i.epoch,s.session,'unconfirmed',?4
+           FROM subjects s JOIN ticket_assignments i USING (workspace,slug)
+          WHERE s.workspace=?1 AND s.slug=?3",
+        (KEY, id, waiter, NOW),
+    ).unwrap();
+}
+
+#[test]
+fn failed_wakes_preserve_the_snapshot_without_disclosing_a_hidden_ticket_watch_outcome() {
+    const WATCH: i64 = 20;
+    let db = world();
+    task(&db, "waiting", Some("Worker"), false, OLDER);
+    task(&db, "visible-prerequisite", None, false, OLDER);
+    task(&db, "watch-target", None, false, OLDER);
+    let dep = task_deps::declare(
+        &db,
+        KEY,
+        "waiting",
+        "visible-prerequisite",
+        "synthetic gate",
+        "Worker",
+        OLDER,
+    )
+    .unwrap();
+    assert!(task_deps::resolve(&db, KEY, "waiting", "visible-prerequisite", "user", NOW).unwrap());
+    unconfirmed_wake(&db, dep.card_id, "waiting");
+
+    row(
+        &db,
+        WATCH,
+        "waiting",
+        "probe:ticket-closed",
+        r#"{"ticket":"watch-target"}"#,
+    );
+    tickets::close(&db, KEY, "watch-target", "user", "invented close", NOW).unwrap();
+    assert!(blockers::clear(&db, KEY, WATCH, "overlord", "held", NOW).unwrap());
+    unconfirmed_wake(&db, WATCH, "waiting");
+
+    let visible = snapshot(&db, Visibility::OWNER);
+    let annotations = visible["annotations"].as_array().unwrap();
+    assert_eq!(annotations.len(), 2);
+    assert!(
+        annotations
+            .iter()
+            .all(|note| note["delivery"] == "unconfirmed" && note["direction"] == "none")
+    );
+    assert!(annotations.iter().any(|note| note["outcome"] == "held"));
+    assert!(pairs(&visible, false).is_empty());
+
+    let hide_target = Visibility {
+        task: &|slug| slug != "watch-target",
+        ..Visibility::OWNER
+    };
+    let hidden = snapshot(&db, hide_target);
+    assert_eq!(hidden["annotations"].as_array().unwrap().len(), 1);
+    assert_eq!(hidden["annotations"][0]["delivery"], "unconfirmed");
+    assert_ne!(hidden["annotations"][0]["outcome"], "held");
+
+    let hide_first_alert = || Visibility {
+        record: &|_, id| id != 21,
+        ..Visibility::OWNER
+    };
+    for alert in [21, 22] {
+        db.conn().execute(
+            "INSERT INTO blockers (id,workspace,slug,kind,name,target,prose,raised_by,raised_ts,cleared_ts)
+             VALUES (?2,?1,'waiting','broken-infra','wait-wake-failed',CAST(?3 AS TEXT),'synthetic alert','overlord',?4,?4)",
+            (KEY, alert, WATCH, NOW),
+        ).unwrap();
+        let scoped = snapshot(&db, hide_first_alert());
+        if alert == 21 {
+            assert_eq!(
+                scoped, visible,
+                "a hidden acknowledgement cannot suppress a visible receipt"
+            );
+        } else {
+            assert_eq!(
+                scoped, hidden,
+                "a visible acknowledgement still clears its receipt after a hidden one"
+            );
+        }
+    }
+
+    db.conn()
+        .execute(
+            "UPDATE subjects SET session=NULL WHERE workspace=?1 AND slug='waiting'",
+            [KEY],
+        )
+        .unwrap();
+    assert_eq!(snapshot(&db, Visibility::OWNER)["annotations"], json!([]));
+}
+
+#[test]
+fn an_oversized_exact_routing_key_returns_the_typed_limit_not_unavailable() {
+    let db = world();
+    let valid = "x".repeat(1024);
+    task(&db, &valid, None, false, OLDER);
+    assert!(keys(&snapshot(&db, Visibility::OWNER)).contains_key(valid.as_str()));
+    task(&db, &(valid + "x"), None, false, OLDER);
+    let over = snapshot(&db, Visibility::OWNER);
+    assert_eq!(over["kind"], "over_limit");
+    assert!(over.get("tasks").is_none());
 }
 
 #[test]

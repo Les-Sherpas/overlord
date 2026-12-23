@@ -80,8 +80,8 @@ pub(super) enum BlockageIdentity<'a> {
 
 #[derive(Default)]
 struct LaneSlugs {
-    pending: Vec<String>,
-    nonpending: Vec<String>,
+    pending: Vec<(f64, String)>,
+    nonpending: Vec<(f64, String)>,
 }
 
 type Pair = (String, String);
@@ -181,13 +181,14 @@ impl<'a> Projection<'a> {
         Ok(())
     }
 
-    /// Select only the fields Atlas can use. The task's stored project is membership, never a filter or edge.
+    /// Stream in indexed workspace/slug order so the task cap does not require sorting the whole workspace.
+    /// Only admitted FIFO members need creation order. Project is membership, never a filter or edge.
     pub(super) fn read_tasks(&mut self, db: &Db) -> Result<(), BuildError> {
         let mut stmt = db.conn().prepare(
             "SELECT s.slug,s.id,s.title,s.project,s.session,s.pending_brief IS NOT NULL,
-                    a.incarnation,a.epoch
+                    a.incarnation,a.epoch,s.created_ts
                FROM subjects s LEFT JOIN ticket_assignments a ON a.workspace=s.workspace AND a.slug=s.slug
-              WHERE s.workspace=?1 AND s.closed_ts IS NULL ORDER BY s.created_ts,s.slug",
+              WHERE s.workspace=?1 AND s.closed_ts IS NULL ORDER BY s.slug",
         )?;
         let mut rows = stmt.query([self.workspace])?;
         let mut queues: BTreeMap<String, LaneSlugs> = BTreeMap::new();
@@ -219,10 +220,11 @@ impl<'a> Projection<'a> {
                 && (self.visibility.lane)(session)
             {
                 let queue = queues.entry(session.to_owned()).or_default();
+                let member = (row.get(8)?, slug.clone());
                 if row.get(5)? {
-                    queue.pending.push(slug.clone());
+                    queue.pending.push(member);
                 } else {
-                    queue.nonpending.push(slug.clone());
+                    queue.nonpending.push(member);
                 }
             }
             self.facts.insert(
@@ -235,28 +237,39 @@ impl<'a> Projection<'a> {
             );
         }
         for queue in queues.into_values() {
-            self.add_lane(&queue)?;
+            self.add_lane(queue)?;
         }
         Ok(())
     }
 
-    fn add_lane(&mut self, lane: &LaneSlugs) -> Result<(), BuildError> {
-        let Some(first) = lane.pending.first() else {
+    fn add_lane(&mut self, mut lane: LaneSlugs) -> Result<(), BuildError> {
+        if lane.pending.is_empty() {
+            return Ok(());
+        }
+        let by_creation = |(a, a_slug): &(f64, String), (b, b_slug): &(f64, String)| {
+            a.partial_cmp(b)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| a_slug.cmp(b_slug))
+        };
+        lane.pending.sort_unstable_by(by_creation);
+        lane.nonpending.sort_unstable_by(by_creation);
+        let Some((_, first)) = lane.pending.first() else {
             return Ok(());
         };
         // Same predicate as store::task_deps::prevents_start_sql: previous visible pending sibling, and every
         // visible nonpending sibling before the first. These are literal gates even if other siblings are hidden.
         self.charge(lane.pending.len() + lane.nonpending.len())?;
-        for blocker in &lane.nonpending {
+        for (_, blocker) in &lane.nonpending {
             self.add_gate(blocker, first)?;
         }
-        for (prerequisite, waiter) in lane.pending.iter().zip(lane.pending.iter().skip(1)) {
+        for ((_, prerequisite), (_, waiter)) in lane.pending.iter().zip(lane.pending.iter().skip(1))
+        {
             self.add_gate(prerequisite, waiter)?;
         }
-        let keys = |slugs: &[String]| {
+        let keys = |slugs: &[(f64, String)]| {
             slugs
                 .iter()
-                .filter_map(|slug| self.task(slug).map(|task| task.task_key.clone()))
+                .filter_map(|(_, slug)| self.task(slug).map(|task| task.task_key.clone()))
                 .collect()
         };
         self.lanes.push(AtlasLane {
@@ -453,7 +466,10 @@ fn text<'a>(row: &'a Row<'_>, index: usize) -> Result<Option<&'a str>, BuildErro
 }
 
 fn exact_key(text: &str) -> Result<String, BuildError> {
-    if text.is_empty() || text.len() > MAX_KEY_BYTES || text.chars().any(char::is_control) {
+    if text.len() > MAX_KEY_BYTES {
+        return Err(BuildError::OverLimit);
+    }
+    if text.is_empty() || text.chars().any(char::is_control) {
         return Err(BuildError::Unavailable);
     }
     Ok(text.to_owned())
