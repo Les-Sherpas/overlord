@@ -1520,6 +1520,98 @@ async fn owner_check_reader(w: &World) -> Value {
     })
 }
 
+#[tokio::test]
+async fn the_owner_reader_never_captures_orphan_branch_checks_before_the_new_links_first_poll() {
+    const MIRROR: &str = "https://github.com/atlas-example/mirror/pull/42";
+    let w = World::new();
+    w.ticket("old", "Invented prior owner", None, None);
+    w.own_pr("old", None);
+    let link = task_links::link_of_pr(&w.db, KEY, "atlas-example/imaginary", 42, Some(702))
+        .unwrap()
+        .unwrap();
+    let failed = check(CheckState::Fail, "Synthetic prior repository");
+    task_link_checks::record(&w.db, KEY, link, BRANCH_HEAD, &[failed], T0).unwrap();
+    tickets::remove(&w.db, KEY, "old").unwrap();
+    assert!(
+        task_link_checks::checks_of(&w.db, KEY, link)
+            .unwrap()
+            .is_some()
+    );
+
+    w.ticket("a", "Invented replacement owner", None, None);
+    w.ticket("b", "Invented dependent", None, None);
+    task_links::upsert(
+        &w.db,
+        KEY,
+        &task_links::Row {
+            slug: "a",
+            repo: "atlas-example/mirror",
+            pr: 42,
+            state: PrState::Open,
+            head: "feat/mirror",
+            how: How::Branch,
+            slot_no: None,
+            repo_id: Some(703),
+        },
+        T0,
+    )
+    .unwrap();
+    assert_eq!(
+        task_links::link_of_pr(&w.db, KEY, "atlas-example/mirror", 42, Some(703)).unwrap(),
+        Some(link)
+    );
+    let wait = w.card("b", "probe:pr-merged", &json!({"pr": MIRROR}).to_string());
+    let captured = owner_check_reader(&w).await;
+    assert_eq!(captured["links"][0]["url"], MIRROR);
+    assert_eq!(captured["links"][0]["checks"]["head"], Value::Null);
+    assert_eq!(captured["links"][0]["checks"]["fail"], json!([]));
+
+    task_link_checks::record(
+        &w.db,
+        KEY,
+        link,
+        BRANCH_HEAD,
+        &[check(CheckState::Pending, "Synthetic mirror check")],
+        NOW,
+    )
+    .unwrap();
+    let atlas = w.snapshot(KEY).await;
+    let refs = &binding_for(&atlas, wait).1["ci_refs"];
+    assert_eq!(refs[0]["phase"], "branch");
+    assert_eq!(refs[0]["link_id"], link);
+    assert_eq!(refs[0]["sha"], BRANCH_HEAD);
+    assert_eq!(refs[0]["owner_display_id"], captured["id"]);
+    let fresh = owner_check_reader(&w).await;
+    assert_eq!(fresh["links"][0]["checks"]["head"], BRANCH_HEAD);
+    assert_eq!(fresh["links"][0]["checks"]["pending"], 1);
+}
+
+#[tokio::test]
+async fn rule_warnings_keep_receipt_like_names_without_fabricating_deliveries() {
+    let w = World::new();
+    w.ticket("a", "Invented rule owner", None, None);
+    w.db.conn().execute(
+        "INSERT INTO blockers (id,workspace,slug,kind,name,prose,raised_by,raised_ts)
+         VALUES (1,?1,'a','rule','wait-wake-failed','Synthetic rule one','user',?2),
+                (2,?1,'a','rule','handoff-wake-unconfirmed','Synthetic rule two','user',?2),
+                (3,?1,'a','broken-infra','wait-wake-failed','Synthetic derived failure','overlord',?2),
+                (4,?1,'a','broken-infra','handoff-wake-unconfirmed','Synthetic derived handoff','overlord',?2)",
+        (KEY, T0),
+    ).unwrap();
+    let value = w.snapshot(KEY).await;
+    assert_eq!(value["coverage"], "complete");
+    let annotations = list(&value, "annotations");
+    assert_eq!(annotations.len(), 2);
+    let ids = annotations
+        .iter()
+        .map(|one| {
+            assert_eq!(one["reason"], "warning");
+            one["read_ref"]["id"].as_str().unwrap()
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(ids, BTreeSet::from(["B1", "B2"]));
+}
+
 fn domain_rows(db: &Db) -> String {
     db.conn().query_row(
         "SELECT json_array(

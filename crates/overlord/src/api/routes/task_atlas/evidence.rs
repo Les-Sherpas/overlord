@@ -237,7 +237,9 @@ fn read_cards(db: &Db, projection: &mut Projection<'_>) -> Result<(), BuildError
             BlockerKind::Rule | BlockerKind::BrokenInfra | BlockerKind::BrokenAgent => {
                 // Delivery alerts are themselves derived from the exact receipts read below. They may outlive
                 // reassignment or pruning temporarily and cannot be used as evidence in their own right.
-                if matches!(name, WAIT_WAKE_FAILED | HANDOFF_WAKE_UNCONFIRMED) {
+                if kind == BlockerKind::BrokenInfra
+                    && matches!(name, WAIT_WAKE_FAILED | HANDOFF_WAKE_UNCONFIRMED)
+                {
                     continue;
                 }
                 let read_ref = Some(projection.blocker_ref(id));

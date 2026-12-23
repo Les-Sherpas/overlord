@@ -295,8 +295,8 @@ pub fn checks_of(
     Ok(fold_checks(rows)?.remove(&link_id))
 }
 
-/// [`checks_of`] for every link of the tasks `slugs` of workspace `key` that has checks, by link: one read where a
-/// surface lists many tasks.
+/// Branch checks of the requested tasks, joined to each current link's observed head.
+/// An unobserved replacement link must not expose rows orphaned by its predecessor.
 pub fn checks_of_tasks(
     db: &Db,
     key: &str,
@@ -304,8 +304,9 @@ pub fn checks_of_tasks(
 ) -> Result<HashMap<i64, (String, Vec<LinkCheck>)>, Error> {
     let slugs_json = serde_json::to_string(slugs).map_err(Error::internal)?;
     let mut stmt = db.conn().prepare(&format!(
-        "{CHECK_ROW_SQL} WHERE workspace=?1 AND link_id IN (SELECT p.link_id FROM task_links p WHERE p.workspace=?1
-           AND p.slug IN (SELECT value FROM json_each(?2))) ORDER BY link_id, name"
+        "{CHECK_ROW_SQL} WHERE workspace=?1 AND (link_id, head) IN (
+            SELECT p.link_id, p.checks_head FROM task_links p WHERE p.workspace=?1
+              AND p.slug IN (SELECT value FROM json_each(?2))) ORDER BY link_id, name"
     ))?;
     let rows = stmt.query_map(params![key, slugs_json], check_row)?;
     fold_checks(rows)

@@ -1003,7 +1003,11 @@ fn ordinary_failure_delivery_requires_a_visible_exact_alert() {
     alert(31, KEY, "other-task", "broken-infra", "20");
     alert(32, OTHER_WORKSPACE, "waiting", "broken-infra", "20");
     alert(33, KEY, "waiting", "rule", "20");
-    assert_eq!(snapshot(&db, Visibility::OWNER)["annotations"], json!([]));
+    let wrong = snapshot(&db, Visibility::OWNER);
+    let annotations = wrong["annotations"].as_array().unwrap();
+    assert_eq!(annotations.len(), 1);
+    assert_eq!(annotations[0]["reason"], "warning");
+    assert_eq!(annotations[0]["read_ref"]["id"], "B33");
 
     alert(38, KEY, "waiting", "broken-infra", "21");
     alert(39, KEY, "waiting", "broken-infra", "20");
@@ -1026,6 +1030,7 @@ fn ordinary_failure_delivery_requires_a_visible_exact_alert() {
     let annotations = sample["annotations"].as_array().unwrap();
     let deliveries: Vec<_> = annotations
         .iter()
+        .filter(|note| note["reason"] == "delivery")
         .map(|note| (note["delivery"].as_str(), note["outcome"].as_str()))
         .collect();
     assert_eq!(
