@@ -544,6 +544,7 @@ async fn set_thinking(
     let Some(rec) = find_session(&call.deps.db(), &name, project.as_deref())? else {
         return Err(Error::NotFound(format!("no session {}", repr(&name))).into());
     };
+    let _guard = lock_model(&call.deps.env, &rec.workspace, &rec.name).await?;
     let command = AgentCommand::SetThinkingLevel {
         level: wire_name(&body.level),
     };
