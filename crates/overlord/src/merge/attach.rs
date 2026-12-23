@@ -418,10 +418,6 @@ fn record_attached(
     };
     db.tx(|_| {
         let attached = super::slots::attach(&db, key, slot_no, &head, now)?;
-        super::train::refuse_retired_attachment(&db, &attached, &read.branch)?;
-        if let Some(reason) = attached.hold.as_deref() {
-            super::train::member_held_in(&db, &attached, reason, now)?;
-        }
         task_links::attach_link(
             &db,
             key,
@@ -438,6 +434,10 @@ fn record_attached(
             },
             now,
         )?;
+        super::train::refuse_retired_attachment(&db, &attached, &read.branch)?;
+        if let Some(reason) = attached.hold.as_deref() {
+            super::train::member_held_in(&db, &attached, reason, now)?;
+        }
         // A declared train adopts its driver's pull request, keeping its id and the carriages recorded under it.
         if !read.carries.is_empty() || super::train::declared_output(&db, &attached, &read.branch)?
         {

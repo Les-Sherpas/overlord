@@ -22,6 +22,7 @@ pub fn ensure_train_of_slot(db: &Db, key: &str, slot: &Slot, now: f64) -> Result
     if super::holds::retired_slot(db, slot)? {
         return Err(Error::refused(super::holds::RETIRED));
     }
+    super::carried::refuse_carried_train(db, key, slot.slot_no)?;
     // The slot's own train, else the train of its pull request: a pull request that comes back on a new slot (the
     // old one cancelled, or closed and reopened) is the same train, and `merge_train_pr` allows one row per pull request.
     if let Some(row) = train_matching_slot(db, key, slot)? {
@@ -101,6 +102,7 @@ pub fn attach_in(
     pr: i64,
     now: f64,
 ) -> Result<bool, Error> {
+    super::carried::refuse_carried_train(db, key, slot_no)?;
     let declared = assembling_of(db, key, repo, base, session)?;
     let adopted = db.conn().execute(
         &format!(
@@ -111,22 +113,20 @@ pub fn attach_in(
         ),
         params![pr, slot_no, now, key, repo, base, session],
     )?;
-    if adopted > 0 {
-        if let Some(train) = declared {
-            let carried: Vec<i64> = members_of_train(db, key, train.id)?
-                .iter()
-                .map(|m| m.slot_no)
-                .collect();
-            drop_carried_depends(db, key, slot_no, &carried, now)?;
-            if let Some(attached) = slot_of_no(db, key, slot_no)?
-                && super::hold_blocker(db, &attached)?.is_some()
-                && super::holds::land_dispatched(db, &attached)?
-            {
-                return Err(Error::refused(format!(
-                    "{} already entered a landing lane: the held declaration needs a new pull request",
-                    attached.name()
-                )));
-            }
+    if let Some(declared) = declared.filter(|_| adopted > 0) {
+        let carried: Vec<i64> = members_of_train(db, key, declared.id)?
+            .iter()
+            .map(|m| m.slot_no)
+            .collect();
+        drop_carried_depends(db, key, slot_no, &carried, now)?;
+        if let Some(attached) = slot_of_no(db, key, slot_no)?
+            && super::hold_blocker(db, &attached)?.is_some()
+            && super::holds::land_dispatched(db, &attached)?
+        {
+            return Err(Error::refused(format!(
+                "{} already entered a landing lane: the held declaration needs a new pull request",
+                attached.name()
+            )));
         }
         return Ok(true);
     }
@@ -276,6 +276,7 @@ pub struct NewTrain<'a> {
     pub repo: &'a str,
     pub base: &'a str,
     pub driver: &'a str,
+    pub branch: Option<&'a str>,
     pub slots: &'a [i64],
     pub note: Option<&'a str>,
 }
@@ -292,6 +293,7 @@ pub fn declare_train(
         repo,
         base,
         driver,
+        branch,
         slots: named,
         note,
     } = *new;
@@ -324,8 +326,8 @@ pub fn declare_train(
             };
             carried.push(s);
         }
-        super::holds::record_declared_branches_in(db, &row, now)?;
         let taken = register_carried(db, key, &row, &carried, true, now)?;
+        super::holds::record_declared_branch_in(db, &row, branch, &taken, now)?;
         Ok((row, taken))
     })
 }

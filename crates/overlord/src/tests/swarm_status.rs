@@ -335,6 +335,7 @@ fn declared_train(retired: bool) -> Fixture {
                 repo: "o/r",
                 base: "main",
                 driver: "Ann",
+                branch: Some("train/fix"),
                 slots: &[1, 2],
                 note: None,
             },

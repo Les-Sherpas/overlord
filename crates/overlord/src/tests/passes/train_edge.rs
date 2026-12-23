@@ -249,6 +249,7 @@ async fn a_carried_slot_whose_pull_request_opens_after_the_train_is_declared_att
             repo: MERGE_REPO,
             base: "main",
             driver: "Ann",
+            branch: Some("train/fix"),
             slots: &[2, 3],
             note: None,
         },

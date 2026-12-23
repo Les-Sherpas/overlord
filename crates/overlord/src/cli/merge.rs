@@ -1707,6 +1707,7 @@ async fn train_declare(mut ctx: Ctx) -> Result<Output, Error> {
     let repo_arg = ctx.args.str("repo").map(str::to_owned);
     let base_arg = ctx.args.str("base").map(str::to_owned);
     let driver_arg = ctx.args.str("driver").map(str::to_owned);
+    let branch = ctx.args.str("branch").map(str::to_owned);
     let note = ctx
         .args
         .str("note")
@@ -1747,6 +1748,7 @@ async fn train_declare(mut ctx: Ctx) -> Result<Output, Error> {
             repo: &repo,
             base: &base,
             driver: &driver,
+            branch: branch.as_deref(),
             slots: &slots,
             note: note.as_deref(),
         },

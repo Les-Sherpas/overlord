@@ -27,6 +27,8 @@ impl Suite {
                 &second.to_string(),
                 "--note",
                 "one stack for the crates",
+                "--branch",
+                "train/fix-two",
             ],
         );
         assert_eq!(declared.code, 0, "{}{}", declared.out, declared.err);
@@ -359,6 +361,7 @@ fn train_declaration_rolls_back_if_an_ordered_or_preparing_carriage_is_held() {
             repo: REPO,
             base: "main",
             driver: ANN,
+            branch: None,
             slots: &[first, held],
             note: None,
         };
@@ -513,6 +516,93 @@ fn a_held_drop_during_assembly_retires_its_output_even_without_carries_prose() {
     assert_eq!(s.slot(1).hold.as_deref(), Some("wait for approval"));
     assert_eq!(s.update(2, &["--ready"]).code, 0);
     assert_eq!(s.call(2).code, 0);
+    s.pr_body(REPO, 21, "OPEN", "main", HEAD3, "Ticket: fix-one\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#21")).unwrap()["headRefName"] =
+        json!("train/fix-one");
+    let other = s.order("fix-one", &["--branch", "train/fix-one"]).slot();
+    assert_eq!(
+        s.attach(other, 21).code,
+        0,
+        "another ticket's branch was not retired"
+    );
+}
+
+#[test]
+fn an_assembling_output_cannot_acknowledge_a_hold_after_handoff() {
+    let s = Suite::new();
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Ticket: fix-two\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
+    let own = s.order("fix-two", &["--branch", "train/fix-two"]).slot();
+    assert_eq!(s.attach(own, 20).code, 0);
+    crate::merge::slots::event(
+        &s.db(),
+        KEY,
+        own,
+        T0,
+        crate::merge::ecluse::LABELLED,
+        &format!("{HEAD20} queue"),
+    )
+    .unwrap();
+    let _ = s.declared_from_ordered_slots();
+    for no in [own, own + 1] {
+        let refused = s.update(no, &["--hold=true", "--reason", "wait for approval"]);
+        assert!(
+            refused
+                .error()
+                .contains("already handed this pull request off"),
+            "{}",
+            refused.out
+        );
+        assert!(s.slot(no).hold.is_none());
+    }
+}
+
+#[test]
+fn merging_a_held_carriage_outside_ends_its_train_and_keeps_the_output_fenced_after_repo_rename() {
+    let s = Suite::new();
+    let id = s.declared_from_ordered_slots();
+    let no = s.train_slot_adopting_the_declaration();
+    assert_eq!(
+        s.update(1, &["--hold=true", "--reason", "keep this out"])
+            .code,
+        0
+    );
+    let db = s.db();
+    let carriage = active_members(&db, KEY)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.slot_no == 1)
+        .unwrap();
+    assert!(crate::merge::train::carried_settled_outside(&db, KEY, &carriage, true, T0).unwrap());
+    assert_eq!(
+        train_of_id(&db, KEY, id).unwrap().unwrap().state,
+        TrainState::Ended
+    );
+    let repo_id = db
+        .conn()
+        .query_row(
+            "SELECT repo_id FROM task_links WHERE workspace=?1 AND slot_no=?2",
+            rusqlite::params![KEY, no],
+            |r| r.get::<_, i64>(0),
+        )
+        .unwrap();
+    let moved = crate::store::task_links::Moved {
+        repo_id,
+        to: "other/renamed".to_owned(),
+        deleted: false,
+    };
+    crate::merge::repo_moves::adopt_repo(&db, KEY, REPO, repo_id + 1, &[moved]).unwrap();
+    let slot = crate::merge::slots::slot_of_no(&db, KEY, no)
+        .unwrap()
+        .unwrap();
+    assert_eq!(slot.repo, "other/renamed");
+    assert!(
+        crate::merge::train::hold_blocker(&db, &slot)
+            .unwrap()
+            .unwrap()
+            .contains("train ended")
+    );
 }
 
 #[test]
@@ -599,6 +689,7 @@ fn a_train_never_carries_a_slot_of_another_repository() {
             repo: REPO,
             base: "main",
             driver: ANN,
+            branch: None,
             slots: &[foreign.slot_no],
             note: None,
         },

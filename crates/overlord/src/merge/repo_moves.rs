@@ -25,6 +25,26 @@ const CARRIED: &str = "workspace=?1 AND repo=lower(?2)
         AND EXISTS (SELECT 1 FROM task_links l WHERE l.workspace=merge_slot.workspace AND l.repo=lower(?2) AND l.repo_id=?3
                       AND (l.slot_no=merge_slot.slot_no OR (l.pr=merge_slot.pr AND l.slug=merge_slot.slug)))";
 
+/// Identity for side-effect fences. Use the slot's attached link first, then a single known repository in this
+/// workspace. An unobserved repository uses its name until `adopt_repo` stamps the first known ID.
+pub(super) fn fence_repo(
+    db: &Db,
+    key: &str,
+    repo: &str,
+    slot_no: Option<i64>,
+) -> Result<String, Error> {
+    Ok(db.conn().query_row(
+        "SELECT coalesce(
+            (SELECT 'id:' || repo_id FROM task_links
+             WHERE workspace=?1 AND repo=lower(?2) AND slot_no=?3 AND repo_id IS NOT NULL LIMIT 1),
+            (SELECT 'id:' || min(repo_id) FROM task_links
+             WHERE workspace=?1 AND repo=lower(?2) HAVING count(DISTINCT repo_id)=1),
+            lower(?2))",
+        params![key, repo, slot_no],
+        |r| r.get(0),
+    )?)
+}
+
 /// Make `repo` (any case) the name of GitHub repository `repo_id` among workspace `key`'s links. Each of `moved` is a
 /// repository that bore the name before ([`task_links::foreign_repo_ids`]) and the name it goes by now (else [`task_links::deleted_name`]): its
 /// links move there, with every merge slot carrying them (live ones too: a slot left under the name would put its pull
@@ -46,6 +66,12 @@ pub fn adopt_repo(
 ) -> Result<Vec<Stranded>, Error> {
     db.atomically(|| -> Result<Vec<Stranded>, Error> {
         let mut stranded = Vec::new();
+        // A pre-ID fence can only be promoted when the recorded links unambiguously identify its owner.
+        match moved {
+            [] => stamp_fences_in(db, key, repo, repo_id)?,
+            [old] => stamp_fences_in(db, key, repo, old.repo_id)?,
+            _ => {}
+        }
         for m in moved {
             stranded.extend(move_carried_slots_in(db, key, repo, m)?);
             move_pr_rows_in(db, key, repo, m)?;
@@ -55,6 +81,19 @@ pub fn adopt_repo(
         task_links::stamp_repo_id_in(db, key, repo, repo_id)?;
         Ok(stranded)
     })
+}
+
+fn stamp_fences_in(db: &Db, key: &str, repo: &str, id: i64) -> Result<(), Error> {
+    // The rejection event refers to the attempt's row id. Rewrite the attempt without duplicating it.
+    db.conn().execute(
+            "UPDATE merge_event SET detail='id:' || ?3 || substr(detail, length(?2)+1)
+             WHERE workspace=?1 AND (
+                 (kind IN ('held-train-retired-pr','land-dispatched','ecluse-admission-attempt','ecluse-ambiguous-admission-withdrawn')
+                    AND substr(detail,1,length(?2)+1)=lower(?2) || '#')
+                 OR (kind='held-train-retired-branch' AND substr(detail,1,length(?2)+1)=lower(?2) || ' '))",
+        params![key, repo, id],
+    )?;
+    Ok(())
 }
 
 fn move_attached_ci_targets(db: &Db, key: &str, repo: &str, m: &Moved) -> Result<(), Error> {

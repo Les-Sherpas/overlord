@@ -1141,6 +1141,7 @@ fn a_slot_riding_a_train_is_out_of_the_order_and_the_train_s_own_slot_is_in_it()
             repo: REPO,
             base: "main",
             driver: ANN,
+            branch: Some("train/fix"),
             slots: &[carried],
             note: None,
         },

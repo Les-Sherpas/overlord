@@ -6,7 +6,7 @@ use overlord_db::Db;
 use rusqlite::params;
 
 use super::holds::{RETIRED, carriage_hold, retired_slot};
-use super::rows::{carries_any, row_of_train};
+use super::rows::row_of_train;
 use super::{
     Member, Train, carrying_slot, ensure_train_of_slot, members_of_train, train_of_id,
     train_of_slot_no,
@@ -160,10 +160,11 @@ fn register_carried_in(
 }
 
 pub(super) fn refuse_carried_train(db: &Db, key: &str, slot_no: i64) -> Result<(), Error> {
-    if let Some(outer) = carrying_slot(db, key, slot_no)? {
+    if let Some(slot) = slot_of_no(db, key, slot_no)?
+        && super::holds::output_rides_train(db, &slot)?
+    {
         return Err(Error::refused(format!(
-            "slot #{slot_no} rides {} and cannot carry other slots: a train never carries a train",
-            outer.name()
+            "slot #{slot_no} or another slot for its pull request rides a train and cannot carry other slots: a train never carries a train",
         )));
     }
     Ok(())
@@ -256,7 +257,7 @@ fn refuse_uncarriable(db: &Db, key: &str, s: &Slot) -> Result<(), Error> {
             }
         }
     }
-    if carries_any(db, key, s.slot_no)? {
+    if super::holds::train_output(db, s)? {
         return Err(Error::refused(format!(
             "slot {} is a train itself: a train never carries a train",
             s.label()
@@ -313,7 +314,7 @@ fn end_member_in(
     now: f64,
 ) -> Result<(), Error> {
     db.atomically(|| {
-        if !matches!(outcome, "merged" | "merged-outside")
+        if outcome != "merged"
             && train_of_id(db, key, train_id)?.is_some_and(|t| t.state.is_open())
             && row_of_train(db, key, train_id, slot_no)?.is_some_and(|(active, _)| active)
             && departure_requires_end(db, key, slot_no)?
@@ -334,7 +335,7 @@ pub(super) fn departure_requires_end(db: &Db, key: &str, slot_no: i64) -> Result
     if let Some(slot) = slot_of_no(db, key, slot_no)? {
         return Ok(carriage_hold(db, &slot)?.is_some()
             || retired_slot(db, &slot)?
-            || carries_any(db, key, slot_no)?);
+            || super::holds::train_output(db, &slot)?);
     }
     Ok(false)
 }

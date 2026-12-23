@@ -533,12 +533,3 @@ pub fn assembling_of(
         )
         .optional()?)
 }
-
-/// Whether slot `slot_no` is a train carrying something: a slot whose pull request carries another is a train, never a
-/// carriage.
-pub(super) fn carries_any(db: &Db, key: &str, slot_no: i64) -> Result<bool, Error> {
-    let Some(row) = train_of_slot_no(db, key, slot_no)? else {
-        return Ok(false);
-    };
-    Ok(!members_of_train(db, key, row.id)?.is_empty())
-}

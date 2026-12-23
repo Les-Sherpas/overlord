@@ -121,21 +121,25 @@ fn a_carriage_cannot_become_a_train_and_legacy_nesting_cannot_land() {
     assert!(refused.error().contains("a train never carries a train"));
     assert!(train_of_pr(&s.db(), KEY, REPO, 10).unwrap().is_none());
 
-    let inner_slot = s.slot(inner);
     let db = s.db();
     db.tx(|_| {
-        let inner = crate::merge::train::ensure_train_of_slot(&db, KEY, &inner_slot, T0)?;
+        db.conn().execute(
+            "INSERT INTO merge_train (workspace, repo, base, driver, state, train_pr, slot_no, created_ts, updated_ts)
+             VALUES (?1,lower(?2),'main',?3,'live',10,?4,?5,?5)",
+            rusqlite::params![KEY, REPO, ANN, inner, T0],
+        )?;
+        let train_id = db.conn().last_insert_rowid();
         db.conn().execute(
             "INSERT INTO merge_train_member (workspace, repo, train_id, slot_no, pos, head_sha, added_ts)
              VALUES (?1,lower(?2),?3,?4,1,?5,?6)",
-            rusqlite::params![KEY, REPO, inner.id, leaf, HEAD2, T0],
+            rusqlite::params![KEY, REPO, train_id, leaf, HEAD2, T0],
         )?;
         Ok::<_, overlord_core::Error>(())
     }).unwrap();
     let refused = s.update(outer, &["--ready"]);
     assert!(refused.error().contains("carries another train"));
     let refused = s.update(leaf, &["--hold=true", "--reason", "wait for approval"]);
-    assert!(refused.error().contains("a train never carries a train"));
+    assert!(refused.error().contains("rides another train"));
 }
 
 #[test]

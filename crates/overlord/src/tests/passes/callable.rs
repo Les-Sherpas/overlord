@@ -916,6 +916,68 @@ async fn a_definite_ecluse_rejection_does_not_strand_the_train_or_prevent_a_hold
 }
 
 #[tokio::test]
+async fn a_held_original_pr_stays_blocked_in_another_workspace_after_its_train_ends() {
+    use crate::merge::slots::{HoldEdit, Update, refresh};
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx);
+    carry_ordered_slot(&fx);
+    fx.sql(&format!(
+        "UPDATE merge_slot SET pr=10, head_sha='{HEAD_A}', state='preparing' WHERE slot_no=2"
+    ));
+    init_workspace(&fx.db(), "/other", "Al", T0, &WorkspaceFields::default()).unwrap();
+    fx.sql(&format!(
+        "INSERT INTO subjects (workspace, slug, title, session, created_ts) VALUES ('/other', 'a', '', 'Al', {T0});
+         INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, state, ordered_ts, phase_ts, updated_ts)
+           VALUES ('/other', 1, '{MERGE_REPO}', 10, 'main', 'a', 'Al', 'ready', {T0}, {T0}, {T0});"
+    ));
+    let db = fx.db();
+    refresh(
+        &db,
+        KEY,
+        2,
+        &Update {
+            hold: Some(HoldEdit::Hold("wait".to_owned())),
+            ..Update::default()
+        },
+        T0,
+    )
+    .unwrap();
+    let train = crate::merge::train::train_of_pr(&db, KEY, MERGE_REPO, 5)
+        .unwrap()
+        .unwrap();
+    crate::merge::train::drop_carried(&db, KEY, &train, 2, "leave it held", T0).unwrap();
+    let alias = slot_of_no(&db, "/other", 1).unwrap().unwrap();
+    assert!(
+        crate::merge::train::hold_blocker(&db, &alias)
+            .unwrap()
+            .unwrap()
+            .contains("held in another workspace")
+    );
+    refresh(
+        &db,
+        KEY,
+        2,
+        &Update {
+            hold: Some(HoldEdit::Release),
+            ..Update::default()
+        },
+        T0,
+    )
+    .unwrap();
+    assert!(
+        crate::merge::train::hold_blocker(&db, &alias)
+            .unwrap()
+            .is_none()
+    );
+    let retired = slot_of_no(&db, KEY, 1).unwrap().unwrap();
+    assert!(
+        crate::merge::train::hold_blocker(&db, &retired)
+            .unwrap()
+            .is_some()
+    );
+}
+
+#[tokio::test]
 async fn hold_and_handoff_fence_the_same_train_pr_across_workspaces() {
     use crate::merge::slots::{Call, HoldEdit, Update, call, refresh};
 

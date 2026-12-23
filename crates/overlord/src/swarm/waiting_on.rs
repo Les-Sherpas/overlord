@@ -1058,6 +1058,7 @@ mod tests {
                 repo: REPO,
                 base: "main",
                 driver: "Bob",
+                branch: Some("train/i"),
                 slots: &[slot.slot_no],
                 note: None,
             },
