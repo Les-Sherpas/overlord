@@ -50,7 +50,7 @@ pub(super) fn arm(db: &Db, target: &str, kind: ChannelKind, slug: &str) -> i64 {
     .0
 }
 
-fn envelope() -> Value {
+pub(super) fn envelope() -> Value {
     json!({
         "type": "events_api", "envelope_id": "synthetic-delivery", "payload": {
             "type": "event_callback", "event_id": "EvSYNTHETIC", "api_app_id": APP,
@@ -64,8 +64,16 @@ fn envelope() -> Value {
 
 fn ingest(fx: &Fixture, frame: &Value) {
     let frame = socket::decode(&frame.to_string()).unwrap();
-    if let socket::Frame::Envelope { payload, .. } = frame {
-        observe(&fx.db(), KEY, APP, &identity(), &payload, &fx.clock).unwrap();
+    let identity = identity();
+    if let socket::Frame::Envelope { payload, .. } = frame
+        && let Some(Inbound::Observed(event)) = Callback::from_source(
+            &payload,
+            APP,
+            &identity,
+            &[ChannelKind::Channel, ChannelKind::Im],
+        )
+    {
+        observe(&fx.db(), KEY, APP, &identity, &event, &fx.clock).unwrap();
     }
 }
 

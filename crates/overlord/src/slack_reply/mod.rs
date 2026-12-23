@@ -126,15 +126,6 @@ enum ChannelKind {
 }
 
 impl ChannelKind {
-    fn wire(self) -> &'static str {
-        match self {
-            Self::Channel => "channel",
-            Self::Group => "group",
-            Self::Im => "im",
-            Self::Mpim => "mpim",
-        }
-    }
-
     fn from_wire(value: &str) -> Option<Self> {
         match value {
             "channel" => Some(Self::Channel),
@@ -176,6 +167,7 @@ impl Message<'_> {
         let Some(ts) = self.ts.and_then(SlackTs::parse) else {
             return false;
         };
+        let thread = self.thread_ts.and_then(SlackTs::parse);
         self.kind == Some("message")
             && self.user == Some(target.sender.as_str())
             && self.user != Some(identity.user.as_str())
@@ -188,8 +180,9 @@ impl Message<'_> {
             && matches!(self.subtype, None | Some("thread_broadcast" | "file_share"))
             && ts > target.after
             && match target.thread {
-                Some(root) => self.thread_ts.and_then(SlackTs::parse) == Some(root) && ts > root,
-                None => self.thread_ts.is_none(),
+                Some(root) => thread == Some(root) && ts > root,
+                // Slack history puts thread_ts == ts on a top-level message once it gains replies.
+                None => self.thread_ts.is_none() || thread == Some(ts),
             }
     }
 }
@@ -208,29 +201,69 @@ struct Callback<'a> {
     kind: &'a str,
     team_id: &'a str,
     api_app_id: &'a str,
-    #[serde(borrow)]
+    #[serde(default, borrow)]
     authorizations: Vec<Authorization<'a>>,
     #[serde(borrow)]
-    event: Message<'a>,
+    event: Option<Message<'a>>,
+}
+
+struct Observed<'a> {
+    message: Message<'a>,
+    channel: &'a str,
+    kind: ChannelKind,
+}
+
+enum Inbound<'a> {
+    Observed(Observed<'a>),
+    RateLimited,
+    UnverifiedGrant,
 }
 
 impl<'a> Callback<'a> {
-    fn observed(raw: &'a str, app: &str, identity: &Identity) -> Option<Message<'a>> {
+    fn from_source(
+        raw: &'a str,
+        app: &str,
+        identity: &Identity,
+        subscriptions: &[ChannelKind],
+    ) -> Option<Inbound<'a>> {
         let event: Self = serde_json::from_str(raw).ok()?;
-        (event.kind == "event_callback"
-            && event.api_app_id == app
-            && event.team_id == identity.team
-            && event.authorizations.iter().any(|grant| {
+        if event.api_app_id != app || event.team_id != identity.team {
+            return None;
+        }
+        if event.kind == "app_rate_limited" {
+            return Some(Inbound::RateLimited);
+        }
+        let message = event.event?;
+        if event.kind != "event_callback" || message.kind != Some("message") {
+            return None;
+        }
+        // Slack may report just one of several authorizations. A dedicated installation may only report ours;
+        // never infer that our installation also saw the conversation from another principal's grant.
+        if event.authorizations.is_empty()
+            || !event.authorizations.iter().all(|grant| {
                 grant.team_id == Some(identity.team.as_str())
                     && grant.user_id == identity.user
                     && grant.is_bot == identity.bot
                     && !grant.is_enterprise_install
-            }))
-        .then_some(event.event)
+            })
+        {
+            return Some(Inbound::UnverifiedGrant);
+        }
+        let channel = message.channel.filter(|id| slack_id(id, b"CGD"))?;
+        let kind = ChannelKind::from_wire(message.channel_type?)?;
+        if !subscriptions.contains(&kind) {
+            return None;
+        }
+        Some(Inbound::Observed(Observed {
+            message,
+            channel,
+            kind,
+        }))
     }
 }
 
-/// The exact source identity checked at admission. A reconfigured app, token owner, or workspace cannot inherit it.
+/// Durable evidence that a live app callback exposed this conversation to the read principal at admission.
+/// A reconfigured app, token owner, subscription, or workspace cannot inherit it.
 #[derive(Debug, Serialize, Deserialize)]
 struct Watched {
     target: Target,
@@ -288,24 +321,15 @@ fn observe(
     workspace: &str,
     app: &str,
     identity: &Identity,
-    raw: &str,
+    event: &Observed<'_>,
     clock: &dyn Clock,
 ) -> Result<(), Error> {
-    let Some(message) = Callback::observed(raw, app, identity) else {
-        return Ok(());
-    };
-    let Some((channel, kind)) = message.channel.zip(message.channel_type) else {
-        return Ok(());
-    };
-    if message.kind != Some("message") || message.user.is_none() {
-        return Ok(());
-    }
     for row in blockers::open_named_waits(db, workspace, CASE)? {
         let watched = Watched::from_row(&row)?;
         if !watched.same_source(app, identity)
-            || watched.target.channel != channel
-            || watched.kind.wire() != kind
-            || !message.matches(&watched.target, identity)
+            || watched.target.channel != event.channel
+            || watched.kind != event.kind
+            || !event.message.matches(&watched.target, identity)
         {
             continue;
         }

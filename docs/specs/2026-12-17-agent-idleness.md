@@ -186,7 +186,9 @@ message from the expected counterparty qualifies regardless of its subject. The 
 or verifies that an operation succeeded. If Overlord says the wait is unavailable, no new card was recorded.
 
 To enable this on a daemon **with an already authorized, dedicated Slack app**, set the following in `overlordd.json`
-and restart Overlord:
+and restart Overlord. Use one workspace installation with message delivery for one principal: a bot or a user,
+not both or several users. Slack may report just one of several grants on a callback; an unexpected grant makes
+the source unavailable rather than counting a reply.
 
 - `OVERLORD_SLACK_REPLY_WORKSPACE`: the Overlord workspace key that can use the installation.
 - `OVERLORD_SLACK_REPLY_APP_ID`: the Slack app ID from that installation.
@@ -196,12 +198,17 @@ and restart Overlord:
 
 Provide the daemon's sealed perso secrets `SLACK_REPLY_APP_TOKEN` (the dedicated Socket Mode app token) and
 `SLACK_REPLY_READ_TOKEN` (its authorized Slack workspace user or bot credential). The principal must already be
-able to see the target. A bot cannot see a private DM between two people or receive messages in an unjoined
-channel. Do not share an app connection with Parole: Slack distributes rather than broadcasts events across sockets.
+able to see the target. Before arming a new wait, Overlord needs a callback in that conversation on the connected
+socket naming the same grant, and confirmation from Slack's authorized conversation read. Read access alone does
+not prove event visibility. An already-armed card retains its verified binding for reconnect catch-up; the same
+source must reconnect and still be able to read the conversation. A bot cannot see a private DM between two people
+or receive messages in an unjoined channel. Do not share an app connection with Parole: Slack distributes rather
+than broadcasts events across sockets.
 Vigie is not a Slack event source. No app is installed and no Slack permissions are changed by Overlord.
 
 The history backfill covers at most 15 minutes and is bounded by page count and duration. If it is incomplete or
-the credential cannot read that history, the open card says so; the live subscription does not fall back to polling.
+the credential cannot read that history, the open card says so. The card also shows Slack-reported event delivery gaps.
+The live subscription does not fall back to polling.
 
 ### Probe contract
 

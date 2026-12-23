@@ -305,10 +305,15 @@ fn callback(raw: &RawValue) -> bool {
         #[serde(rename = "type")]
         kind: &'a str,
         #[serde(borrow)]
-        event: &'a RawValue,
+        event: Option<&'a RawValue>,
     }
-    serde_json::from_str::<Payload<'_>>(raw.get())
-        .is_ok_and(|value| value.kind == "event_callback" && value.event.get().starts_with('{'))
+    serde_json::from_str::<Payload<'_>>(raw.get()).is_ok_and(|value| {
+        value.kind == "app_rate_limited"
+            || value.kind == "event_callback"
+                && value
+                    .event
+                    .is_some_and(|event| event.get().starts_with('{'))
+    })
 }
 
 pub(super) fn decode(text: &str) -> Result<Frame, SocketError> {

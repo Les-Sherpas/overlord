@@ -14,7 +14,8 @@ use overlord_db::Db;
 use super::socket::{Frame, Socket};
 use super::web::{CatchUp, ReadError, Web};
 use super::{
-    CASE, ChannelKind, Identity, SlackTs, Target, Watched, check_target, observe, settle, slack_id,
+    CASE, Callback, ChannelKind, Identity, Inbound, SlackTs, Target, Watched, check_target,
+    observe, settle, slack_id,
 };
 use crate::daemon::compose::Runtime;
 use crate::daemon::{Loop, Stop};
@@ -30,6 +31,11 @@ const GAP: &str =
     "Watching live Slack events. History catch-up was incomplete; a reply may have been missed.";
 const LIVE_ONLY: &str =
     "Watching live Slack events. This source cannot read the history needed for catch-up.";
+const RATE_LIMITED: &str =
+    "Slack reported a rate limit on this connection. A reply may have been missed.";
+const RECHECK_ACCESS: &str =
+    "Slack connected; target access has not been rechecked after reconnect.";
+const MAX_OBSERVED_CHANNELS: usize = 512;
 const LOOKBACK_MICROS: u64 = 15 * 60 * 1_000_000;
 const RECONNECT_CATCH_UP: Duration = Duration::from_secs(30);
 const MAX_RECONNECT_READS: usize = 16;
@@ -80,6 +86,34 @@ impl Settings {
 struct Connected {
     identity: Identity,
     web: Arc<Web>,
+    // Slack's `auth.test` and `hello` do not establish that the Web API principal can receive
+    // this conversation's events from this app. Require a real callback on this connection.
+    observed: Mutex<BTreeMap<String, ChannelKind>>,
+    // Covers the status write as well as the flag: admission and the socket use separate DB connections.
+    rate_limited: Mutex<bool>,
+}
+
+impl Connected {
+    fn new(identity: Identity, web: Arc<Web>) -> Self {
+        Self {
+            identity,
+            web,
+            observed: Mutex::default(),
+            rate_limited: Mutex::default(),
+        }
+    }
+
+    fn remember(&self, channel: &str, kind: ChannelKind) {
+        let mut observed = lock(&self.observed);
+        if let Some(previous) = observed.get_mut(channel) {
+            *previous = kind;
+        } else {
+            if observed.len() == MAX_OBSERVED_CHANNELS {
+                observed.pop_first();
+            }
+            observed.insert(channel.to_owned(), kind);
+        }
+    }
 }
 
 struct Source {
@@ -121,12 +155,17 @@ pub(crate) async fn preflight(
     if connected.identity.team != target.team {
         return Err(unavailable());
     }
+    let observed_kind = lock(&connected.observed).get(target.channel.as_str()).copied()
+        .ok_or_else(|| Error::Unavailable(
+            "Slack reply wait unavailable: this connection has no verified event grant for the conversation."
+                .to_owned()
+        ))?;
     let kind = connected
         .web
         .access(&target, &connected.identity)
         .await
         .map_err(|_| unavailable())?;
-    if !source.settings.subscriptions.contains(&kind) {
+    if kind != observed_kind {
         return Err(unavailable());
     }
     let watched = Watched {
@@ -169,6 +208,7 @@ impl Admission {
                 .thread
                 .map_or_else(String::new, |root| format!(" thread {root}"))
         );
+        let rate_limited = lock(&self.connected.rate_limited);
         blockers::raise_for_generation(
             db,
             &self.source.settings.workspace,
@@ -178,7 +218,11 @@ impl Admission {
                 name: CASE,
                 target: Some(&target),
                 prose: &prose,
-                detail: Some(CHECKING),
+                detail: Some(if *rate_limited {
+                    RATE_LIMITED
+                } else {
+                    CHECKING
+                }),
                 owner: None,
                 raised_by: by,
                 next_ts: None,
@@ -210,16 +254,15 @@ impl Admission {
         clock: &dyn Clock,
     ) -> Result<(), Error> {
         let online = lock(&self.source.online);
-        if history != History::Matched
-            && !online
-                .as_ref()
-                .is_some_and(|connected| Arc::ptr_eq(connected, &self.connected))
+        if !online
+            .as_ref()
+            .is_some_and(|connected| Arc::ptr_eq(connected, &self.connected))
         {
             return Ok(());
         }
         let key = &self.source.settings.workspace;
         if let Some(row) = blockers::get(db, key, id)? {
-            apply_history(db, key, &row, generation, history, clock)?;
+            apply_history(db, key, &row, generation, history, &self.connected, clock)?;
         }
         Ok(())
     }
@@ -232,6 +275,7 @@ pub(crate) enum History {
     Incomplete,
     Unsupported,
     Unavailable,
+    AccessNotRechecked,
 }
 
 async fn history(
@@ -273,17 +317,22 @@ fn apply_history(
     row: &BlockerRow,
     generation: &WaitGeneration,
     history: History,
+    connected: &Connected,
     clock: &dyn Clock,
 ) -> Result<(), Error> {
+    let rate_limited = lock(&connected.rate_limited);
     let detail = match history {
         History::Matched => {
+            drop(rate_limited);
             settle(db, key, row, generation, clock)?;
             return Ok(());
         }
+        History::Unavailable => OFFLINE,
+        History::AccessNotRechecked => RECHECK_ACCESS,
+        _ if *rate_limited => RATE_LIMITED,
         History::Complete => LIVE,
         History::Incomplete => GAP,
         History::Unsupported => LIVE_ONLY,
-        History::Unavailable => OFFLINE,
     };
     if blockers::wait_generation(db, key, &row.slug)?.as_ref() == Some(generation) {
         blockers::set_text(db, key, row.id, &row.prose, Some(detail))?;
@@ -298,36 +347,51 @@ async fn recover(
     clock: &dyn Clock,
 ) -> Result<(), Error> {
     let key = &source.settings.workspace;
-    let rows = blockers::open_named_waits(&lock(db), key, CASE)?;
     let latest = SlackTs::at(clock.now())?;
-    let mut reads = 0;
-    for row in rows {
-        let watched = Watched::from_row(&row)?;
+    let candidates = {
+        let db = lock(db);
+        let rate_limited = lock(&connected.rate_limited);
+        let mut candidates = Vec::new();
+        for row in blockers::open_named_waits(&db, key, CASE)? {
+            let watched = Watched::from_row(&row)?;
+            if watched.same_source(&source.settings.app, &connected.identity)
+                && source.settings.subscriptions.contains(&watched.kind)
+            {
+                if !*rate_limited || row.detail.as_deref() != Some(RATE_LIMITED) {
+                    blockers::set_text(&db, key, row.id, &row.prose, Some(RECHECK_ACCESS))?;
+                }
+                candidates.push((row, watched));
+            }
+        }
+        candidates
+    };
+    for (row, watched) in candidates.into_iter().take(MAX_RECONNECT_READS) {
         let generation = blockers::wait_generation(&lock(db), key, &row.slug)?;
         let Some(generation) = generation else {
             continue;
         };
-        let result = if !watched.same_source(&source.settings.app, &connected.identity)
-            || !source.settings.subscriptions.contains(&watched.kind)
+        let result = match connected
+            .web
+            .access(&watched.target, &connected.identity)
+            .await
         {
-            History::Unavailable
-        } else if reads == MAX_RECONNECT_READS {
-            History::Incomplete
-        } else {
-            reads += 1;
-            match connected
-                .web
-                .access(&watched.target, &connected.identity)
-                .await
-            {
-                Ok(kind) if kind == watched.kind => {
-                    history(source, connected, &watched, latest).await
-                }
-                Err(ReadError::Transient) => History::Incomplete,
-                _ => History::Unavailable,
+            Ok(kind) if kind == watched.kind => {
+                // Commit truthful live-but-incomplete status before the cancellable history read.
+                apply_history(
+                    &lock(db),
+                    key,
+                    &row,
+                    &generation,
+                    History::Incomplete,
+                    connected,
+                    clock,
+                )?;
+                history(source, connected, &watched, latest).await
             }
+            Err(ReadError::Transient) => History::AccessNotRechecked,
+            _ => History::Unavailable,
         };
-        apply_history(&lock(db), key, &row, &generation, result, clock)?;
+        apply_history(&lock(db), key, &row, &generation, result, connected, clock)?;
     }
     Ok(())
 }
@@ -417,6 +481,68 @@ fn mark_open(db: &Db, key: &str, detail: &str) -> Result<(), Error> {
         blockers::set_text(db, key, row.id, &row.prose, Some(detail))?;
     }
     Ok(())
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Delivery {
+    Accepted,
+    UnverifiedGrant,
+}
+
+fn handle_payload(
+    source: &Source,
+    connected: &Connected,
+    db: &Db,
+    payload: &str,
+    clock: &dyn Clock,
+) -> Result<Delivery, Error> {
+    let settings = &source.settings;
+    match Callback::from_source(
+        payload,
+        &settings.app,
+        &connected.identity,
+        &settings.subscriptions,
+    ) {
+        Some(Inbound::Observed(event)) => {
+            connected.remember(event.channel, event.kind);
+            observe(
+                db,
+                &settings.workspace,
+                &settings.app,
+                &connected.identity,
+                &event,
+                clock,
+            )?;
+        }
+        Some(Inbound::RateLimited) => {
+            let mut rate_limited = lock(&connected.rate_limited);
+            if *rate_limited {
+                return Ok(Delivery::Accepted);
+            }
+            for row in blockers::open_named_waits(db, &settings.workspace, CASE)? {
+                let watched = Watched::from_row(&row)?;
+                if watched.same_source(&settings.app, &connected.identity)
+                    && settings.subscriptions.contains(&watched.kind)
+                    && matches!(
+                        row.detail.as_deref(),
+                        Some(LIVE | GAP | LIVE_ONLY | CHECKING)
+                    )
+                {
+                    blockers::set_text(
+                        db,
+                        &settings.workspace,
+                        row.id,
+                        &row.prose,
+                        Some(RATE_LIMITED),
+                    )?;
+                }
+            }
+            *rate_limited = true;
+        }
+        Some(Inbound::UnverifiedGrant) => return Ok(Delivery::UnverifiedGrant),
+        None => {}
+    }
+    Ok(Delivery::Accepted)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -515,10 +641,7 @@ async fn listen(
         Ok(Err(end)) => return end,
         Err(_) => return ConnectionEnd::Retry,
     }
-    let connected = Arc::new(Connected {
-        identity,
-        web: Arc::clone(&credentials.web),
-    });
+    let connected = Arc::new(Connected::new(identity, Arc::clone(&credentials.web)));
     *lock(&source.online) = Some(Arc::clone(&connected));
     let recovery = async {
         if !matches!(
@@ -538,21 +661,25 @@ async fn listen(
         match frame {
             Ok(Frame::Envelope { id, payload }) => {
                 // ACK only once every matching B is committed. A partial batch can be redelivered safely.
-                if !payload.is_empty()
-                    && observe(
-                        &lock(db),
-                        &source.settings.workspace,
-                        &source.settings.app,
-                        &connected.identity,
-                        &payload,
-                        clock,
-                    )
-                    .is_err()
-                {
+                let result = if payload.is_empty() {
+                    Ok(Delivery::Accepted)
+                } else {
+                    handle_payload(source, &connected, &lock(db), &payload, clock)
+                };
+                let Ok(delivery) = result else {
                     tracing::warn!(
                         "Slack reply wait settlement failed; Socket Mode envelope not acknowledged"
                     );
                     return ConnectionEnd::Retry;
+                };
+                if delivery == Delivery::UnverifiedGrant {
+                    *lock(&source.online) = None;
+                    if socket.ack(&id).await.is_err() {
+                        tracing::warn!(
+                            "Slack Socket Mode ACK failed before disabling the unverified installation"
+                        );
+                    }
+                    return ConnectionEnd::Disabled;
                 }
                 if socket.ack(&id).await.is_err() {
                     return ConnectionEnd::Retry;
@@ -586,7 +713,8 @@ mod tests {
     use super::*;
     use crate::idleness::engine::fixture::{Fixture, KEY, T0};
     use crate::idleness::wake::DispatchPool;
-    use crate::slack_reply::tests::{APP, TARGET, arm, identity};
+    use crate::slack_reply::tests::{APP, TARGET, arm, envelope, identity};
+    use serde_json::json;
 
     fn test_source(fx: &Fixture, api: HttpRoute) -> (Env, Arc<Source>, Arc<Connected>) {
         let env = fx
@@ -594,10 +722,10 @@ mod tests {
             .env
             .clone()
             .with_http_route("https://slack.com", api);
-        let connected = Arc::new(Connected {
-            identity: identity(),
-            web: Arc::new(Web::new(&env, "synthetic-read-token").unwrap()),
-        });
+        let connected = Arc::new(Connected::new(
+            identity(),
+            Arc::new(Web::new(&env, "synthetic-read-token").unwrap()),
+        ));
         let source = Arc::new(Source {
             settings: Settings {
                 workspace: KEY.to_owned(),
@@ -617,7 +745,8 @@ mod tests {
             assert_eq!(req.uri().path(), "/api/conversations.info");
             http::Response::new(br#"{"ok":false,"error":"channel_not_found"}"#.to_vec())
         });
-        let (env, source, _) = test_source(&fx, route);
+        let (env, source, connected) = test_source(&fx, route);
+        connected.remember("CEXAMPLE", ChannelKind::Channel);
         assert!(matches!(
             preflight(&env, KEY, TARGET, T0).await,
             Err(Error::Unavailable(_))
@@ -643,6 +772,170 @@ mod tests {
             blockers::open_named_waits(&fx.db(), KEY, CASE).unwrap(),
             Vec::<BlockerRow>::new()
         );
+    }
+
+    fn deliver(
+        fx: &Fixture,
+        source: &Source,
+        connected: &Connected,
+        frame: &serde_json::Value,
+    ) -> Delivery {
+        let Frame::Envelope { payload, .. } =
+            super::super::socket::decode(&frame.to_string()).unwrap()
+        else {
+            panic!("expected an envelope")
+        };
+        handle_payload(source, connected, &fx.db(), &payload, &fx.clock).unwrap()
+    }
+
+    #[tokio::test]
+    async fn readable_metadata_is_not_event_visibility_and_a_different_grant_does_not_prove_it() {
+        let fx = Fixture::new();
+        let route = HttpRoute::from_fn(|req| {
+            assert_eq!(req.uri().path(), "/api/conversations.info");
+            http::Response::new(br#"{"ok":true,"channel":{"id":"CEXAMPLE","is_member":true,"is_channel":true,"is_private":false}}"#.to_vec())
+        });
+        let (env, source, connected) = test_source(&fx, route);
+        lock(&SOURCES).insert(
+            StateDir::resolve(&env).unwrap().path().to_path_buf(),
+            Arc::downgrade(&source),
+        );
+        // auth.test and hello are represented by `connected`; metadata alone is not an event grant.
+        assert!(matches!(
+            preflight(&env, KEY, TARGET, T0).await,
+            Err(Error::Unavailable(_))
+        ));
+        let mut frame = envelope();
+        *frame
+            .pointer_mut("/payload/authorizations/0/user_id")
+            .unwrap() = json!("UOTHER");
+        assert_eq!(
+            deliver(&fx, &source, &connected, &frame),
+            Delivery::UnverifiedGrant
+        );
+        assert!(matches!(
+            preflight(&env, KEY, TARGET, T0).await,
+            Err(Error::Unavailable(_))
+        ));
+
+        let mut frame = envelope();
+        *frame.pointer_mut("/payload/event/user").unwrap() = json!("ULISTENER");
+        assert_eq!(
+            deliver(&fx, &source, &connected, &frame),
+            Delivery::Accepted
+        );
+        let admission = preflight(&env, KEY, TARGET, T0).await.unwrap();
+        let generation = blockers::wait_generation(&fx.db(), KEY, "a")
+            .unwrap()
+            .unwrap();
+        let (id, fresh) = admission
+            .raise(&fx.db(), "a", "Ann", &generation, T0)
+            .unwrap();
+        assert!(fresh);
+        assert!(
+            blockers::get(&fx.db(), KEY, id)
+                .unwrap()
+                .unwrap()
+                .cleared_ts
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn disabled_subscriptions_do_not_settle_and_rate_limits_do_not_fake_replies() {
+        let fx = Fixture::new();
+        let id = arm(&fx.db(), TARGET, ChannelKind::Channel, "a");
+        let (_, source, connected) = test_source(&fx, HttpRoute::Refused);
+        let row = blockers::get(&fx.db(), KEY, id).unwrap().unwrap();
+        blockers::set_text(&fx.db(), KEY, id, &row.prose, Some(LIVE)).unwrap();
+
+        let mut rate = json!({"type":"events_api","envelope_id":"synthetic-rate","payload":{
+            "type":"app_rate_limited","team_id":"TOTHER","api_app_id":APP,"minute_rate_limited":1_799_999_900
+        }});
+        assert_eq!(deliver(&fx, &source, &connected, &rate), Delivery::Accepted);
+        assert_eq!(
+            blockers::get(&fx.db(), KEY, id)
+                .unwrap()
+                .unwrap()
+                .detail
+                .as_deref(),
+            Some(LIVE)
+        );
+        *rate.pointer_mut("/payload/team_id").unwrap() = json!("TEXAMPLE");
+        assert_eq!(deliver(&fx, &source, &connected, &rate), Delivery::Accepted);
+        let row = blockers::get(&fx.db(), KEY, id).unwrap().unwrap();
+        assert_eq!(row.detail.as_deref(), Some(RATE_LIMITED));
+        assert!(row.cleared_ts.is_none());
+        let generation = blockers::wait_generation(&fx.db(), KEY, "a")
+            .unwrap()
+            .unwrap();
+        apply_history(
+            &fx.db(),
+            KEY,
+            &row,
+            &generation,
+            History::Complete,
+            &connected,
+            &fx.clock,
+        )
+        .unwrap();
+        assert_eq!(
+            blockers::get(&fx.db(), KEY, id)
+                .unwrap()
+                .unwrap()
+                .detail
+                .as_deref(),
+            Some(RATE_LIMITED)
+        );
+
+        let mut source = Arc::try_unwrap(source).ok().unwrap();
+        source.settings.subscriptions = vec![ChannelKind::Im];
+        assert_eq!(
+            deliver(&fx, &source, &connected, &envelope()),
+            Delivery::Accepted
+        );
+        let mut unexpected_grant = envelope();
+        *unexpected_grant
+            .pointer_mut("/payload/authorizations/0/user_id")
+            .unwrap() = json!("UOTHER");
+        assert_eq!(
+            deliver(&fx, &source, &connected, &unexpected_grant),
+            Delivery::UnverifiedGrant
+        );
+        assert!(
+            blockers::get(&fx.db(), KEY, id)
+                .unwrap()
+                .unwrap()
+                .cleared_ts
+                .is_none()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reconnect_deadline_distinguishes_unchecked_access_from_incomplete_history() {
+        let fx = Fixture::new();
+        let verified = arm(&fx.db(), TARGET, ChannelKind::Channel, "a");
+        let unchecked = arm(&fx.db(), TARGET, ChannelKind::Channel, "b");
+        let route = HttpRoute::from_async(|req| async move {
+            if req.uri().path() == "/api/conversations.info" {
+                http::Response::new(br#"{"ok":true,"channel":{"id":"CEXAMPLE","is_member":true,"is_channel":true,"is_private":false}}"#.to_vec())
+            } else {
+                assert_eq!(req.uri().path(), "/api/conversations.replies");
+                std::future::pending().await
+            }
+        });
+        let (_, source, connected) = test_source(&fx, route);
+        assert!(
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                recover(&source, &connected, &fx.swarm.db, &fx.clock)
+            )
+            .await
+            .is_err()
+        );
+        let detail = |id| blockers::get(&fx.db(), KEY, id).unwrap().unwrap().detail;
+        assert_eq!(detail(verified).as_deref(), Some(GAP));
+        assert_eq!(detail(unchecked).as_deref(), Some(RECHECK_ACCESS));
     }
 
     #[tokio::test]

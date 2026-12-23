@@ -339,6 +339,26 @@ mod tests {
     }
 
     #[test]
+    fn catch_up_accepts_thread_parents_as_top_level_dm_messages() {
+        let target = Target::parse("TEXAMPLE/DEXAMPLE/USENDER/1766000000.000002").unwrap();
+        let latest = SlackTs::parse("1766000000.000006").unwrap();
+        let parent = br#"{"ok":true,"messages":[
+            {"type":"message","user":"USENDER","ts":"1766000000.000003","thread_ts":"1766000000.000003"}
+        ]}"#;
+        let child = br#"{"ok":true,"messages":[
+            {"type":"message","user":"USENDER","ts":"1766000000.000004","thread_ts":"1766000000.000003"}
+        ]}"#;
+        assert_eq!(
+            page(parent, &target, &identity(false), target.after, latest),
+            Ok(Page::Matched)
+        );
+        assert_eq!(
+            page(child, &target, &identity(false), target.after, latest),
+            Ok(Page::Complete)
+        );
+    }
+
+    #[test]
     fn catch_up_uses_original_message_timestamp_and_exact_thread_not_an_edit() {
         let target =
             Target::parse("TEXAMPLE/CEXAMPLE/USENDER/1766000000.000002/1766000000.000001").unwrap();
