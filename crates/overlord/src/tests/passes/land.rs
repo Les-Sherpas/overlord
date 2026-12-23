@@ -149,6 +149,79 @@ fn told(fx: &Fx, who: &str) -> Vec<String> {
 }
 
 #[tokio::test]
+async fn upgrade_keeps_legacy_route_but_registered_strict_lane_never_falls_back_to_it() {
+    use crate::merge::execution::{
+        authority,
+        contract::{BranchRef, Forge, LaneKey, RepoId, Selection},
+    };
+
+    let fx = Fx::new();
+    called(&fx);
+    fx.sql("UPDATE task_links SET repo_id=1 WHERE slot_no=1");
+    // Authenticated, complete tree listing: the absence of the legacy route file is not a forge fence.
+    fx.exec.on(
+        "git/trees/main",
+        Ran::ok(r#"{"truncated":false,"tree":[]}"#),
+    );
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+    assert_eq!(merges(&fx).len(), 1);
+    let key = LaneKey {
+        forge: Forge::GitHub,
+        repo: RepoId::parse(1).unwrap(),
+        target: BranchRef::from_branch("main").unwrap(),
+    };
+    assert!(matches!(
+        authority::status(&fx.db(), &key).unwrap().unwrap().phase,
+        authority::Phase::Compatibility { .. }
+    ));
+    authority::select(&fx.db(), &key, Selection::Default, 1_800_000_001).unwrap();
+    // A restart and the same authenticated legacy config cannot turn the explicit strict lane back into legacy.
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 2.0).await;
+    assert_eq!(merges(&fx).len(), 1);
+    none(&fx.exec.calls("update-branch"));
+    none(&fx.exec.calls("/labels"));
+    let status = authority::status(&fx.db(), &key).unwrap().unwrap();
+    assert_eq!(
+        status.description(),
+        "Overlord selected as default; waiting to fence old owner Overlord"
+    );
+}
+
+#[tokio::test]
+async fn native_execution_never_uses_legacy_rest_on_missing_lane_data() {
+    let fx = Fx::new();
+    called(&fx);
+    fx.sql("UPDATE task_links SET repo_id=1 WHERE slot_no=1");
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+    none(&merges(&fx));
+    none(&fx.exec.calls("update-branch"));
+    none(&fx.exec.calls("/labels"));
+    let slot = merge_slot_now(&fx);
+    let status = crate::merge::slots::slot_json(&fx.db(), &slot, T0 + 1.0).unwrap();
+    assert_eq!(
+        status["execution_status"],
+        "Overlord selected as default; waiting for proof that earlier writers cannot act"
+    );
+}
+
+#[tokio::test]
 async fn a_green_up_to_date_called_slot_is_merged_by_overlord_pinned_to_its_head() {
     let fx = Fx::new();
     called(&fx);
@@ -159,7 +232,7 @@ async fn a_green_up_to_date_called_slot_is_merged_by_overlord_pinned_to_its_head
         "CLEAN",
         &[("pr / rust", Some("SUCCESS"))],
     );
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     assert_eq!(
@@ -210,7 +283,7 @@ async fn a_spent_rest_quota_holds_the_land_until_its_reset_says_so_and_asks_gith
     );
     let reset = (crate::github_quota::wall_now() + 1800.0).ceil();
     fx.exec.on("--include repos/", rest_quota_spent(reset));
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
     let asked = fx.exec.calls("gh api --include repos/").len();
     assert_eq!(asked, 1, "the first refusal is the last read");
@@ -265,7 +338,7 @@ async fn a_private_repository_whose_plan_has_no_rulesets_lands_on_its_classic_pr
         "CLEAN",
         &[("pr / rust", Some("SUCCESS"))],
     );
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     assert_eq!(merges(&fx).len(), 1);
@@ -292,7 +365,7 @@ async fn a_land_that_fails_says_why_on_the_slot_and_tells_the_orchestrator_once_
         "CLEAN",
         &[("pr / rust", Some("SUCCESS"))],
     );
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
     round(&fx, &mut pass, T0 + 60.0).await;
 
@@ -337,7 +410,7 @@ async fn a_called_slot_of_a_repository_with_an_ecluse_file_on_its_default_branch
         "contents/.github/ecluse.toml?ref=main",
         Ran::ok("label = \"queue\"\n"),
     );
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
     assert_eq!(merges(&fx), Vec::<String>::new());
     assert_eq!(
@@ -361,7 +434,7 @@ async fn a_called_slot_whose_ecluse_file_cannot_be_read_is_not_merged_until_it_i
         "contents/.github/ecluse.toml?ref=main",
         Ran::code(1).with_err("gh: Server Error (HTTP 502)"),
     );
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
     assert_eq!(merges(&fx), Vec::<String>::new(), "fail closed");
     let note = merge_slot_now(&fx).note.unwrap_or_default();
@@ -395,7 +468,7 @@ async fn a_squash_under_conventional_owners_lands_its_title_and_changelog_lines_
             .to_string(),
         ),
     );
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     assert_eq!(
@@ -420,7 +493,7 @@ async fn a_branch_behind_its_base_is_updated_then_lands_once_the_new_heads_check
         &[("pr / rust", Some("SUCCESS"))],
     );
     behind(&fx, 2);
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     assert_eq!(
@@ -498,7 +571,7 @@ async fn an_update_restarts_the_call_for_the_ttl_it_was_called_for_not_the_works
         &[("pr / rust", Some("SUCCESS"))],
     );
     behind(&fx, 2);
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
     assert_eq!(count_events(&fx.db(), KEY, 1, UPDATED).unwrap(), 1);
     assert_eq!(
@@ -542,7 +615,7 @@ async fn an_update_the_ci_never_builds_waits_for_the_required_checks_then_goes_b
         &[("ci/woodpecker/pr/unit", Some("SUCCESS"))],
     );
     behind(&fx, 2);
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
     assert_eq!(fx.exec.calls("update-branch").len(), 1);
 
@@ -594,7 +667,7 @@ async fn a_called_head_with_no_check_merges_where_its_repository_runs_no_ci() {
     let fx = Fx::new();
     called(&fx);
     open(&fx, HEAD_A, "MERGEABLE", "CLEAN", &[]);
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
     assert_eq!(merges(&fx), Vec::<String>::new());
     assert_eq!(
@@ -627,7 +700,7 @@ async fn a_conflict_sends_the_slot_back_to_its_session_with_the_rebase_to_do() {
         "DIRTY",
         &[("pr / rust", Some("SUCCESS"))],
     );
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     let slot = merge_slot_now(&fx);
@@ -671,7 +744,7 @@ async fn a_red_check_on_the_landing_head_sends_it_back_and_is_never_merged() {
             ("pr / web", Some("SUCCESS")),
         ],
     );
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     let slot = merge_slot_now(&fx);
@@ -691,7 +764,7 @@ async fn a_push_during_the_land_sends_the_slot_back_to_preparing() {
         "CLEAN",
         &[("pr / rust", Some("SUCCESS"))],
     );
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     let slot = merge_slot_now(&fx);
@@ -713,7 +786,7 @@ async fn a_merge_the_base_branch_policy_blocks_goes_back_to_ready_and_the_orches
         "BLOCKED",
         &[("pr / rust", Some("SUCCESS"))],
     );
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     let slot = merge_slot_now(&fx);
@@ -771,7 +844,7 @@ async fn under_merge_admin_off_a_policy_blocked_merge_lands_as_the_hosts_own_use
     crate::store::stored::store_value(&fx.db(), "/other", "github.user", "loup", T0).unwrap();
     fx.exec
         .on("gh auth token -u loup", Ran::ok("gho_loup\n".to_owned()));
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     assert_eq!(
@@ -816,7 +889,7 @@ async fn without_the_hosts_own_github_user_a_policy_blocked_merge_is_refused_nev
  {
     let mut fx = Fx::new();
     let _app = called_under_off(&mut fx);
-    let mut pass = SlotsPass::new(fx.exec());
+    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     assert!(

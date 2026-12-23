@@ -83,7 +83,10 @@ pub(super) fn ready_to_call(sha: &str) -> String {
 
 pub(super) async fn round(fx: &Fx, at: f64) {
     fx.at(at);
-    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    SlotsPass::compatibility_fixture(fx.exec())
+        .run(&fx.swarm)
+        .await
+        .unwrap();
 }
 
 /// The main session's open questions asking the user to approve a slot's call.

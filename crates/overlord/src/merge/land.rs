@@ -20,8 +20,8 @@
 //! (`super::sequenced`, checked this round) is renumbered by the orchestrator, never sent back ([`super::renumber`]).
 //! The land merges the renumbered head once its checks are green.
 //!
-//! The GitHub calls it makes are [`super::gh`]'s ([`read_land_view`], [`update_branch`], [`merge_pr`]); its writes
-//! to the slot are compare-and-sets on the called head ([`change_called`]).
+//! It reads GitHub through [`super::gh`] and sends legacy writes through [`LegacyWrite`]; its writes to the slot
+//! are compare-and-sets on the called head ([`change_called`]).
 //!
 //! What only the slot's session can fix sends the slot back to `preparing`, its session told what to do and the
 //! orchestrator told it came back ([`SendBack`]): a draft, a conflict with the base, a mass deletion, a title that is
@@ -47,11 +47,10 @@ use super::attach::{
 };
 use super::ci::{ci_gating, missing_required, slot_ci, uncovered};
 use super::ecluse::Lanes;
+use super::execution::contract::EffectKind;
+use super::execution::legacy::{LegacyPermit, LegacyRefusal, LegacyWrite};
 use super::facts::head_facts;
-use super::gh::LandView;
-use super::gh::{
-    Asked, behind_by, merge_pr, parents, read_land_view, required_checks, update_branch,
-};
+use super::gh::{LandView, behind_by, parents, read_land_view, required_checks};
 use super::ready_gate::{Checkless, own_checks};
 use super::renumber::{RENUMBERED, ask_renumber, renumber_asked_on};
 use super::sequenced::{Collision, Sequenced};
@@ -644,8 +643,8 @@ async fn land(
     };
     // Only écluse merges in its repositories: a call made before the repository joined a lane waits for its end, and
     // one whose lane cannot be read is not landed this round.
-    match lanes.of(&s.db, exec, &s.github, key, &t).await {
-        Ok(lane) if lane.is_ecluse() => {
+    let permit = match lanes.of(&s.db, exec, &s.github, key, &t, now).await {
+        Ok((lane, _)) if lane.is_ecluse() => {
             return note_step(
                 &s.db(),
                 &t,
@@ -653,9 +652,9 @@ async fn land(
                 now,
             );
         }
-        Ok(_) => {}
+        Ok((_, permit)) => permit,
         Err(e) => return Err(e),
-    }
+    };
     let auth = repo_auth(&s.db, exec, &s.github, key, &t.repo).await?;
     // A spent REST quota is waited out with the step saying until when, never asked again and failed.
     let quota_key = crate::github_quota::token_key(&auth);
@@ -674,7 +673,7 @@ async fn land(
     }
     let (view, behind) = read_land_pr(exec, &auth, &t, pr, updated_this_call).await?;
     // A head that moved is the settle's (`adopt_update`, else back to preparing), never merged here.
-    if view.head != t.head_sha {
+    if view.head != t.head_sha || view.base != t.base {
         return Ok(());
     }
     let own = own_checks(&view.rollup);
@@ -729,29 +728,51 @@ async fn land(
         }
         LandStep::SendBack(why) => send_back(s, &t, &why, now).await,
         LandStep::Blocked => blocked(s, &t, now).await,
-        LandStep::Update => update(s, exec, &t, pr, auth, now).await,
+        LandStep::Update => update(s, exec, &t, pr, NativeDispatch { auth, permit }, now).await,
         LandStep::Renumber(c) => ask_renumber(s, &t, &view.branch, &c, now).await,
-        LandStep::Merge => merge(s, exec, &t, pr, &view, auth, now).await,
+        LandStep::Merge => {
+            merge(s, exec, &t, pr, &view, NativeDispatch { auth, permit }, now).await
+        }
     }
 }
 
-async fn dispatch_for_call<T: Send + 'static>(
+#[derive(Debug)]
+struct NativeDispatch {
+    auth: GhAuth,
+    permit: LegacyPermit,
+}
+
+async fn dispatch_for_call(
     s: &Swarm,
     slot: &Slot,
-    request: impl FnOnce(&str, &str) -> T + Send + 'static,
-) -> Result<Option<T>, Error> {
-    let (db, repo, head) = (Arc::clone(&s.db), slot.repo.clone(), slot.head_sha.clone());
-    let (workspace, slot_no, called_ts) = (slot.workspace.clone(), slot.slot_no, slot.called_ts);
+    permit: LegacyPermit,
+    kind: EffectKind,
+    now: f64,
+    request: impl FnOnce(&str, &str) -> Result<String, LegacyRefusal> + Send + 'static,
+) -> Result<Option<Result<String, LegacyRefusal>>, Error> {
+    let db = Arc::clone(&s.db);
+    let slot = slot.clone();
     tokio::task::spawn_blocking(move || -> Result<_, Error> {
-        // Check at dispatch, after the blocking pool starts this work. A SHA match at GitHub cannot see
-        // a local review that revoked this call. Do not hold the store lock across the remote request.
-        {
+        // Check after entering the blocking pool. Persist the possible write before releasing the transaction;
+        // the protected effect itself is not a SQLite transaction.
+        let reservation = {
             let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !is_current_call(&db, &workspace, slot_no, &head, called_ts)? {
-                return Ok(None);
-            }
-        }
-        Ok(Some(request(&repo, &head)))
+            db.atomically(|| -> Result<_, Error> {
+                if !still_called(&db, &slot)? {
+                    return Ok(None);
+                }
+                Ok(Some(permit.reserve(&db, &slot, kind, now)?))
+            })?
+        };
+        let Some(reservation) = reservation else {
+            return Ok(None);
+        };
+        let response = request(&slot.repo, &slot.head_sha);
+        reservation.replied(
+            &db.lock().unwrap_or_else(std::sync::PoisonError::into_inner),
+            &response,
+        )?;
+        Ok(Some(response))
     })
     .await
     .map_err(Error::internal)?
@@ -762,20 +783,27 @@ async fn update(
     exec: &Arc<dyn Exec>,
     slot: &Slot,
     pr: i64,
-    auth: GhAuth,
+    NativeDispatch { auth, permit }: NativeDispatch,
     now: f64,
 ) -> Result<(), Error> {
     let reader = Arc::clone(exec);
-    let Some(asked) = dispatch_for_call(s, slot, move |repo, head| {
-        update_branch(reader.as_ref(), auth.env(), repo, pr, head)
-    })
+    let Some(asked) = dispatch_for_call(
+        s,
+        slot,
+        permit,
+        EffectKind::UpdateBranch,
+        now,
+        move |repo, head| {
+            LegacyWrite::UpdateBranch { repo, pr, head }.dispatch(reader.as_ref(), &auth)
+        },
+    )
     .await?
     else {
         return Ok(());
     };
     super::gh_rest::forget_pulls(s.github.ledger(), &slot.repo);
     match asked {
-        Asked::Done(_) => {
+        Ok(_) => {
             let db = s.db();
             let expires = restarted_deadline(&db, slot, now)?;
             let note = format!(
@@ -807,8 +835,12 @@ async fn update(
                 )
             })
         }
-        Asked::Conflict(why) => send_back(s, slot, &SendBack::Conflict(why), now).await,
-        Asked::Refused(why) => refused(s, slot, "GitHub", "update its branch", &why, now).await,
+        Err(LegacyRefusal::Conflict(why)) => {
+            send_back(s, slot, &SendBack::Conflict(why), now).await
+        }
+        Err(LegacyRefusal::Refused(why)) => {
+            refused(s, slot, "GitHub", "update its branch", &why, now).await
+        }
     }
 }
 
@@ -818,7 +850,7 @@ async fn merge(
     slot: &Slot,
     pr: i64,
     view: &LandView,
-    auth: GhAuth,
+    NativeDispatch { auth, permit }: NativeDispatch,
     now: f64,
 ) -> Result<(), Error> {
     let key = slot.workspace.as_str();
@@ -884,24 +916,24 @@ async fn merge(
     };
     let merged_as = auth.who().to_owned();
     let reader = Arc::clone(exec);
-    let Some(asked) = dispatch_for_call(s, slot, move |repo, head| {
-        merge_pr(
-            reader.as_ref(),
-            auth.env(),
-            repo,
-            pr,
-            head,
-            method,
-            message.as_ref(),
-        )
-    })
-    .await?
+    let Some(asked) =
+        dispatch_for_call(s, slot, permit, EffectKind::Land, now, move |repo, head| {
+            LegacyWrite::Land {
+                repo,
+                pr,
+                head,
+                method,
+                message: message.as_ref(),
+            }
+            .dispatch(reader.as_ref(), &auth)
+        })
+        .await?
     else {
         return Ok(());
     };
     super::gh_rest::forget_pulls(s.github.ledger(), &slot.repo);
     match asked {
-        Asked::Done(sha) => {
+        Ok(sha) => {
             let db = s.db();
             note_step(&db, slot, &format!("merged as {}", short(&sha)), now)?;
             event(&db, key, slot.slot_no, now, MERGED, &sha)?;
@@ -923,12 +955,14 @@ async fn merge(
             );
             Ok(())
         }
-        Asked::Conflict(why) => send_back(s, slot, &SendBack::Conflict(why), now).await,
-        Asked::Refused(why) if admin => {
+        Err(LegacyRefusal::Conflict(why)) => {
+            send_back(s, slot, &SendBack::Conflict(why), now).await
+        }
+        Err(LegacyRefusal::Refused(why)) if admin => {
             let doing = format!("merge it past its base branch policy as {merged_as}");
             refused(s, slot, "GitHub", &doing, &why, now).await
         }
-        Asked::Refused(why) => refused(s, slot, "GitHub", "merge it", &why, now).await,
+        Err(LegacyRefusal::Refused(why)) => refused(s, slot, "GitHub", "merge it", &why, now).await,
     }
 }
 

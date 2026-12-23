@@ -29,7 +29,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use overlord_core::exec::Ran;
 use overlord_core::github::{CheckRead, CheckState, CiCheck};
 use overlord_core::http::HttpClient;
 use overlord_core::{Env, Error, Exec};
@@ -40,7 +39,8 @@ use utoipa::ToSchema;
 
 use super::attach::repo_auth;
 use super::ci::slot_ci;
-use super::gh::{call_with, file_at, ignored_checks};
+use super::execution::legacy::{LegacyPermit, LegacyWrite};
+use super::gh::{file_at, ignored_checks};
 use super::ready_gate::{Checkless, NotReady, ReadyFacts, ReadyRead, not_ready, read_ready};
 use super::renumber::{ask_renumber, renumber_asked_on};
 use super::sequenced::{Claim, Sequenced, logged_claims};
@@ -109,18 +109,113 @@ impl Lane {
 #[derive(Debug, Default)]
 pub struct Lanes {
     files: HashMap<(String, String), Result<Option<LaneFile>, String>>,
+    compatibility: Compatibility,
+}
+
+#[derive(Debug, Default)]
+enum Compatibility {
+    #[default]
+    Observe,
+    #[cfg(test)]
+    CompareFixture,
+}
+
+impl Compatibility {
+    fn compares_legacy(&self) -> bool {
+        match self {
+            Self::Observe => false,
+            #[cfg(test)]
+            Self::CompareFixture => true,
+        }
+    }
 }
 
 impl Lanes {
-    /// The lane of `slot`. An unreadable [`LANE_FILE`] is [`Error::Unavailable`]: the caller calls, lands and labels
-    /// nothing for the slot.
-    pub async fn of(
+    #[cfg(test)]
+    pub(crate) fn compatibility_fixture() -> Self {
+        Self {
+            files: HashMap::new(),
+            compatibility: Compatibility::CompareFixture,
+        }
+    }
+
+    pub(super) fn clear_reads(&mut self) {
+        self.files.clear();
+    }
+
+    pub(super) fn compares_legacy(&self) -> bool {
+        self.compatibility.compares_legacy()
+    }
+
+    /// Resolve an unchanged legacy route, never a new strict grant.
+    pub(super) async fn of(
         &mut self,
         db: &Arc<Mutex<Db>>,
         exec: &Arc<dyn Exec>,
         github: &DaemonGithub,
         key: &str,
         slot: &Slot,
+        now: f64,
+    ) -> Result<(Lane, LegacyPermit), Error> {
+        use super::execution::authority::{self, LegacyRoute, MissingEvidence, Phase};
+
+        let discovered = self
+            .discover(db, exec, github, key, slot, !self.compares_legacy())
+            .await;
+        #[cfg(test)]
+        if self.compares_legacy() {
+            return discovered.map(|lane| (lane, LegacyPermit::Comparison));
+        }
+        let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(lane_key) = authority::legacy_key(&db, key, slot.slot_no, &slot.base)? else {
+            return Err(Error::Unavailable(
+                "merge execution blocked: missing immutable destination repository identity"
+                    .to_owned(),
+            ));
+        };
+        let observed_at = super::execution::schedule_seconds(now);
+        let route = match &discovered {
+            Ok(Lane::Label(file)) => Ok(LegacyRoute::Ecluse {
+                label: file.label.clone(),
+                admission_checks: file.admission_checks.clone(),
+            }),
+            Ok(Lane::Land) => Ok(LegacyRoute::Native),
+            Err(error) if error.message().contains("HTTP 401") => {
+                Err(MissingEvidence::Authentication)
+            }
+            Err(_) => Err(MissingEvidence::ProviderUnavailable),
+        };
+        let status = authority::compatibility(&db, &lane_key, route, observed_at)?;
+        if matches!(status.phase, Phase::Compatibility { .. }) {
+            return discovered.map(|lane| {
+                (
+                    lane,
+                    LegacyPermit::Compatibility {
+                        lane: lane_key,
+                        revision: status.revision,
+                    },
+                )
+            });
+        }
+        let detail = discovered
+            .err()
+            .map_or_else(String::new, |error| format!(" · {}", error.message()));
+        Err(Error::Unavailable(format!(
+            "{}: {}{detail}",
+            slot.repo,
+            status.description()
+        )))
+    }
+
+    /// Discovery for legacy policy comparison/local call planning, not authority to write.
+    pub(crate) async fn discover(
+        &mut self,
+        db: &Arc<Mutex<Db>>,
+        exec: &Arc<dyn Exec>,
+        github: &DaemonGithub,
+        key: &str,
+        slot: &Slot,
+        verify_absence: bool,
     ) -> Result<Lane, Error> {
         let default = if slot.default_base.is_empty() {
             &slot.base
@@ -130,9 +225,10 @@ impl Lanes {
         if slot.base == *default {
             let at = (slot.repo.to_ascii_lowercase(), default.clone());
             if !self.files.contains_key(&at) {
-                let read = read_lane_file(db, exec, github, key, &slot.repo, default)
-                    .await
-                    .map_err(|e| e.message().to_owned());
+                let read =
+                    read_lane_file(db, exec, github, key, &slot.repo, default, verify_absence)
+                        .await
+                        .map_err(|e| e.message().to_owned());
                 self.files.insert(at.clone(), read);
             }
             match self.files.get(&at) {
@@ -160,15 +256,76 @@ async fn read_lane_file(
     key: &str,
     repo: &str,
     branch: &str,
+    verify_absence: bool,
 ) -> Result<Option<LaneFile>, Error> {
     let auth = repo_auth(db, exec, github, key, repo).await?;
     let (reader, repo, branch) = (Arc::clone(exec), repo.to_owned(), branch.to_owned());
     let text = tokio::task::spawn_blocking(move || {
-        file_at(reader.as_ref(), &auth, &repo, LANE_FILE, &branch)
+        let text = file_at(reader.as_ref(), &auth, &repo, LANE_FILE, &branch)?;
+        if text.is_none() && verify_absence {
+            verify_no_legacy_file(reader.as_ref(), &auth, &repo, &branch)?;
+        }
+        Ok::<_, Error>(text)
     })
     .await
     .map_err(Error::internal)??;
     text.as_deref().map(lane_file).transpose()
+}
+
+/// An authenticated, non-truncated tree can establish the file's absence for legacy routing. It does not show
+/// whether Écluse is drained, or whether any other writer can still execute. A contents 404 alone proves neither.
+fn verify_no_legacy_file(
+    exec: &dyn Exec,
+    auth: &GhAuth,
+    repo: &str,
+    branch: &str,
+) -> Result<(), Error> {
+    #[derive(Deserialize)]
+    struct Item {
+        path: String,
+        #[serde(rename = "type")]
+        kind: String,
+        sha: String,
+    }
+
+    #[derive(Deserialize)]
+    struct Tree {
+        tree: Vec<Item>,
+        truncated: bool,
+    }
+
+    let read = |tree: &str| -> Result<Vec<Item>, Error> {
+        let tree = percent_encoding::utf8_percent_encode(tree, percent_encoding::NON_ALPHANUMERIC);
+        let path = format!("repos/{repo}/git/trees/{tree}");
+        let ran = exec.run(&super::gh::call_with(&["gh", "api", &path], auth.env()));
+        if ran.code != 0 {
+            return Err(Error::Unavailable(format!(
+                "gh api {path}: {}",
+                ran.err.trim()
+            )));
+        }
+        let response: Tree = serde_json::from_str(&ran.out)?;
+        if response.truncated {
+            return Err(Error::Unavailable(format!(
+                "{path}: truncated tree cannot establish {LANE_FILE} absence"
+            )));
+        }
+        Ok(response.tree)
+    };
+    if let Some(directory) = read(branch)?
+        .into_iter()
+        .find(|item| item.path == ".github")
+        && (directory.kind != "tree"
+            || !crate::sha::is_sha40(&directory.sha)
+            || read(&directory.sha)?
+                .iter()
+                .any(|item| item.path == "ecluse.toml"))
+    {
+        return Err(Error::Unavailable(format!(
+            "{LANE_FILE} absence could not be verified"
+        )));
+    }
+    Ok(())
 }
 
 /// What a [`LANE_FILE`]'s `text` says: its `label` key ([`DEFAULT_LABEL`] without one) and its `admission_checks` (none
@@ -208,15 +365,6 @@ pub fn lane_file(text: &str) -> Result<LaneFile, Error> {
     })
 }
 
-/// Run `gh` with `argv` as `auth`.
-async fn gh(exec: &Arc<dyn Exec>, auth: &GhAuth, argv: &[&str]) -> Ran {
-    exec.run_async(&call_with(argv, auth.env())).await
-}
-
-fn gh_error(what: &str, ran: &Ran) -> Error {
-    Error::internal(format!("{what}: {}", ran.err.trim()))
-}
-
 /// overlordd's App on `repo`, or why it cannot act there.
 async fn app_of(
     github: &DaemonGithub,
@@ -226,45 +374,6 @@ async fn app_of(
     Ok(github.app_auth(repo).await?.ok_or_else(|| {
         format!("overlordd's GitHub App is not installed on {repo}, so it cannot {does}: install it there")
     }))
-}
-
-/// Add `label` to `repo#pr`, as overlordd's App.
-pub(super) async fn add_label(
-    exec: &Arc<dyn Exec>,
-    auth: &GhAuth,
-    repo: &str,
-    pr: i64,
-    label: &str,
-) -> Result<(), Error> {
-    let path = format!("repos/{repo}/issues/{pr}/labels");
-    let field = format!("labels[]={label}");
-    let ran = gh(
-        exec,
-        auth,
-        &["gh", "api", "-X", "POST", &path, "-f", &field],
-    )
-    .await;
-    if ran.code != 0 {
-        return Err(gh_error(&format!("gh api {path} (add `{label}`)"), &ran));
-    }
-    Ok(())
-}
-
-/// Remove `label` from `repo#pr`; a label the pull request no longer carries is removed already.
-pub(super) async fn remove_label(
-    exec: &Arc<dyn Exec>,
-    auth: &GhAuth,
-    repo: &str,
-    pr: i64,
-    label: &str,
-) -> Result<(), Error> {
-    let name = percent_encoding::utf8_percent_encode(label, percent_encoding::NON_ALPHANUMERIC);
-    let path = format!("repos/{repo}/issues/{pr}/labels/{name}");
-    let ran = gh(exec, auth, &["gh", "api", "-X", "DELETE", &path]).await;
-    if ran.code != 0 && !ran.err.contains("HTTP 404") {
-        return Err(gh_error(&format!("gh api {path} (remove `{label}`)"), &ran));
-    }
-    Ok(())
 }
 
 /// Who writes labels on `repo`: overlordd's App.
@@ -307,7 +416,7 @@ async fn gates(
         return Ok(None);
     }
     let read = read_ready(&s.db, exec, &s.github, key, &slot.repo, pr).await?;
-    if read.view.head != head {
+    if read.view.head != head || read.view.base != slot.base {
         return Ok(None);
     }
     let ignored = ignored_checks(&s.db(), key)?;
@@ -373,11 +482,11 @@ fn labels_on(db: &Db, key: &str) -> Result<Vec<(i64, String)>, Error> {
 /// entry that collides is renumbered by the orchestrator, one another labelled slot claims waits for it to land, then
 /// the mass-deletion and ready gates, on `lane`'s admission checks), then overlordd's App adds `lane`'s label. The
 /// caller checked the plan lists it callable, its admission checks pass and `merge.auto-merge` lets it go.
-pub async fn label(
+pub(super) async fn label(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
     slot: &Slot,
-    lane: &LaneFile,
+    (lane, permit): (&LaneFile, &LegacyPermit),
     branch: &str,
     sequenced: &Sequenced,
     now: f64,
@@ -426,11 +535,27 @@ pub async fn label(
         Ok(auth) => auth,
         Err(why) => return refuse(s, slot, &why, now).await,
     };
-    // A review can send the slot back while the GitHub reads are in flight.
-    if !still_ready(&s.db(), slot)? {
+    let write = LegacyWrite::Offer {
+        repo: &slot.repo,
+        pr,
+        label,
+    };
+    let reservation = {
+        let db = s.db();
+        db.atomically(|| -> Result<_, Error> {
+            // A review can send the slot back while the GitHub reads are in flight.
+            if !still_ready(&db, slot)? {
+                return Ok(None);
+            }
+            Ok(Some(permit.reserve(&db, slot, write.kind(), now)?))
+        })?
+    };
+    let Some(reservation) = reservation else {
         return Ok(());
-    }
-    add_label(exec, &auth, &slot.repo, pr, label).await?;
+    };
+    let response = write.dispatch_async(exec.as_ref(), &auth).await;
+    reservation.replied(&s.db(), &response)?;
+    response?;
     event(&s.db(), key, slot.slot_no, now, LABELLED, &detail)?;
     tracing::info!(
         "overlordd: slots {key}: {} labelled `{label}` for écluse on {}",
@@ -517,11 +642,22 @@ async fn withdraw(
         slot
     };
     let Some(pr) = slot.pr else { return Ok(()) };
-    lanes.of(&s.db, exec, &s.github, key, &slot).await?;
+    let (lane, permit) = lanes.of(&s.db, exec, &s.github, key, &slot, now).await?;
+    if !matches!(lane, Lane::Label(file) if file.label == label) {
+        return Ok(());
+    }
     let auth = label_auth(&s.github, &slot.repo)
         .await?
         .map_err(Error::Unavailable)?;
-    remove_label(exec, &auth, &slot.repo, pr, label).await?;
+    let write = LegacyWrite::Cancel {
+        repo: &slot.repo,
+        pr,
+        label,
+    };
+    let reservation = permit.reserve(&s.db(), &slot, write.kind(), now)?;
+    let response = write.dispatch_async(exec.as_ref(), &auth).await;
+    reservation.replied(&s.db(), &response)?;
+    response?;
     event(&s.db(), key, slot_no, now, UNLABELLED, detail)?;
     tracing::info!(
         "overlordd: slots {key}: {} unlabelled `{label}` ({}, head {})",

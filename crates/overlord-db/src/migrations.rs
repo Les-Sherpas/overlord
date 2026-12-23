@@ -1691,6 +1691,58 @@ END;",
     },
     // 153: a send that may have started can invalidate a watchdog sample of its destination, not a successor's.
     &wait_wake_observations,
+    // 154: execution authority, journal and claims survive the tickets and workspaces that created them.
+    &|c: &Connection| {
+        c.execute_batch(
+            "CREATE TABLE merge_execution_lanes (
+                id INTEGER PRIMARY KEY,
+                forge TEXT NOT NULL,
+                repo INTEGER NOT NULL,
+                target TEXT NOT NULL,
+                record TEXT NOT NULL,
+                UNIQUE (forge, repo, target)
+             );
+             CREATE TABLE merge_execution_operations (
+                forge TEXT NOT NULL,
+                repo INTEGER NOT NULL,
+                operation_id TEXT NOT NULL,
+                target TEXT NOT NULL,
+                record TEXT NOT NULL,
+                PRIMARY KEY (forge, repo, operation_id)
+             ) WITHOUT ROWID;
+             CREATE INDEX merge_execution_operations_lane
+               ON merge_execution_operations (forge, repo, target, operation_id);
+             CREATE TABLE merge_execution_groups (
+                forge TEXT NOT NULL,
+                repo INTEGER NOT NULL,
+                group_id TEXT NOT NULL,
+                target TEXT NOT NULL,
+                record TEXT NOT NULL,
+                PRIMARY KEY (forge, repo, group_id)
+             ) WITHOUT ROWID;
+             CREATE TABLE merge_execution_legacy_effects (
+                id INTEGER PRIMARY KEY,
+                forge TEXT NOT NULL,
+                repo INTEGER NOT NULL,
+                target TEXT NOT NULL,
+                workspace TEXT NOT NULL,
+                slot INTEGER NOT NULL,
+                pr INTEGER NOT NULL,
+                head TEXT NOT NULL,
+                effect TEXT NOT NULL,
+                sent_at REAL NOT NULL,
+                legacy_reply INTEGER NOT NULL DEFAULT 0 CHECK (legacy_reply IN (0,1))
+             );
+             CREATE INDEX merge_execution_legacy_effects_lane
+                ON merge_execution_legacy_effects (forge, repo, target, id DESC);
+             CREATE TABLE merge_execution_claims (
+                forge TEXT NOT NULL,
+                identity TEXT NOT NULL,
+                record TEXT NOT NULL,
+                PRIMARY KEY (forge, identity)
+             ) WITHOUT ROWID;",
+        )
+    },
 ];
 
 fn wait_wake_observations(c: &Connection) -> rusqlite::Result<()> {

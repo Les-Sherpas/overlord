@@ -56,6 +56,15 @@ impl SlotsPass {
             lanes: Lanes::default(),
         }
     }
+
+    /// Compare the old policy and wire behavior using only the fixture's synthetic executor.
+    #[cfg(test)]
+    pub(crate) fn compatibility_fixture(exec: Arc<dyn Exec>) -> Self {
+        Self {
+            lanes: Lanes::compatibility_fixture(),
+            ..Self::new(exec)
+        }
+    }
 }
 
 /// The slot's PR as GitHub reads it now, and who it was read as; `None`, logged, when it cannot be read (the clock
@@ -672,24 +681,27 @@ impl Pass for SlotsPass {
     fn run<'a>(&'a mut self, s: &'a Swarm) -> BoxFuture<'a, ()> {
         Box::pin(async move {
             let now = s.now();
+            super::execution::run_recovery(&s.db(), now)?;
             let keys: Vec<String> = list_workspaces(&s.db())?
                 .into_iter()
                 .map(|w| w.key)
                 .collect();
             for key in keys {
                 let slots = live_slots(&s.db(), &key)?;
-                let queue_builds = super::ecluse::queue_builds_watched(&s.db(), &key, now)?;
+                // The old provider history does not prove which slot/attempt caused a Queue build.
+                let queue_builds = self.lanes.compares_legacy()
+                    && super::ecluse::queue_builds_watched(&s.db(), &key, now)?;
                 let round = RoundReads {
                     repos: read_slots(s, &self.exec, &key, &slots).await?,
                     ignored: ignored_checks(&s.db(), &key)?,
                 };
                 let mut heads: BTreeMap<i64, HeadRead> = BTreeMap::new();
                 // Each repository's lane is read once per round: a file added or removed takes effect the next one.
-                self.lanes = Lanes::default();
+                self.lanes.clear_reads();
                 for t in slots {
                     self.run_slot(s, &key, t, &round, &mut heads, now).await?;
                 }
-                settle_trains(s, &self.exec, &key, now).await;
+                settle_trains(s, &self.exec, &key, now, &mut self.lanes).await;
                 if queue_builds {
                     super::ecluse::record_queue_builds(s, &self.exec, &key, now).await;
                 }
