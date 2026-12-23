@@ -33,6 +33,11 @@ pub(super) fn fence_repo_expr(workspace: &str, repo: &str, slot: &str) -> String
          AND e.kind='merge-pr-destination' ORDER BY e.id DESC LIMIT 1),
         (SELECT 'id:' || repo_id FROM task_links
          WHERE workspace={workspace} AND repo=lower({repo}) AND slot_no={slot} AND repo_id IS NOT NULL LIMIT 1),
+        (SELECT min(e.detail) FROM merge_event e JOIN merge_slot alias
+           ON alias.workspace=e.workspace AND alias.slot_no=e.slot_no
+         WHERE e.kind='merge-pr-destination' AND alias.repo=lower({repo})
+           AND alias.pr=(SELECT current.pr FROM merge_slot current WHERE current.workspace={workspace} AND current.slot_no={slot})
+         HAVING count(DISTINCT e.detail)=1),
         (SELECT 'id:' || min(repo_id) FROM task_links
          WHERE workspace={workspace} AND repo=lower({repo}) HAVING count(DISTINCT repo_id)=1),
         (SELECT 'id:' || min(repo_id) FROM task_links
@@ -51,6 +56,38 @@ pub(super) fn fence_repo(
         params![key, repo, slot_no],
         |r| r.get(0),
     )?)
+}
+
+/// Old, slotless declarations also identify a previously named repository, even after its links are gone.
+pub(super) fn foreign_train_repo_ids(
+    db: &Db,
+    key: &str,
+    repo: &str,
+    repo_id: i64,
+) -> Result<Vec<i64>, Error> {
+    let mut stmt = db.conn().prepare(
+        "SELECT DISTINCT cast(substr(e.detail,4) AS INTEGER) FROM merge_train t
+          JOIN merge_event e ON e.workspace=t.workspace AND e.slot_no=-t.id
+          WHERE t.workspace=?1 AND t.repo=lower(?2) AND e.kind='train-output-repository'
+            AND e.detail<>'id:' || ?3",
+    )?;
+    Ok(stmt
+        .query_map(params![key, repo, repo_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+pub(super) fn stamp_pr_fences_in(db: &Db, repo: &str, pr: i64, id: i64) -> Result<(), Error> {
+    let old = format!("{repo}#{pr}");
+    db.conn().execute(
+        "UPDATE merge_event SET detail='id:' || ?3 || '#' || ?4 || substr(detail,length(?1)+1)
+         WHERE kind IN ('land-dispatched','ecluse-admission-attempt','ecluse-ambiguous-admission-withdrawn',
+                        'ecluse-detached-label-pr','merge-pr-source','held-train-retired-pr')
+           AND (detail=?1 OR substr(detail,1,length(?1)+1)=?1 || ' ')
+           AND NOT EXISTS (SELECT 1 FROM task_links l WHERE l.workspace=merge_event.workspace
+                 AND l.repo=lower(?2) AND l.pr=?4 AND l.repo_id IS NOT NULL AND l.repo_id<>?3)",
+        params![old, repo, id, pr],
+    )?;
+    Ok(())
 }
 
 /// Make `repo` (any case) the name of GitHub repository `repo_id` among workspace `key`'s links. Each of `moved` is a
@@ -159,7 +196,7 @@ fn move_carried_slots_in(
     }
     c.execute(
         "UPDATE OR IGNORE merge_train SET repo=lower(?3)
-         WHERE workspace=?1 AND repo=lower(?2) AND slot_no IS NULL
+         WHERE workspace=?1 AND repo=lower(?2)
            AND EXISTS(SELECT 1 FROM merge_event e WHERE e.workspace=merge_train.workspace AND e.slot_no=-merge_train.id
                         AND e.kind='train-output-repository' AND e.detail='id:' || ?4)",
         params![key, repo, m.to, m.repo_id],

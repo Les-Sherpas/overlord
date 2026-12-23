@@ -109,7 +109,16 @@ pub async fn read_repo_now(
 /// moves the links; then the orchestrator is told of each, as `merge cancel` tells it.
 pub async fn adopt_repo_name(c: &AttachCtx<'_>, repo: &str, repo_id: i64) -> Result<(), Error> {
     let (db, exec, github, notify, key, now) = (c.db, c.exec, c.github, c.notify, c.key, c.now);
-    let foreign = task_links::foreign_repo_ids(&lock(db), key, repo, repo_id)?;
+    let foreign = {
+        let db = lock(db);
+        let mut foreign = task_links::foreign_repo_ids(&db, key, repo, repo_id)?;
+        foreign.extend(super::repo_moves::foreign_train_repo_ids(
+            &db, key, repo, repo_id,
+        )?);
+        foreign.sort_unstable();
+        foreign.dedup();
+        foreign
+    };
     if foreign.is_empty() {
         return super::repo_moves::adopt_repo(&lock(db), key, repo, repo_id, &[]).map(|_| ());
     }

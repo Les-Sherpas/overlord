@@ -324,6 +324,21 @@ fn of_several_moved_slots_the_one_on_the_train_branch_takes_the_declared_train()
 }
 
 #[test]
+fn reassignment_follows_the_reserved_output_after_a_repository_rename() {
+    let s = Suite::new();
+    s.with_bob();
+    let id = s.declared_train(OUTPUT, OUTPUT);
+    s.db()
+        .conn()
+        .execute("UPDATE merge_train SET repo='older/repo' WHERE id=?1", [id])
+        .unwrap();
+    s.assign_to("fix-two", BOB);
+    assert_eq!(s.driver_of(id), (BOB.to_owned(), TrainState::Assembling));
+    let train = train_of_id(&s.db(), KEY, id).unwrap().unwrap();
+    assert_eq!(train.repo, STORED);
+}
+
+#[test]
 fn a_custom_train_output_moves_instead_of_the_conventional_branch_on_its_lane() {
     let s = Suite::new();
     s.with_bob();

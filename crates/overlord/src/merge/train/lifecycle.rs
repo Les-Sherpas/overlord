@@ -28,6 +28,11 @@ pub fn ensure_train_of_slot(db: &Db, key: &str, slot: &Slot, now: f64) -> Result
     let existing = train_matching_slot(db, key, slot)?;
     super::holds::refuse_foreign_output(db, existing.as_ref(), slot)?;
     if let Some(row) = existing {
+        if super::holds::train_repository(db, &row)? != super::holds::slot_repo(db, slot)? {
+            return Err(Error::refused(
+                "the old train belongs to a different GitHub repository; reconcile its output before reopening",
+            ));
+        }
         if row.state == TrainState::Merged {
             return Err(Error::refused(
                 "this train already merged and cannot be reopened",
@@ -136,7 +141,7 @@ pub fn move_driver_in(
     let own = train_of_slot_no(db, key, slot.slot_no)?.filter(|t| t.state.is_open());
     let train = match own {
         Some(t) => Some(t),
-        None => match assembling_of(db, key, &slot.repo, &slot.base, from)? {
+        None => match super::holds::assembling_for_order(db, key, slot, from)? {
             Some(t) if t.slot_no.is_none() && is_train_candidate(db, &t, slot)? => Some(t),
             _ => None,
         },
@@ -145,7 +150,7 @@ pub fn move_driver_in(
         return Ok(Vec::new());
     };
     if train.state == TrainState::Assembling
-        && assembling_of(db, key, &train.repo, &train.base, to)?.is_some()
+        && super::holds::assembling_for_order(db, key, slot, to)?.is_some()
     {
         return Err(Error::refused(format!(
             "{to} already declares a train on {} {}; cannot transfer train {} with slot {}",
@@ -160,8 +165,8 @@ pub fn move_driver_in(
         super::holds::bind_legacy_in(db, &train, now)?;
     }
     db.conn().execute(
-        "UPDATE merge_train SET driver=?1, updated_ts=?2 WHERE id=?3",
-        params![to, now, train.id],
+        "UPDATE merge_train SET driver=?1, updated_ts=?2, repo=?4 WHERE id=?3",
+        params![to, now, train.id, slot.repo],
     )?;
     Ok(vec![train.id])
 }
@@ -184,12 +189,12 @@ fn is_train_candidate(db: &Db, train: &Train, slot: &Slot) -> Result<bool, Error
     let link_repo = super::super::repo_moves::fence_repo_expr("l.workspace", "l.repo", "l.slot_no");
     Ok(db.conn().query_row(
         &format!("SELECT EXISTS(SELECT 1 FROM task_links l
-          WHERE l.workspace=?1 AND l.slot_no=?2 AND l.repo=lower(?3) AND l.base=?4
-            AND l.state=?5 AND l.pr IS NULL AND l.branch=?6
-            AND {link_repo}=?7
+          WHERE l.workspace=?1 AND l.slot_no=?2 AND l.base=?3
+            AND l.state=?4 AND l.pr IS NULL AND l.branch=?5
+            AND {link_repo}=?6
             AND NOT EXISTS (SELECT 1 FROM merge_train_member m
                              WHERE m.workspace=l.workspace AND m.slot_no=l.slot_no AND m.ended_ts IS NULL))"),
-        params![train.workspace, slot.slot_no, train.repo, train.base, LinkState::Pending.as_str(), branch, repo],
+        params![train.workspace, slot.slot_no, train.base, LinkState::Pending.as_str(), branch, repo],
         |r| r.get(0),
     )?)
 }

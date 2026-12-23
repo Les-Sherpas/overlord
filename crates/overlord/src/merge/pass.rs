@@ -423,6 +423,17 @@ impl SlotsPass {
                 .and_then(|(read, auth)| read.prs.get(&pr).map(|view| (view.clone(), auth.clone())))
         });
         let view = read.as_ref().map(|(view, _)| view);
+        if let Some(view) = view {
+            let repo = super::repo_moves::fence_repo(&s.db(), key, &t.repo, Some(t.slot_no))?;
+            if view.number.is_some_and(|pr| Some(pr) != t.pr)
+                || repo
+                    .strip_prefix("id:")
+                    .and_then(|id| id.parse::<i64>().ok())
+                    .is_some_and(|id| view.base_repo_id != Some(id))
+            {
+                return Ok(()); // A view of a replacement repository cannot settle or ready this slot.
+            }
+        }
         let ci_now = gating_ci_now(s, key, &t, view, &round.ignored)?;
         let pr = view.map(|view| PrNow {
             state: view.state,

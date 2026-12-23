@@ -22,7 +22,7 @@ const LAND_REJECTED: &str = "land-dispatch-rejected";
 const PR_DESTINATION: &str = "merge-pr-destination";
 pub(super) const RETIRED: &str = "train ended after a held carriage left; use the original pull requests, not this combined output";
 
-fn slot_repo(db: &Db, slot: &Slot) -> Result<String, Error> {
+pub(super) fn slot_repo(db: &Db, slot: &Slot) -> Result<String, Error> {
     fence_repo(db, &slot.workspace, &slot.repo, Some(slot.slot_no))
 }
 
@@ -184,15 +184,15 @@ pub(crate) fn bind_attached_output_in(
             ));
         }
     }
-    if retired_slot(db, slot)? {
-        return Err(Error::refused(format!("{}: {RETIRED}", slot.name())));
-    }
     // With no new source proof, do not infer the base repo is the source. Bare branch names are used only to
     // detect an unresolved collision, never to claim ownership or retire a fork.
     if head.is_none() && (has_carriages || needs_head_proof(db, slot, branch)?) {
         return Err(Error::refused(
             "GitHub did not prove the source repository of this train output",
         ));
+    }
+    if retired_slot(db, slot)? {
+        return Err(Error::refused(format!("{}: {RETIRED}", slot.name())));
     }
     let bindings = output_trains_for(db, slot, head.as_deref())?;
     if bindings.len() > 1 {
@@ -316,6 +316,7 @@ pub(crate) fn observe_destination_in(
             PR_DESTINATION,
             &format!("id:{base}"),
         )?;
+        super::super::repo_moves::stamp_pr_fences_in(db, &slot.repo, number, base)?;
     }
     Ok(true)
 }
@@ -544,6 +545,13 @@ pub(crate) fn bind_train_source_in(
     now: f64,
 ) -> Result<(), Error> {
     refuse_foreign_output(db, Some(train), slot)?;
+    let repo = slot_repo(db, slot)?;
+    if train_repository(db, train)? != repo {
+        return Err(Error::refused(
+            "this train belongs to a different GitHub repository",
+        ));
+    }
+    remember_train_repository_in(db, train, &repo, now)?;
     if let Some(head) = slot_source(db, slot)? {
         refuse_branch_retired(db, &head)?;
         if !crate::merge::slots::event_logged(
@@ -562,7 +570,19 @@ pub(crate) fn bind_train_source_in(
 /// A retired output has no recovery transition. The identities in these events do not join through the old slot,
 /// so deleting/repointing a link or slot cannot clear them. Slot zero is the non-slot log for these identities.
 pub(super) fn retire_output_in(db: &Db, train: &Train, now: f64) -> Result<(), Error> {
+    remember_train_repository_in(db, train, &train_repository(db, train)?, now)?;
     if train.train_pr.is_none() && declared_branch(db, train)?.is_none() {
+        let has_pending = db.conn().query_row(
+            &format!(
+                "{} SELECT EXISTS(SELECT 1 FROM legacy_candidates WHERE id=?1)",
+                outputs_sql()
+            ),
+            params![train.id],
+            |r| r.get::<_, bool>(0),
+        )?;
+        if !has_pending {
+            return Ok(()); // No evidenced output to retire; still end this declaration.
+        }
         bind_legacy_in(db, train, now)?;
     }
     let mut branches = db.conn().prepare(&format!(
@@ -605,14 +625,23 @@ fn refuse_branch_retired(db: &Db, head: &str) -> Result<(), Error> {
 }
 
 pub(super) fn retired_slot(db: &Db, slot: &Slot) -> Result<bool, Error> {
+    let source = slot_source(db, slot)?;
+    let unresolved = if source.is_none() {
+        linked_branch(db, slot)?
+            .map(|branch| Ok::<_, Error>(format!("{} {branch}", slot_repo(db, slot)?)))
+            .transpose()?
+    } else {
+        None
+    };
     Ok(db.conn().query_row(
         "SELECT EXISTS(SELECT 1 FROM merge_event WHERE
-           (kind=?1 AND detail=?2) OR (kind=?3 AND detail=?4))",
+           (kind=?1 AND detail=?2) OR (kind=?3 AND detail IN (?4,?5)))",
         params![
             RETIRED_PR,
             slot_pr_key(db, slot)?,
             RETIRED_BRANCH,
-            slot_source(db, slot)?
+            source,
+            unresolved,
         ],
         |r| r.get(0),
     )?)
@@ -713,6 +742,15 @@ pub(super) fn train_repository(db: &Db, train: &Train) -> Result<String, Error> 
     )?)
 }
 
+fn remember_train_repository_in(db: &Db, train: &Train, repo: &str, now: f64) -> Result<(), Error> {
+    if repo.starts_with("id:")
+        && !crate::merge::slots::event_logged(db, &train.workspace, -train.id, DECLARED_REPO, repo)?
+    {
+        event(db, &train.workspace, -train.id, now, DECLARED_REPO, repo)?;
+    }
+    Ok(())
+}
+
 fn train_repo_expr() -> String {
     format!(
         "coalesce((SELECT detail FROM merge_event WHERE workspace=t.workspace AND slot_no=-t.id AND kind='{DECLARED_REPO}' LIMIT 1), {})",
@@ -787,6 +825,37 @@ fn output_trains_for(
         .collect::<rusqlite::Result<_>>()?)
 }
 
+fn linked_branch(db: &Db, slot: &Slot) -> Result<Option<String>, Error> {
+    Ok(db.conn().query_row(
+        "SELECT branch FROM task_links WHERE workspace=?1 AND slot_no=?2 AND branch<>'' ORDER BY seen_ts DESC LIMIT 1",
+        params![slot.workspace, slot.slot_no], |r| r.get(0),
+    ).optional()?)
+}
+
+pub(super) fn assembling_for_order(
+    db: &Db,
+    key: &str,
+    slot: &Slot,
+    from: &str,
+) -> Result<Option<Train>, Error> {
+    let repo = slot_repo(db, slot)?;
+    let mut stmt = db.conn().prepare(&format!(
+        "SELECT t.id FROM merge_train t WHERE t.workspace=?1 AND t.state='assembling'
+              AND t.base=?2 AND t.driver=?3 AND {}=?4 LIMIT 2",
+        train_repo_expr(),
+    ))?;
+    let ids = stmt
+        .query_map(params![key, slot.base, from, repo], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    match ids.as_slice() {
+        [id] => super::train_of_id(db, key, *id),
+        [] => Ok(None),
+        _ => Err(Error::refused(
+            "more than one declaration claims this repository and base",
+        )),
+    }
+}
+
 fn output_trains(db: &Db, slot: &Slot) -> Result<Vec<(String, i64)>, Error> {
     output_trains_for(db, slot, slot_source(db, slot)?.as_deref())
 }
@@ -798,7 +867,10 @@ pub(super) fn train_output(db: &Db, slot: &Slot) -> Result<bool, Error> {
     if slot.pr.is_some() {
         return match slot_source(db, slot)? {
             Some(head) => unresolved_legacy(db, &head),
-            None => Ok(false),
+            None => match linked_branch(db, slot)? {
+                Some(branch) => needs_head_proof(db, slot, &branch),
+                None => Ok(false),
+            },
         };
     }
     let repo = slot_repo(db, slot)?;

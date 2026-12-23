@@ -649,7 +649,7 @@ pub fn carried_left_behind(
     })
 }
 
-/// [`set_carried_head`] for the train whose slot `train` is: refused unless that slot is still a train to change.
+/// Follow a live train's existing member. A stale background observation never creates or reopens a train.
 pub fn refresh_head(
     db: &Db,
     key: &str,
@@ -658,7 +658,14 @@ pub fn refresh_head(
     head: &str,
     now: f64,
 ) -> Result<(), Error> {
-    current_slot(db, key, train)?;
-    let row = ensure_train_of_slot(db, key, train, now)?;
-    set_carried_head(db, key, &row, slot_no, head, now)
+    db.atomically(|| {
+        let current = current_slot(db, key, train)?;
+        let row = train_of_slot_no(db, key, current.slot_no)?
+            .filter(|t| t.state.is_open() && t.train_pr == current.pr)
+            .ok_or_else(|| Error::refused("the observed train is no longer live"))?;
+        if retired_slot(db, &current)? {
+            return Err(Error::refused(RETIRED));
+        }
+        set_carried_head(db, key, &row, slot_no, head, now)
+    })
 }

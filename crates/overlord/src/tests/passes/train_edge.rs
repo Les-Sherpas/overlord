@@ -358,6 +358,94 @@ async fn a_remote_only_push_during_comparison_is_reconsidered_next_round() {
 }
 
 #[tokio::test]
+async fn a_replacement_repository_pr_cannot_settle_a_carriage() {
+    for replaced in ["train", "carriage", "final-read"] {
+        let fx = Fx::new();
+        merging_train(&fx, HEAD_A);
+        // Keep the train out of the ordinary live-slot pass: this is settlement of an ended train.
+        fx.sql("UPDATE merge_slot SET state='expired' WHERE slot_no=1");
+        fx.sql(&format!(
+            "INSERT INTO merge_event (workspace, slot_no, ts, kind, detail)
+             VALUES ('{KEY}', 1, {T0}, 'merge-pr-destination', 'id:77'),
+                    ('{KEY}', 2, {T0}, 'merge-pr-destination', 'id:77')"
+        ));
+        fx.exec.on(
+            "gh api repositories/77",
+            Ran::ok(json!({ "full_name": MERGE_REPO }).to_string()),
+        );
+        fx.exec.on(&format!("repo-id {MERGE_REPO}"), Ran::ok("77"));
+
+        let replace_pr = |exec: &Script, pr, state| {
+            exec.on(
+                &format!("gh pr view {pr} --repo"),
+                Ran::ok(
+                    json!({
+                        "state": state, "headRefOid": HEAD_A, "baseRefName": "main",
+                        "headRefName": format!("pr-{pr}"), "mergeCommit": { "oid": "m30" },
+                        "baseRepositoryId": 88,
+                    })
+                    .to_string(),
+                ),
+            );
+        };
+        match replaced {
+            "train" => replace_pr(&fx.exec, 30, "MERGED"),
+            "carriage" => replace_pr(&fx.exec, 5, "MERGED"),
+            _ => {}
+        }
+        let remote = Arc::clone(&fx.exec);
+        settle_with_interleaving(&fx, format!("compare/{HEAD_A}..."), move || {
+            if replaced == "final-read" {
+                replace_pr(&remote, 5, "OPEN");
+            }
+        })
+        .await;
+
+        assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Ready, "{replaced}");
+        assert_eq!(
+            crate::merge::train::landed_of_slot(&fx.db(), KEY, 2).unwrap(),
+            None,
+            "{replaced}"
+        );
+        none(&fx.exec.calls("gh pr close 5 "));
+    }
+}
+
+#[tokio::test]
+async fn a_carriage_is_closed_at_its_original_repositorys_new_name() {
+    let fx = Fx::new();
+    merging_train(&fx, HEAD_A);
+    fx.sql("UPDATE merge_slot SET state='expired' WHERE slot_no=1");
+    fx.sql(&format!(
+        "INSERT INTO merge_event (workspace, slot_no, ts, kind, detail)
+         VALUES ('{KEY}', 1, {T0}, 'merge-pr-destination', 'id:77'),
+                ('{KEY}', 2, {T0}, 'merge-pr-destination', 'id:77'),
+                ('{KEY}', 3, {T0}, 'merge-pr-destination', 'id:77')"
+    ));
+    let renamed = "alice-dev/original-minutier";
+    fx.exec.on(
+        "gh api repositories/77",
+        Ran::ok(json!({ "full_name": renamed }).to_string()),
+    );
+    fx.exec.on(&format!("repo-id {MERGE_REPO}"), Ran::ok("88"));
+    fx.exec.on(&format!("repo-id {renamed}"), Ran::ok("77"));
+
+    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+
+    assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Merged);
+    assert_eq!(
+        fx.exec
+            .calls(&format!("gh pr close 5 --repo {renamed} "))
+            .len(),
+        1
+    );
+    none(
+        &fx.exec
+            .calls(&format!("gh pr close 5 --repo {MERGE_REPO} ")),
+    );
+}
+
+#[tokio::test]
 async fn a_close_response_cannot_settle_a_locally_reattached_revision() {
     let fx = Fx::new();
     merging_train(&fx, HEAD_A);

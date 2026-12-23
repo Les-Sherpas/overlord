@@ -480,8 +480,14 @@ fn fake_ecluse(fx: &Fx, queues: serde_json::Value) -> String {
 /// overlordd's own GitHub App, installed on `MERGE_REPO`: the identity that labels for écluse. Keep the rig while the
 /// test runs.
 pub(super) fn app_installed(fx: &mut Fx) -> crate::github_app::daemon::tests::Rig {
-    let mut app =
-        crate::github_app::daemon::tests::rig(&["/repos/alice-dev/minutier/installation"]);
+    app_installed_at(fx, &["/repos/alice-dev/minutier/installation"])
+}
+
+fn app_installed_at(
+    fx: &mut Fx,
+    installations: &[&'static str],
+) -> crate::github_app::daemon::tests::Rig {
+    let mut app = crate::github_app::daemon::tests::rig(installations);
     fx.swarm.github = Arc::new(std::mem::replace(
         &mut app.github,
         crate::github_app::daemon::DaemonGithub::none(),
@@ -669,6 +675,55 @@ async fn the_label_comes_off_once_its_slot_is_cancelled() {
     assert_eq!(removed.len(), 1, "taken off once: {removed:?}");
     assert!(
         removed[0].contains("repos/alice-dev/minutier/issues/5/labels/queue"),
+        "{removed:?}"
+    );
+}
+
+#[tokio::test]
+async fn live_label_withdrawal_waits_for_the_original_repository_id_to_resolve() {
+    use crate::merge::ecluse::{LABELLED, Lanes, withdraw_labels};
+    use crate::merge::slots::event;
+
+    let mut fx = Fx::new();
+    let old_name = "alice-dev/old-minutier";
+    let _app = app_installed_at(
+        &mut fx,
+        &[
+            "/repos/alice-dev/old-minutier/installation",
+            "/repos/alice-dev/minutier/installation",
+        ],
+    );
+    merge_slot(&fx, "cancelled");
+    in_label_lane(&fx);
+    fx.sql(&format!(
+        "UPDATE merge_slot SET repo='{old_name}' WHERE workspace='{KEY}' AND slot_no=1"
+    ));
+    event(&fx.db(), KEY, 1, T0, "merge-pr-destination", "id:42").unwrap();
+    event(&fx.db(), KEY, 1, T0, LABELLED, &format!("{HEAD_A} queue")).unwrap();
+    // Even a successful DELETE at the old name is unsafe: the replacement can have the same PR number.
+    fx.exec.on("-X DELETE", Ran::ok(""));
+    fx.exec.on(
+        "gh api repositories/42",
+        Ran {
+            code: 1,
+            out: json!({"message": "Not Found", "status": "404"}).to_string(),
+            ..Ran::default()
+        },
+    );
+    let mut lanes = Lanes::default();
+    withdraw_labels(&fx.swarm, &fx.exec(), &mut lanes, KEY, T0 + 1.0).await;
+    assert_eq!(removed_labels(&fx), Vec::<String>::new());
+
+    fx.exec.on(
+        "gh api repositories/42",
+        Ran::ok(json!({"full_name": MERGE_REPO}).to_string()),
+    );
+    withdraw_labels(&fx.swarm, &fx.exec(), &mut lanes, KEY, T0 + 2.0).await;
+    withdraw_labels(&fx.swarm, &fx.exec(), &mut lanes, KEY, T0 + 3.0).await;
+    let removed = removed_labels(&fx);
+    assert_eq!(removed.len(), 1, "{removed:?}");
+    assert!(
+        removed[0].contains(&format!("repos/{MERGE_REPO}/issues/5/labels/queue")),
         "{removed:?}"
     );
 }
@@ -991,13 +1046,7 @@ async fn an_ambiguous_ecluse_admission_blocks_a_hold_but_a_fresh_head_can_reente
 }
 
 #[tokio::test]
-async fn a_definite_ecluse_rejection_does_not_strand_the_train_or_prevent_a_hold() {
-    for (status, reason) in [(410, "Gone"), (429, "Too Many Requests")] {
-        assert_label_rejection_leaves_hold_available(status, reason).await;
-    }
-}
-
-async fn assert_label_rejection_leaves_hold_available(status: u16, reason: &str) {
+async fn a_proxy_rate_limit_does_not_clear_the_ecluse_admission_fence() {
     use crate::merge::slots::{HoldEdit, Update, refresh};
 
     let mut fx = Fx::new();
@@ -1007,8 +1056,59 @@ async fn assert_label_rejection_leaves_hold_available(status: u16, reason: &str)
         "-X POST",
         Ran {
             code: 1,
-            out: format!("HTTP/2.0 {status} {reason}\n\r\n{{}}"),
-            err: format!("{reason} (HTTP {status})"),
+            out: "HTTP/2.0 429 Too Many Requests\nContent-Type: application/json\r\n\r\n\
+                  {\"message\":\"Too Many Requests\"}"
+                .to_owned(),
+            err: "Too Many Requests (HTTP 429)".to_owned(),
+            ..Ran::default()
+        },
+    );
+    fx.exec.on("-X DELETE", Ran::code(1).with_err("HTTP 404"));
+    round(&fx, T0 + 1.0).await;
+    assert_eq!((added_labels(&fx).len(), removed_labels(&fx).len()), (1, 1));
+    let err = refresh(
+        &fx.db(),
+        KEY,
+        2,
+        &Update {
+            hold: Some(HoldEdit::Hold("wait for approval".to_owned())),
+            ..Update::default()
+        },
+        T0 + 2.0,
+    )
+    .unwrap_err();
+    assert!(
+        err.message()
+            .contains("already handed this pull request off")
+    );
+}
+
+#[tokio::test]
+async fn a_definite_ecluse_rejection_does_not_strand_the_train_or_prevent_a_hold() {
+    for (status, reason, message) in [
+        (410, "Gone", "Gone"),
+        (429, "Too Many Requests", "API rate limit exceeded"),
+    ] {
+        assert_label_rejection_leaves_hold_available(status, reason, message).await;
+    }
+}
+
+async fn assert_label_rejection_leaves_hold_available(status: u16, reason: &str, message: &str) {
+    use crate::merge::slots::{HoldEdit, Update, refresh};
+
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx);
+    carry_ordered_slot(&fx);
+    fx.exec.on(
+        "-X POST",
+        Ran {
+            code: 1,
+            out: format!(
+                "HTTP/2.0 {status} {reason}\nX-GitHub-Request-Id: A12B:3C4D:5678:9ABC:DEF01234\r\n\
+                 Content-Type: application/json; charset=utf-8\r\n\r\n{}",
+                json!({"message": message, "status": status.to_string()})
+            ),
+            err: format!("{message} (HTTP {status})"),
             ..Ran::default()
         },
     );

@@ -236,6 +236,29 @@ enum LabelAttempt {
     Unknown(Error),
 }
 
+#[derive(Deserialize)]
+struct LabelRejection<'a> {
+    #[serde(borrow)]
+    message: Cow<'a, str>,
+}
+
+fn definitely_rejected(ran: &Ran) -> bool {
+    // GitHub documents these authentication, permission, endpoint and rate-limit rejections.
+    // A proxy status, incomplete body or interrupted gh invocation does not prove non-mutation.
+    ran.code == 1
+        && !ran.timed_out
+        && !ran.aborted
+        && !ran.output_exceeded
+        && super::gh::http_reply(&ran.out).is_some_and(|reply| {
+            matches!(reply.status, 401 | 403 | 404 | 410 | 422 | 429)
+                && reply
+                    .header("x-github-request-id")
+                    .is_some_and(|id| !id.is_empty())
+                && serde_json::from_str::<LabelRejection<'_>>(reply.body)
+                    .is_ok_and(|error| !error.message.trim().is_empty())
+        })
+}
+
 /// Distinguish an origin refusal that did not mutate the PR from a response that might have been lost.
 async fn add_label(
     exec: &Arc<dyn Exec>,
@@ -256,9 +279,10 @@ async fn add_label(
         return LabelAttempt::Applied;
     }
     let error = gh_error(&format!("gh api {path} (add `{label}`)"), &ran);
-    match super::gh::http_reply(&ran.out).map(|reply| reply.status) {
-        Some(401 | 403 | 404 | 410 | 422 | 429) => LabelAttempt::Rejected(error),
-        _ => LabelAttempt::Unknown(error),
+    if definitely_rejected(&ran) {
+        LabelAttempt::Rejected(error)
+    } else {
+        LabelAttempt::Unknown(error)
     }
 }
 
@@ -602,10 +626,19 @@ pub async fn label(
         still_ready(&db, slot)?
     };
     if !keep_label {
-        // A head move, review or legacy hold can invalidate admission while the POST is in flight. Record it before
-        // withdrawing so a failed DELETE is retried. Removing a label does not recall an already dispatched merge.
-        remove_label(exec, &auth, &slot.repo, pr, label).await?;
-        return event(&s.db(), key, slot.slot_no, now, UNLABELLED, &detail);
+        // Record the label first so a failed withdrawal is retried. Reuse the withdrawal path:
+        // the repository may have moved while the POST was in flight.
+        return withdraw(
+            s,
+            exec,
+            &mut Lanes::default(),
+            key,
+            slot.slot_no,
+            &detail,
+            true,
+            now,
+        )
+        .await;
     }
     tracing::info!(
         "overlordd: slots {key}: {} labelled `{label}` for écluse on {}",
@@ -677,7 +710,7 @@ async fn withdraw(
     let Some((head, label)) = detail.split_once(' ') else {
         return Ok(());
     };
-    let (slot, detached) = {
+    let (slot, detached, live_repo_key) = {
         let db = s.db();
         let slot = slot_of_no(&db, key, slot_no)?;
         if let Some(slot) = &slot {
@@ -689,32 +722,44 @@ async fn withdraw(
             }
         }
         let detached = detached_pr(&db, key, slot_no)?;
-        (slot, detached)
-    };
-    let (repo, pr) = if let Some(detached) = detached.as_deref() {
-        let (repo_key, recorded_name, pr) = parse_detached_pr(detached)?;
-        // A repository can move or its old name can be reused after deletion. Resolve known IDs before writing.
-        let repo = if let Some(id) = repo_key.strip_prefix("id:") {
-            let id = id.parse().map_err(Error::internal)?;
-            let auth = repo_auth(&s.db, exec, &s.github, key, recorded_name).await?;
-            let exec = Arc::clone(exec);
-            let name = tokio::task::spawn_blocking(move || {
-                super::gh::repo_name_of_id(exec.as_ref(), id, &auth)
-            })
-            .await
-            .map_err(Error::internal)??;
-            let Some(name) = name else { return Ok(()) };
-            Cow::Owned(name)
-        } else {
-            Cow::Borrowed(recorded_name)
+        let live_repo_key = match (&detached, &slot) {
+            (None, Some(slot)) => Some(super::repo_moves::fence_repo(
+                &db,
+                key,
+                &slot.repo,
+                Some(slot_no),
+            )?),
+            _ => None,
         };
-        (repo, pr)
-    } else if let Some(slot) = &slot {
+        (slot, detached, live_repo_key)
+    };
+    let (repo_key, recorded_name, pr) = if let Some(detached) = detached.as_deref() {
+        parse_detached_pr(detached)?
+    } else if let (Some(slot), Some(repo_key)) = (&slot, live_repo_key.as_deref()) {
         let Some(pr) = slot.pr else { return Ok(()) };
-        lanes.of(&s.db, exec, &s.github, key, slot).await?;
-        (Cow::Borrowed(slot.repo.as_str()), pr)
+        if !repo_key.starts_with("id:") {
+            // Legacy slots without a known repository ID keep their existing lane check.
+            lanes.of(&s.db, exec, &s.github, key, slot).await?;
+        }
+        (repo_key, slot.repo.as_str(), pr)
     } else {
         return Ok(());
+    };
+    // A repository can move or its old name can be reused. A known ID that cannot be resolved
+    // must not fall back to the recorded name.
+    let repo = if let Some(id) = repo_key.strip_prefix("id:") {
+        let id = id.parse().map_err(Error::internal)?;
+        let auth = repo_auth(&s.db, exec, &s.github, key, recorded_name).await?;
+        let exec = Arc::clone(exec);
+        let name = tokio::task::spawn_blocking(move || {
+            super::gh::repo_name_of_id(exec.as_ref(), id, &auth)
+        })
+        .await
+        .map_err(Error::internal)??;
+        let Some(name) = name else { return Ok(()) };
+        Cow::Owned(name)
+    } else {
+        Cow::Borrowed(recorded_name)
     };
     let auth = label_auth(&s.github, &repo)
         .await?

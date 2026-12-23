@@ -603,6 +603,47 @@ fn a_legacy_declaration_retires_its_unique_proven_pending_output_before_reattach
 }
 
 #[test]
+fn a_held_departure_can_end_an_old_declaration_without_an_output() {
+    let s = Suite::new();
+    let id = s.declared_from_ordered_slots();
+    let db = s.db();
+    db.conn()
+        .execute(
+            "DELETE FROM merge_event WHERE workspace=?1 AND slot_no=-?2",
+            rusqlite::params![KEY, id],
+        )
+        .unwrap();
+    assert_eq!(s.update(1, &["--hold=true", "--reason", "wait"]).code, 0);
+    let response = s.train(
+        Some(ANN),
+        "drop",
+        &[
+            "--id",
+            &id.to_string(),
+            "--carried",
+            "1",
+            "--note",
+            "keep it out",
+        ],
+    );
+    assert_eq!(response.code, 0, "{}", response.out);
+    assert_eq!(
+        train_of_id(&db, KEY, id).unwrap().unwrap().state,
+        TrainState::Ended
+    );
+    assert!(s.slot(1).hold.is_some());
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Ticket: fix-two\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
+    let ordinary = s.order("fix-two", &[]).slot();
+    assert_eq!(
+        s.attach(ordinary, 20).code,
+        0,
+        "there was no proven output to retire"
+    );
+}
+
+#[test]
 fn ambiguous_old_candidates_cannot_consume_a_pending_output() {
     let s = Suite::new();
     let id = s.declared_from_ordered_slots();
@@ -794,6 +835,67 @@ fn an_active_carriage_cannot_acknowledge_a_hold_after_the_train_merges() {
             .unwrap()
             .hold
             .is_none()
+    );
+}
+
+#[test]
+fn a_learned_destination_id_fences_a_legacy_pr_alias_without_link_ids() {
+    let s = Suite::new();
+    let original = s.ready("fix-two", 20, HEAD20, &[]);
+    let db = s.db();
+    let alias = "/other";
+    init_workspace(&db, alias, "Al", T0, &WorkspaceFields::default()).unwrap();
+    db.conn()
+        .execute(
+            "DELETE FROM task_links WHERE workspace=?1 AND slot_no=?2",
+            rusqlite::params![KEY, original],
+        )
+        .unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO subjects (workspace,slug,title,session,created_ts)
+        VALUES (?1,'alias','','Al',?2)",
+            rusqlite::params![alias, T0],
+        )
+        .unwrap();
+    db.conn().execute(
+        "INSERT INTO merge_slot (workspace,slot_no,repo,pr,base,slug,session,state,head_sha,ordered_ts,phase_ts,updated_ts)
+         VALUES (?1,1,?2,20,'main','alias','Al','preparing',?3,?4,?4,?4)",
+        rusqlite::params![alias, STORED, HEAD20, T0],
+    ).unwrap();
+    let slot = s.slot(original);
+    db.tx(|_| {
+        assert!(
+            crate::merge::train::dispatch_blocker(
+                &db,
+                &slot,
+                Some(20),
+                Some(42),
+                Some(42),
+                "feat/resolved",
+                T0
+            )?
+            .is_none()
+        );
+        crate::merge::train::record_land_dispatch_in(&db, &slot, T0)?;
+        Ok::<_, overlord_core::Error>(())
+    })
+    .unwrap();
+    let refused = crate::merge::slots::refresh(
+        &db,
+        alias,
+        1,
+        &crate::merge::slots::Update {
+            hold: Some(crate::merge::slots::HoldEdit::Hold("wait".to_owned())),
+            ..Default::default()
+        },
+        T0 + 1.0,
+    )
+    .unwrap_err();
+    assert!(
+        refused
+            .message()
+            .contains("already handed this pull request off")
     );
 }
 
