@@ -334,37 +334,51 @@ async fn gates(
     Ok(Some(read))
 }
 
-/// The slot's head carries écluse's label: detail, `<head> <label>`. Its label is on while it was logged more often than
-/// [`UNLABELLED`] with the same detail.
+/// GitHub confirmed the label POST: detail, `<head> <label>`.
 pub const LABELLED: &str = "ecluse-labelled";
 /// overlordd took the label off the slot's pull request again (or found it gone with the merge): detail, as
 /// [`LABELLED`]'s.
 pub const UNLABELLED: &str = "ecluse-unlabelled";
 
-/// Whether `slot_no` carries the label `detail` (`<head> <label>`) overlordd added.
-fn label_on(db: &Db, key: &str, slot_no: i64, detail: &str) -> Result<bool, Error> {
-    let count = |kind: &str| -> Result<i64, Error> {
-        Ok(db.conn().query_row(
-            "SELECT COUNT(*) FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3 AND detail=?4",
-            rusqlite::params![key, slot_no, kind, detail],
-            |r| r.get(0),
-        )?)
-    };
-    Ok(count(LABELLED)? > count(UNLABELLED)?)
+/// A POST can be in flight or have failed without a definitive response. Until confirmed, withdraw it before retry.
+const LABEL_REQUESTED: &str = "ecluse-label-requested";
+
+const LATEST_LABEL_EVENT: &str = "e.id=(SELECT max(last.id) FROM merge_event last
+    WHERE last.workspace=e.workspace AND last.slot_no=e.slot_no AND last.detail=e.detail
+      AND last.kind IN (?2,?3,?4))";
+
+/// A label applies to the whole PR, not the recorded head. An older or still-in-flight label must come off first.
+pub(super) fn label_on_pr(db: &Db, slot: &Slot) -> Result<bool, Error> {
+    Ok(db.conn().query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM merge_slot s
+          JOIN merge_event e ON e.workspace=s.workspace AND e.slot_no=s.slot_no
+          WHERE s.workspace=?1 AND s.repo=lower(?5) AND s.pr=?6
+            AND e.kind IN (?2,?3) AND {LATEST_LABEL_EVENT})"
+        ),
+        rusqlite::params![
+            slot.workspace,
+            LABELLED,
+            LABEL_REQUESTED,
+            UNLABELLED,
+            slot.repo,
+            slot.pr
+        ],
+        |r| r.get(0),
+    )?)
 }
 
-/// The labels overlordd added in workspace `key` and has not taken off: each slot and its `<head> <label>` detail.
-fn labels_on(db: &Db, key: &str) -> Result<Vec<(i64, String)>, Error> {
-    let mut stmt = db.conn().prepare(
-        "SELECT e.slot_no, e.detail FROM merge_event e WHERE e.workspace=?1 AND e.kind=?2
-          GROUP BY e.slot_no, e.detail
-         HAVING COUNT(*) > (SELECT COUNT(*) FROM merge_event u
-                             WHERE u.workspace=?1 AND u.slot_no=e.slot_no AND u.kind=?3 AND u.detail=e.detail)",
-    )?;
+/// Labels confirmed or requested in workspace `key` and not taken off: slot, `<head> <label>`, and confirmation.
+fn labels_on(db: &Db, key: &str) -> Result<Vec<(i64, String, bool)>, Error> {
+    let mut stmt = db.conn().prepare(&format!(
+        "SELECT e.slot_no, e.detail, e.kind=?2 FROM merge_event e
+         WHERE e.workspace=?1 AND e.kind IN (?2,?3) AND {LATEST_LABEL_EVENT}"
+    ))?;
     let rows = stmt
-        .query_map(rusqlite::params![key, LABELLED, UNLABELLED], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
-        })?
+        .query_map(
+            rusqlite::params![key, LABELLED, LABEL_REQUESTED, UNLABELLED],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(rows)
 }
@@ -390,7 +404,7 @@ pub async fn label(
     {
         let db = s.db();
         if !still_ready(&db, slot)?
-            || label_on(&db, key, slot.slot_no, &detail)?
+            || label_on_pr(&db, slot)?
             || event_logged(&db, key, slot.slot_no, REFUSED, head)?
         {
             return Ok(());
@@ -426,12 +440,34 @@ pub async fn label(
         Ok(auth) => auth,
         Err(why) => return refuse(s, slot, &why, now).await,
     };
-    // A review can send the slot back while the GitHub reads are in flight.
-    if !still_ready(&s.db(), slot)? {
-        return Ok(());
+    // A review or member hold can send the slot back while the GitHub reads are in flight. Once dispatch
+    // wins, a member's hold cannot be acknowledged on a head that Écluse may already be landing.
+    {
+        let db = s.db();
+        let admitted = db.tx(|_| {
+            if !still_ready(&db, slot)? || label_on_pr(&db, slot)? {
+                return Ok::<_, Error>(false);
+            }
+            super::train::record_land_dispatch_in(&db, slot, now)?;
+            event(&db, key, slot.slot_no, now, LABEL_REQUESTED, &detail)?;
+            Ok(true)
+        })?;
+        if !admitted {
+            return Ok(());
+        }
     }
     add_label(exec, &auth, &slot.repo, pr, label).await?;
-    event(&s.db(), key, slot.slot_no, now, LABELLED, &detail)?;
+    let keep_label = {
+        let db = s.db();
+        event(&db, key, slot.slot_no, now, LABELLED, &detail)?;
+        still_ready(&db, slot)?
+    };
+    if !keep_label {
+        // A head move, review or legacy hold can invalidate admission while the POST is in flight. Record it before
+        // withdrawing so a failed DELETE is retried. Removing a label does not recall an already dispatched merge.
+        remove_label(exec, &auth, &slot.repo, pr, label).await?;
+        return event(&s.db(), key, slot.slot_no, now, UNLABELLED, &detail);
+    }
     tracing::info!(
         "overlordd: slots {key}: {} labelled `{label}` for écluse on {}",
         slot.label(),
@@ -450,7 +486,7 @@ fn labelled_claim(db: &Db, slot: &Slot) -> Result<Option<Claim>, Error> {
         let prefix = format!("{} ", other.head_sha);
         if labels_on(db, &slot.workspace)?
             .iter()
-            .any(|(no, detail)| *no == other.slot_no && detail.starts_with(&prefix))
+            .any(|(no, detail, _)| *no == other.slot_no && detail.starts_with(&prefix))
         {
             return Ok(Some(claim));
         }
@@ -458,11 +494,9 @@ fn labelled_claim(db: &Db, slot: &Slot) -> Result<Option<Claim>, Error> {
     Ok(None)
 }
 
-/// Take écluse's label off every pull request overlordd labelled whose slot no longer holds it: cancelled or settled,
-/// or its head moved. A slot still ready on the head it was labelled on keeps its label, whatever the plan makes of it
-/// meanwhile: the pull request is in écluse's queue, and the plan deferring it behind another slot that shares a file
-/// would only dequeue it (and cost its build). A merged slot's label went with the merge (écluse takes it off). A slot whose lane cannot be read this pass keeps its label until it can; a
-/// failure is logged and the next round tries again.
+/// Withdraw labels left by ambiguous POSTs and confirmed labels whose slot is no longer independently ready on
+/// the labelled head. A mere plan deferral doesn't dequeue a ready slot. Écluse removes merged slots' labels.
+/// A failed withdrawal or lane read is retried next round.
 pub async fn withdraw_labels(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -477,8 +511,8 @@ pub async fn withdraw_labels(
             return;
         }
     };
-    for (slot_no, detail) in labels {
-        if let Err(e) = withdraw(s, exec, lanes, key, slot_no, &detail, now).await {
+    for (slot_no, detail, confirmed) in labels {
+        if let Err(e) = withdraw(s, exec, lanes, key, slot_no, &detail, confirmed, now).await {
             tracing::info!(
                 "overlordd: slots {key}: #{slot_no}: écluse label: {}",
                 e.message()
@@ -498,6 +532,7 @@ async fn withdraw(
     key: &str,
     slot_no: i64,
     detail: &str,
+    confirmed: bool,
     now: f64,
 ) -> Result<(), Error> {
     let Some((head, label)) = detail.split_once(' ') else {
@@ -511,7 +546,7 @@ async fn withdraw(
         if slot.state == SlotState::Merged {
             return event(&db, key, slot_no, now, UNLABELLED, detail);
         }
-        if slot.head_sha == head && independently_ready(&db, &slot)? {
+        if confirmed && slot.head_sha == head && independently_ready(&db, &slot)? {
             return Ok(());
         }
         slot
@@ -591,7 +626,8 @@ async fn unready(s: &Swarm, slot: &Slot, problem: &NotReady, now: f64) -> Result
 fn independently_ready(db: &Db, slot: &Slot) -> Result<bool, Error> {
     Ok(slot.state == SlotState::Ready
         && slot.hold.is_none()
-        && super::train::carrying_slot(db, &slot.workspace, slot.slot_no)?.is_none())
+        && super::train::carrying_slot(db, &slot.workspace, slot.slot_no)?.is_none()
+        && super::train::hold_blocker(db, slot)?.is_none())
 }
 
 fn still_ready(db: &Db, slot: &Slot) -> Result<bool, Error> {

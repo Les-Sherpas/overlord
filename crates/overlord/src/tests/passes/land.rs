@@ -184,6 +184,59 @@ async fn a_green_up_to_date_called_slot_is_merged_by_overlord_pinned_to_its_head
     assert_eq!(merges(&fx).len(), 1, "merged once");
 }
 
+#[tokio::test]
+async fn a_train_called_while_a_member_was_held_never_dispatches_its_merge() {
+    let fx = Fx::new();
+    called(&fx);
+    carry_ordered_slot(&fx);
+    // An older daemon could leave a called train with a held member. The dispatcher must not trust that call.
+    fx.sql("UPDATE merge_slot SET hold_reason='wait for approval' WHERE slot_no=2");
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    round(&fx, &mut SlotsPass::new(fx.exec()), T0 + 1.0).await;
+
+    assert!(merges(&fx).is_empty());
+    let train = merge_slot_now(&fx);
+    assert_eq!((train.state, train.called_ts), (SlotState::Preparing, None));
+    assert!(train.note.unwrap().contains("wait for approval"));
+}
+
+#[tokio::test]
+async fn a_train_member_cannot_be_held_after_native_dispatch_on_the_same_head() {
+    use crate::merge::slots::{HoldEdit, Update, refresh};
+
+    let fx = Fx::new();
+    called(&fx);
+    carry_ordered_slot(&fx);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    round(&fx, &mut SlotsPass::new(fx.exec()), T0 + 1.0).await;
+    assert_eq!(merges(&fx).len(), 1);
+    let hold = Update {
+        hold: Some(HoldEdit::Hold("wait for approval".to_owned())),
+        ..Update::default()
+    };
+    let err = refresh(&fx.db(), KEY, 2, &hold, T0 + 2.0).unwrap_err();
+    assert!(err.message().contains("already handed this head off"));
+    assert!(
+        slot_of_no(&fx.db(), KEY, 2)
+            .unwrap()
+            .unwrap()
+            .hold
+            .is_none()
+    );
+}
+
 /// GitHub's refusal of a REST read once the account's hour is spent, resetting at `reset`.
 fn rest_quota_spent(reset: f64) -> Ran {
     Ran {

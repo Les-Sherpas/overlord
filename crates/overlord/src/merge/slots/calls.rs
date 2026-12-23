@@ -107,6 +107,12 @@ fn callable(db: &Db, key: &str, slot: &Slot, caller: &str) -> Result<(), Error> 
             slot.label()
         )));
     }
+    if let Some(reason) = crate::merge::train::hold_blocker(db, slot)? {
+        return Err(Error::refused(format!(
+            "train slot {} cannot be called: {reason}",
+            slot.label()
+        )));
+    }
     match slot.state {
         SlotState::Ready => {}
         SlotState::Called => {

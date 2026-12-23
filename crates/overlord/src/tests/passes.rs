@@ -3888,6 +3888,18 @@ async fn the_slot_pass_records_the_red_checks_and_since_when_until_the_head_is_g
 
 // ── merge trains: the pass settles what a train carried ───────────────────────────────────────────────────────────
 
+/// Add ordered carriage #2 to the slot #1 / PR #5 fixture, without any GitHub reads.
+fn carry_ordered_slot(fx: &Fx) {
+    fx.sql(&format!(
+        "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, state, ordered_ts, phase_ts, updated_ts)
+           VALUES ('{KEY}', 2, '{MERGE_REPO}', 'main', 'fix', 'Ann', 'ordered', {T0}, {T0}, {T0});
+         INSERT INTO merge_train (id, workspace, repo, base, driver, state, train_pr, slot_no, created_ts, updated_ts)
+           VALUES (1, '{KEY}', '{MERGE_REPO}', 'main', 'Ann', 'live', 5, 1, {T0}, {T0});
+         INSERT INTO merge_train_member (workspace, repo, train_id, slot_no, pos, head_sha, added_ts)
+           VALUES ('{KEY}', '{MERGE_REPO}', 1, 2, 1, '', {T0});"
+    ));
+}
+
 /// Train `MERGE_REPO#30` (Ann's slot #1 for her ticket `fix`, in `train_state`) carrying slot #2 (#5, Bob's `one`, on
 /// `HEAD_A`) and slot #3 (#6, Ann's, on `HEAD_B`), both ready, with the orchestrator running.
 fn train_of_two(fx: &Fx, train_state: &str) {

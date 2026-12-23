@@ -465,6 +465,7 @@ pub fn auto_ready(
             || s.pr.is_none()
             || s.hold.is_some()
             || s.head_sha != head
+            || crate::merge::train::hold_blocker(db, &s)?.is_some()
         {
             return Ok(None);
         }
@@ -489,6 +490,7 @@ fn apply_hold(db: &Db, key: &str, s: &Slot, edit: &HoldEdit, now: f64) -> Result
                 let note = format!("held by its session: {reason}");
                 set_state(db, s, SlotState::Preparing, Some(&note), now)?;
             }
+            crate::merge::train::member_held_in(db, s, reason, now)?;
             event(db, key, s.slot_no, now, event_kind::HELD, reason)
         }
         HoldEdit::Release => {
@@ -552,6 +554,7 @@ fn refresh_in(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<
     let s = live_or_refused(db, key, slot_no)?;
     if s.state == SlotState::Called && u.head.as_deref().is_none_or(|h| h == s.head_sha) {
         if u.ready {
+            refuse_held_train_readiness(db, &s)?;
             return Ok(s);
         }
         return Err(Error::refused(format!(
@@ -620,6 +623,7 @@ fn refresh_in(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<
                 s.label()
             )));
         }
+        refuse_held_train_readiness(db, &s)?;
         if matches!(
             s.state,
             SlotState::Preparing | SlotState::Expired | SlotState::Ordered
@@ -647,6 +651,16 @@ fn refresh_in(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<
         }
     }
     Ok(s)
+}
+
+fn refuse_held_train_readiness(db: &Db, slot: &Slot) -> Result<(), Error> {
+    if let Some(reason) = crate::merge::train::hold_blocker(db, slot)? {
+        return Err(Error::refused(format!(
+            "train slot {} cannot be marked ready: {reason}",
+            slot.label()
+        )));
+    }
+    Ok(())
 }
 
 /// Cancel a live slot: it leaves the queue and the plan. Refused for a merged or already cancelled one. Joins the

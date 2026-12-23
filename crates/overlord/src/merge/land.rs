@@ -735,23 +735,48 @@ async fn land(
     }
 }
 
+#[derive(Clone, Copy)]
+enum LandWrite {
+    UpdateBranch,
+    Merge,
+}
+
 async fn dispatch_for_call<T: Send + 'static>(
     s: &Swarm,
     slot: &Slot,
+    now: f64,
+    write: LandWrite,
     request: impl FnOnce(&str, &str) -> T + Send + 'static,
 ) -> Result<Option<T>, Error> {
-    let (db, repo, head) = (Arc::clone(&s.db), slot.repo.clone(), slot.head_sha.clone());
-    let (workspace, slot_no, called_ts) = (slot.workspace.clone(), slot.slot_no, slot.called_ts);
+    let db = Arc::clone(&s.db);
+    let (workspace, slot_no, head, called_ts) = (
+        slot.workspace.clone(),
+        slot.slot_no,
+        slot.head_sha.clone(),
+        slot.called_ts,
+    );
     tokio::task::spawn_blocking(move || -> Result<_, Error> {
-        // Check at dispatch, after the blocking pool starts this work. A SHA match at GitHub cannot see
-        // a local review that revoked this call. Do not hold the store lock across the remote request.
-        {
+        // Authorize at dispatch, after the blocking pool starts. A SHA match at GitHub cannot see a revoked
+        // call or a carriage hold. No store lock crosses the remote request, which cannot be recalled.
+        let current = {
             let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !is_current_call(&db, &workspace, slot_no, &head, called_ts)? {
-                return Ok(None);
-            }
-        }
-        Ok(Some(request(&repo, &head)))
+            db.tx(|_| {
+                let Some(current) = slot_of_no(&db, &workspace, slot_no)?.filter(|s| {
+                    s.state == SlotState::Called && s.head_sha == head && s.called_ts == called_ts
+                }) else {
+                    return Ok::<_, Error>(None);
+                };
+                if let Some(reason) = super::train::hold_blocker(&db, &current)? {
+                    super::train::pause_in(&db, &current, &reason, now)?;
+                    return Ok(None);
+                }
+                if matches!(write, LandWrite::Merge) {
+                    super::train::record_land_dispatch_in(&db, &current, now)?;
+                }
+                Ok(Some(current))
+            })?
+        };
+        Ok(current.map(|slot| request(&slot.repo, &slot.head_sha)))
     })
     .await
     .map_err(Error::internal)?
@@ -766,10 +791,11 @@ async fn update(
     now: f64,
 ) -> Result<(), Error> {
     let reader = Arc::clone(exec);
-    let Some(asked) = dispatch_for_call(s, slot, move |repo, head| {
-        update_branch(reader.as_ref(), auth.env(), repo, pr, head)
-    })
-    .await?
+    let Some(asked) =
+        dispatch_for_call(s, slot, now, LandWrite::UpdateBranch, move |repo, head| {
+            update_branch(reader.as_ref(), auth.env(), repo, pr, head)
+        })
+        .await?
     else {
         return Ok(());
     };
@@ -884,7 +910,7 @@ async fn merge(
     };
     let merged_as = auth.who().to_owned();
     let reader = Arc::clone(exec);
-    let Some(asked) = dispatch_for_call(s, slot, move |repo, head| {
+    let Some(asked) = dispatch_for_call(s, slot, now, LandWrite::Merge, move |repo, head| {
         merge_pr(
             reader.as_ref(),
             auth.env(),

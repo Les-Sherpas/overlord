@@ -340,6 +340,117 @@ fn slots_are_put_on_and_taken_off_a_declared_train_by_its_id_and_an_ordered_one_
 }
 
 #[test]
+fn train_declaration_rolls_back_if_an_ordered_or_preparing_carriage_is_held() {
+    for attached in [false, true] {
+        let s = Suite::new();
+        let first = s.order("fix-one", &[]).slot();
+        let held = s.order("fix-one", &[]).slot();
+        if attached {
+            s.pr(REPO, 11, "OPEN", "main", HEAD2);
+            assert_eq!(s.attach(held, 11).code, 0);
+        }
+        assert_eq!(
+            s.update(held, &["--hold=true", "--reason", "wait for approval"])
+                .code,
+            0
+        );
+        let db = s.db();
+        let new = crate::merge::train::NewTrain {
+            repo: REPO,
+            base: "main",
+            driver: ANN,
+            slots: &[first, held],
+            note: None,
+        };
+        let refused = crate::merge::train::declare_train(&db, KEY, &new, T0).unwrap_err();
+        assert!(refused.message().contains("wait for approval"));
+        assert!(
+            crate::merge::train::open_trains_of(&db, KEY)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(active_members(&db, KEY).unwrap(), []);
+        assert_eq!(count_events(&db, KEY, first, "carried").unwrap(), 0);
+
+        assert_eq!(s.update(held, &["--hold=false"]).code, 0);
+        let (_, taken) = crate::merge::train::declare_train(&db, KEY, &new, T0).unwrap();
+        assert_eq!(
+            taken.iter().map(|slot| slot.slot_no).collect::<Vec<_>>(),
+            [first, held]
+        );
+    }
+}
+
+#[test]
+fn a_member_hold_blocks_train_readiness_and_call_until_released() {
+    let s = Suite::new();
+    s.declared_from_ordered_slots();
+    let train = s.train_slot_adopting_the_declaration();
+    let hold = ["--hold=true", "--reason", "wait for approval"];
+
+    assert_eq!(s.update(1, &hold).code, 0);
+    assert!(
+        s.update(train, &["--ready"])
+            .error()
+            .contains("wait for approval")
+    );
+    assert_eq!(s.slot(train).state.as_str(), "preparing");
+
+    assert_eq!(s.update(1, &["--hold=false"]).code, 0);
+    assert_eq!(s.update(train, &["--ready"]).code, 0);
+    assert_eq!(s.update(1, &hold).code, 0);
+    assert!(s.call(train).error().contains("wait for approval"));
+    assert_eq!(s.slot(train).state.as_str(), "preparing");
+
+    assert_eq!(s.update(1, &["--hold=false"]).code, 0);
+    assert_eq!(s.update(train, &["--ready"]).code, 0);
+    assert_eq!(s.call(train).code, 0);
+    assert_eq!(s.update(1, &hold).code, 0);
+    let stopped = s.slot(train);
+    assert_eq!(stopped.state.as_str(), "preparing");
+    assert_eq!(stopped.called_ts, None);
+    assert!(stopped.note.unwrap().contains("wait for approval"));
+}
+
+#[test]
+fn dropping_a_held_carriage_requires_a_new_train_head_without_releasing_its_hold() {
+    let s = Suite::new();
+    s.declared_from_ordered_slots();
+    let train = s.train_slot_adopting_the_declaration();
+    assert_eq!(s.update(train, &["--ready"]).code, 0);
+    assert_eq!(s.call(train).code, 0);
+    assert_eq!(
+        s.update(1, &["--hold=true", "--reason", "wait for approval"])
+            .code,
+        0
+    );
+    let dropped = s.train(
+        Some(ANN),
+        "drop",
+        &[
+            "--slot",
+            &train.to_string(),
+            "--carried",
+            "1",
+            "--note",
+            "ship the other patch",
+        ],
+    );
+    assert_eq!(dropped.code, 0, "{}", dropped.out);
+    assert_eq!(s.slot(1).hold.as_deref(), Some("wait for approval"));
+    assert!(
+        s.update(train, &["--ready"])
+            .error()
+            .contains("remove its commits")
+    );
+
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD3, "Carries #11\n");
+    assert_eq!(s.update(train, &["--head", HEAD3, "--ready"]).code, 0);
+    assert_eq!(s.call(train).code, 0);
+    assert_eq!(s.slot(1).state.as_str(), "preparing");
+}
+
+#[test]
 fn a_train_never_carries_a_slot_of_another_repository() {
     let s = Suite::new();
     let db = s.db();

@@ -1479,6 +1479,7 @@ async fn train_add(mut ctx: Ctx) -> Result<Output, Error> {
                 return Err(train_changed(&crate::merge::train::train_name(repo, pr)));
             }
             let mut slot = train_slot_named(&db, &k.key, carried)?;
+            crate::merge::train::refuse_held_carriage(&slot)?;
             if !same_slot_revision(&before_slot, &slot) {
                 return Err(train_changed(&format!("slot {}", slot.label())));
             }

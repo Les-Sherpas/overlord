@@ -42,6 +42,7 @@ fn candidate(
         || view.state != PrState::Open
         || view.head != t.head_sha
         || super::train::carrying_slot(db, key, t.slot_no)?.is_some()
+        || super::train::hold_blocker(db, t)?.is_some()
         || sent_back_on(db, key, t)?
     {
         return Ok(false);

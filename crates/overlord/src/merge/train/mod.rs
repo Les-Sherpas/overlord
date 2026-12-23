@@ -17,12 +17,14 @@
 
 mod carried;
 mod carries;
+mod holds;
 mod lifecycle;
 mod rows;
 mod views;
 
 pub use carried::*;
 pub use carries::*;
+pub(crate) use holds::{hold_blocker, member_held_in, pause_in, record_land_dispatch_in};
 pub use lifecycle::*;
 pub use rows::*;
 pub use views::*;
