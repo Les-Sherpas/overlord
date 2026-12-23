@@ -678,7 +678,12 @@ async fn a_failed_ordinary_wake_is_visible_before_the_ticket_can_autoclose() {
         NONE,
         "expiry precedes alert projection"
     );
-    clock.advance(Duration::from_secs(8 * 24 * 3600));
+    clock.advance(Duration::from_hours(8 * 24));
+    {
+        let db = fx.swarm.db();
+        // This pane observation does not end Ann's assignment or release its wake failure.
+        crate::store::sessions::record_pane_read(&db, KEY, "Ann", true, clock.now()).unwrap();
+    }
     pool.tick_and_join(&fx.swarm).await;
     let alert = {
         let db = fx.swarm.db();

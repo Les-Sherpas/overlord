@@ -177,6 +177,7 @@ async fn gate_session(
     grace: f64,
     now: f64,
 ) -> Result<(), Error> {
+    let sampled_at = s.now();
     let pane = s.host.status(&h.pane).await.ok().flatten();
     let live = live_of(pane.as_ref(), h.home.as_deref());
     if live == Live::Gone {
@@ -202,7 +203,7 @@ async fn gate_session(
         let db = s.db();
         let cov = covered(&db, key, &slug, Some(&h.name), now)?;
         let (end, watch) = if idle && !cov.ask && cov.cards == 0 {
-            if wake::ordinary_wait_in_flight(&db, key, &slug, &h.name, now)? {
+            if wake::ordinary_wake_crosses_status_sample(&db, key, &h.name, sampled_at, s.now())? {
                 return Ok(());
             }
             (

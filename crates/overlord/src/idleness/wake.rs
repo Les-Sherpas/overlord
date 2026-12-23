@@ -13,7 +13,7 @@ use tokio::task::JoinSet;
 
 use crate::locks::lock;
 use crate::notice::{Notice, Notify};
-use crate::store::blockers::{ORDINARY_SETTLEMENT, WAIT_WAKE_FAILED};
+use crate::store::blockers::{ORDINARY_SETTLEMENT, WAIT_WAKE_FAILED, WAIT_WAKE_FAILURE};
 use crate::store::tickets::OPEN_TICKET_SQL;
 use crate::swarm::Swarm;
 
@@ -101,21 +101,21 @@ pub(crate) fn held(
         &format!("SELECT EXISTS(SELECT 1 FROM task_link_wakes w
                  JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
                  WHERE w.workspace=?1 AND w.slug=?2 AND w.incarnation=?3 AND w.epoch=?4 AND w.session=?5
-                   AND {LIVE} AND (w.deadline>?6 OR (
-                       (w.deadline IS NOT NULL OR w.state IN ('unconfirmed', 'expired'))
+                   AND ((w.deadline>?6 AND {LIVE}) OR (
+                       session.retired_ts IS NULL AND (w.deadline IS NOT NULL OR {WAIT_WAKE_FAILURE})
                        AND {})))", unacknowledged_ordinary_wake()),
         params![key, slug, recipient.incarnation, recipient.epoch, recipient.session, now],
         |row| row.get(0),
     )?)
 }
 
-/// Before durable dispatch, the blockers pass awaited the ordinary notice before reconciliation could classify
-/// the stop. Preserve that boundary while an exact assignment's ordinary notification is pending or in flight.
-pub(crate) fn ordinary_wait_in_flight(
+/// A wake for any of the session's current tickets can change its pane status. Do not act on an idle sample
+/// taken across a dispatch, including one whose receipt is uncertain.
+pub(crate) fn ordinary_wake_crosses_status_sample(
     db: &Db,
     key: &str,
-    slug: &str,
     session: &str,
+    sampled_at: f64,
     now: f64,
 ) -> Result<bool, Error> {
     Ok(db.conn().query_row(
@@ -126,11 +126,11 @@ pub(crate) fn ordinary_wait_in_flight(
              JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
                        AND a.incarnation=w.incarnation AND a.epoch=w.epoch
              JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
-             WHERE w.workspace=?1 AND w.slug=?2 AND w.session=?3 AND w.deadline>?4
-               AND {ORDINARY_SETTLEMENT}
-               AND {OPEN_TICKET_SQL} AND {LIVE})"
+             WHERE w.workspace=?1 AND w.session=?2 AND {ORDINARY_SETTLEMENT} AND {OPEN_TICKET_SQL}
+               AND ((w.deadline>?4 AND {LIVE}) OR (
+                   w.terminal_ts>=?3 AND w.state IN ('accepted', 'unconfirmed'))))"
         ),
-        params![key, slug, session, now],
+        params![key, session, sampled_at, now],
         |r| r.get(0),
     )?)
 }
@@ -138,6 +138,8 @@ pub(crate) fn ordinary_wait_in_flight(
 #[derive(Clone, Copy)]
 pub(crate) enum Dispatch<'a> {
     Queue,
+    /// Presently unaddressable holders still get an ordinary decision: claim rechecks and can surface non-delivery.
+    OrdinaryWait,
     /// A verb with a host can take the only claim in its clear transaction, before the pass could race its `told`.
     Inline(&'a dyn Clock),
 }
@@ -171,12 +173,12 @@ pub(crate) fn enqueue(
     let Some(to) = recipient(db, key, slug)?.filter(|to| to.session != by) else {
         return Ok(None);
     };
-    if !live(db, key, &to.session)? {
+    if !matches!(dispatch, Dispatch::OrdinaryWait) && !live(db, key, &to.session)? {
         return Ok(None);
     }
     let text = notice.text();
     let (state, deadline) = match dispatch {
-        Dispatch::Queue => ("pending", now + PENDING_SECONDS),
+        Dispatch::Queue | Dispatch::OrdinaryWait => ("pending", now + PENDING_SECONDS),
         Dispatch::Inline(clock) => ("claimed", clock.now() + CLAIM_SECONDS),
     };
     db.conn().execute(
@@ -195,7 +197,7 @@ pub(crate) fn enqueue(
 
 /// Claim just before invoking the transport. Check the generation and liveness under the same writer lock.
 pub(crate) fn claim(db: &Db, card_id: i64, clock: &dyn Clock) -> Result<Option<Claim>, Error> {
-    db.tx(|conn| {
+    let (item, skipped) = db.tx(|conn| -> Result<_, Error> {
         let now = clock.now();
         let row = conn.query_row(
             "SELECT workspace, slug, incarnation, epoch, session, text
@@ -204,19 +206,23 @@ pub(crate) fn claim(db: &Db, card_id: i64, clock: &dyn Clock) -> Result<Option<C
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?,
                 Recipient { incarnation: r.get(2)?, epoch: r.get(3)?, session: r.get(4)? }, r.get::<_, String>(5)?)),
         ).optional()?;
-        let Some((key, slug, to, text)) = row else { return Ok(None) };
+        let Some((key, slug, to, text)) = row else { return Ok((None, false)) };
         if recipient(db, &key, &slug)?.as_ref() != Some(&to) || !live(db, &key, &to.session)? {
             conn.execute(
                 "UPDATE task_link_wakes SET state='ineligible', deadline=NULL, text=NULL, terminal_ts=?2
                   WHERE card_id=?1",
                 params![card_id, now],
             )?;
-            return Ok(None);
+            return Ok((None, true));
         }
         let deadline = now + CLAIM_SECONDS;
         conn.execute("UPDATE task_link_wakes SET state='claimed', deadline=?2 WHERE card_id=?1", params![card_id, deadline])?;
-        Ok(Some(Claim { card_id, key, session: to.session, text, deadline }))
-    })
+        Ok((Some(Claim { card_id, key, session: to.session, text, deadline }), false))
+    })?;
+    if skipped {
+        crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::BlockerMoved);
+    }
+    Ok(item)
 }
 
 #[derive(Clone, Copy)]
@@ -308,6 +314,12 @@ async fn dispatch(
         let db = lock(db);
         if !still_eligible(&db, &claim, clock.now())? {
             finish(&db, &claim, clock, Receipt::Ineligible)?;
+            if background {
+                crate::daemon::events::publish(
+                    &db,
+                    crate::daemon::events::DaemonEvent::BlockerMoved,
+                );
+            }
             return Ok(None);
         }
     }
@@ -343,13 +355,13 @@ fn reap(db: &Db, clock: &dyn Clock) -> Result<(), Error> {
     let now = clock.now();
     let removable = format!(
         "SELECT w.card_id FROM task_link_wakes w WHERE w.terminal_ts<=?1 AND NOT (
-            w.state IN ('unconfirmed', 'expired') AND EXISTS (
+            {WAIT_WAKE_FAILURE} AND EXISTS (
               SELECT 1 FROM subjects s
               JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
                        AND a.incarnation=w.incarnation AND a.epoch=w.epoch
               JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
               WHERE s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
-                AND {OPEN_TICKET_SQL} AND {LIVE} AND {}
+                AND {OPEN_TICKET_SQL} AND session.retired_ts IS NULL AND {}
             )
          )",
         unacknowledged_ordinary_wake(),
@@ -397,6 +409,15 @@ impl DispatchPool {
     )]
     pub(crate) async fn tick_and_join(&mut self, swarm: &Swarm) {
         self.tick(swarm).unwrap();
+        self.join().await;
+    }
+
+    #[cfg(test)]
+    #[allow(
+        clippy::unwrap_used,
+        reason = "a dispatcher failure must fail the test"
+    )]
+    pub(crate) async fn join(&mut self) {
         while let Some(done) = self.0.join_next().await {
             done.unwrap().unwrap();
         }
@@ -410,13 +431,19 @@ impl DispatchPool {
                 Err(e) => tracing::warn!(error = %e, "wait wake dispatcher task failed"),
             }
         }
-        let db = swarm.db();
-        let clock = swarm.clock.as_ref();
-        reap(&db, clock)?;
+        reap(&swarm.db(), swarm.clock.as_ref())?;
+        self.schedule(swarm)
+    }
+
+    /// The pass can fill spare slots again after settlement. Claim before spawning so it cannot schedule the same
+    /// decision twice even if the earlier tasks have not started yet.
+    pub(crate) fn schedule(&mut self, swarm: &Swarm) -> Result<(), Error> {
         let free = PARALLEL.saturating_sub(self.0.len());
         if free == 0 {
             return Ok(());
         }
+        let db = swarm.db();
+        let clock = swarm.clock.as_ref();
         let mut stmt = db.conn().prepare(
             "SELECT card_id FROM task_link_wakes WHERE state='pending' AND deadline>?1 ORDER BY card_id LIMIT ?2",
         )?;
@@ -425,18 +452,17 @@ impl DispatchPool {
             .query_map(params![clock.now(), limit], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<i64>>>()?;
         drop(stmt);
-        drop(db);
         for id in ids {
+            let Some(item) = claim(&db, id, clock)? else {
+                continue;
+            };
             let (db, clock, notify) = (
                 Arc::clone(&swarm.db),
                 Arc::clone(&swarm.clock),
                 Arc::clone(&swarm.notify),
             );
             self.0.spawn(async move {
-                let item = claim(&lock(&db), id, clock.as_ref())?;
-                if let Some(item) = item {
-                    dispatch(&db, clock.as_ref(), notify.as_ref(), item, true).await?;
-                }
+                dispatch(&db, clock.as_ref(), notify.as_ref(), item, true).await?;
                 Ok(())
             });
         }

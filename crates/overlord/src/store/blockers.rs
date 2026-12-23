@@ -15,6 +15,9 @@ pub(crate) const WAIT_WAKE_FAILED: &str = "wait-wake-failed";
 pub(crate) const ORDINARY_SETTLEMENT: &str =
     "b.kind IN ('wait', 'parked') AND NOT b.tracked_probe_wake AND b.cleared_by='overlord'";
 
+/// An ineligible delivery is quiet only once it no longer matches an open assignment of a nonretired holder.
+pub(crate) const WAIT_WAKE_FAILURE: &str = "w.state IN ('expired', 'unconfirmed', 'ineligible')";
+
 /// Show a failed ordinary settle notification on the assignment it was for, not on its successor.
 /// Only a durable B receipt is evidence: old clears with no stamp did not necessarily owe a notice.
 pub(crate) fn sync_wait_wake_failures(db: &Db, key: &str, now: f64) -> Result<(), Error> {
@@ -27,8 +30,8 @@ pub(crate) fn sync_wait_wake_failures(db: &Db, key: &str, now: f64) -> Result<()
           JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
                AND a.incarnation=w.incarnation AND a.epoch=w.epoch
           JOIN sessions recipient ON recipient.workspace=w.workspace AND recipient.name=w.session
-         WHERE w.workspace=?1 AND s.closed_ts IS NULL AND w.state IN ('expired', 'unconfirmed')
-           AND recipient.retired_ts IS NULL AND recipient.gone_ts IS NULL AND {ORDINARY_SETTLEMENT}
+         WHERE w.workspace=?1 AND s.closed_ts IS NULL AND {WAIT_WAKE_FAILURE}
+           AND recipient.retired_ts IS NULL AND {ORDINARY_SETTLEMENT}
     )"
     );
     let changed = db.tx(|conn| -> rusqlite::Result<usize> {
@@ -46,6 +49,8 @@ pub(crate) fn sync_wait_wake_failures(db: &Db, key: &str, now: f64) -> Result<()
             SELECT f.workspace, f.slug, 'broken-infra', ?2, f.target,
                    CASE f.state WHEN 'expired' THEN
                      printf('B%s ended, but its wake expired before dispatch', f.target)
+                   WHEN 'ineligible' THEN
+                     printf('B%s ended, but its wake could not be dispatched to this holder', f.target)
                    ELSE printf('B%s ended, but its wake was not confirmed and will not be resent', f.target) END,
                    'overlord', f.terminal_ts
               FROM failures f WHERE NOT EXISTS (

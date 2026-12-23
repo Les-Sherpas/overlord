@@ -365,7 +365,7 @@ pub(crate) fn settle_wait(
             require_handoff_close(db, key, &row.slug)?;
             wake::Dispatch::Inline(clock)
         } else {
-            wake::Dispatch::Queue
+            wake::Dispatch::OrdinaryWait
         };
         let claim = wake::enqueue(
             db,

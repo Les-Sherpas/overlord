@@ -563,6 +563,10 @@ impl Pass for BlockersPass {
                 tracing::warn!(error = %e.message(), "wait wake dispatch tick failed");
             }
             settle_all(s, self.ops.as_ref(), &mut self.memory, s.now()).await;
+            // Events from a pass's own writes do not retrigger it. Give new decisions spare slots now.
+            if let Err(e) = self.wakes.schedule(s) {
+                tracing::warn!(error = %e.message(), "wait wake dispatch scheduling failed");
+            }
             Ok(())
         })
     }
@@ -2698,6 +2702,54 @@ mod tests {
             assert_eq!(row(&fx, id).woken_ts, Some(T0));
         }
         assert!(!tickets::needs_handoff_close(&fx.db(), KEY, "a").unwrap());
+    }
+
+    #[tokio::test]
+    async fn the_blockers_pass_dispatches_a_new_normal_wake_without_a_second_tick() {
+        let fx = Fixture::new();
+        let id = card(&fx, "a", "node-online", Some("laptop"));
+        let ops = FakeOps::default();
+        *ops.online.lock().unwrap() = true;
+        let mut pass = BlockersPass::with_ops(Arc::new(ops));
+        crate::daemon::events::in_round(pass.run(&fx.swarm))
+            .await
+            .unwrap();
+        pass.wakes.join().await;
+        assert_eq!(wake_state(&fx, id).as_deref(), Some("accepted"));
+        assert_eq!(fx.sent().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_temporarily_unaddressable_holder_has_a_visible_unsent_wake_without_replay() {
+        for gone_before_settlement in [false, true] {
+            let fx = Fixture::new();
+            let id = card(&fx, "a", "node-online", Some("laptop"));
+            let ops = FakeOps::default();
+            *ops.online.lock().unwrap() = true;
+            if gone_before_settlement {
+                crate::store::sessions::record_pane_read(&fx.db(), KEY, "Ann", true, T0).unwrap();
+            }
+            let mut memory = Memory::default();
+            settle_all(&fx.swarm, &ops, &mut memory, T0).await;
+            assert_eq!(wake_state(&fx, id).as_deref(), Some("pending"));
+            if !gone_before_settlement {
+                crate::store::sessions::record_pane_read(&fx.db(), KEY, "Ann", true, T0).unwrap();
+            }
+            wake::DispatchPool::default().tick_and_join(&fx.swarm).await;
+            assert_eq!(wake_state(&fx, id).as_deref(), Some("ineligible"));
+            settle_all(&fx.swarm, &ops, &mut memory, T0).await;
+            let [alert]: [BlockerRow; 1] = blockers::open_of(&fx.db(), KEY, "a")
+                .unwrap()
+                .try_into()
+                .unwrap();
+            assert!(alert.prose.contains(&format!(
+                "B{id} ended, but its wake could not be dispatched"
+            )));
+            crate::store::sessions::record_pane_read(&fx.db(), KEY, "Ann", false, T0).unwrap();
+            round(&fx, &ops, &mut memory, T0 + 1.0).await;
+            assert!(row(&fx, alert.id).cleared_ts.is_none());
+            assert!(fx.sent().is_empty());
+        }
     }
 
     #[tokio::test]
