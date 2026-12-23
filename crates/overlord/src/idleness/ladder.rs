@@ -10,12 +10,14 @@ use crate::config::stored::{RESCUE_MODELS, RESCUE_MODELS_SETTING};
 use crate::future::BoxFuture;
 use crate::notice::{Notice, OVERLORD, tell};
 use crate::store::blockers::{self, BlockerRow};
-use crate::store::overrides::{ModelOverride, drop_override, put_override};
-use crate::store::sessions::ListOptions;
-use crate::store::sessions::{Session, sessions};
+use crate::store::overrides::{ModelOverride, move_under_override, override_of};
+use crate::store::sessions::{ListOptions, RecordedModel, Session, sessions};
 use crate::store::stored::stored_text;
 use crate::swarm::Swarm;
-use crate::swarm::set_model::{CatalogSource, LiveCatalog, SetModelOptions, set_model};
+use crate::swarm::models::override_back;
+use crate::swarm::set_model::{
+    CatalogSource, LiveCatalog, SetModelOptions, lock_model, set_model, set_model_held,
+};
 
 /// The last rung: the user is told.
 pub const LAST_RUNG: i64 = 3;
@@ -91,12 +93,10 @@ impl LadderOps for SwarmLadder<'_> {
         Box::pin(async move {
             let options = SetModelOptions {
                 temporary: true,
-                catalog: Some(std::sync::Arc::new(LiveCatalog {
-                    env: self.0.env.clone(),
-                })),
+                exact_effort: Some("inherit".to_owned()),
                 ..SetModelOptions::default()
             };
-            set_model(self.0, key, name, model, &options).await?;
+            set_model_held(self.0, key, name, model, &options).await?;
             Ok(())
         })
     }
@@ -158,8 +158,12 @@ fn version_order(a: &str, b: &str) -> std::cmp::Ordering {
 }
 
 /// `"deepseek*flash, glm*flash"` over a live catalog of `provider/id` keys: the newest id (digit runs compared as
-/// numbers) matching the first pattern that matches anything. `None` when no pattern matches, or `patterns` is empty.
-pub fn rescue_model(patterns: &str, catalog: &[String]) -> Option<String> {
+/// numbers) matching the first pattern that matches anything besides the excluded model.
+fn rescue_model<'a>(
+    patterns: &str,
+    catalog: &'a [String],
+    exclude: Option<&str>,
+) -> Option<&'a str> {
     patterns
         .split(',')
         .map(str::trim)
@@ -167,9 +171,9 @@ pub fn rescue_model(patterns: &str, catalog: &[String]) -> Option<String> {
         .find_map(|pattern| {
             catalog
                 .iter()
-                .filter(|key| glob_matches(pattern, id_of(key)))
+                .filter(|key| Some(key.as_str()) != exclude && glob_matches(pattern, id_of(key)))
                 .max_by(|a, b| version_order(id_of(a), id_of(b)))
-                .cloned()
+                .map(String::as_str)
         })
 }
 
@@ -349,42 +353,100 @@ async fn rescue(
             Vec::new()
         }
     };
-    let Some(model) = rescue_model(&patterns, &catalog) else {
+    let Some(model) = rescue_model(&patterns, &catalog, None) else {
         return Ok(Err("no rescue model in the live catalog".to_owned()));
     };
+    let _guard = lock_model(&s.env, key, session).await?;
     let Some(row) = row_of(s, key, session)? else {
         return Ok(Err("its session is gone".to_owned()));
     };
-    let (back, back_effort) = match &row.model {
-        Some(m) => (m.clone(), row.model_effort),
-        None => crate::role_models::launch_choice(
-            &s.db(),
-            key,
-            row.profile.unwrap_or(crate::profile::Profile::Worker),
-        )?
-        .map_or_else(|| (model.clone(), None), |m| (m.model, m.thinking)),
+    let previous = override_of(&s.db(), key, session)?;
+    if previous.as_ref().is_some_and(ModelOverride::unconfirmed) {
+        return Ok(Err(
+            "a previous model switch is still unconfirmed".to_owned()
+        ));
+    }
+    let saved = previous.as_ref().map(ModelOverride::rollback).or_else(|| {
+        row.model.as_deref().map(|model| {
+            if row.model_exact || row.model_effort.is_some() {
+                RecordedModel::Exact {
+                    model,
+                    effort: row.model_effort.as_deref(),
+                }
+            } else {
+                RecordedModel::Legacy(model)
+            }
+        })
+    });
+    let live = async {
+        match (previous.as_ref(), row.pane.as_deref()) {
+            (None, Some(pane)) => s.host.live_model(pane).await,
+            _ => Ok(None), // An override's live choice is not its original rollback pair.
+        }
     };
-    put_override(
-        &s.db(),
+    let back = match override_back(
+        saved,
+        || {
+            crate::role_models::RoleLaunch::read(
+                &s.db(),
+                key,
+                row.profile.unwrap_or(crate::profile::Profile::Worker),
+            )
+        },
+        &s.env,
+        live,
+    )
+    .await
+    {
+        Ok(Some(choice)) => choice,
+        Ok(None) => return Ok(Err("no model to return to".to_owned())),
+        Err(e @ Error::Refused { .. }) => {
+            return Ok(Err(format!("no model to return to: {}", e.message())));
+        }
+        Err(e) => return Err(e),
+    };
+    let current = previous.as_ref().map_or(back.model.as_str(), |o| &o.model);
+    let model = if model == current {
+        let Some(other) = rescue_model(&patterns, &catalog, Some(current)) else {
+            return Ok(Err(
+                "the only matching rescue model is already running".to_owned()
+            ));
+        };
+        other
+    } else {
+        model
+    };
+    let moved = move_under_override(
+        &s.db,
         key,
-        &ModelOverride {
+        ModelOverride {
             session: session.to_owned(),
             slug: Some(card.slug.clone()),
-            configured: row.model,
-            back,
-            back_effort,
-            model: model.clone(),
+            configured: previous
+                .as_ref()
+                .map_or(row.model, |o| o.configured.clone()),
+            back: back.model,
+            back_effort: back.thinking,
+            back_exact: true,
+            model: model.to_owned(),
             reason: "idleness rescue".to_owned(),
             since: now,
         },
-    )?;
-    if let Err(e) = ops.move_to(key, session, &model).await {
-        let why = e.message().to_owned();
-        tracing::info!("idleness: {key} {session}: move to {model} failed: {why}");
-        drop_override(&s.db(), key, session)?;
-        return Ok(Err(format!("move to {model} failed: {why}")));
+        previous.as_ref(),
+        async { ops.move_to(key, session, model).await },
+    )
+    .await?;
+    if let Err(e) = moved {
+        let what = if matches!(e, Error::Unanswered(_)) {
+            "was not confirmed; rollback is still recorded"
+        } else {
+            "failed"
+        };
+        let why = e.message();
+        tracing::info!("idleness: {key} {session}: move to {model} {what}: {why}");
+        return Ok(Err(format!("move to {model} {what}: {why}")));
     }
-    Ok(Ok(model))
+    Ok(Ok(model.to_owned()))
 }
 
 #[cfg(test)]
@@ -403,7 +465,7 @@ mod tests {
             "p/deepseek-v2-flash",
         ]);
         assert_eq!(
-            rescue_model("deepseek*flash", &cat).as_deref(),
+            rescue_model("deepseek*flash", &cat, None),
             Some("p/deepseek-v10-flash")
         );
     }
@@ -412,7 +474,7 @@ mod tests {
     fn the_provider_never_decides_which_id_is_newest() {
         let cat = catalog(&["zai/glm-4.5-flash", "openrouter/glm-4.7-flash"]);
         assert_eq!(
-            rescue_model("glm*flash", &cat).as_deref(),
+            rescue_model("glm*flash", &cat, None),
             Some("openrouter/glm-4.7-flash")
         );
     }

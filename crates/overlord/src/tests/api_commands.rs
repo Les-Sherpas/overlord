@@ -471,8 +471,14 @@ async fn setup_only_opens_a_workspace_on_an_exact_supported_provider_and_effort(
         r#"{"models":[
             {"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent"]},
             {"provider":"openrouter","id":"other/gpt-6.2-sol"},
+            {"provider":"openrouter","id":"native/model","thinking":["high"]},
             {"provider":"openrouter","id":"native/model:high"}
-        ]}"#,
+        ],"efforts":{
+            "openai-codex/gpt-6.2-sol":["persistent"],
+            "openrouter/other/gpt-6.2-sol":[],
+            "openrouter/native/model":["high"],
+            "openrouter/native/model:high":[]
+        }}"#,
     )
     .unwrap();
     f.env = f
@@ -537,11 +543,62 @@ async fn setup_only_opens_a_workspace_on_an_exact_supported_provider_and_effort(
     .unwrap();
     assert_eq!(lead.model.as_deref(), Some(literal));
     assert_eq!(lead.effort, None);
+
+    let base = "openrouter/native/model";
+    let response = post_as(
+        &api,
+        "/api/workspaces?project=%2Ftest%2FExplicit",
+        &json!({ "name": "Explicit", "model": base, "modelEffort": "high" }),
+        &user,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::OK, "{}", response.text);
+    assert!(f.rpc.calls().iter().any(|call| call[0] == "start"
+        && call[1]["model"] == base
+        && call[1]["thinking"] == "high"));
+
+    std::fs::write(
+        catalog,
+        r#"{"models":[{"provider":"openrouter","id":"native/model","thinking":["high"]}],
+            "efforts":{"openrouter/native/model":["high"]}}"#,
+    )
+    .unwrap();
+    let inherited = crate::role_models::RoleLaunch::read(
+        &f.open_db(),
+        "/test/literal",
+        crate::profile::Profile::Worker,
+    )
+    .unwrap();
+    let refusal = inherited.launch_with_provenance(&f.env).await.unwrap_err();
+    assert!(refusal.message().contains(literal), "{refusal}");
+
+    let before = f.rpc.calls();
+    let response = post_as(
+        &api,
+        "/api/workspaces?project=%2Ftest%2FDisappeared",
+        &json!({ "name": "Disappeared", "model": literal, "modelEffort": null }),
+        &user,
+    )
+    .await;
+    assert_eq!(response.status, StatusCode::CONFLICT, "{}", response.text);
+    assert_eq!(f.rpc.calls(), before);
 }
 
 #[tokio::test]
 async fn post_model_switches_the_child_in_place_and_records_the_model_on_the_sessions_row() {
     let (f, api, _) = world(None);
+    script(
+        &f.rpc,
+        &[(
+            "get_model_picker",
+            json!({
+                "rows": [{
+                    "id": "one", "provider": "fake", "role": "smol", "thinkingLevel": "persistent",
+                }],
+                "recent": 0, "total": 1
+            }),
+        )],
+    );
     let res = post(
         &api,
         &format!("/api/sessions/{WORKER}/model"),
@@ -570,6 +627,51 @@ async fn post_model_switches_the_child_in_place_and_records_the_model_on_the_ses
 }
 
 #[tokio::test]
+async fn a_switch_records_the_configured_pair_omp_actually_applied() {
+    use crate::session_files::session::SessionModel;
+
+    let (f, api, _) = world(None);
+    f.rpc.0.lock().unwrap().applied_model = Some(SessionModel {
+        model: "fake/two".to_owned(),
+        thinking: Some("high".to_owned()),
+    });
+    let res = post(
+        &api,
+        &format!("/api/sessions/{WORKER}/model"),
+        &json!({ "modelId": "two", "provider": "fake" }),
+    )
+    .await;
+    assert_eq!(res.status, StatusCode::OK, "{}", res.text);
+    assert_eq!(res.json()["model"], "fake/two:high");
+    let stored = session_load(&f.open_db(), KEY, WORKER, T0 + 1.0).unwrap();
+    assert_eq!(stored.model.as_deref(), Some("fake/two"));
+    assert_eq!(stored.model_effort.as_deref(), Some("high"));
+}
+
+#[tokio::test]
+async fn a_quick_role_without_effort_must_still_match_omps_current_role() {
+    let (f, api, _) = world(None);
+    script(
+        &f.rpc,
+        &[(
+            "get_model_picker",
+            json!({
+                "rows": [{ "provider": "fake", "id": "replacement", "role": "smol" }],
+                "recent": 0, "total": 1
+            }),
+        )],
+    );
+    for body in [
+        json!({ "modelId": "old", "provider": "fake", "role": "smol" }),
+        json!({ "model": "fake/old", "role": "smol" }),
+    ] {
+        let res = post(&api, &format!("/api/sessions/{WORKER}/model"), &body).await;
+        assert_eq!(res.status, StatusCode::CONFLICT, "{}", res.text);
+    }
+    assert!(f.rpc.calls().iter().all(|call| call[0] != "set_model"));
+}
+
+#[tokio::test]
 async fn a_whole_model_selector_uses_the_targets_models_and_prefers_literal_ids() {
     let (f, api, _) = world(None);
     script(
@@ -580,7 +682,7 @@ async fn a_whole_model_selector_uses_the_targets_models_and_prefers_literal_ids(
                 "rows": [
                     {"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent"]},
                     {"provider":"openrouter","id":"gpt-6.2-sol","thinking":["high"]},
-                    {"provider":"openrouter","id":"other/model"},
+                    {"provider":"openrouter","id":"other/model","thinking":["high"]},
                     {"provider":"openrouter","id":"other/model:high"}
                 ],
                 "recent": 0, "total": 4
@@ -593,6 +695,19 @@ async fn a_whole_model_selector_uses_the_targets_models_and_prefers_literal_ids(
         "openai-codex/gpt-6.2-sol:high",
     ] {
         let refused = post(&api, &path, &json!({ "model": invalid })).await;
+        assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    }
+    for (provider, model, effort) in [
+        ("openai-codex", "gpt-6.2-sol", "off"),
+        ("openrouter", "other/model:high", "high"),
+        ("openrouter", "removed", "high"),
+    ] {
+        let refused = post(
+            &api,
+            &path,
+            &json!({ "provider": provider, "modelId": model, "thinkingLevel": effort }),
+        )
+        .await;
         assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
     }
     assert!(f.rpc.calls().iter().all(|call| call[0] != "set_model"));

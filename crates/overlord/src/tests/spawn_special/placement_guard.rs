@@ -361,6 +361,7 @@ async fn lifecycle(fx: &Fx, asks: &[PlacementInputs]) -> HostRun {
 
 #[tokio::test]
 async fn named_switch_and_restart_use_one_listing_each_and_keep_its_resolved_model() {
+    use crate::store::overrides::{ModelOverride, override_of, put_override};
     use crate::swarm::models::Catalog;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -380,6 +381,11 @@ async fn named_switch_and_restart_use_one_listing_each_and_keep_its_resolved_mod
     }
 
     let fx = Fx::new();
+    std::fs::write(
+        fx.world.state_dir().join(MODEL_CATALOG),
+        json!({"efforts": {(MODEL): [], "openai-codex/gpt-6.2-sol": ["high"]}}).to_string(),
+    )
+    .unwrap();
     let exec = overlord_core::exec::FakeExec::new();
     let launched = dispatch(
         &fx.swarm,
@@ -414,19 +420,58 @@ async fn named_switch_and_restart_use_one_listing_each_and_keep_its_resolved_mod
             .contains(&format!("setModel {pane} openai-codex/gpt-6.2-sol high"))
     );
 
+    let previous = ModelOverride {
+        session: name.to_owned(),
+        slug: None,
+        configured: Some(MODEL.to_owned()),
+        back: MODEL.to_owned(),
+        back_effort: None,
+        back_exact: true,
+        model: "openai-codex/gpt-6.2-sol".to_owned(),
+        reason: "provider fallback".to_owned(),
+        since: T,
+    };
+    put_override(&fx.db(), KEY, &previous).unwrap();
+    fx.swarm.host.stop(&pane).await.unwrap();
+    restart_session(&fx.swarm, KEY, name, None, &options)
+        .await
+        .unwrap();
+    assert_eq!(listing.0.load(Ordering::Relaxed), 1);
+    assert_eq!(override_of(&fx.db(), KEY, name).unwrap(), Some(previous));
+
     fx.swarm.host.stop(&pane).await.unwrap();
     restart_session(&fx.swarm, KEY, name, Some(selector), &options)
         .await
         .unwrap();
     assert_eq!(listing.0.load(Ordering::Relaxed), 2);
-    assert_eq!(
-        crate::store::sessions::read_session(&fx.db(), KEY, name)
-            .unwrap()
-            .unwrap()
-            .model
-            .as_deref(),
-        Some(selector),
-    );
+    assert!(override_of(&fx.db(), KEY, name).unwrap().is_none());
+    let recorded = crate::store::sessions::read_session(&fx.db(), KEY, name)
+        .unwrap()
+        .unwrap();
+    assert_eq!(recorded.model.as_deref(), Some("openai-codex/gpt-6.2-sol"));
+    assert_eq!(recorded.model_effort.as_deref(), Some("high"));
+}
+
+#[tokio::test]
+async fn restart_keeps_an_unqualified_legacy_selector_with_no_separate_effort() {
+    let fx = Fx::new();
+    let selector = "legacy-model:high";
+    let spawned = spawn_session(&fx.swarm, KEY, Some(selector)).await.unwrap();
+    fx.swarm.host.stop(&spawned.pane).await.unwrap();
+    restart_session(
+        &fx.swarm,
+        KEY,
+        &spawned.name,
+        None,
+        &SetModelOptions::default(),
+    )
+    .await
+    .unwrap();
+
+    let specs = fx.specs();
+    let spec = specs.last().unwrap();
+    assert_eq!(spec["model"], selector);
+    assert!(spec["thinking"].is_null());
 }
 
 #[tokio::test]
@@ -435,7 +480,6 @@ async fn provider_fallback_temporarily_switches_provider_and_effort_then_restore
     use crate::config::stored::FALLBACK_SETTING;
     use crate::store::overrides::override_of;
     use crate::swarm::fallback::{FallbackEpisodes, SwarmFallback, fallback_idle};
-    use crate::swarm::models::CatalogModels;
     use overlord_core::state::iso_millis;
 
     let mut fx = Fx::new();
@@ -445,7 +489,10 @@ async fn provider_fallback_temporarily_switches_provider_and_effort_then_restore
         r#"{"models":[
             {"provider":"anthropic","id":"claude-opus-5.5","thinking":["high"]},
             {"provider":"openai-codex","id":"gpt-6.2-sol","thinking":["persistent"]}
-        ]}"#,
+        ],"efforts":{
+            "anthropic/claude-opus-5.5":["high"],
+            "openai-codex/gpt-6.2-sol":["persistent"]
+        }}"#,
     )
     .unwrap();
     fx.swarm.env = fx
@@ -456,11 +503,21 @@ async fn provider_fallback_temporarily_switches_provider_and_effort_then_restore
     fx.swarm.models = Arc::new(CatalogModels {
         env: fx.swarm.env.clone(),
     });
+    let original_model = "anthropic/claude-opus-5.5";
     let original = "anthropic/claude-opus-5.5:high";
+    let fallback_model = "openai-codex/gpt-6.2-sol";
     let fallback = "openai-codex/gpt-6.2-sol:persistent";
     store_value(&fx.db(), KEY, FALLBACK_SETTING, fallback, T).unwrap();
 
     let spawned = spawn_session(&fx.swarm, KEY, Some(original)).await.unwrap();
+    crate::store::sessions::write_model(
+        &fx.db(),
+        KEY,
+        &spawned.name,
+        Some(original_model),
+        Some("high"),
+    )
+    .unwrap();
     let file = fx.world.root().join("fallback-session.jsonl");
     let own = |stop_reason, at| {
         json!({
@@ -485,6 +542,7 @@ async fn provider_fallback_temporarily_switches_provider_and_effort_then_restore
 
     let moved = fallback_idle(
         &fx.swarm.db,
+        &fx.swarm.env,
         KEY,
         T,
         fx.notices.as_ref(),
@@ -494,17 +552,17 @@ async fn provider_fallback_temporarily_switches_provider_and_effort_then_restore
     .await
     .unwrap();
     assert_eq!(moved.moved, std::slice::from_ref(&spawned.name));
-    assert_eq!(
-        fx.rpc.lock().unwrap().sessions[&spawned.pane]
-            .model
-            .as_deref(),
-        Some(fallback),
-    );
+    {
+        let rpc = fx.rpc.lock().unwrap();
+        let live = &rpc.sessions[&spawned.pane];
+        assert_eq!(live.model.as_deref(), Some(fallback_model));
+        assert_eq!(live.thinking.as_deref(), Some("persistent"));
+    }
     let over = override_of(&fx.db(), KEY, &spawned.name).unwrap().unwrap();
-    assert_eq!(
-        (over.model.as_str(), over.back.as_str()),
-        (fallback, original)
-    );
+    assert_eq!(over.model, fallback);
+    assert_eq!(over.back, original_model);
+    assert_eq!(over.back_effort.as_deref(), Some("high"));
+    assert!(over.back_exact);
     assert_eq!(
         crate::store::sessions::recorded_model(&fx.db(), KEY, &spawned.name)
             .unwrap()
@@ -515,6 +573,7 @@ async fn provider_fallback_temporarily_switches_provider_and_effort_then_restore
     std::fs::write(&file, format!("{}\n", own("stop", T + 1.0))).unwrap();
     fallback_idle(
         &fx.swarm.db,
+        &fx.swarm.env,
         KEY,
         T + 1.0,
         fx.notices.as_ref(),
@@ -524,11 +583,38 @@ async fn provider_fallback_temporarily_switches_provider_and_effort_then_restore
     .await
     .unwrap();
     assert!(override_of(&fx.db(), KEY, &spawned.name).unwrap().is_none());
-    assert_eq!(
-        fx.rpc.lock().unwrap().sessions[&spawned.pane]
-            .model
-            .as_deref(),
-        Some(original),
+    {
+        let rpc = fx.rpc.lock().unwrap();
+        let live = &rpc.sessions[&spawned.pane];
+        assert_eq!(live.model.as_deref(), Some(original_model));
+        assert_eq!(live.thinking.as_deref(), Some("high"));
+    }
+
+    fx.swarm.host.stop(&spawned.pane).await.unwrap();
+    let refused = set_model(
+        &fx.swarm,
+        KEY,
+        &spawned.name,
+        fallback_model,
+        &SetModelOptions {
+            temporary: true,
+            exact_effort: Some("persistent".to_owned()),
+            ..SetModelOptions::default()
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        refused.message().contains("cannot temporarily switch"),
+        "{refused}"
+    );
+    assert!(
+        fx.rpc
+            .lock()
+            .unwrap()
+            .sessions
+            .get(&spawned.pane)
+            .is_none_or(|session| !session.running)
     );
 }
 

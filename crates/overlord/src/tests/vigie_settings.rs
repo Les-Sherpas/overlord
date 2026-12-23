@@ -33,7 +33,30 @@ fn p() -> String {
 }
 
 async fn world() -> World {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
+    let catalog = f.world.root().join("vigie-picker-catalog.json");
+    std::fs::write(
+        &catalog,
+        json!({
+            "models": [
+                {"provider": "openai-codex", "id": "gpt-6.1-terra"},
+                {"provider": "openai-codex", "id": "gpt-6.1-terra:batch"},
+                {"provider": "mimic", "id": "titles"},
+                {"provider": "mimic", "id": "from-vigie"}
+            ],
+            "efforts": {
+                "openai-codex/gpt-6.1-terra": ["high"],
+                "openai-codex/gpt-6.1-terra:batch": [],
+                "mimic/titles": [],
+                "mimic/from-vigie": ["high"]
+            }
+        })
+        .to_string(),
+    )
+    .unwrap();
+    f.env = f
+        .env
+        .with(crate::catalog::CATALOG_ENV, catalog.to_str().unwrap());
     let mut deps = f.deps();
     deps.web = Some(Fixture::web());
     let session = sign_in(&f.open_db(), T0);
@@ -389,7 +412,88 @@ async fn while_vigie_is_off_the_page_is_overlord_s_alone_and_a_write_to_vigie_s_
 #[tokio::test]
 async fn a_write_to_one_of_vigie_s_rows_goes_to_vigie_as_the_user_and_its_answer_is_the_route_s() {
     let w = world().await;
-    let model = "openai-codex/gpt-6.1-terra:high";
+    let model = "openai-codex/gpt-6.1-terra";
+    let literal = format!("{model}:batch");
+    let old_catalog = send(
+        &w.app,
+        Method::GET,
+        "/api/models?kind=vigie",
+        &w.session,
+        None,
+    )
+    .await;
+    assert_eq!(old_catalog.status, StatusCode::OK, "{}", old_catalog.text);
+    assert!(
+        old_catalog.json()["models"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(literal))
+    );
+    assert!(
+        old_catalog.json()["no_messages"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(literal))
+    );
+    let old = w
+        .write(
+            Method::PUT,
+            "scout.model",
+            &w.session,
+            Some(&json!({"value": model})),
+        )
+        .await;
+    assert_eq!(old.status, StatusCode::CONFLICT, "{}", old.text);
+    assert_eq!(w.fake.requests_to("PUT", "/v1/settings/scout.model"), []);
+    w.fake.route(
+        "GET",
+        "/v1/health",
+        Answer::json(200, &json!({"omp_model_selectors": true})),
+    );
+    let requested_effort = send(
+        &w.app,
+        Method::PUT,
+        &format!("/api/settings/scout.model/model?{}", p()),
+        &w.session,
+        Some(&json!({"model": model, "thinking": "high"}).to_string()),
+    )
+    .await;
+    assert_eq!(
+        requested_effort.status,
+        StatusCode::CONFLICT,
+        "{}",
+        requested_effort.text
+    );
+    assert_eq!(w.fake.requests_to("PUT", "/v1/settings/scout.model"), []);
+    let catalog = send(
+        &w.app,
+        Method::GET,
+        "/api/models?kind=vigie",
+        &w.session,
+        None,
+    )
+    .await;
+    assert_eq!(catalog.status, StatusCode::OK, "{}", catalog.text);
+    assert!(catalog.json()["thinking"].get(model).is_none());
+    assert!(
+        catalog.json()["models"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(model))
+    );
+    assert!(
+        !catalog.json()["no_messages"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(model))
+    );
+    assert!(
+        catalog.json()["no_messages"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(literal))
+    );
+
     let mut written = vigie_row("scout.model", model);
     written["set"] = json!(["config", "set", "--id", "scout.model", "--value", "VALUE"]);
     w.fake.push(
@@ -409,6 +513,7 @@ async fn a_write_to_one_of_vigie_s_rows_goes_to_vigie_as_the_user_and_its_answer
     // The row as the page draws it: its editor names the workspace.
     let row = put.json();
     assert_eq!(row["value"], model);
+    assert_eq!(row["control"]["k"], "model");
     assert_eq!(
         row["set"],
         json!([
@@ -497,21 +602,24 @@ async fn vigie_s_refusals_and_silence_come_back_as_they_are() {
     w.fake.push(
         "PUT",
         "/v1/settings/scout.model",
-        Answer::json(409, &json!({"error": "scout.model must be a mimic/ model"})),
+        Answer::json(
+            409,
+            &json!({"error": "scout rejected the advertised model"}),
+        ),
     );
     let refused = w
         .write(
             Method::PUT,
             "scout.model",
             &w.session,
-            Some(&json!({"value": "p/m"})),
+            Some(&json!({"value": "mimic/from-vigie:high"})),
         )
         .await;
     assert_eq!(
         (refused.status, refused.error()),
         (
             StatusCode::CONFLICT,
-            "scout.model must be a mimic/ model".to_owned()
+            "scout rejected the advertised model".to_owned()
         )
     );
     let (_, verb, _, outcome, _) = audit_rows(&w.f.open_db()).into_iter().next().unwrap();
@@ -545,7 +653,7 @@ async fn vigie_s_refusals_and_silence_come_back_as_they_are() {
         (
             Method::PUT,
             "scout.model",
-            Some(json!({"value": "mimic/x"})),
+            Some(json!({"value": "mimic/from-vigie:high"})),
         ),
         (Method::DELETE, "scout.model", None),
         (Method::POST, "scout.source.slack/remove", None),

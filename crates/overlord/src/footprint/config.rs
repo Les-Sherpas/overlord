@@ -6,16 +6,22 @@ use overlord_core::json::js_trim;
 use overlord_db::Db;
 
 pub use crate::config::stored::{FOOTPRINT_DEFAULT, FOOTPRINT_MODEL};
-use crate::store::stored::stored_text;
+use crate::store::stored::{ModelValue, model_value_of};
 
 /// The model the analyses of the workspace at `key` run on.
-pub fn footprint_model(db: &Db, key: &str) -> Result<String, Error> {
-    let stored = stored_text(db, key, FOOTPRINT_MODEL, FOOTPRINT_DEFAULT)?;
-    let model = js_trim(&stored);
-    Ok(if model.is_empty() {
-        FOOTPRINT_DEFAULT.to_owned()
-    } else {
-        model.to_owned()
+pub(super) fn footprint_model(db: &Db, key: &str) -> Result<ModelValue, Error> {
+    if let Some(mut stored) = model_value_of(db, key, FOOTPRINT_MODEL)? {
+        let model = js_trim(&stored.value);
+        if !model.is_empty() {
+            if model.len() != stored.value.len() {
+                stored.value = model.to_owned();
+            }
+            return Ok(stored);
+        }
+    }
+    Ok(ModelValue {
+        value: FOOTPRINT_DEFAULT.to_owned(),
+        choice: None,
     })
 }
 
@@ -76,17 +82,17 @@ mod tests {
                 &Writer::default(),
             )
         };
-        assert_eq!(footprint_model(&db, KEY).unwrap(), FOOTPRINT_DEFAULT);
+        assert_eq!(footprint_model(&db, KEY).unwrap().value, FOOTPRINT_DEFAULT);
         set("openrouter/google/gemini-flash").unwrap();
         assert_eq!(
-            footprint_model(&db, KEY).unwrap(),
+            footprint_model(&db, KEY).unwrap().value,
             "openrouter/google/gemini-flash"
         );
         // A custom provider from the agent's models.yml is a model like any other.
         set("mimic/auto").unwrap();
-        assert_eq!(footprint_model(&db, KEY).unwrap(), "mimic/auto");
+        assert_eq!(footprint_model(&db, KEY).unwrap().value, "mimic/auto");
         set("").unwrap();
-        assert_eq!(footprint_model(&db, KEY).unwrap(), FOOTPRINT_DEFAULT);
+        assert_eq!(footprint_model(&db, KEY).unwrap().value, FOOTPRINT_DEFAULT);
     }
 
     #[test]

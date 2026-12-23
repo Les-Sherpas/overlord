@@ -26,7 +26,11 @@ const meta = {
   decorators: [withPage],
   parameters: {
     api: {
-      "GET /api/models": { models: ["mimic/auto", "mimic/claude-opus-5-5"], no_tool_choice: [] },
+      "GET /api/models": {
+        efforts: { "mimic/claude-opus-5-5": ["steady", "deliberate"] },
+        models: ["mimic/auto", "mimic/claude-opus-5-5"],
+        no_tool_choice: [],
+      },
       "GET /api/setup/preflight": READY,
       "GET /api/workspaces": [],
     },

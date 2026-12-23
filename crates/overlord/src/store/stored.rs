@@ -8,6 +8,8 @@ use overlord_core::json::js_integer;
 use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 
+use crate::session_files::session::SessionModel;
+
 pub(crate) fn value_of(db: &Db, key: &str, id: &str) -> Result<Option<String>, Error> {
     Ok(db
         .conn()
@@ -88,11 +90,48 @@ pub fn forget_value(db: &Db, key: &str, id: &str) -> Result<(), Error> {
     Ok(())
 }
 
+/// A model setting's compatible text and the exact pair, when a picker supplied one.
+#[derive(Debug)]
+pub(crate) struct ModelValue {
+    pub value: String,
+    pub choice: Option<SessionModel>,
+}
+
+pub(crate) fn model_value_of(db: &Db, key: &str, id: &str) -> Result<Option<ModelValue>, Error> {
+    let row: Option<(String, Option<String>)> = db
+        .conn()
+        .query_row(
+            "SELECT value, model_choice FROM settings WHERE workspace=? AND id=?",
+            [key, id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .optional()?;
+    row.map(|(value, choice)| {
+        let choice = choice.as_deref().map(serde_json::from_str).transpose()?;
+        Ok(ModelValue { value, choice })
+    })
+    .transpose()
+}
+
 pub fn store_value(db: &Db, key: &str, id: &str, value: &str, now: f64) -> Result<(), Error> {
+    store_value_with_choice(db, key, id, value, now, None)
+}
+
+/// Atomically replace a setting and any exact pair; a legacy write clears the pair.
+pub(crate) fn store_value_with_choice(
+    db: &Db,
+    key: &str,
+    id: &str,
+    value: &str,
+    now: f64,
+    choice: Option<&SessionModel>,
+) -> Result<(), Error> {
+    let choice = choice.map(serde_json::to_string).transpose()?;
     db.conn().execute(
-        "INSERT INTO settings (workspace, id, value, updated_ts) VALUES (?,?,?,?)
-         ON CONFLICT(workspace, id) DO UPDATE SET value=excluded.value, updated_ts=excluded.updated_ts",
-        rusqlite::params![key, id, value, now],
+        "INSERT INTO settings (workspace, id, value, updated_ts, model_choice) VALUES (?,?,?,?,?)
+         ON CONFLICT(workspace, id) DO UPDATE SET value=excluded.value, updated_ts=excluded.updated_ts,
+             model_choice=excluded.model_choice",
+        rusqlite::params![key, id, value, now, choice],
     )?;
     Ok(())
 }

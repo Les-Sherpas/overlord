@@ -320,7 +320,7 @@ impl SessionHost for Sessions {
             .collect();
         Box::pin(async move { Ok(homes) })
     }
-    fn switch_model<'a>(&'a self, _: &'a str, _: &'a SessionModel) -> BoxFuture<'a, ()> {
+    fn switch_model<'a>(&'a self, _: &'a str, _: &'a SessionModel) -> BoxFuture<'a, SessionModel> {
         unused()
     }
     fn fresh_session<'a>(&'a self, _: &'a str) -> BoxFuture<'a, String> {

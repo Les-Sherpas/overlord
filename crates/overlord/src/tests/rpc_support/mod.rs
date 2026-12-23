@@ -70,6 +70,24 @@ impl Fake {
         self
     }
 
+    /// The local picker offers these explicit `provider/id` rows and their exact efforts.
+    pub fn with_picker(self, efforts: &Value) -> Fake {
+        self.set_picker(efforts);
+        let path = self.root().join("picker.json");
+        self.with(
+            "OVERLORD_MODEL_CATALOG",
+            path.to_string_lossy().into_owned(),
+        )
+    }
+
+    pub fn set_picker(&self, efforts: &Value) {
+        std::fs::write(
+            self.root().join("picker.json"),
+            serde_json::json!({ "efforts": efforts }).to_string(),
+        )
+        .unwrap();
+    }
+
     /// Every child plays `script`.
     pub fn script(&self, script: &Script) {
         self.processes.play(script.clone());

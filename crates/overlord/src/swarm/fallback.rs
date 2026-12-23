@@ -24,30 +24,33 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 
-use overlord_core::Error;
 use overlord_core::state::iso;
+use overlord_core::{Env, Error};
 use overlord_db::Db;
 use regex::Regex;
 use serde_json::{Map, Value};
 
 use super::Swarm;
 use super::hung::{PaneReader, agent_pane, session_file_now};
-use super::set_model::{LiveCatalog, SetModelOptions, set_model};
+use super::models::{check_launch_choice, check_launch_selector, override_back};
+use super::set_model::{CatalogSource, LiveCatalog, SetModelOptions, lock_model, set_model_held};
 use crate::config::stored::{FALLBACK_DEFAULT, FALLBACK_OFF, FALLBACK_SETTING};
 use crate::daemon::boot::Pass;
 use crate::future::BoxFuture;
 use crate::locks::lock;
 use crate::notice::{Notice, Notify, OVERLORD, tell};
 use crate::profile::Profile;
-use crate::role_models::launch_choice;
+use crate::role_models::RoleLaunch;
 use crate::session_files::entry::{Entry, as_entry, entry_ts, message_of, object_of, tail_lines};
 use crate::session_files::session::SessionModel;
 use crate::session_host::{SessionPane, pane_session};
-use crate::store::overrides::{ModelOverride, drop_override, override_of, put_override};
+use crate::store::overrides::{ModelOverride, drop_override, move_under_override, override_of};
 use crate::store::sessions;
 use crate::store::sessions::main_name;
-use crate::store::sessions::{ListOptions, list_sessions, recorded_model, standing_sessions};
-use crate::store::stored::stored_text;
+use crate::store::sessions::{
+    ListOptions, RecordedModel, list_sessions, recorded_model, standing_sessions,
+};
+use crate::store::stored::{ModelValue, model_value_of};
 use crate::store::tickets::open_of_session;
 use crate::store::workspaces::workspace_keys;
 
@@ -58,16 +61,26 @@ pub const FRESH_SECONDS: f64 = 3600.0;
 const FALLBACK_MESSAGE_UTF16: usize = 200;
 
 /// The model the workspace falls back to, or none when `model.fallback` is `off`.
-pub fn fallback_model(db: &Db, key: &str) -> Result<Option<String>, Error> {
-    let v = stored_text(db, key, FALLBACK_SETTING, FALLBACK_DEFAULT)?;
-    let v = v.trim();
-    Ok(if v == FALLBACK_OFF {
-        None
-    } else if v.is_empty() {
-        Some(FALLBACK_DEFAULT.to_owned())
-    } else {
-        Some(v.to_owned())
-    })
+pub(crate) fn fallback_model(db: &Db, key: &str) -> Result<Option<ModelValue>, Error> {
+    if let Some(mut row) = model_value_of(db, key, FALLBACK_SETTING)? {
+        let value = row.value.trim();
+        if value == FALLBACK_OFF {
+            return Ok(None);
+        }
+        if !value.is_empty() {
+            if value.len() != row.value.len() {
+                let start = row.value.len() - row.value.trim_start().len();
+                let end = start + value.len();
+                row.value.truncate(end);
+                row.value.replace_range(..start, "");
+            }
+            return Ok(Some(row));
+        }
+    }
+    Ok(Some(ModelValue {
+        value: FALLBACK_DEFAULT.to_owned(),
+        choice: None,
+    }))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,6 +293,7 @@ struct Session {
     /// The model recorded on its row, none when it runs its role's.
     model: Option<String>,
     thinking: Option<String>,
+    model_exact: bool,
 }
 
 /// Every session overlord relaunches, never the main session: the sessions, then the special sessions.
@@ -289,25 +303,44 @@ fn sessions_of(db: &Db, key: &str, now: f64, main_session: &str) -> Result<Vec<S
         .map(|w| w.session)
         .map(|w| {
             let profile = w.profile.unwrap_or(Profile::Worker);
-            (w.name, profile, w.pane, w.home, w.model, w.model_effort)
+            (
+                w.name,
+                profile,
+                w.pane,
+                w.home,
+                w.model,
+                w.model_effort,
+                w.model_exact,
+            )
         });
     let special = standing_sessions(db, key)?.into_iter().map(|a| {
         let profile = a.profile.unwrap_or(Profile::Worker);
-        (a.name, profile, a.pane, a.home, a.model, a.model_effort)
+        (
+            a.name,
+            profile,
+            a.pane,
+            a.home,
+            a.model,
+            a.model_effort,
+            a.model_exact,
+        )
     });
     Ok(plain
         .chain(special)
-        .filter_map(|(name, profile, pane, home, model, thinking)| {
-            let pane = pane?;
-            (name != main_session).then_some(Session {
-                name,
-                profile,
-                pane,
-                home,
-                model,
-                thinking,
-            })
-        })
+        .filter_map(
+            |(name, profile, pane, home, model, thinking, model_exact)| {
+                let pane = pane?;
+                (name != main_session).then_some(Session {
+                    name,
+                    profile,
+                    pane,
+                    home,
+                    model,
+                    thinking,
+                    model_exact,
+                })
+            },
+        )
         .collect())
 }
 
@@ -338,17 +371,21 @@ pub struct FallbackEpisode {
 pub type FallbackEpisodes = HashMap<String, FallbackEpisode>;
 
 /// What the pass reads and does beyond the db and the notices: production's is [`SwarmFallback`].
-pub trait FallbackOps: PaneReader {
-    /// What the agent runs for a selector, as `provider/id`; refuses when it cannot resolve it.
-    fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, String>;
-    /// set-model to `model`, recording nothing on the session's row (`store::overrides` holds the move); an error is
-    /// logged for the main session, and nothing moves that refusal again.
+pub(crate) trait FallbackOps: PaneReader {
+    /// Validate an exact stored choice, or resolve the selector of a legacy setting.
+    fn resolve<'a>(
+        &'a self,
+        selector: &'a str,
+        choice: Option<SessionModel>,
+    ) -> BoxFuture<'a, SessionModel>;
+    /// The pair currently running, when no inherited pair is available to restore.
+    fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionModel>>;
+    /// Switch under the session's model lock, leaving its permanent model row alone.
     fn move_to<'a>(
         &'a self,
         key: &'a str,
         name: &'a str,
-        model: &'a str,
-        effort: Option<&'a str>,
+        model: RecordedModel<'a>,
     ) -> BoxFuture<'a, ()>;
 }
 
@@ -524,6 +561,7 @@ fn moved_episode(
 /// One pass's shared inputs.
 struct Run<'a> {
     db: &'a Mutex<Db>,
+    env: &'a Env,
     key: &'a str,
     now: f64,
     notify: &'a dyn Notify,
@@ -531,17 +569,18 @@ struct Run<'a> {
 }
 
 impl Run<'_> {
-    /// What one refusal leaves owed, once it is handled: the move tried, or found pointless. `covered`: the session is
-    /// already on the fallback under an override, so a refusal that is not the fallback's own is nothing new.
+    /// What one refusal leaves owed, once the move is tried or found pointless.
     async fn handle(
         &self,
         agent: &Session,
         r: &Refusal,
-        fallback: &str,
-        covered: bool,
+        fallback: ModelValue,
+        previous: Option<&ModelOverride>,
     ) -> Result<FallbackEpisode, Error> {
         let key = self.key;
-        let target = match self.ops.resolve(fallback).await {
+        let ModelValue { value, choice } = fallback;
+        let fallback = value.as_str();
+        let target = match self.ops.resolve(fallback, choice).await {
             Ok(t) => t,
             Err(e) => {
                 let why = e.message().to_owned();
@@ -559,7 +598,7 @@ impl Run<'_> {
                 ));
             }
         };
-        if target == r.model {
+        if target.model == r.model {
             return Ok(FallbackEpisode::not_moved(
                 agent,
                 r,
@@ -567,39 +606,97 @@ impl Run<'_> {
                 "That is `model.fallback` itself, so overlordd did not move it again. A different model or a new session is yours to decide.".to_owned(),
             ));
         }
-        if covered {
-            // The override already moved it for this session: nothing more to do or say.
+        if previous.is_some_and(|o| o.unconfirmed() || r.since <= o.since || r.model == o.model) {
             return Ok(FallbackEpisode::unmoved(r, None));
         }
-        // The model it would run without the fallback: its own row's, else the one it inherits. What it goes back to,
-        // and what the main session's command names.
-        let back = {
-            let db = lock(self.db);
-            match agent.model.clone() {
-                Some(model) => SessionModel {
-                    model,
-                    thinking: agent.thinking.clone(),
-                },
-                None => launch_choice(&db, key, agent.profile)?.unwrap_or_else(|| SessionModel {
-                    model: r.model.clone(),
-                    thinking: None,
-                }),
+        let saved = previous.map(ModelOverride::rollback).or_else(|| {
+            agent.model.as_deref().map(|model| {
+                if agent.model_exact || agent.thinking.is_some() {
+                    RecordedModel::Exact {
+                        model,
+                        effort: agent.thinking.as_deref(),
+                    }
+                } else {
+                    RecordedModel::Legacy(model)
+                }
+            })
+        });
+        let live = async {
+            if previous.is_some() {
+                // A temporary model is not evidence of the original choice.
+                Ok(None)
+            } else {
+                self.ops.live_model(&agent.pane).await
             }
+        };
+        let back = match override_back(
+            saved,
+            || RoleLaunch::read(&lock(self.db), key, agent.profile),
+            self.env,
+            live,
+        )
+        .await
+        {
+            Ok(Some(choice)) => choice,
+            Ok(None) => {
+                return Ok(FallbackEpisode::not_moved(
+                    agent,
+                    r,
+                    "not moved",
+                    "No model to return to. Not retried.".to_owned(),
+                ));
+            }
+            Err(e @ Error::Refused { .. }) => {
+                return Ok(FallbackEpisode::not_moved(
+                    agent,
+                    r,
+                    "not moved",
+                    format!("No model to return to: {}. Not retried.", e.message()),
+                ));
+            }
+            Err(e) => return Err(e),
         };
         let thread = if agent.profile.is_ticket_session() {
             thread_of(&lock(self.db), key, &agent.name)?
         } else {
             None
         };
-        if let Err(why) = self
-            .try_move(agent, r, fallback, &back, thread.as_ref())
-            .await?
-        {
+        let back_label = back.label();
+        let moved = move_under_override(
+            self.db,
+            key,
+            ModelOverride {
+                session: agent.name.clone(),
+                slug: thread.as_ref().map(|t| t.slug.clone()),
+                configured: previous.map_or_else(|| agent.model.clone(), |o| o.configured.clone()),
+                back: back.model,
+                back_effort: back.thinking,
+                back_exact: true,
+                model: fallback.to_owned(),
+                reason: format!("{}: {}", r.kind.words(), r.message),
+                since: self.now,
+            },
+            previous,
+            async { self.ops.move_to(key, &agent.name, (&target).into()).await },
+        )
+        .await?;
+        if let Err(e) = moved {
+            let (subject, what) = if matches!(e, Error::Unanswered(_)) {
+                (
+                    "move unconfirmed",
+                    "was not confirmed; rollback is still recorded",
+                )
+            } else {
+                ("not moved", "failed")
+            };
             return Ok(FallbackEpisode::not_moved(
                 agent,
                 r,
-                "not moved",
-                format!("overlordd's move to `{fallback}` failed: {why}. Not retried."),
+                subject,
+                format!(
+                    "overlordd's move to `{fallback}` {what}: {}. Not retried.",
+                    e.message()
+                ),
             ));
         }
         tracing::warn!(
@@ -610,52 +707,7 @@ impl Run<'_> {
             r.model
         );
         let words = Wording::of(thread.as_ref(), fallback);
-        Ok(moved_episode(
-            key,
-            agent,
-            r,
-            fallback,
-            &back.label(),
-            &words,
-        ))
-    }
-
-    /// Moves `agent` to `fallback` under an override that takes it `back` at its ticket's (`thread`) boundary. The
-    /// override goes down before the move: an overlordd that dies between the two finds the move accounted for, and
-    /// the ticket boundary takes it back all the same. A failed move drops the override again and is `Err(why)`.
-    async fn try_move(
-        &self,
-        agent: &Session,
-        r: &Refusal,
-        fallback: &str,
-        back: &SessionModel,
-        thread: Option<&SubjectThread>,
-    ) -> Result<Result<(), String>, Error> {
-        let key = self.key;
-        put_override(
-            &lock(self.db),
-            key,
-            &ModelOverride {
-                session: agent.name.clone(),
-                slug: thread.map(|t| t.slug.clone()),
-                configured: agent.model.clone(),
-                back: back.model.clone(),
-                back_effort: back.thinking.clone(),
-                model: fallback.to_owned(),
-                reason: format!("{}: {}", r.kind.words(), r.message),
-                since: self.now,
-            },
-        )?;
-        if let Err(e) = self.ops.move_to(key, &agent.name, fallback, None).await {
-            let why = e.message().to_owned();
-            tracing::info!(
-                "provider-fallback: {key} {}: move to {fallback} failed: {why}",
-                agent.name
-            );
-            drop_override(&lock(self.db), key, &agent.name)?;
-            return Ok(Err(why));
-        }
-        Ok(Ok(()))
+        Ok(moved_episode(key, agent, r, fallback, &back_label, &words))
     }
 
     /// Settle what an episode owes. The main session's notice is a quiet kind: logged, never sent, and settled as if
@@ -697,42 +749,67 @@ impl Run<'_> {
 
     /// Whether the ticket an override covers is over, and so the session goes back to its own model: the ticket ended
     /// (closed, deleted, reassigned, or another is now its head), work arrived for a session that held none, or the
-    /// turn a session with no ticket resumed on it finished. A live session is switched in place, as set-model does, and a
-    /// row an earlier fallback left recording the fallback itself (an override migration 20 backfilled) is written
-    /// back to what it held before that move; one that is gone needs no switch.
-    async fn restore(&self, agent: &Session, live: Option<&SessionPane>) -> Result<(), Error> {
+    /// turn a session with no ticket resumed on it finished. An unconfirmed move returns at the next settled pane,
+    /// even if it never took a turn. Returns that attempt's timestamp so its refusal is not retried.
+    async fn restore(
+        &self,
+        agent: &Session,
+        live: Option<&SessionPane>,
+    ) -> Result<Option<f64>, Error> {
         let Some(over) = override_of(&lock(self.db), self.key, &agent.name)? else {
-            return Ok(());
+            return Ok(None);
         };
-        let head = thread_of(&lock(self.db), self.key, &agent.name)?;
-        let path = live
-            .and_then(|p| pane_session(Some(p)))
-            .or_else(|| self.ops.recorded(&lock(self.db), self.key, &agent.name));
-        let over_now = match over.slug.as_deref() {
-            Some(slug) => head.as_ref().is_none_or(|h| h.slug != slug),
-            None => {
-                head.is_some()
-                    || (matches!(
-                        live.and_then(|p| p.status.as_deref()),
-                        Some("idle" | "blocked")
-                    ) && path
-                        .as_deref()
-                        .is_some_and(|p| turned_since(Path::new(p), over.since)))
+        let settled = matches!(
+            live.and_then(|p| p.status.as_deref()),
+            Some("idle" | "blocked")
+        );
+        let over_now = if over.unconfirmed() {
+            settled
+        } else {
+            let head = thread_of(&lock(self.db), self.key, &agent.name)?;
+            match over.slug.as_deref() {
+                Some(slug) => head.as_ref().is_none_or(|h| h.slug != slug),
+                None => {
+                    head.is_some()
+                        || (settled
+                            && live
+                                .and_then(|p| pane_session(Some(p)))
+                                .or_else(|| {
+                                    self.ops.recorded(&lock(self.db), self.key, &agent.name)
+                                })
+                                .as_deref()
+                                .is_some_and(|p| turned_since(Path::new(p), over.since)))
+                }
             }
         };
         if !over_now {
-            return Ok(());
+            return Ok(None);
         }
+        let _guard = lock_model(self.env, self.key, &agent.name).await?;
+        if override_of(&lock(self.db), self.key, &agent.name)?.as_ref() != Some(&over) {
+            return Ok(None);
+        }
+        let live = agent_pane(self.ops, &agent.pane, agent.home.as_deref()).await;
+        if over.unconfirmed()
+            && !live
+                .as_ref()
+                .is_some_and(|p| matches!(p.status.as_deref(), Some("idle" | "blocked")))
+        {
+            return Ok(None);
+        }
+        let back = if over.back_exact
+            || over.back_effort.is_some()
+            || (agent.model_exact && agent.model.as_deref() == Some(over.back.as_str()))
+        {
+            RecordedModel::Exact {
+                model: &over.back,
+                effort: over.back_effort.as_deref(),
+            }
+        } else {
+            RecordedModel::Legacy(&over.back)
+        };
         if live.is_some()
-            && let Err(e) = self
-                .ops
-                .move_to(
-                    self.key,
-                    &agent.name,
-                    &over.back,
-                    over.back_effort.as_deref(),
-                )
-                .await
+            && let Err(e) = self.ops.move_to(self.key, &agent.name, back).await
         {
             // It still runs the fallback: keep the override, and try again on the next tick.
             tracing::info!(
@@ -742,13 +819,14 @@ impl Run<'_> {
                 over.back,
                 e.message()
             );
-            return Ok(());
+            return Ok(None);
         }
         let db = lock(self.db);
-        // A row that still records the fallback the override names is one an earlier fallback rewrote (migration 20's
-        // backfill): it takes back what it held before the move, its own model or none when it inherits, so the next
-        // ticket starts on that model and not on the fallback again.
-        if agent.thinking.is_none()
+        // Only repair a legacy row whose model the old fallback rewrote (migration 20's backfill).
+        // An exact model ID can happen to equal the fallback's legacy label without being the same choice.
+        if !agent.model_exact
+            && agent.thinking.is_none()
+            && over.configured.as_deref() != Some(over.model.as_str())
             && recorded_model(&db, self.key, &agent.name)?.as_deref() == Some(over.model.as_str())
         {
             sessions::set_model(&db, self.key, &agent.name, over.configured.as_deref())?;
@@ -763,7 +841,7 @@ impl Run<'_> {
                 .as_deref()
                 .map_or_else(|| "the turn it resumed".to_owned(), |s| format!("`{s}`"))
         );
-        Ok(())
+        Ok(over.unconfirmed().then_some(over.since))
     }
 
     /// One session's turn of the pass: owed notices first, whatever its pane says, then its refusal, if any.
@@ -791,7 +869,7 @@ impl Run<'_> {
         let live = agent_pane(self.ops, &agent.pane, agent.home.as_deref()).await;
         // The override first: a session whose ticket is over goes back to its own model before anything else happens to
         // it, and one that is gone needs nothing but the row dropped.
-        self.restore(agent, live.as_ref()).await?;
+        let recovered = self.restore(agent, live.as_ref()).await?;
         let Some(pane) = live else {
             return Ok(());
         };
@@ -809,18 +887,47 @@ impl Run<'_> {
             }
             episodes.remove(&id);
         }
-        let fallback = fallback_model(&lock(self.db), self.key)?;
-        let (Some(r), Some(fallback)) = (r, fallback) else {
+        let Some(r) = r.filter(|refusal| !refusal.moved) else {
             return Ok(());
         };
-        if r.moved {
+        if recovered.is_some_and(|since| r.since <= since) {
+            episodes.insert(id, FallbackEpisode::unmoved(&r, None));
             return Ok(());
         }
-        // The override covers the refusal it moved, and no other: a fresh entry on another model (a mid-ticket
-        // respawn started the session on its own again) is moved once more, and the override recorded anew.
-        let covered = override_of(&lock(self.db), self.key, &agent.name)?
-            .is_some_and(|o| r.since <= o.since || r.model == o.model);
-        let handled = self.handle(agent, &r, &fallback, covered).await?;
+        let Some(fallback) = fallback_model(&lock(self.db), self.key)? else {
+            return Ok(());
+        };
+        let previous = override_of(&lock(self.db), self.key, &agent.name)?;
+        let handled = {
+            let _guard = lock_model(self.env, self.key, &agent.name).await?;
+            // A permanent switch or restart may have completed while we were reading the refusal or waiting.
+            // Neither the old row nor the old pane proves the current rollback in that case.
+            {
+                let db = lock(self.db);
+                if override_of(&db, self.key, &agent.name)? != previous
+                    || !sessions::read_session(&db, self.key, &agent.name)?.is_some_and(|row| {
+                        row.pane.as_deref() == Some(agent.pane.as_str())
+                            && row.model == agent.model
+                            && row.model_effort == agent.thinking
+                            && row.model_exact == agent.model_exact
+                    })
+                {
+                    return Ok(());
+                }
+            }
+            let Some(current) = agent_pane(self.ops, &agent.pane, agent.home.as_deref())
+                .await
+                .filter(|p| matches!(p.status.as_deref(), Some("idle" | "blocked")))
+            else {
+                return Ok(());
+            };
+            let current = session_file_now(self.ops, self.db, self.key, &agent.name, &current)
+                .and_then(|path| refusal_at(Path::new(&path), self.now));
+            if !current.is_some_and(|current| current == r) {
+                return Ok(());
+            }
+            self.handle(agent, &r, fallback, previous.as_ref()).await?
+        };
         if handled.session.is_some() {
             out.moved.push(agent.name.clone());
         }
@@ -835,8 +942,9 @@ impl Run<'_> {
 }
 
 /// One pass over one workspace. A session whose handling fails is logged and skipped: the pass never fails on one.
-pub async fn fallback_idle(
+pub(crate) async fn fallback_idle(
     db: &Mutex<Db>,
+    env: &Env,
     key: &str,
     now: f64,
     notify: &dyn Notify,
@@ -851,6 +959,7 @@ pub async fn fallback_idle(
     };
     let run = Run {
         db,
+        env,
         key,
         now,
         notify,
@@ -865,8 +974,9 @@ pub async fn fallback_idle(
 }
 
 /// Every workspace's turn, in `hung_all`'s order: overlordd runs it right after the hung-session pass.
-pub async fn fallback_all(
+async fn fallback_all(
     db: &Mutex<Db>,
+    env: &Env,
     now: &(dyn Fn() -> f64 + Send + Sync),
     notify: &dyn Notify,
     ops: &dyn FallbackOps,
@@ -875,7 +985,7 @@ pub async fn fallback_all(
     let mut all = FallbackOutcome::default();
     let keys = workspace_keys(&lock(db))?;
     for key in keys {
-        let out = fallback_idle(db, &key, now(), notify, ops, episodes).await?;
+        let out = fallback_idle(db, env, &key, now(), notify, ops, episodes).await?;
         all.moved
             .extend(out.moved.iter().map(|n| format!("{key}:{n}")));
         all.told
@@ -902,28 +1012,53 @@ impl PaneReader for SwarmFallback<'_> {
 }
 
 impl FallbackOps for SwarmFallback<'_> {
-    fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, String> {
-        Box::pin(async move { Ok(self.swarm.models.resolve(selector).await?.model) })
+    fn resolve<'a>(
+        &'a self,
+        selector: &'a str,
+        choice: Option<SessionModel>,
+    ) -> BoxFuture<'a, SessionModel> {
+        Box::pin(async move {
+            if let Some(choice) = choice {
+                check_launch_choice(&self.swarm.env, &choice).await?;
+                Ok(choice)
+            } else {
+                check_launch_selector(&self.swarm.env, selector).await
+            }
+        })
+    }
+
+    fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionModel>> {
+        self.swarm.host.live_model(pane)
     }
 
     fn move_to<'a>(
         &'a self,
         key: &'a str,
         name: &'a str,
-        model: &'a str,
-        effort: Option<&'a str>,
+        model: RecordedModel<'a>,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            let (model, exact_effort, catalog): (_, _, Option<Arc<dyn CatalogSource>>) = match model
+            {
+                // Omitting thinkingLevel in OMP is not a request to clear the temporary effort.
+                RecordedModel::Exact { model, effort } => {
+                    (model, Some(effort.unwrap_or("inherit").to_owned()), None)
+                }
+                RecordedModel::Legacy(selector) => (
+                    selector,
+                    None,
+                    Some(Arc::new(LiveCatalog {
+                        env: self.swarm.env.clone(),
+                    })),
+                ),
+            };
             let options = SetModelOptions {
-                // Temporary: the session's row keeps its own model, and `model_overrides` says why it runs this one.
                 temporary: true,
-                exact_effort: effort.map(str::to_owned),
-                catalog: Some(Arc::new(LiveCatalog {
-                    env: self.swarm.env.clone(),
-                })),
+                exact_effort,
+                catalog,
                 ..SetModelOptions::default()
             };
-            set_model(self.swarm, key, name, model, &options).await?;
+            set_model_held(self.swarm, key, name, model, &options).await?;
             Ok(())
         })
     }
@@ -940,7 +1075,15 @@ impl Pass for FallbackPass {
         Box::pin(async move {
             let now = || s.now();
             let ops = SwarmFallback { swarm: s };
-            fallback_all(&s.db, &now, s.notify.as_ref(), &ops, &mut self.episodes).await?;
+            fallback_all(
+                &s.db,
+                &s.env,
+                &now,
+                s.notify.as_ref(),
+                &ops,
+                &mut self.episodes,
+            )
+            .await?;
             Ok(())
         })
     }
@@ -961,6 +1104,7 @@ mod tests {
             home: None,
             model: None,
             thinking: None,
+            model_exact: false,
         }
     }
 

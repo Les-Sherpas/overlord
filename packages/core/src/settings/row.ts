@@ -136,7 +136,10 @@ export function useSettingRow(options: {
     landed: write.landed,
     reset: row.default === undefined ? null : () => write.request({ unset: true }),
     row,
-    write: (value) => write.request({ unset: false, value }),
+    write: (value, modelChoice) =>
+      write.request(
+        modelChoice === undefined ? { unset: false, value } : { unset: false, value, modelChoice },
+      ),
   };
   return {
     asking: write.asking,

@@ -9765,7 +9765,7 @@
         ],
         "responses": {
           "200": {
-            "description": "The catalog's models (`overlord config models`), `provider/id`, read at most once a minute",
+            "description": "Chat and embedding models, with ordered effort choices. `kind=vigie` respects the connected sidecar's capabilities",
             "content": {
               "application/json": {
                 "schema": {
@@ -9794,7 +9794,18 @@
               }
             }
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "query",
+            "description": "`embedding`: embedding IDs; `vigie`: the connected Vigie's route; `command`: one-shot inference route.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/api/settings/allowlists/{source}": {
@@ -10116,6 +10127,125 @@
             }
           }
         ]
+      }
+    },
+    "/api/settings/{id}/model": {
+      "put": {
+        "tags": [
+          "settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "The model setting after applying an exact choice",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SettingRow"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The choice or path does not fit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Not signed in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "A session's mutation without a listed Origin or its x-overlord-csrf",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The setting, model or effort is unavailable on the execution route",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "The body is larger than this route's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "A session's mutation past its action bucket",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The setting is Vigie's and Vigie does not answer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          {
+            "name": "project",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SessionModel"
+              }
+            }
+          },
+          "required": true
+        }
       }
     },
     "/api/settings/{id}/remove": {
@@ -19205,7 +19335,7 @@
             }
           },
           "409": {
-            "description": "Not the user's signed-in panel (the bearer, a client token), no such workspace, or refused: the model is no `provider/id`, or carries an `:effort` suffix",
+            "description": "Not the user's signed-in panel, no such workspace, or invalid model/effort: choose an exact catalog model without an appended effort and an effort supported by that model (including an inherited model). Supply either effort or configuredEffort, not both",
             "content": {
               "application/json": {
                 "schema": {
@@ -23368,6 +23498,13 @@
             "type": "string",
             "minLength": 1
           },
+          "modelEffort": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When supplied, `model` is a literal model ID and this is its exact effort (null: use OMP's default).\nWhen omitted, `model` is a legacy selector."
+          },
           "name": {
             "type": "string",
             "minLength": 1
@@ -24112,7 +24249,7 @@
       },
       "EffortV1": {
         "type": "string",
-        "description": "An omp effort (thinking) level, as omp's `--thinking` names it",
+        "description": "A thinking level known to the original v1 role settings API.",
         "enum": [
           "off",
           "minimal",
@@ -27890,7 +28027,8 @@
         "type": "object",
         "required": [
           "models",
-          "no_tool_choice"
+          "no_tool_choice",
+          "efforts"
         ],
         "properties": {
           "models": {
@@ -27906,15 +28044,63 @@
             },
             "description": "The enabled models whose provider cannot force a tool call; still offered, marked \"validated after the call\""
           },
-          "thinking": {
+          "no_tools": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Models the OMP gateway marks as unable to call tools."
+          },
+          "no_messages": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Catalog IDs that cannot run through the selected Messages or Vigie route."
+          },
+          "no_commands": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Extension models that cannot run through the one-shot Mimic print route."
+          },
+          "efforts": {
             "type": "object",
-            "description": "Watcher effort suffixes, by exact model ID. An absent key advertises no supported effort.",
+            "description": "OMP picker levels in display order, by exact model ID. An empty list means no adjustable effort.",
             "additionalProperties": {
               "type": "array",
               "items": {
                 "type": "string"
               }
             }
+          },
+          "thinking": {
+            "type": "object",
+            "description": "OMP picker levels accepted by Watchers and Vigie: direct Messages for Mimic, exact Responses otherwise.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "command_efforts": {
+            "type": "object",
+            "description": "OMP picker levels accepted by Navigator, Footprint and cron: full Mimic ladder, exact Responses otherwise.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "notice": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the connected runtime cannot offer all of the otherwise available models."
           }
         }
       },
@@ -32766,7 +32952,7 @@
       },
       "RoleModelBodyV1": {
         "type": "object",
-        "description": "A role's model and effort as a write sets them; null follows the main session's",
+        "description": "A role's model and effort as a write sets them; null follows the main session's compatible setting.",
         "required": [
           "model",
           "effort"
@@ -32777,14 +32963,14 @@
               "string",
               "null"
             ],
-            "description": "A `provider/id` with no `:effort` suffix; null: the main session's",
+            "description": "A catalog `provider/id`, without an appended effort; null: the main session's model",
             "minLength": 1
           },
           "effort": {
             "oneOf": [
               {
                 "$ref": "#/components/schemas/EffortV1",
-                "description": "Null: follow the main session's, unless `configuredEffort` is supplied."
+                "description": "Null: use `configuredEffort`, if present; otherwise inherit a compatible effort or use the model's default."
               },
               {
                 "type": "null"
@@ -32796,7 +32982,7 @@
               "string",
               "null"
             ],
-            "description": "A newer OMP effort, supplied with `effort: null`."
+            "description": "An exact OMP picker effort, supplied with `effort: null`."
           }
         },
         "additionalProperties": false
@@ -32821,7 +33007,7 @@
             "oneOf": [
               {
                 "$ref": "#/components/schemas/EffortV1",
-                "description": "A legacy effort. Null follows the main session unless `configuredEffort` supplies a newer OMP effort."
+                "description": "A legacy effort. Null follows the main session's effort if supported, unless `configuredEffort` is present."
               },
               {
                 "type": "null"
@@ -32833,14 +33019,14 @@
               "string",
               "null"
             ],
-            "description": "Configured OMP effort, when it is not part of the legacy v1 enum."
+            "description": "A configured effort outside the legacy enum, as advertised by OMP for the model."
           },
           "startsOn": {
             "type": [
               "string",
               "null"
             ],
-            "description": "The `provider/id:effort` selector a new session of the role is started on (omp's `--model`); null: the agent's\ndefault model"
+            "description": "Display selector with `:effort` when applicable; null: the agent's default model."
           },
           "startsOnModel": {
             "type": [
@@ -32855,6 +33041,13 @@
               "null"
             ],
             "description": "Effective configured effort, if any."
+          },
+          "launchError": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a new session cannot start on the saved choice, if its model or effort is unavailable."
           }
         }
       },
@@ -34168,6 +34361,28 @@
           }
         }
       },
+      "SessionModel": {
+        "type": "object",
+        "description": "What the agent runs for a selector: a `model_change`'s `provider/id`, and a `thinking_level_change`'s level.",
+        "required": [
+          "model",
+          "thinking"
+        ],
+        "properties": {
+          "model": {
+            "type": "string",
+            "description": "The exact provider-qualified model ID, including any literal colon."
+          },
+          "thinking": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The exact effort, or `null` to leave it to the agent."
+          }
+        },
+        "additionalProperties": false
+      },
       "SessionNode": {
         "type": "object",
         "description": "The node a session runs on, as the central last heard from it: its badge, whether it answers, why its session is\nparked, and its last `load`. A session this machine runs has none.",
@@ -35445,6 +35660,13 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/SettingRow"
+            }
+          },
+          "modelChoices": {
+            "type": "object",
+            "description": "Exact choices for the settings stored by Overlord, absent on legacy text writes.",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/SessionModel"
             }
           }
         }
@@ -39338,7 +39560,11 @@
               "string",
               "null"
             ],
-            "description": "`null`: the role's model at run time."
+            "description": "The legacy selector/label; `null`: the role's model at run time."
+          },
+          "modelChoice": {
+            "$ref": "#/components/schemas/SessionModel",
+            "description": "The exact model and effort when already resolved at save time."
           },
           "prompt": {
             "type": "string"
@@ -39427,7 +39653,11 @@
               "string",
               "null"
             ],
-            "description": "`provider/id`; absent or null: the role's model at run time."
+            "description": "A legacy `provider/id[:effort]`; omitted or null with no `modelChoice`: the role's model at run time."
+          },
+          "modelChoice": {
+            "$ref": "#/components/schemas/SessionModel",
+            "description": "The exact model and effort; an accompanying legacy `model` must label the same choice."
           },
           "prompt": {
             "type": "string",

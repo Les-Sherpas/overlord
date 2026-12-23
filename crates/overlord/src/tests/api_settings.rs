@@ -311,6 +311,7 @@ async fn vigie_s_rows_join_overlord_s_while_it_is_on_each_placed_by_overlord() {
     );
     assert_eq!(row_of(&body, "scout.source.slack")["channel"], "slack");
     assert_eq!(placed("scout.model"), (json!("Models"), Value::Null));
+    assert_eq!(row_of(&body, "scout.model")["control"]["k"], "model");
     assert_eq!(
         placed("delivery.ntfy-url"),
         (json!("Integrations"), Value::Null)
@@ -412,16 +413,24 @@ async fn a_switch_set_on_reads_changed_and_its_reset_gives_the_default_back() {
 /// writes it, then read back as a reload reads it: the value written, marked changed.
 #[tokio::test]
 async fn every_kind_of_setting_written_from_the_page_reads_back_the_same_after_a_reload() {
-    let a = api(Setup::default());
+    let fixture = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        fixture.path(),
+        r#"{"efforts":{"p/a:batch":[],"q/b":[],"mimic/one":["high"]}}"#,
+    )
+    .unwrap();
+    let a = api(Setup {
+        env: vec![(
+            crate::catalog::CATALOG_ENV,
+            fixture.path().to_string_lossy().into_owned(),
+        )],
+        ..Setup::default()
+    });
     let cases = [
         ("processes.enabled", "on", "on"),
         ("memory.backend", "hindsight", "hindsight"),
         ("supervisor.no-turn-seconds", "700", "700"),
-        (
-            "navigator.model",
-            "mimic/claude-opus-5-5",
-            "mimic/claude-opus-5-5",
-        ),
+        ("navigator.model", "mimic/one:high", "mimic/one:high"),
         ("vocab.session", "knight", "knight"),
         (
             "merge.conventional-owners",
@@ -1144,13 +1153,33 @@ async fn a_bad_scope_is_400_and_a_bad_name_409_neither_echoing_the_value() {
 }
 
 #[tokio::test]
-async fn models_reads_the_catalog_once_a_minute() {
-    let a = api(Setup::default());
+async fn models_lists_exact_picker_levels_and_reads_the_catalog_once_a_minute() {
+    let fixture = tempfile::NamedTempFile::new().unwrap();
+    let efforts = json!({
+        "p/a:batch": ["off", "low", "not-an-effort"],
+        "q/b": [],
+        "mimic/one": ["auto", "high"],
+    });
+    std::fs::write(
+        fixture.path(),
+        json!({"efforts": efforts, "no_tools": ["q/b", "disabled/no-tools"]}).to_string(),
+    )
+    .unwrap();
+    let a = api(Setup {
+        env: vec![(
+            crate::catalog::CATALOG_ENV,
+            fixture.path().to_string_lossy().into_owned(),
+        )],
+        ..Setup::default()
+    });
     let first = a.call(Method::GET, "/models", None, false).await;
     let expected = json!({
         "models": ["p/a:batch", "q/b", "mimic/one"],
         "no_tool_choice": ["q/b"],
-        "thinking": {"p/a:batch": ["low"], "mimic/one": ["low", "medium", "high", "xhigh", "max"]},
+        "no_tools": ["q/b"],
+        "efforts": efforts,
+        "thinking": {"p/a:batch": ["low"], "mimic/one": ["high"]},
+        "command_efforts": {"p/a:batch": ["low"], "mimic/one": ["auto", "high"]},
     });
     assert_eq!(first.json(), expected);
     let cached = a.call(Method::GET, "/models", None, false).await;
@@ -1159,6 +1188,347 @@ async fn models_reads_the_catalog_once_a_minute() {
     a.clock.advance(Duration::from_secs(61));
     a.call(Method::GET, "/models", None, false).await;
     assert_eq!(*a.catalog_reads.lock().unwrap(), 2);
+}
+
+#[tokio::test]
+async fn panel_model_rows_refuse_unusable_routes_without_overwriting_saved_effort() {
+    let fixture = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        fixture.path(),
+        r#"{"efforts":{"p/a:batch":["off","low"],"q/b":[],"mimic/one":["auto","high"]},
+            "bare_efforts":{"mimic/one":["auto","high"],"mimic/one:high":[]},"no_tools":["q/b"]}"#,
+    )
+    .unwrap();
+    let a = api(Setup {
+        env: vec![(
+            crate::catalog::CATALOG_ENV,
+            fixture.path().to_string_lossy().into_owned(),
+        )],
+        ..Setup::default()
+    });
+    let cases = [
+        ("navigator.model", "p/a:batch:low", "p/a:batch:off"),
+        ("schedules.model", "mimic/one:auto", "mimic/one:high"),
+        ("model.fallback", "p/a:batch:off", "missing/provider:off"),
+        ("watchers.model", "mimic/one:high", "mimic/one:auto"),
+        ("watchers.model", "mimic/one:high", "q/b"),
+    ];
+    for (id, valid, invalid) in cases {
+        let path = format!("/settings/{id}?{}", p());
+        let stored = a
+            .call(Method::PUT, &path, Some(json!({"value": valid})), true)
+            .await;
+        assert_eq!(stored.status, StatusCode::OK, "{id}: {}", stored.text);
+        let refused = a
+            .call(Method::PUT, &path, Some(json!({"value": invalid})), true)
+            .await;
+        assert_eq!(
+            refused.status,
+            StatusCode::CONFLICT,
+            "{id}: {}",
+            refused.text
+        );
+        assert_eq!(row_of(&a.list().await, id)["value"], valid, "{id}");
+    }
+
+    let command = a
+        .call(Method::GET, "/models?kind=command", None, false)
+        .await;
+    assert_eq!(
+        command.json()["command_efforts"]["mimic/one"],
+        json!(["auto"])
+    );
+    let cached = a.call(Method::GET, "/models", None, false).await;
+    assert_eq!(cached.json()["efforts"]["p/a:batch"], json!(["off", "low"]));
+    std::fs::write(
+        fixture.path(),
+        r#"{"efforts":{"p/a:batch":["off","low"],"p/a:batch:low":[]}}"#,
+    )
+    .unwrap();
+    let refused = a
+        .call(
+            Method::PUT,
+            &format!("/settings/navigator.model/model?{}", p()),
+            Some(json!({"model": "p/a:batch", "thinking": "low"})),
+            true,
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    assert_eq!(
+        row_of(&a.list().await, "navigator.model")["value"],
+        "p/a:batch:low"
+    );
+}
+
+#[tokio::test]
+async fn panel_fallback_saves_the_exact_pair_and_legacy_writes_clear_its_witness() {
+    let fixture = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        fixture.path(),
+        r#"{"models":[{"provider":"p","id":"m"},{"provider":"p","id":"m:high"},{"provider":"mimic","id":"vendor/model:high"}],
+            "efforts":{"p/m":["high"],"p/m:high":[],"mimic/vendor/model:high":[]}}"#,
+    )
+    .unwrap();
+    let a = api(Setup {
+        env: vec![(
+            crate::catalog::CATALOG_ENV,
+            fixture.path().to_string_lossy().into_owned(),
+        )],
+        agent_dir: Some(fixture.path().parent().unwrap().to_path_buf()),
+        ..Setup::default()
+    });
+    let selected = json!({"model": "p/m", "thinking": "high"});
+    let route = format!("/settings/model.fallback/model?{}", p());
+    let saved = a
+        .call(Method::PUT, &route, Some(selected.clone()), true)
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text);
+    assert_eq!(saved.json()["value"], "p/m:high");
+    assert_eq!(a.list().await["modelChoices"]["model.fallback"], selected);
+
+    let chat = a.call(Method::GET, "/models", None, false).await;
+    assert_eq!(
+        chat.json()["no_messages"],
+        json!(["mimic/vendor/model:high"])
+    );
+    let refused = a
+        .call(
+            Method::PUT,
+            &format!("/settings/watchers.model/model?{}", p()),
+            Some(json!({"model": "mimic/vendor/model:high", "thinking": null})),
+            true,
+        )
+        .await;
+    assert_eq!(refused.status, StatusCode::CONFLICT, "{}", refused.text);
+    let unchanged = a
+        .call(
+            Method::PUT,
+            &format!("/settings/model.fallback?{}", p()),
+            Some(json!({"value": "p/m:high"})),
+            true,
+        )
+        .await;
+    assert_eq!(unchanged.status, StatusCode::OK, "{}", unchanged.text);
+    assert!(a.list().await.get("modelChoices").is_none());
+}
+
+#[tokio::test]
+async fn embedding_picker_and_setting_accept_only_exact_advertised_embedding_ids() {
+    use crate::config::stored::{MEMORY_API_MODEL, MEMORY_API_MODEL_DEFAULT};
+    use crate::mimic::config::{URL_SETTING, write_key};
+    use crate::store::stored::store_value;
+    use overlord_core::http::HttpRoute;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const MIMIC: &str = "http://embedding-catalog.test";
+    const NATIVE: &str = "test-provider/vendor/native-embed:literal";
+    let fixture = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        fixture.path(),
+        json!({
+            "models": [
+                {"provider": "test-provider", "id": "vendor/native-embed:literal", "kind": "embedding"},
+                {"provider": "test-provider", "id": "native-chat", "kind": "chat"},
+                {"provider": "vendor", "id": "embed", "kind": "embedding"},
+                {"provider": "vendor", "id": "embed\u{feff}", "kind": "embedding"},
+            ],
+            "efforts": {"p/a:batch": [], "q/b": [], "mimic/one": []},
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let a = api(Setup {
+        env: vec![
+            (URL_SETTING, MIMIC.to_owned()),
+            (
+                crate::catalog::CATALOG_ENV,
+                fixture.path().to_string_lossy().into_owned(),
+            ),
+        ],
+        ..Setup::default()
+    });
+    write_key(&a.env, "synthetic-gateway-key").unwrap();
+    let reads = Arc::new(AtomicUsize::new(0));
+    let heard = Arc::clone(&reads);
+    a.env.http_routes().serve(
+        MIMIC,
+        HttpRoute::from_fn(move |request| {
+            assert_eq!(request.method(), Method::GET);
+            assert_eq!(request.uri().path(), "/v1/models");
+            assert_eq!(
+                request.headers()["authorization"],
+                "Bearer synthetic-gateway-key"
+            );
+            heard.fetch_add(1, Ordering::Relaxed);
+            let page = match request.uri().query() {
+                Some("limit=1000") => json!({
+                    "data": [{"id": "chat-only"}, {"id": "zero-dim", "dimensions": 0}],
+                    "has_more": true,
+                    "last_id": "zero-dim",
+                }),
+                Some("limit=1000&after_id=zero-dim") => json!({
+                    "data": [
+                        {"id": "raw-embedding-v1", "dimensions": 256},
+                        {"id": "vendor/embed", "dimensions": 256},
+                        {"id": "\u{feff}unroundtrippable", "dimensions": 256},
+                        {"id": "other-chat"},
+                    ],
+                    "has_more": false,
+                }),
+                query => panic!("unexpected catalog query: {query:?}"),
+            };
+            http::Response::new(page.to_string().into_bytes())
+        }),
+    );
+
+    store_value(
+        &a.f.open_db(),
+        KEY,
+        MEMORY_API_MODEL,
+        "legacy-embedding",
+        T0,
+    )
+    .unwrap();
+    let list = a.list().await;
+    let legacy = row_of(&list, MEMORY_API_MODEL);
+    assert_eq!(legacy["control"]["k"], "model");
+    assert_eq!(legacy["value"], "legacy-embedding");
+    let unauth = send(
+        &a.app,
+        Method::GET,
+        "/api/models?kind=embedding",
+        &As::Nobody,
+        None,
+    )
+    .await;
+    assert_eq!(unauth.status, StatusCode::UNAUTHORIZED);
+    let chat = a.call(Method::GET, "/models", None, false).await;
+    assert_eq!(
+        chat.json()["models"],
+        json!(["p/a:batch", "q/b", "mimic/one"])
+    );
+    assert_eq!(reads.load(Ordering::Relaxed), 0);
+
+    let path = format!("/settings/{MEMORY_API_MODEL}?{}", p());
+    let saved = a
+        .call(
+            Method::PUT,
+            &path,
+            Some(json!({"value": "raw-embedding-v1"})),
+            true,
+        )
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text);
+    assert_eq!(saved.json()["value"], "raw-embedding-v1");
+
+    let catalog = a
+        .call(Method::GET, "/models?kind=embedding", None, false)
+        .await;
+    assert_eq!(
+        catalog.json(),
+        json!({
+            "models": ["raw-embedding-v1", "mimic/vendor/embed", NATIVE, "vendor/embed"],
+            "no_tool_choice": [],
+            "efforts": {"raw-embedding-v1": [], "mimic/vendor/embed": [], (NATIVE): [], "vendor/embed": []},
+        })
+    );
+    for invalid in [
+        "raw-embedding-v1:high",
+        "mimic/raw-embedding-v1",
+        "chat-only",
+        "zero-dim",
+        "test-provider/native-chat",
+    ] {
+        let refused = a
+            .call(Method::PUT, &path, Some(json!({"value": invalid})), true)
+            .await;
+        assert_eq!(
+            refused.status,
+            StatusCode::CONFLICT,
+            "{invalid}: {}",
+            refused.text
+        );
+    }
+    assert_eq!(
+        row_of(&a.list().await, MEMORY_API_MODEL)["value"],
+        "raw-embedding-v1"
+    );
+    // The first write warms the listing cache; each subsequent write still reads both live pages.
+    assert_eq!(reads.load(Ordering::Relaxed), 12);
+
+    a.clock.advance(Duration::from_secs(61));
+    a.env.http_routes().serve(MIMIC, HttpRoute::Refused);
+    let native_only = a
+        .call(Method::GET, "/models?kind=embedding", None, false)
+        .await;
+    assert_eq!(
+        native_only.json()["models"],
+        json!([NATIVE, "vendor/embed"])
+    );
+    let saved = a
+        .call(Method::PUT, &path, Some(json!({"value": NATIVE})), true)
+        .await;
+    assert_eq!(saved.status, StatusCode::OK, "{}", saved.text);
+    assert_eq!(saved.json()["value"], NATIVE);
+
+    a.clock.advance(Duration::from_secs(61));
+    std::fs::write(fixture.path(), "broken catalog").unwrap();
+    let unavailable = a
+        .call(Method::GET, "/models?kind=embedding", None, false)
+        .await;
+    assert_eq!(unavailable.status, StatusCode::CONFLICT);
+    let reset = a.call(Method::DELETE, &path, None, true).await;
+    assert_eq!(reset.status, StatusCode::OK, "{}", reset.text);
+    assert_eq!(reset.json()["value"], MEMORY_API_MODEL_DEFAULT);
+}
+
+#[tokio::test]
+async fn vigie_catalog_keeps_literal_ids_visible_to_parsing_and_filters_available_routes() {
+    let fixture = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        fixture.path(),
+        json!({"efforts": {"p/a:batch": ["low"], "q/b": [], "mimic/one": ["high"]}}).to_string(),
+    )
+    .unwrap();
+    let a = api(Setup {
+        env: vec![(
+            crate::catalog::CATALOG_ENV,
+            fixture.path().to_string_lossy().into_owned(),
+        )],
+        ..Setup::default()
+    });
+    let fake = a.f.vigie();
+    fake.route(
+        "GET",
+        "/v1/health",
+        Answer::json(200, &json!({"version": "0.3.1"})),
+    );
+    let old = a
+        .call(Method::GET, "/models?kind=vigie", None, false)
+        .await
+        .json();
+    let ids = json!(["p/a:batch", "q/b", "mimic/one"]);
+    assert_eq!(old["models"], ids);
+    assert_eq!(old["no_messages"], json!(["p/a:batch", "q/b"]));
+    assert!(old["notice"].as_str().unwrap().contains("Direct providers"));
+    assert_eq!(
+        a.call(Method::GET, "/models", None, false).await.json()["models"],
+        json!(["p/a:batch", "q/b", "mimic/one"])
+    );
+
+    fake.route(
+        "GET",
+        "/v1/health",
+        Answer::json(200, &json!({"omp_model_selectors": true})),
+    );
+    let new = a
+        .call(Method::GET, "/models?kind=vigie", None, false)
+        .await
+        .json();
+    assert_eq!(new["models"], ids);
+    assert_eq!(new["no_messages"], json!(["p/a:batch"]));
+    assert_eq!(new["thinking"], json!({"mimic/one": ["high"]}));
+    assert!(new["notice"].as_str().unwrap().contains("default effort"));
 }
 
 #[tokio::test]

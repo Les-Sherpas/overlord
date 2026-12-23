@@ -16,6 +16,7 @@ use crate::rpc::agent_commands::AgentCommand;
 use crate::rpc::backend::{Backend, BoxFuture, WatchStream};
 use crate::rpc::protocol::{Foreground, StatusReply};
 use crate::rpc::watch::WatchCursor;
+use crate::session_files::session::SessionModel;
 use crate::store::asks::{
     Ask, AskState, add_ask, ask_of, gone_asks, keep_ask, raise_question, withdraw_ask,
     withdraw_question,
@@ -1214,6 +1215,7 @@ async fn a_model_given_as_a_whole_selector_sets_it_and_ends_the_provider_fallbac
             configured: Some("fake/own".to_owned()),
             back: "fake/own".to_owned(),
             back_effort: None,
+            back_exact: false,
             model: "fake/fallback".to_owned(),
             reason: "refusal: blocked".to_owned(),
             since: T0,
@@ -1996,7 +1998,7 @@ impl Backend for Hooked {
         model: &'a str,
         thinking: Option<&'a str>,
         role: Option<&'a str>,
-    ) -> BoxFuture<'a, ()> {
+    ) -> BoxFuture<'a, SessionModel> {
         self.inner.set_model(session, model, thinking, role)
     }
     fn fresh_session<'a>(&'a self, session: &'a str) -> BoxFuture<'a, String> {

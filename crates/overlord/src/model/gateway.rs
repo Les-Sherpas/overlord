@@ -142,11 +142,22 @@ impl Reply {
         }
     }
 
-    pub(crate) fn completed(self, selector: &str) -> Result<Value, String> {
+    /// Require the saved routing identity when known; otherwise use the legacy selector check.
+    pub(crate) fn completed(
+        self,
+        selector: &str,
+        exact_model: Option<&str>,
+    ) -> Result<Value, String> {
         if self.status != 200 {
             return Err(self.diagnostic());
         }
-        self.check_model(selector)?;
+        if let Some(exact_model) = exact_model {
+            if self.body.get("model").and_then(Value::as_str) != Some(exact_model) {
+                return Err("OMP gateway answered with a different model".to_owned());
+            }
+        } else {
+            self.check_model(selector)?;
+        }
         let status = self
             .body
             .get("status")

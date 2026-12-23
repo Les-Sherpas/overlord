@@ -1566,7 +1566,11 @@ pub(crate) mod fixture {
         fn homes(&self) -> BoxFuture<'_, BTreeMap<String, String>> {
             unused()
         }
-        fn switch_model<'a>(&'a self, _: &'a str, _: &'a SessionModel) -> BoxFuture<'a, ()> {
+        fn switch_model<'a>(
+            &'a self,
+            _: &'a str,
+            _: &'a SessionModel,
+        ) -> BoxFuture<'a, SessionModel> {
             unused()
         }
         fn fresh_session<'a>(&'a self, _: &'a str) -> BoxFuture<'a, String> {

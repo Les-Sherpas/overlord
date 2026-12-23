@@ -354,7 +354,7 @@ async fn a_boot_leaves_a_hibernated_session_stopped_and_its_first_use_resumes_it
     let (after, logs) = sleepy(&fake, &clock, |o| o.store = Some(store.clone()));
     let to_start = after.load_stored().await;
     assert_eq!(to_start, Vec::<String>::new());
-    after.resume(&to_start);
+    after.resume(&to_start).await;
     after.tick().await;
     assert!(
         logs.has("rpc: ProbeAgent stays hibernated: its first use resumes it"),
@@ -376,6 +376,51 @@ async fn a_boot_leaves_a_hibernated_session_stopped_and_its_first_use_resumes_it
     assert!(launched[1].contains(&fake.session_text()), "{launched:?}");
     assert!(!read_store(&store, &logs.log_fn())[SESSION].hibernated);
     after.shutdown().await;
+}
+
+#[tokio::test]
+async fn waking_refuses_an_unavailable_saved_effort_without_launching_another_child() {
+    let model = "prov/m2:high";
+    let fake = Fake::new().with_picker(&json!({ "prov/m2:high": ["high"] }));
+    let clock = FakeClock::new(T0);
+    let store = fake.root().join("session-host.json");
+    let (sup, logs) = sleepy(&fake, &clock, |options| {
+        options.store = Some(store.clone());
+    });
+    started(&sup, &fake).await;
+    sup.set_model(SESSION, model, Some("high"), None)
+        .await
+        .unwrap();
+    clock.advance(GRACE);
+    assert_eq!(sup.hibernate_idle().await, [SESSION]);
+
+    fake.set_picker(&json!({ "prov/m2": ["high"], "prov/m2:high": ["low"] }));
+    let cmd = AgentCommand::GetState;
+    let (prompt, state) = tokio::join!(
+        sup.prompt(SESSION, "must not run", None, &[]),
+        sup.command(SESSION, &cmd),
+    );
+    let refused = prompt.unwrap_err();
+    assert!(refused.message().contains("saved model choice unavailable"));
+    assert!(refused.message().contains("does not offer effort"));
+    assert_eq!(state.unwrap_err().message(), refused.message());
+    let status = sup.status(SESSION).await.unwrap().status.unwrap();
+    assert!(!status.running);
+    assert!(status.failed.unwrap().contains(model));
+    assert_eq!(argvs(&fake).len(), 1);
+    assert_eq!(prompts(&fake), Vec::<String>::new());
+    assert_eq!(
+        logs.lines()
+            .iter()
+            .filter(|line| line.contains("saved model choice unavailable"))
+            .count(),
+        1,
+    );
+
+    let persisted = read_store(&store, &logs.log_fn());
+    assert!(persisted[SESSION].hibernated);
+    assert_eq!(persisted[SESSION].spec.model.as_deref(), Some(model));
+    assert_eq!(persisted[SESSION].spec.thinking.as_deref(), Some("high"));
 }
 
 #[tokio::test]

@@ -1,7 +1,8 @@
 import { client } from "@overlord/api/client/client.gen";
-import type { SettingRow, Settings } from "@overlord/api/client/types.gen";
+import type { SessionModel, SettingRow, Settings } from "@overlord/api/client/types.gen";
 import { ROLES } from "@overlord/api/testing/roles";
 import { SETTLE_MS } from "@overlord/core/announce";
+import { modelSelection } from "@overlord/core/models";
 import { sectionMeta } from "@overlord/core/settings/story-fixture";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
@@ -157,12 +158,12 @@ const SETTINGS: Settings = {
 type Call = { readonly method: string; readonly path: string; readonly body: unknown };
 
 const MODEL_LIST = {
+  efforts: {},
+  thinking: {},
   models: ["mimic/one", "mimic/two", "openrouter/three"],
   no_tool_choice: ["mimic/two"],
 };
-let servedModels: typeof MODEL_LIST & {
-  thinking?: Record<string, string[]>;
-} = MODEL_LIST;
+let servedModels: typeof MODEL_LIST & { no_tools?: string[]; no_messages?: string[] } = MODEL_LIST;
 let calls: Call[] = [];
 /** What overlordd answers a write: the row as given back, or this refusal. */
 let refusal: string | null = null;
@@ -178,7 +179,15 @@ async function fakeOverlordd(input: RequestInfo | URL, init?: RequestInit): Prom
   calls.push({ body, method: request.method, path: url.pathname });
   if (request.method === "GET") {
     if (url.pathname === "/api/models") {
-      return Response.json(servedModels);
+      return Response.json(
+        url.searchParams.get("kind") === "embedding"
+          ? {
+              models: ["example-embed-v2"],
+              efforts: { "example-embed-v2": [] },
+              no_tool_choice: [],
+            }
+          : servedModels,
+      );
     }
     if (url.pathname === "/api/sources/icons") {
       return Response.json({ icons: [] });
@@ -215,7 +224,19 @@ async function fakeOverlordd(input: RequestInfo | URL, init?: RequestInit): Prom
   if (url.pathname.endsWith("/remove")) {
     return Response.json({ removed: url.pathname.split("/").at(-2) });
   }
-  const id = decodeURIComponent(url.pathname.split("/").at(-1) ?? "");
+  const modelWrite = request.method === "PUT" && url.pathname.endsWith("/model");
+  const id = decodeURIComponent(url.pathname.split("/").at(modelWrite ? -2 : -1) ?? "");
+  if (modelWrite) {
+    const { model, thinking } = body as SessionModel;
+    const value = modelSelection(model, thinking);
+    const rows = served.rows.map((r) => (r.id === id ? { ...r, value, changed: true } : r));
+    served = {
+      ...served,
+      rows,
+      modelChoices: { ...served.modelChoices, [id]: { model, thinking } },
+    };
+    return Response.json(rows.find((r) => r.id === id));
+  }
   return Response.json(SETTINGS.rows.find((r) => r.id === id));
 }
 
@@ -417,7 +438,7 @@ describe("the settings page", () => {
     refusal = "no such model";
     await open(/^Panel/u);
     await userEvent.click(screen.getByRole<HTMLInputElement>("combobox", { name: "Agent Ann" }));
-    await userEvent.click(await screen.findByRole("option", { name: "Three openrouter/three" }));
+    await userEvent.click(await screen.findByText("openrouter/three"));
     expect(await screen.findByRole("alert")).toBeTruthy();
     const item = screen.getByRole("combobox", { name: "Agent Ann" }).closest("[data-setting]");
     expect(item?.textContent).toContain("Save tries again; Revert goes back.");
@@ -728,55 +749,209 @@ describe("the settings page", () => {
     expect(screen.queryByText("workspace.name")).toBeNull();
   });
 
-  it("lists the models by provider on a click, writes a picked one at once, and saves an unlisted id as typed", async () => {
+  it("writes a listed pick immediately and never saves typed search text", async () => {
     await open(/^Panel/u);
     const field = screen.getByRole<HTMLInputElement>("combobox", { name: "Agent Ann" });
     await userEvent.click(field);
-    const list = await screen.findByRole("listbox");
+    await screen.findByText("mimic/one");
+    const list = screen.getByRole("listbox");
     expect(list.textContent).toContain("mimic");
     expect(list.textContent).toContain("openrouter");
     // Each model by its name, its id beside it.
     expect(
       within(list)
         .getAllByRole("option")
-        .map((o) => o.textContent),
-    ).toEqual(["One mimic/one", "Two mimic/two", "Three openrouter/three"]);
+        .map((o) => o.textContent?.replace(/\s+/gu, "")),
+    ).toEqual(["Onemimic/one", "Twomimic/two", "Threeopenrouter/three"]);
     await userEvent.click(screen.getByRole("option", { name: "Three openrouter/three" }));
     // A pick writes at once, as a switch does: no Save to press.
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     await waitFor(() =>
       expect(writes()).toEqual([
         {
-          body: { value: "openrouter/three" },
+          body: { model: "openrouter/three", thinking: null },
           method: "PUT",
-          path: "/api/settings/model.agent.Ann",
+          path: "/api/settings/model.agent.Ann/model",
         },
       ]),
     );
     calls = [];
     await userEvent.clear(field);
-    await userEvent.type(field, "other/x:high{Enter}");
-    await waitFor(() =>
-      expect(writes()).toEqual([
-        { body: { value: "other/x:high" }, method: "PUT", path: "/api/settings/model.agent.Ann" },
-      ]),
-    );
+    await userEvent.type(field, "other/x:high{Enter}{Escape}{Tab}");
+    expect(writes()).toEqual([]);
   });
 
   it("marks a forced-tool row's models whose provider cannot force a call, and no other row's", async () => {
     await open(/^Panel/u);
     const field = screen.getByRole<HTMLInputElement>("combobox", { name: "Watchers: model" });
     await userEvent.click(field);
-    const list = await screen.findByRole("listbox");
+    await screen.findByText("mimic/two");
+    const list = screen.getByRole("listbox");
     const marked = within(list)
       .getAllByRole("option")
       .filter((o) => o.textContent?.includes("validated after the call"));
-    expect(marked.map((o) => o.textContent)).toEqual(["Two mimic/twovalidated after the call"]);
+    expect(marked).toHaveLength(1);
+    expect(marked[0]?.textContent).toContain("mimic/two");
     await userEvent.keyboard("{Escape}");
     const ann = screen.getByRole<HTMLInputElement>("combobox", { name: "Agent Ann" });
     await userEvent.click(ann);
     const other = await screen.findAllByRole("listbox");
     expect(other.map((l) => l.textContent).join("")).not.toContain("validated after the call");
+  });
+
+  it("lists embedding models only and saves their exact ID without effort", async () => {
+    cleanup();
+    served = {
+      ...SETTINGS,
+      rows: [
+        ...SETTINGS.rows,
+        row({
+          control: { k: "model" },
+          default: "legacy-embedding",
+          id: "memory.api-model",
+          label: "Memory: API embedding model",
+          section: "Panel",
+          value: "legacy-embedding",
+        }),
+      ],
+    };
+    mount();
+    await open(/^Panel/u);
+    const model = screen.getByRole("combobox", { name: "Memory: API embedding model" });
+    expect((model as HTMLInputElement).value).toBe("Legacy Embedding");
+    await userEvent.click(model);
+    const available = await screen.findByText("example-embed-v2");
+    expect(within(screen.getByRole("listbox")).queryByText("mimic/one")).toBeNull();
+    await userEvent.click(available);
+    await waitFor(() =>
+      expect(writes().at(-1)).toMatchObject({
+        body: { model: "example-embed-v2", thinking: null },
+        path: "/api/settings/memory.api-model/model",
+      }),
+    );
+    await waitFor(() => expect(model).toHaveProperty("value", "Example Embed V2"));
+    expect(
+      within(model.closest("[data-setting]") as HTMLElement).getByText(
+        "Not supported by this model",
+      ),
+    ).toBeTruthy();
+  });
+
+  it("uses the transport ladder and excludes models that cannot call the watcher's tool", async () => {
+    cleanup();
+    servedModels = {
+      ...MODEL_LIST,
+      efforts: { "mimic/two": ["auto", "off", "medium", "high"] },
+      no_tools: ["openrouter/three"],
+      thinking: { "mimic/two": ["medium", "high"] },
+    };
+    mount();
+    await open(/^Panel/u);
+    const model = screen.getByRole("combobox", { name: "Watchers: model" });
+    await userEvent.click(model);
+    await screen.findByText("mimic/two");
+    expect(within(screen.getByRole("listbox")).queryByText("openrouter/three")).toBeNull();
+    await userEvent.keyboard("{Escape}");
+    const row = model.closest("[data-setting]") as HTMLElement;
+    await userEvent.click(within(row).getByRole("combobox", { name: "Effort" }));
+    const menu = await screen.findByRole("listbox");
+    expect(within(menu).queryByRole("option", { name: "auto" })).toBeNull();
+    expect(within(menu).queryByRole("option", { name: "off" })).toBeNull();
+    await userEvent.click(within(menu).getByRole("option", { name: "high" }));
+    await waitFor(() =>
+      expect(writes().at(-1)).toEqual({
+        body: { model: "mimic/two", thinking: "high" },
+        method: "PUT",
+        path: "/api/settings/watchers.model/model",
+      }),
+    );
+  });
+
+  it.each(["no_tools", "no_messages"] as const)(
+    "keeps a literal excluded by %s unavailable and prevents reusing its ID as an effort",
+    async (filter) => {
+      cleanup();
+      const base = "mimic/two";
+      const literal = `${base}:high`;
+      served = {
+        ...SETTINGS,
+        rows: SETTINGS.rows.map((r) => (r.id === "watchers.model" ? { ...r, value: literal } : r)),
+      };
+      servedModels = {
+        ...MODEL_LIST,
+        models: [...MODEL_LIST.models, literal],
+        [filter]: [literal],
+        thinking: { [base]: ["low", "high"] },
+      };
+      mount();
+      await open(/^Panel/u);
+      const model = screen.getByRole("combobox", { name: "Watchers: model" });
+      const rowScope = within(model.closest("[data-setting]") as HTMLElement);
+      expect(model).toHaveProperty("title", literal);
+      expect(
+        rowScope.getByText(`Saved model “${literal}” is unavailable here. Search to replace it.`),
+      ).toBeTruthy();
+      expect(rowScope.queryByRole("combobox", { name: "Effort" })).toBeNull();
+
+      await userEvent.click(model);
+      const list = await screen.findByRole("listbox");
+      expect(within(list).queryByText(literal)).toBeNull();
+      await userEvent.click(within(list).getByText(base));
+      await waitFor(() => expect(writes().at(-1)?.body).toEqual({ model: base, thinking: null }));
+      const effort = await rowScope.findByRole("combobox", { name: "Effort" });
+      await waitFor(() => expect(effort).toHaveProperty("disabled", false));
+      await userEvent.click(effort);
+      expect(
+        (
+          await screen.findByRole("option", { name: "high (conflicts with a model ID)" })
+        ).getAttribute("aria-disabled"),
+      ).toBe("true");
+      expect(screen.getByRole("option", { name: "low" }).getAttribute("aria-disabled")).not.toBe(
+        "true",
+      );
+    },
+  );
+
+  it("writes and reloads a fallback effort even if its encoded value is also a literal", async () => {
+    cleanup();
+    const base = "mimic/two";
+    const literal = `${base}:high`;
+    served = {
+      ...SETTINGS,
+      modelChoices: { "model.fallback": { model: base, thinking: null } },
+      rows: SETTINGS.rows.map((r) => (r.id === "model.fallback" ? { ...r, value: base } : r)),
+    };
+    servedModels = {
+      ...MODEL_LIST,
+      models: [...MODEL_LIST.models, literal],
+      efforts: { [base]: ["high"] },
+    };
+    mount();
+    await open(/^Panel/u);
+    const model = screen.getByRole("combobox", { name: "Fallback model" });
+    const rowScope = within(model.closest("[data-setting]") as HTMLElement);
+    await userEvent.click(rowScope.getByRole("combobox", { name: "Effort" }));
+    await userEvent.click(await screen.findByRole("option", { name: "high" }));
+    await waitFor(() =>
+      expect(writes()).toEqual([
+        {
+          body: { model: base, thinking: "high" },
+          method: "PUT",
+          path: "/api/settings/model.fallback/model",
+        },
+      ]),
+    );
+
+    cleanup();
+    mount();
+    await open(/^Panel/u);
+    const reloaded = screen.getByRole("combobox", { name: "Fallback model" });
+    expect(reloaded).toHaveProperty("title", base);
+    expect(
+      within(reloaded.closest("[data-setting]") as HTMLElement).getByRole("combobox", {
+        name: "Effort",
+      }).textContent,
+    ).toContain("high");
   });
 
   const terra = "openai-codex/gpt-6.1-terra";
@@ -785,39 +960,47 @@ describe("the settings page", () => {
   const mimic = "mimic/one";
   const levels = { [alpha]: ["high"], [mimic]: ["high"], "mimic/two": ["high"] };
   it.each([
-    { from: batch, next: terra, expected: terra, thinking: { ...levels, [terra]: ["high"] } },
+    { from: batch, next: terra, expected: terra, efforts: { ...levels, [terra]: ["high"] } },
     {
       from: `${alpha}:high`,
       literal: `${alpha}:high`,
       next: terra,
       expected: terra,
-      thinking: { ...levels, [terra]: ["high"] },
+      efforts: { ...levels, [terra]: ["high"] },
     },
     {
       from: `${alpha}:high`,
       next: terra,
       expected: `${terra}:high`,
-      thinking: { ...levels, [terra]: ["high"] },
+      efforts: { ...levels, [terra]: ["high"] },
     },
     {
       from: `${alpha}:high`,
       next: terra,
       expected: terra,
-      thinking: { ...levels, [terra]: ["low"] },
+      efforts: { ...levels, [terra]: ["low"] },
+      confirm: true,
     },
-    { from: `${alpha}:high`, next: terra, expected: terra, thinking: { ...levels, [terra]: [] } },
-    { from: `${alpha}:high`, next: terra, expected: terra, thinking: levels },
-    { from: `${alpha}:high`, next: terra, expected: terra },
+    {
+      from: `${alpha}:high`,
+      next: terra,
+      expected: terra,
+      efforts: { ...levels, [terra]: [] },
+      confirm: true,
+    },
+    { from: `${alpha}:high`, next: terra, expected: terra, efforts: levels, confirm: true },
+    { from: `${alpha}:high`, next: terra, expected: terra, confirm: true },
     {
       from: `${alpha}:high`,
       literal: `${terra}:high`,
       next: terra,
       expected: terra,
-      thinking: { ...levels, [terra]: ["high"] },
+      efforts: { ...levels, [terra]: ["high"] },
+      confirm: true,
     },
-    { from: `${alpha}:high`, next: mimic, expected: `${mimic}:high`, thinking: levels },
-    { from: "mimic/two:high", next: mimic, expected: `${mimic}:high`, thinking: levels },
-    { from: "", next: mimic, expected: mimic, thinking: levels },
+    { from: `${alpha}:high`, next: mimic, expected: `${mimic}:high`, efforts: levels },
+    { from: "mimic/two:high", next: mimic, expected: `${mimic}:high`, efforts: levels },
+    { from: "", next: mimic, expected: mimic, efforts: levels },
   ])("picks $next from '$from' and sends only '$expected'", async (scenario) => {
     served = {
       ...SETTINGS,
@@ -834,25 +1017,35 @@ describe("the settings page", () => {
         terra,
         ...(scenario.literal === undefined ? [] : [scenario.literal]),
       ],
-      ...(scenario.thinking === undefined ? {} : { thinking: scenario.thinking }),
+      thinking: scenario.efforts ?? {},
     };
     await open(/^Panel/u);
     const field = screen.getByRole<HTMLInputElement>("combobox", { name: "Watchers: model" });
     if (scenario.from === "") {
-      expect(field.value).toBe("");
-      expect(field.placeholder).toBe("Default: Two");
+      expect(field.value).toBe("Default: Two");
     }
     await userEvent.click(field);
     const list = await screen.findByRole("listbox");
     await userEvent.click(await within(list).findByText(scenario.next));
+    if (scenario.confirm) {
+      expect(writes()).toEqual([]);
+      await userEvent.click(screen.getByRole("button", { name: "Switch without effort override" }));
+    }
     await waitFor(() =>
       expect(writes()).toEqual([
-        { body: { value: scenario.expected }, method: "PUT", path: "/api/settings/watchers.model" },
+        {
+          body: {
+            model: scenario.next,
+            thinking: scenario.expected === scenario.next ? null : "high",
+          },
+          method: "PUT",
+          path: "/api/settings/watchers.model/model",
+        },
       ]),
     );
   });
 
-  it("resets a cleared custom watcher model to its own backend default", async () => {
+  it("resets a custom watcher model only by explicitly picking its default", async () => {
     served = {
       ...SETTINGS,
       rows: SETTINGS.rows.map((r) =>
@@ -861,10 +1054,8 @@ describe("the settings page", () => {
     };
     await open(/^Panel/u);
     const field = screen.getByRole<HTMLInputElement>("combobox", { name: "Watchers: model" });
-    expect(field.value).toBe(terra);
-    await userEvent.clear(field);
-    expect(field.placeholder).toBe("Default: Two");
-    await userEvent.type(field, "{Enter}");
+    await userEvent.click(field);
+    await userEvent.click(await screen.findByRole("option", { name: "Default: Two" }));
     await waitFor(() =>
       expect(writes()).toEqual([
         { body: null, method: "DELETE", path: "/api/settings/watchers.model" },
@@ -872,38 +1063,18 @@ describe("the settings page", () => {
     );
   });
 
-  it("names a model row's model beside its id, and an inheriting row the main session's model it runs on", async () => {
+  it("names both a selected model and an inherited model, and does not reset on clearing search", async () => {
     await open(/^Panel/u);
     const ann = screen.getByRole<HTMLInputElement>("combobox", { name: "Agent Ann" });
-    expect(ann.value).toBe("mimic/one");
-    expect(ann.closest("[data-setting]")?.textContent).toContain("One");
+    expect(ann.value).toBe("One");
     const bob = screen.getByRole<HTMLInputElement>("combobox", { name: "Agent Bob" });
-    expect(bob.value).toBe("");
     await vi.waitFor(() =>
-      expect(bob.placeholder).toBe("Uses the main session's model (Claude Opus 5.5)"),
+      expect(bob.value).toBe("Uses the main session's model (Claude Opus 5.5)"),
     );
-  });
-
-  it("resets a model row whose field is emptied and sent with Enter", async () => {
-    await open(/^Panel/u);
-    const field = screen.getByRole<HTMLInputElement>("combobox", { name: "Footprint model" });
-    await userEvent.clear(field);
-    await userEvent.type(field, "{Enter}");
-    await waitFor(() =>
-      expect(writes()).toEqual([
-        { body: null, method: "DELETE", path: "/api/settings/footprint.model" },
-      ]),
-    );
-  });
-
-  it("says in an emptied model field of its own the default it falls back to, or that it has none", async () => {
-    await open(/^Panel/u);
-    const own = screen.getByRole<HTMLInputElement>("combobox", { name: "Footprint model" });
-    await userEvent.clear(own);
-    expect(own.placeholder).toBe("Default: One");
-    expect(
-      screen.getByRole<HTMLInputElement>("combobox", { name: "Fallback model" }).placeholder,
-    ).toBe("No model");
+    const footprint = screen.getByRole<HTMLInputElement>("combobox", { name: "Footprint model" });
+    await userEvent.clear(footprint);
+    await userEvent.type(footprint, "{Escape}");
+    expect(writes()).toEqual([]);
   });
 
   it("on Enter in the search, opens the first result's section at its row and clears the search", async () => {

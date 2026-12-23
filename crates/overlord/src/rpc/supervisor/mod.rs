@@ -45,6 +45,7 @@ use super::watch::{EventTail, Queue, WatchCursor, WatchFrame};
 use crate::daemon::events::{DaemonEvent, DaemonEvents};
 use crate::locks::lock;
 use crate::mesh::Irc;
+use crate::session_files::session::SessionModel;
 use crate::store::sessions::NoRecord;
 use crate::trim::Descend;
 use overlord_node_proto::session::{
@@ -312,12 +313,20 @@ struct Watcher {
 enum ReplyKind {
     Command,
     PromptAck,
+    ModelSwitch,
 }
 
 impl ReplyKind {
     fn after_enqueue_error(self, message: String) -> Error {
         match self {
             Self::Command => Error::refused(message),
+            Self::PromptAck | Self::ModelSwitch => Error::Unanswered(message),
+        }
+    }
+
+    fn negative_reply_error(self, message: String) -> Error {
+        match self {
+            Self::Command | Self::ModelSwitch => Error::refused(message),
             Self::PromptAck => Error::Unanswered(message),
         }
     }
@@ -329,13 +338,92 @@ struct Reply {
     tx: oneshot::Sender<Result<Value, Error>>,
 }
 
-/// The child's configured selector, or its effective level on older OMP releases.
-pub(crate) fn configured_thinking(state: &Value) -> Option<&str> {
+fn thinking_field(state: &Value) -> Option<&Value> {
     state
         .get("configuredThinkingLevel")
+        .or_else(|| state.get("thinkingLevel"))
+}
+
+/// The child's configured selector, or its effective level when an older OMP omits the configured field.
+pub(crate) fn configured_thinking(state: &Value) -> Option<&str> {
+    thinking_field(state)
         .and_then(Value::as_str)
-        .or_else(|| state.get("thinkingLevel").and_then(Value::as_str))
         .filter(|level| *level != "inherit")
+}
+
+pub(crate) fn state_selection(session: &str, state: &Value) -> Result<SessionModel, Error> {
+    let invalid = |field| Error::internal(format!("rpc {session}: invalid {field} in get_state"));
+    let provider = state
+        .pointer("/model/provider")
+        .and_then(Value::as_str)
+        .filter(|part| !part.trim().is_empty() && !part.contains('/'))
+        .ok_or_else(|| invalid("model provider"))?;
+    let id = state
+        .pointer("/model/id")
+        .and_then(Value::as_str)
+        .filter(|part| !part.trim().is_empty())
+        .ok_or_else(|| invalid("model id"))?;
+    let thinking = match thinking_field(state) {
+        None | Some(Value::Null) => None,
+        Some(Value::String(level)) if !level.trim().is_empty() => {
+            (level != "inherit").then(|| level.to_owned())
+        }
+        Some(_) => return Err(invalid("thinking level")),
+    };
+    Ok(SessionModel {
+        model: format!("{provider}/{id}"),
+        thinking,
+    })
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::{Error, json, state_selection};
+
+    #[test]
+    fn current_null_does_not_inherit_the_legacy_effective_level() -> Result<(), Error> {
+        let model = json!({ "provider": "p", "id": "routing/model:high" });
+        let state = |effort| {
+            json!({
+                "model": model,
+                "configuredThinkingLevel": effort,
+                "thinkingLevel": "medium",
+            })
+        };
+        let legacy = json!({ "model": model, "thinkingLevel": "medium" });
+        let selection = state_selection("A", &state(json!(null)))?;
+        assert_eq!(selection.model, "p/routing/model:high");
+        assert_eq!(selection.thinking, None);
+        assert_eq!(
+            state_selection("A", &state(json!("opaque-effort")))?
+                .thinking
+                .as_deref(),
+            Some("opaque-effort"),
+        );
+        assert_eq!(
+            state_selection("A", &legacy)?.thinking.as_deref(),
+            Some("medium"),
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn malformed_post_switch_state_does_not_confirm_a_selection() {
+        for state in [
+            json!({ "thinkingLevel": "high" }),
+            json!({ "model": { "provider": "p", "id": "" } }),
+            json!({
+                "model": { "provider": "p", "id": "model" },
+                "configuredThinkingLevel": false,
+                "thinkingLevel": "high",
+            }),
+        ] {
+            assert!(matches!(
+                state_selection("A", &state),
+                Err(Error::Internal(_))
+            ));
+        }
+    }
 }
 
 /// One agent: what to start it on, and the child that runs it.
@@ -348,7 +436,8 @@ struct Entry {
     /// This entry's identity: a new entry for the same session gets a new id, so a task holding an old entry's id (an
     /// exit, a watch) never acts on its successor.
     id: u64,
-    spec: SpawnSpec,
+    /// An automatic launch retains this exact spec while it checks the picker without the state lock.
+    spec: Arc<SpawnSpec>,
     label: String,
     child: Option<ChildRef>,
     pid: Option<u32>,
@@ -371,10 +460,12 @@ struct Entry {
     /// Why a start failed after its child was spawned; the child's exit backs it off as `start failed: <why>`.
     start_error: Option<String>,
     attempts: u32,
-    /// Why the supervisor stopped restarting it after [`RESTART_CAP`] fast deaths; a start clears it.
-    gave_up: Option<String>,
+    /// Why the supervisor stopped restarting it; an explicit start clears it.
+    gave_up: Option<RestartFailure>,
     /// Epoch seconds `tick` may start it again at.
     next_start_at: f64,
+    /// A tick is already preparing or starting this entry's restart.
+    restart_claimed: bool,
     pending: HashMap<String, Reply>,
     last_stderr: Arc<Mutex<VecDeque<String>>>,
     ready_waiter: Option<oneshot::Sender<Result<(), Error>>>,
@@ -414,6 +505,16 @@ impl Entry {
             || !self.spec.append_system_prompt.is_empty()
     }
 
+    fn restart_due(&self, now: f64) -> bool {
+        self.child.is_none() && self.nap == Nap::Awake && self.next_start_at <= now
+    }
+
+    fn block_saved_choice(&mut self, reason: String) {
+        self.gave_up = Some(RestartFailure::SavedChoice(reason));
+        self.next_start_at = f64::INFINITY;
+        self.settled = None;
+    }
+
     /// Its child runs ready and does nothing the host can see: no form, no tool call, no compaction, no request in
     /// flight, nobody watching nor a lingering tail; not the main session, and resumable. Whether a turn runs is the
     /// agent's to say. A compacting child is not idle: stopping it would cut the pass (and, for `remote`, leave the
@@ -434,9 +535,47 @@ impl Entry {
             && self.resumable()
     }
 
-    /// Hibernated or on its way in or out of it, with no child: its status reads as an idle running session.
+    /// Hibernated or on its way in or out of it, with no child: its status reads as an idle running session
+    /// unless its saved selection cannot run.
     fn dormant(&self) -> bool {
-        self.child.is_none() && matches!(self.nap, Nap::Stopping | Nap::Asleep | Nap::Waking)
+        self.child.is_none()
+            && matches!(self.nap, Nap::Stopping | Nap::Asleep | Nap::Waking)
+            && !matches!(self.gave_up, Some(RestartFailure::SavedChoice(_)))
+    }
+}
+
+#[derive(Debug)]
+enum RestartFailure {
+    CrashLoop(String),
+    SavedChoice(String),
+}
+
+impl RestartFailure {
+    fn reason(&self) -> &str {
+        match self {
+            Self::CrashLoop(reason) | Self::SavedChoice(reason) => reason,
+        }
+    }
+}
+
+/// Keeps a restart single-flight even when the next tick arrives during preparation.
+struct RestartClaim<'a> {
+    sup: &'a Supervisor,
+    session: &'a str,
+    id: u64,
+}
+
+impl Drop for RestartClaim<'_> {
+    fn drop(&mut self) {
+        if let Some(entry) = self
+            .sup
+            .lock()
+            .entries
+            .get_mut(self.session)
+            .filter(|entry| entry.id == self.id)
+        {
+            entry.restart_claimed = false;
+        }
     }
 }
 
@@ -446,8 +585,10 @@ enum Wake {
     Ready,
     /// Another use or the hibernation itself is under way.
     Wait,
-    /// This use resumes it.
-    Start,
+    /// This use resumes the entry it found.
+    Start(u64),
+    /// The saved choice cannot run; concurrent or background callers must not try it again.
+    Refuse(String),
 }
 
 /// A request written to a child, its answer not yet in.
@@ -465,8 +606,10 @@ enum Mode<'a> {
     /// when overlordd is not closing and no child runs; a start refused for either leaves them as they were. A start
     /// that fails later (no home, omp's setup, the spawn) keeps the spec it recorded: a tick retries on it.
     Start(&'a SpawnSpec),
-    /// `resume`: a running child is left alone.
+    /// Boot: relaunch an entry that still wants to resume.
     Resume,
+    /// First use of an asleep session: resume the entry marked as waking by this use.
+    Wake(u64),
     /// `tick` at that epoch second: a running child, or one not due yet, is left alone.
     Tick(f64),
 }
@@ -599,7 +742,7 @@ impl Supervisor {
     fn new_entry(&self, session: &str) -> Entry {
         Entry {
             id: self.next_id(),
-            spec: SpawnSpec::blank(session),
+            spec: Arc::new(SpawnSpec::blank(session)),
             label: String::new(),
             child: None,
             pid: None,
@@ -618,6 +761,7 @@ impl Supervisor {
             attempts: 0,
             gave_up: None,
             next_start_at: f64::INFINITY,
+            restart_claimed: false,
             pending: HashMap::new(),
             last_stderr: Arc::new(Mutex::new(VecDeque::new())),
             ready_waiter: None,
@@ -695,7 +839,7 @@ impl Supervisor {
                     .known
                     .insert(session.clone(), (cwd.clone(), stored.label.clone()));
             }
-            entry.spec = stored.spec;
+            entry.spec = Arc::new(stored.spec);
             entry.label = stored.label;
             entry.session_file = stored.session;
             if entry.resumable() {
@@ -785,22 +929,30 @@ impl Supervisor {
         }
     }
 
-    /// Drop the entry of `session`, whose child does not run, when its `sessions` row is gone or retired: one log line
-    /// saying what it was not (`not resumed`, `not restarted`), on which session file, and why. True when dropped.
-    fn drop_unrecorded(&self, session: &str, what: &str) -> bool {
-        let (env, file) = {
-            let state = self.lock();
-            let Some(entry) = state.entries.get(session).filter(|e| e.child.is_none()) else {
-                return false;
-            };
-            (entry.spec.env.clone(), entry.session_file.clone())
-        };
-        let Some(no) = self.no_record(session, &env) else {
+    /// Drop a stopped entry only if it still has the spec whose session row no longer exists.
+    fn drop_unrecorded(&self, session: &str, what: &str, id: u64, spec: &SpawnSpec) -> bool {
+        let Some(no) = self.no_record(session, &spec.env) else {
             return false;
         };
-        self.log(&unrecorded_line(session, what, &env, file.as_deref(), no));
-        self.forget(session);
-        true
+        let mut file = None;
+        let dropped = self.forget_if(session, |entry| {
+            let same =
+                entry.child.is_none() && entry.id == id && std::ptr::eq(entry.spec.as_ref(), spec);
+            if same {
+                file.clone_from(&entry.session_file);
+            }
+            same
+        });
+        if dropped {
+            self.log(&unrecorded_line(
+                session,
+                what,
+                &spec.env,
+                file.as_deref(),
+                no,
+            ));
+        }
+        dropped
     }
 
     /// Every [`RECORD_SWEEP`], stop each running child whose `sessions` row is gone or retired: overlordd's own cleanup
@@ -847,18 +999,11 @@ impl Supervisor {
 
     /// Start the loaded sessions again on their sessions (`--resume`, then `resume` when the turn was unfinished). One
     /// a `start` already relaunched since the load is left alone; each child is spawned before this returns, its
-    /// handshake runs on.
-    pub fn resume(&self, sessions: &[String]) {
-        // omp's setup is blocking file IO, done once for every session this resumes, outside the state lock.
-        let omp = sessions
-            .iter()
-            .any(|s| self.would_spawn(s, &Mode::Resume))
-            .then(|| crate::omp::ensure(&self.0.opts.env, self.overlord_exe(), true));
+    /// handshake runs on. Exact choices share one current picker snapshot.
+    pub async fn resume(&self, sessions: &[String]) {
+        let prepared = child::LaunchPreparation::default();
         for session in sessions {
-            if self.drop_unrecorded(session, "not resumed") {
-                continue;
-            }
-            match self.launch(session, Mode::Resume, omp.as_ref()) {
+            match self.prepare_launch(session, Mode::Resume, &prepared).await {
                 Ok(None) => {}
                 Ok(Some(launched)) => {
                     let sup = self.clone();
@@ -893,7 +1038,7 @@ impl Supervisor {
                         label: e.label.clone(),
                         pid: e.pid,
                         session: e.session_file.clone(),
-                        spec: e.spec.clone(),
+                        spec: e.spec.as_ref().clone(),
                         hibernated: e.nap == Nap::Asleep,
                     },
                 )
@@ -913,8 +1058,9 @@ impl Supervisor {
             state.entries.insert(session.to_owned(), entry);
         }
         if let Some(entry) = state.entries.get_mut(session) {
-            entry.spec.cwd = Some(cwd.to_owned());
-            entry.spec.label = Some(label.to_owned());
+            let spec = Arc::make_mut(&mut entry.spec);
+            spec.cwd = Some(cwd.to_owned());
+            spec.label = Some(label.to_owned());
             label.clone_into(&mut entry.label);
         }
         state
@@ -968,7 +1114,7 @@ impl Supervisor {
             return Err(Error::refused(format!("rpc {session}: no such home")));
         };
         label.clone_into(&mut entry.label);
-        entry.spec.label = Some(label.to_owned());
+        Arc::make_mut(&mut entry.spec).label = Some(label.to_owned());
         if let Some(remembered) = state.known.get_mut(session) {
             label.clone_into(&mut remembered.1);
         }
@@ -1107,7 +1253,14 @@ impl Supervisor {
     /// the store, so neither `resume` nor `tick` starts it again; its temp directory is removed. False when the
     /// supervisor holds no such entry.
     pub fn forget(&self, session: &str) -> bool {
+        self.forget_if(session, |_| true)
+    }
+
+    fn forget_if(&self, session: &str, matches: impl FnOnce(&Entry) -> bool) -> bool {
         let mut state = self.lock();
+        if !state.entries.get(session).is_some_and(matches) {
+            return false;
+        }
         let Some(entry) = state.entries.remove(session) else {
             return false;
         };
@@ -1273,7 +1426,7 @@ impl Supervisor {
 
     /// The session's child as the host knows it; a ready child is asked its session first (a switch since is recorded
     /// and resets the watchers). A hibernated session is not woken: it reads as a settled running one with no pid, its
-    /// session the file it resumes on.
+    /// session the file it resumes on, or failed if the saved choice could not run when woken.
     pub async fn status(&self, session: &str) -> Result<StatusReply, Error> {
         let asked = {
             let mut state = self.lock();
@@ -1334,7 +1487,10 @@ impl Supervisor {
                 argv: entry.argv.clone(),
                 asking: !entry.forms.is_empty(),
                 cwd,
-                failed: entry.gave_up.clone(),
+                failed: entry
+                    .gave_up
+                    .as_ref()
+                    .map(|failure| failure.reason().to_owned()),
             }),
         })
     }
@@ -1781,14 +1937,14 @@ impl Supervisor {
         }))
     }
 
-    /// OMP records the live switch and its role in the session. The start spec retains the active model for restarts.
+    /// OMP records the live switch and its role in the session. Returns the selection retained for restarts.
     pub async fn set_model(
         &self,
         session: &str,
         model: &str,
         thinking: Option<&str>,
         role: Option<&str>,
-    ) -> Result<(), Error> {
+    ) -> Result<SessionModel, Error> {
         let split = model
             .split_once('/')
             .filter(|(provider, id)| !provider.is_empty() && !id.is_empty());
@@ -1798,7 +1954,13 @@ impl Supervisor {
                 Value::from(model)
             )));
         };
-        let id = self.ready_awake(session, "a model switch").await?;
+        let id = self
+            .ready_awake(session, "a model switch")
+            .await
+            .map_err(|e| match e {
+                Error::Unanswered(why) => Error::refused(why), // The switch was not sent.
+                other => other,
+            })?;
         let mut command = serde_json::Map::from_iter([
             ("type".into(), "set_model".into()),
             ("provider".into(), provider.into()),
@@ -1810,11 +1972,28 @@ impl Supervisor {
         if let Some(role) = role {
             command.insert("role".into(), role.into());
         }
-        self.request(session, Some(id), Value::Object(command), COMMAND_TIMEOUT)
-            .await?;
-        let state = self.get_state(session, id).await?;
-        self.persist_selection(session, id, model.to_owned(), configured_thinking(&state));
-        Ok(())
+        let pending = self.begin_request(
+            session,
+            Some(id),
+            Value::Object(command),
+            ReplyKind::ModelSwitch,
+        )?;
+        self.finish(session, pending, COMMAND_TIMEOUT).await?;
+        let unconfirmed = |e: Error| {
+            Error::Unanswered(format!(
+                "rpc {session}: cannot confirm the applied model switch: {}",
+                e.message()
+            ))
+        };
+        let state = self.get_state(session, id).await.map_err(unconfirmed)?;
+        let selection = state_selection(session, &state).map_err(unconfirmed)?;
+        self.persist_selection(
+            session,
+            id,
+            selection.model.clone(),
+            selection.thinking.as_deref(),
+        );
+        Ok(selection)
     }
 
     fn persist_selection(&self, session: &str, id: u64, model: String, thinking: Option<&str>) {
@@ -1824,8 +2003,10 @@ impl Supervisor {
             .get_mut(session)
             .filter(|entry| entry.id == id)
         {
-            entry.spec.model = Some(model);
-            entry.spec.thinking = thinking.map(str::to_owned);
+            let spec = Arc::make_mut(&mut entry.spec);
+            spec.model = Some(model);
+            spec.thinking = thinking.map(str::to_owned);
+            spec.model_exact = true;
             self.persist(&state);
         }
     }
@@ -1947,7 +2128,7 @@ impl Supervisor {
         {
             let mut state = self.lock();
             if let Some(entry) = state.entries.get_mut(session).filter(|e| e.id == id) {
-                entry.spec.cwd = Some(dir.to_owned());
+                Arc::make_mut(&mut entry.spec).cwd = Some(dir.to_owned());
             }
             self.persist(&state);
         }
@@ -1961,19 +2142,40 @@ impl Supervisor {
         Ok(cwd)
     }
 
+    fn claim_restart<'a>(&'a self, session: &'a str, now: f64) -> Option<RestartClaim<'a>> {
+        let mut state = self.lock();
+        if state.closing {
+            return None;
+        }
+        let entry = state.entries.get_mut(session)?;
+        if entry.restart_claimed || !entry.restart_due(now) {
+            return None;
+        }
+        entry.restart_claimed = true;
+        Some(RestartClaim {
+            sup: self,
+            session,
+            id: entry.id,
+        })
+    }
+
     /// Start every entry whose restart delay has elapsed, one after the other. Before them, every [`RECORD_SWEEP`],
     /// stop the children whose `sessions` row went while they ran, and every [`IDLE_SWEEP`] hibernate the idle ones.
     pub async fn tick(&self) {
         let now = self.0.opts.clock.now();
         self.stop_unrecorded(now);
         self.sweep_idle(now);
-        let sessions: Vec<String> = self.lock().entries.keys().cloned().collect();
+        let sessions: Vec<String> = self
+            .lock()
+            .entries
+            .iter()
+            .filter(|(_, entry)| !entry.restart_claimed && entry.restart_due(now))
+            .map(|(session, _)| session.clone())
+            .collect();
         for session in sessions {
-            if self.would_spawn(&session, &Mode::Tick(now))
-                && self.drop_unrecorded(&session, "not restarted")
-            {
+            let Some(_claim) = self.claim_restart(&session, now) else {
                 continue;
-            }
+            };
             if let Err(e) = self.spawn_child(&session, Mode::Tick(now)).await {
                 self.log(&format!("rpc: {session} restart failed: {e}"));
             }
@@ -2158,7 +2360,9 @@ impl Supervisor {
         tokio::select! {
             reply = rx => reply.unwrap_or_else(|_| Err(kind.after_enqueue_error(match kind {
                 ReplyKind::Command => format!("rpc {session} is not running"),
-                ReplyKind::PromptAck => format!("rpc {session} {what}: the acknowledgment channel closed"),
+                ReplyKind::PromptAck | ReplyKind::ModelSwitch => {
+                    format!("rpc {session} {what}: the acknowledgment channel closed")
+                }
             }))),
             () = sleep => {
                 if let Some(entry) = self.lock().entries.get_mut(session) {
@@ -2240,7 +2444,7 @@ impl Supervisor {
             );
             entry.next_start_at = f64::INFINITY;
             self.log(&format!("rpc: {session} failed: {failed}; not restarted"));
-            entry.gave_up = Some(failed);
+            entry.gave_up = Some(RestartFailure::CrashLoop(failed));
             return;
         }
         let power = i32::try_from(entry.attempts.saturating_sub(1)).unwrap_or(i32::MAX);
@@ -2379,7 +2583,7 @@ impl Backend for Supervisor {
         model: &'a str,
         thinking: Option<&'a str>,
         role: Option<&'a str>,
-    ) -> BoxFuture<'a, ()> {
+    ) -> BoxFuture<'a, SessionModel> {
         Box::pin(Supervisor::set_model(self, session, model, thinking, role))
     }
 

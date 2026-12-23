@@ -13,6 +13,7 @@ use overlord_core::http::encode_uri_component;
 use overlord_core::main_only::main_only;
 use overlord_core::{Env, Error};
 use overlord_db::Db;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouterExt};
 use utoipa_axum::routes;
@@ -23,20 +24,34 @@ use crate::api::http::{Params, param};
 use crate::api::schema::{self, Project};
 use crate::api::setup::{CatalogFn, model_keys, no_tool_choice, read_catalog};
 use crate::api::{ApiError, BODY_MAX, Call, Principal, Reply, Shared, Target, Verbs, ok};
+use crate::catalog::{
+    load_bare_picker_catalog, load_gateway_no_tools, load_native_embedding_models,
+    load_picker_efforts,
+};
 use crate::config::layout::arrange;
 use crate::config::row::{AllowlistSource, Section, SettingRow, is_changed, visible_rows};
-use crate::config::{
-    OwnVerb, Planned, Setting, Writer, control_kind, overlord_writes, plan_set, plan_unset, reread,
-    settings, user_decides, written_detail,
+use crate::config::settings::plan_set_with_model_choice;
+use crate::config::stored::{
+    FALLBACK_OFF, FALLBACK_SETTING, MEMORY_API_MODEL, MODEL_CHOICE_SETTINGS, WATCHERS_MODEL,
+    stored_model_choice,
 };
+use crate::config::{
+    OwnVerb, Planned, Setting, Writer, control_kind, overlord_writes, plan_unset, reread, settings,
+    user_decides, written_detail,
+};
+use crate::memory::embed::{is_native_embedding_selector, mimic_embedding_selector};
+use crate::mimic::Gateway;
 use crate::secrets::store::valid_name;
 use crate::secrets::{PutKind, Scope, SecretStore};
+use crate::session_files::session::SessionModel;
 use crate::store::sessions::main_name;
 use crate::store::workspaces::assert_workspace;
 use crate::vigie::client::{Request, Timeout};
 use crate::vigie::config;
 use crate::vigie::forward;
-use crate::vigie::merge::{health, health_row, in_workspace_row, merge};
+use crate::vigie::merge::{
+    MODEL_ROWS, health, health_row, in_workspace_row, merge, omp_model_selectors,
+};
 use crate::watcher::{call as watcher_call, is_native_effort};
 
 /// How long one catalog read answers `GET /models`, in seconds.
@@ -247,7 +262,64 @@ type Memo<T> = Arc<tokio::sync::Mutex<Option<(f64, T)>>>;
 
 /// The catalog's models, read at most once a [`MODELS_TTL`].
 #[derive(Clone, Default)]
-struct Models(Memo<schema::Models>);
+struct Models {
+    chat: Memo<schema::Models>,
+    bare: Memo<crate::swarm::models::Catalog>,
+}
+
+/// Raw Mimic and provider-qualified native embedding IDs, shared by the picker and its write guard.
+#[derive(Clone, Default)]
+struct EmbeddingModels(Memo<Vec<String>>);
+
+impl EmbeddingModels {
+    async fn read<T>(
+        &self,
+        call: &Call,
+        fresh: bool,
+        select: impl FnOnce(&[String]) -> T,
+    ) -> Result<T, Error> {
+        let at = call.now();
+        let mut memo = self.0.lock().await;
+        if !fresh
+            && let Some((read_at, ids)) = memo.as_ref()
+            && at - read_at < MODELS_TTL
+        {
+            return Ok(select(ids));
+        }
+        let env = &call.deps.env;
+        let (mimic, native) = tokio::join!(
+            async { Gateway::of(env)?.embedding_models().await },
+            load_native_embedding_models(env),
+        );
+        if let (Err(mimic), Err(native)) = (&mimic, &native) {
+            return Err(Error::refused(format!(
+                "the embedding catalog could not be read: {mimic}; {native}"
+            )));
+        }
+        let mut ids: Vec<_> = mimic
+            .into_iter()
+            .flatten()
+            .filter_map(|raw| mimic_embedding_selector(&raw).map(std::borrow::Cow::into_owned))
+            .collect();
+        ids.extend(
+            native
+                .into_iter()
+                .flatten()
+                .filter(|id| is_native_embedding_selector(id)),
+        );
+        let answer = select(&ids);
+        *memo = Some((at, ids));
+        Ok(answer)
+    }
+}
+
+#[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+struct ModelsQuery {
+    /// `embedding`: embedding IDs; `vigie`: the connected Vigie's route; `command`: one-shot inference route.
+    #[param(nullable = false)]
+    kind: Option<String>,
+}
 
 /// A setting's path.
 #[derive(Debug, serde::Deserialize)]
@@ -263,14 +335,25 @@ struct SecretPath {
 }
 
 pub fn router() -> OpenApiRouter<Shared> {
+    let models_cache = Models::default();
+    let embeddings = EmbeddingModels::default();
     OpenApiRouter::new()
         .routes(read().on(routes!(settings_read)))
-        .routes(read().on(routes!(models).layer(Extension(Models::default()))))
+        .routes(
+            read().on(routes!(models)
+                .layer::<_, std::convert::Infallible>(Extension(models_cache))
+                .layer(Extension(embeddings.clone()))),
+        )
         .routes(read().on(routes!(allowlist_read)))
         .routes(
             audited("setting.set", Target::Params(setting_target))
                 .cap(BodyCap::setting())
-                .on(routes!(setting_set)),
+                .on(routes!(setting_set).layer(Extension(embeddings.clone()))),
+        )
+        .routes(
+            audited("setting.set", Target::Params(setting_target))
+                .cap(BodyCap::setting())
+                .on(routes!(setting_model).layer(Extension(embeddings))),
         )
         .routes(
             audited("setting.remove", Target::Params(setting_target)).on(routes!(setting_remove)),
@@ -302,14 +385,23 @@ async fn settings_read(
 ) -> Result<Reply, ApiError> {
     let deps = Arc::clone(&call.deps);
     let key = project.clone();
-    let rows = tokio::task::spawn_blocking(move || -> Result<Vec<SettingRow>, Error> {
+    let (rows, model_choices) = tokio::task::spawn_blocking(move || {
         let db = deps.db();
         assert_workspace(&db, &key)?;
         let mut rows = settings(&db, &deps.env, &key)?;
         rows.extend(crate::node::exec_setting::rows(&deps.nodes, &db, &key)?);
         arrange(&mut rows);
         let shown = shown_ids(&rows);
-        Ok(rows.iter().map(|row| api_row(row, &shown)).collect())
+        let mut model_choices = BTreeMap::new();
+        for id in MODEL_CHOICE_SETTINGS {
+            if let Some(choice) = stored_model_choice(&db, &key, id)? {
+                model_choices.insert(id.to_owned(), choice);
+            }
+        }
+        Ok::<_, Error>((
+            rows.iter().map(|row| api_row(row, &shown)).collect(),
+            model_choices,
+        ))
     })
     .await
     .map_err(Error::internal)??;
@@ -343,55 +435,178 @@ async fn settings_read(
             lead: section.lead().to_owned(),
         })
         .collect();
-    ok(schema::Settings { sections, rows })
+    ok(schema::Settings {
+        sections,
+        rows,
+        model_choices,
+    })
 }
 
 #[utoipa::path(
     get,
     path = "/models",
     tag = "settings",
+    params(ModelsQuery),
     responses(
-        (status = 200, description = "The catalog's models (`overlord config models`), `provider/id`, read at most once a minute", body = schema::Models),
+        (status = 200, description = "Chat and embedding models, with ordered effort choices. `kind=vigie` respects the connected sidecar's capabilities", body = schema::Models),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 409, description = "The model catalog could not be read", body = schema::Error)
     )
 )]
 async fn models(
     call: Call,
-    Extension(Models(models)): Extension<Models>,
+    Query(ModelsQuery { kind }): Query<ModelsQuery>,
+    Extension(models): Extension<Models>,
+    Extension(embeddings): Extension<EmbeddingModels>,
 ) -> Result<Reply, ApiError> {
+    if kind.as_deref() == Some("embedding") {
+        let answer = embeddings
+            .read(&call, false, |ids| schema::Models {
+                models: ids.to_vec(),
+                efforts: ids.iter().map(|id| (id.clone(), Vec::new())).collect(),
+                no_tool_choice: Vec::new(),
+                no_tools: Vec::new(),
+                no_messages: Vec::new(),
+                no_commands: Vec::new(),
+                thinking: BTreeMap::new(),
+                command_efforts: BTreeMap::new(),
+                notice: None,
+            })
+            .await?;
+        return ok(answer);
+    }
+    if kind.as_deref() == Some("command") {
+        let mut answer = chat_models(&call, &models).await?;
+        if answer
+            .models
+            .iter()
+            .any(|id| id.starts_with(watcher_call::PREFIX))
+        {
+            let at = call.now();
+            let mut memo = models.bare.lock().await;
+            if memo
+                .as_ref()
+                .is_none_or(|(read_at, _)| at - read_at >= MODELS_TTL)
+            {
+                *memo = Some((at, bare_picker(&call).await?));
+            }
+            if let Some((_, picker)) = memo.as_ref() {
+                for id in answer
+                    .models
+                    .iter()
+                    .filter(|id| id.starts_with(watcher_call::PREFIX))
+                {
+                    if let Some(levels) = picker.get(id) {
+                        let levels = levels
+                            .iter()
+                            .filter(|level| !picker.contains_key(&format!("{id}:{level}")))
+                            .cloned()
+                            .collect();
+                        answer.command_efforts.insert(id.clone(), levels);
+                    } else {
+                        answer.no_commands.push(id.clone());
+                        answer.command_efforts.remove(id);
+                    }
+                }
+            }
+        }
+        return ok(answer);
+    }
+    if kind.as_deref() != Some("vigie") {
+        return ok(chat_models(&call, &models).await?);
+    }
+    let (answer, native) = tokio::join!(
+        chat_models(&call, &models),
+        omp_model_selectors(&call.deps.env)
+    );
+    let mut answer = answer?;
+    // Keep every literal ID for interpreting saved text. Only the selectable subset is limited:
+    // Vigie's native route persists text, not an exact model/effort pair.
+    answer.no_messages.extend(
+        answer
+            .models
+            .iter()
+            .filter(|id| {
+                !id.starts_with(watcher_call::PREFIX) && (!native || !vigie_native_model(id, None))
+            })
+            .cloned(),
+    );
+    answer
+        .thinking
+        .retain(|id, _| id.starts_with(watcher_call::PREFIX));
+    answer.notice = Some(if native {
+        "The connected Vigie uses the provider default effort for direct models."
+    } else {
+        "Direct providers are unavailable until the connected Vigie supports OMP model selection."
+    }.to_owned());
+    ok(answer)
+}
+
+async fn chat_models(call: &Call, models: &Models) -> Result<schema::Models, Error> {
     let at = call.now();
     // Held across the read: a request arriving meanwhile waits for it rather than reading the catalog again.
-    let mut memo = models.lock().await;
+    let mut memo = models.chat.lock().await;
     if let Some((read_at, answer)) = memo.as_ref()
         && at - read_at < MODELS_TTL
     {
-        return ok(answer.clone());
+        return Ok(answer.clone());
     }
     // A failed read is not remembered: the next request reads the catalog again.
+    let answer = read_chat_models(call).await?;
+    *memo = Some((at, answer.clone()));
+    Ok(answer)
+}
+
+async fn bare_picker(call: &Call) -> Result<crate::swarm::models::Catalog, Error> {
+    load_bare_picker_catalog(&call.deps.env)
+        .await
+        .map_err(|why| Error::refused(why.to_string()))
+}
+
+async fn read_chat_models(call: &Call) -> Result<schema::Models, Error> {
     let seam = call.deps.seams.settings.fetch_catalog.as_ref();
     let catalog = read_catalog(&call.deps.env, seam).await?;
-    let answer = schema::Models {
-        models: model_keys(&catalog),
-        no_tool_choice: no_tool_choice(&catalog),
-        thinking: catalog
-            .into_iter()
-            .filter_map(|entry| {
-                let key = entry.key();
-                let levels = if key.starts_with(watcher_call::PREFIX) {
-                    // The watcher uses Mimic's Messages route, not this model's OMP adapter.
-                    watcher_call::EFFORTS.map(str::to_owned).into()
-                } else {
-                    let mut levels = entry.thinking;
-                    levels.retain(|level| is_native_effort(level));
-                    levels
-                };
-                (!levels.is_empty()).then_some((key, levels))
+    let models = model_keys(&catalog);
+    let (efforts, no_tools) = tokio::try_join!(
+        load_picker_efforts(&call.deps.env, &models),
+        load_gateway_no_tools(&call.deps.env, &models),
+    )
+    .map_err(|e| Error::refused(e.to_string()))?;
+    let transport_efforts = |direct_messages: bool| {
+        efforts
+            .iter()
+            .filter_map(|(key, levels)| {
+                let levels: Vec<_> = levels
+                    .iter()
+                    .filter(|level| {
+                        if key.starts_with(watcher_call::PREFIX) {
+                            !direct_messages || watcher_call::EFFORTS.contains(&level.as_str())
+                        } else {
+                            is_native_effort(level)
+                        }
+                    })
+                    .cloned()
+                    .collect();
+                (!levels.is_empty()).then(|| (key.clone(), levels))
             })
-            .collect(),
+            .collect()
     };
-    *memo = Some((at, answer.clone()));
-    ok(answer)
+    let no_messages = models
+        .iter()
+        .filter(|key| !messages_model(key))
+        .cloned()
+        .collect();
+    Ok(schema::Models {
+        models,
+        no_tool_choice: no_tool_choice(&catalog),
+        no_messages,
+        no_commands: Vec::new(),
+        no_tools,
+        thinking: transport_efforts(true),
+        command_efforts: transport_efforts(false),
+        efforts,
+        notice: None,
+    })
 }
 
 #[utoipa::path(
@@ -417,16 +632,99 @@ async fn allowlist_read(call: Call, Path(name): Path<String>) -> Result<Reply, A
         .reply::<schema::Allowlist>()
 }
 
+/// Vigie can execute native selectors but stores only text: accept IDs that can't be reinterpreted as a suffix.
+fn vigie_native_model(model: &str, effort: Option<&str>) -> bool {
+    effort.is_none() && !model.contains(':')
+}
+
+/// Mimic's Messages routes take an ID and parse `:<effort>`; a literal `:` in an ID cannot go through that encoding.
+fn messages_model(model: &str) -> bool {
+    model
+        .strip_prefix(watcher_call::PREFIX)
+        .is_none_or(|id| !id.contains(':'))
+}
+
+/// Model rows shown by the signed-in panel use the exact catalog and the same route as their picker.
+/// Config files, CLI and bearer clients retain their original textual setting contract.
+async fn check_panel_model(
+    call: &Call,
+    id: &str,
+    value: &str,
+    picked: Option<&SessionModel>,
+    vigie: bool,
+) -> Result<(), Error> {
+    let off = id == FALLBACK_SETTING && value == FALLBACK_OFF;
+    let is_model = if vigie {
+        MODEL_ROWS.contains(&id)
+    } else {
+        MODEL_CHOICE_SETTINGS.contains(&id) && !off
+    };
+    if !is_model {
+        if picked.is_some() && id != MEMORY_API_MODEL && !off {
+            return Err(Error::refused(format!("{id} is not a model setting")));
+        }
+        return Ok(());
+    }
+
+    let catalog = read_chat_models(call).await?;
+    let levels = match id {
+        FALLBACK_SETTING => &catalog.efforts,
+        WATCHERS_MODEL => &catalog.thinking,
+        _ if vigie => &catalog.thinking,
+        _ => &catalog.command_efforts,
+    };
+    let (model, effort) = match picked {
+        Some(choice) if id == FALLBACK_SETTING => (&*choice.model, choice.thinking.as_deref()),
+        _ if catalog.efforts.contains_key(value) => (value, None),
+        _ => value
+            .rsplit_once(':')
+            .map_or((value, None), |(model, effort)| (model, Some(effort))),
+    };
+    let allows = |offered: &[String]| {
+        effort.is_none_or(|effort| offered.iter().any(|level| level == effort))
+    };
+    let mimic = model.starts_with(watcher_call::PREFIX);
+    let bare_mimic = mimic && !vigie && id != FALLBACK_SETTING && id != WATCHERS_MODEL;
+    let valid_effort = if bare_mimic {
+        let print_models = bare_picker(call).await?;
+        (effort.is_none() || !print_models.contains_key(value))
+            && print_models
+                .get(model)
+                .map(Vec::as_slice)
+                .is_some_and(allows)
+    } else {
+        effort.is_none() || levels.get(model).map(Vec::as_slice).is_some_and(allows)
+    };
+    let same_choice =
+        picked.is_none_or(|picked| picked.model == model && picked.thinking.as_deref() == effort);
+
+    // Scout's calendar-order route calls tools, including when it follows the default model.
+    let needs_tools =
+        id == WATCHERS_MODEL || (vigie && matches!(id, "scout.model" | "models.default"));
+    let usable = catalog.efforts.contains_key(model)
+        && ((id != WATCHERS_MODEL && !vigie) || messages_model(model))
+        && (!needs_tools || !catalog.no_tools.iter().any(|key| key == model))
+        && (!vigie
+            || mimic
+            || (vigie_native_model(model, effort) && omp_model_selectors(&call.deps.env).await));
+    if usable && valid_effort && same_choice {
+        return Ok(());
+    }
+    Err(Error::refused(format!(
+        "{id} needs an available model and effort supported by its execution route"
+    )))
+}
+
 /// A setting's body: a default prompt's override (`prompt.<id>`) may be as long as its text, any other setting's is
 /// held to the standard cap.
-fn value_of(id: &str, body: &[u8]) -> Result<String, ApiError> {
+fn setting_body<T: DeserializeOwned>(id: &str, body: &[u8]) -> Result<T, ApiError> {
     if !id.starts_with("prompt.") && body.len() > BODY_MAX {
         return Err(ApiError::http(
             StatusCode::PAYLOAD_TOO_LARGE,
             format!("the body is larger than {BODY_MAX} bytes"),
         ));
     }
-    decode::<schema::ValueBody>(body).map(|body| body.value)
+    decode(body)
 }
 
 #[utoipa::path(
@@ -451,16 +749,64 @@ async fn setting_set(
     call: Call,
     Query(Project { project }): Query<Project>,
     Path(SettingId { id }): Path<SettingId>,
+    Extension(embeddings): Extension<EmbeddingModels>,
     RawBody(body): RawBody,
 ) -> Result<Reply, ApiError> {
     user_decides_gate(&call, &id)?;
-    let value = value_of(&id, &body)?;
+    let schema::ValueBody { value } = setting_body(&id, &body)?;
+    set_setting_value(call, project, id, embeddings, value, None).await
+}
+
+#[utoipa::path(
+    put,
+    path = "/settings/{id}/model",
+    tag = "settings",
+    params(("id" = String, Path, min_length = 1), Project),
+    request_body(content = SessionModel),
+    responses(
+        (status = 200, description = "The model setting after applying an exact choice", body = SettingRow),
+        (status = 400, description = "The choice or path does not fit", body = schema::Error),
+        (status = 401, description = "Not signed in", body = schema::Error),
+        (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
+        (status = 409, description = "The setting, model or effort is unavailable on the execution route", body = schema::Error),
+        (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
+        (status = 429, description = "A session's mutation past its action bucket", body = schema::Error),
+        (status = 503, description = "The setting is Vigie's and Vigie does not answer", body = schema::Error)
+    )
+)]
+async fn setting_model(
+    call: Call,
+    Query(Project { project }): Query<Project>,
+    Path(SettingId { id }): Path<SettingId>,
+    Extension(embeddings): Extension<EmbeddingModels>,
+    RawBody(body): RawBody,
+) -> Result<Reply, ApiError> {
+    call.user_only("only the user's signed-in panel changes model settings via a picker")?;
+    let choice: SessionModel = setting_body(&id, &body)?;
+    let value = choice.label();
+    set_setting_value(call, project, id, embeddings, value, Some(choice)).await
+}
+
+async fn set_setting_value(
+    call: Call,
+    project: String,
+    id: String,
+    embeddings: EmbeddingModels,
+    value: String,
+    model_choice: Option<SessionModel>,
+) -> Result<Reply, ApiError> {
     main_gate(&call, &project, &id)?;
-    if let Some(answer) = write_node_exec(&call, &project, &id, Some(&value)).await? {
+    if model_choice.is_none()
+        && let Some(answer) = write_node_exec(&call, &project, &id, Some(&value)).await?
+    {
         let detail = written_detail(false, control_kind(&answer.row.control), &value);
         return Ok(ok(answer)?.detail(detail));
     }
-    if vigie_owns(&call, &project, &id).await? {
+    let vigie = vigie_owns(&call, &project, &id).await?;
+    if call.from_web_session() {
+        check_panel_model(&call, &id, &value, model_choice.as_ref(), vigie).await?;
+    }
+    if vigie {
         let path = format!("/settings/{}", encode_uri_component(&id));
         let request = Request {
             body: Some(json!({ "value": value }).to_string()),
@@ -475,6 +821,20 @@ async fn setting_set(
         let detail = written_detail(row.row.secret, control_kind(&row.row.control), &value);
         return Ok(ok(row)?.detail(detail));
     }
+    if id == MEMORY_API_MODEL
+        && call.from_web_session()
+        && (model_choice
+            .as_ref()
+            .is_some_and(|picked| picked.thinking.is_some())
+            || !embeddings
+                .read(&call, true, |ids| ids.contains(&value))
+                .await?)
+    {
+        return Err(Error::refused(
+            "memory.api-model must be an exact advertised embedding model ID, without an effort suffix",
+        )
+        .into());
+    }
     let now = call.now();
     let (key, wid, wvalue) = (project.clone(), id.clone(), value.clone());
     let (row, answer) = write_setting(
@@ -482,7 +842,13 @@ async fn setting_set(
         project.clone(),
         id.clone(),
         false,
-        move |db, env, w| plan_set(db, env, &key, &wid, &wvalue, now, w),
+        move |db, env, w| {
+            let choice = model_choice.as_ref().filter(|_| {
+                MODEL_CHOICE_SETTINGS.contains(&wid.as_str())
+                    && !(wid == FALLBACK_SETTING && wvalue == FALLBACK_OFF)
+            });
+            plan_set_with_model_choice(db, env, &key, &wid, (&wvalue, choice), now, w)
+        },
     )
     .await?;
     Ok(ok(answer)?.detail(written_detail(

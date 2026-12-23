@@ -24,15 +24,29 @@ const zRows = z.array(
 );
 export type ModelRow = z.infer<typeof zRows>[number];
 
+const NO_ROWS: readonly ModelRow[] = [];
+const NO_LEVELS: readonly string[] = [];
+
 /** Validate as one list so malformed rows cannot shift the Recent boundary. */
 function pickerRows(data: GetApiSessionsByIdModelsResponse) {
   return { ...data, rows: zRows.parse(data.rows) };
 }
 
-function bodyOf(row: ModelRow, chosenLevel: string | undefined): ModelBody {
-  // A regular row's level is a preview, not an instruction. Only a quick role's explicit effort or the user's
-  // own choice goes back to OMP; otherwise its set_model decides the level.
-  const level = chosenLevel ?? (row.role === undefined ? undefined : row.thinkingLevel);
+function sameChoice(a: ModelRow, b: ModelRow): boolean {
+  return (
+    a.provider === b.provider &&
+    a.id === b.id &&
+    a.role === b.role &&
+    (a.role === undefined || a.thinkingLevel === b.thinkingLevel)
+  );
+}
+
+function bodyOf(row: ModelRow, chosenLevel: string | null | undefined): ModelBody {
+  // A level on a regular row is a preview. Null is an explicit reset via OMP's wire value, not a catalog option.
+  const level =
+    chosenLevel === null
+      ? "inherit"
+      : (chosenLevel ?? (row.role === undefined ? undefined : row.thinkingLevel));
   return {
     modelId: row.id,
     provider: row.provider,
@@ -54,8 +68,7 @@ export function useModelPicker(
   project: string,
   { disabled, open, onOpenChange, onQueryChange, query }: ModelPickerSettings,
 ) {
-  const [highlight, setHighlight] = useState(0);
-  const [effort, setEffort] = useState<{ row: ModelRow; level: string }>();
+  const [draft, setDraft] = useState<{ row: ModelRow; level?: string | null }>();
   const picker = useQuery({
     enabled: open && !disabled,
     ...sessionModelsQuery({ path: { id: session }, query: { project, query } }),
@@ -63,45 +76,64 @@ export function useModelPicker(
     select: pickerRows,
   });
   // A cached quick role can point to an old model or effort. Wait for this open/query's answer before allowing a pick.
-  const data = picker.isSuccess && picker.fetchStatus === "idle" ? picker.data : undefined;
-  const rows = data?.rows ?? [];
-  const at = Math.min(highlight, Math.max(rows.length - 1, 0));
+  const data =
+    open && !disabled && picker.isSuccess && picker.fetchStatus === "idle"
+      ? picker.data
+      : undefined;
+  const rows = data?.rows ?? NO_ROWS;
+  // Refetches may reorder rows or remove a choice; never substitute the first result for the draft.
+  const at = draft === undefined ? 0 : rows.findIndex((row) => sameChoice(row, draft.row));
   const row = rows[at];
-  const chosenLevel = effort !== undefined && effort.row === row ? effort.level : undefined;
-  const clearSelection = () => {
-    setHighlight(0);
-    setEffort(undefined);
-  };
+  const levels = row && (row.role === undefined ? (row.thinking ?? NO_LEVELS) : NO_LEVELS);
+  const chosenLevel = draft?.level;
+  const removedChoice = data !== undefined && at === -1;
+  const removedEffort =
+    row !== undefined && typeof chosenLevel === "string" && !levels?.includes(chosenLevel);
+  const preview = row?.thinkingLevel;
   const switchModel = useSwitchModel(session, project, () => {
-    clearSelection();
+    setDraft(undefined);
     if (open) {
       onOpenChange(false);
     }
   });
   const pending = switchModel.isPending;
 
-  const highlightRow = (next: number) => {
-    if (!pending && next !== at) {
-      setHighlight(next);
-      setEffort(undefined);
+  const stageAt = (index: number, picked = false) => {
+    const next = rows[index];
+    if (!pending && next !== undefined && (index !== at || (picked && draft === undefined))) {
+      setDraft({ row: next });
     }
   };
 
   return {
     at,
-    pickedLevel: chosenLevel ?? row?.thinkingLevel,
-    levels: row?.thinking,
+    row,
+    pickedLevel:
+      chosenLevel === undefined
+        ? preview !== undefined && levels?.includes(preview)
+          ? preview
+          : null
+        : chosenLevel,
+    levels,
     listError: picker.error,
     loaded: data !== undefined,
     switchError: switchModel.error,
     pending,
-    chooseLevel: (level: string) => {
-      if (row !== undefined && !pending) {
-        setEffort({ row, level });
+    removedChoice,
+    removedEffort,
+    explicitEffort: typeof chosenLevel === "string",
+    clearEffort: () => {
+      if (row !== undefined && !pending && typeof chosenLevel === "string") {
+        setDraft({ row, level: null });
+      }
+    },
+    chooseLevel: (level: string | null) => {
+      if (row !== undefined && !pending && level !== null && levels?.includes(level)) {
+        setDraft({ row, level });
       }
     },
     pickHighlighted: () => {
-      if (row === undefined || pending) {
+      if (row === undefined || pending || removedEffort) {
         return;
       }
       switchModel.mutate({
@@ -113,20 +145,23 @@ export function useModelPicker(
     recent: data?.recent ?? 0,
     rows,
     total: data?.total ?? 0,
-    highlightRow,
-    moveHighlight: (step: 1 | -1) => highlightRow(nextHighlight(at, step, rows.length)),
+    stage: (next: ModelRow) => stageAt(rows.indexOf(next), true),
+    moveHighlight: (step: 1 | -1) =>
+      stageAt(
+        at === -1 ? (step === 1 ? 0 : rows.length - 1) : nextHighlight(at, step, rows.length),
+      ),
     changeOpen: (next: boolean) => {
       if (next && !pending) {
         switchModel.reset();
       }
-      clearSelection();
+      setDraft(undefined);
       onOpenChange(next);
     },
     changeQuery: (next: string) => {
       if (pending) {
         return;
       }
-      clearSelection();
+      setDraft(undefined);
       switchModel.reset();
       onQueryChange(next);
     },

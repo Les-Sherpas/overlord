@@ -17,10 +17,12 @@ use super::names::pick_name;
 use super::panes::session_dir;
 use super::repo::workspace_cwd;
 use crate::profile::{Profile, profile_mark};
-use crate::role_models::launch_choice;
+use crate::role_models::RoleLaunch;
 use crate::session_files::session::SessionModel;
 use crate::session_host::{Home, PROGRAM};
-use crate::store::sessions::{NewSession, live_standing, main_name, main_session, record_standing};
+use crate::store::sessions::{
+    NewSession, RecordedModel, live_standing, main_name, main_session, record_standing,
+};
 use crate::store::workspaces::{Workspace, read_workspace, workspace_label};
 use crate::vocab::vocabulary;
 
@@ -51,6 +53,7 @@ pub struct LaunchOptions {
     pub name: String,
     pub label: String,
     pub model: Option<SessionModel>,
+    pub model_exact: bool,
     /// The workspace's directory a special role starts in; a session starts in its own (`session_dir`).
     pub cwd: Option<String>,
     /// The workspace row; read when none.
@@ -159,6 +162,7 @@ pub async fn launch_session(
                 brief: Some(&brief),
                 model: o.model.as_ref().map(|m| m.model.clone()),
                 thinking: o.model.as_ref().and_then(|m| m.thinking.clone()),
+                model_exact: o.model_exact,
                 cwd: is_session.then(|| dir.clone()),
                 restore: None,
             },
@@ -173,7 +177,7 @@ pub async fn launch_session(
 }
 
 /// A workspace that can spawn a session of a role: its row, its directory (checked before anything spawns), and the
-/// model a new session of the role starts on (`role_models::launch_model`).
+/// model a new session of the role starts on.
 #[derive(Debug, Clone)]
 pub struct Spawnable {
     pub workspace: Workspace,
@@ -181,27 +185,59 @@ pub struct Spawnable {
     pub main: String,
     pub cwd: String,
     pub model: Option<SessionModel>,
+    pub model_exact: bool,
 }
 
 /// The workspace row, its cwd (`workspace_cwd`) checked before anything spawns, and `profile`'s model: the special roles
 /// start there, while a session starts in its own directory, never in a checkout.
-pub fn spawnable(s: &Swarm, key: &str, profile: Profile) -> Result<Spawnable, Error> {
+pub(crate) async fn spawnable(
+    s: &Swarm,
+    key: &str,
+    profile: Profile,
+    model: Option<RecordedModel<'_>>,
+) -> Result<Spawnable, Error> {
     let state = s.state_dir()?;
-    let db = s.db();
-    let r = read_workspace(&db, key)?;
-    let main = main_session(&db, key)?;
-    let model = launch_choice(&db, key, profile)?;
-    if main.home.as_deref().is_none_or(str::is_empty) {
-        return Err(Error::refused(format!(
-            "workspace {key} has no main home recorded: run `overlord create` or `overlord restart`"
-        )));
-    }
-    let cwd = workspace_cwd(key, r.cwd.as_deref(), state.path())?;
+    let (workspace, main, launch) = {
+        let db = s.db();
+        let workspace = read_workspace(&db, key)?;
+        let main = main_session(&db, key)?;
+        if main.home.as_deref().is_none_or(str::is_empty) {
+            return Err(Error::refused(format!(
+                "workspace {key} has no main home recorded: run `overlord create` or `overlord restart`"
+            )));
+        }
+        let launch = if model.is_none() {
+            Some(RoleLaunch::read(&db, key, profile)?)
+        } else {
+            None
+        };
+        (workspace, main.name, launch)
+    };
+    let cwd = workspace_cwd(key, workspace.cwd.as_deref(), state.path())?;
+    let (model, model_exact) = match (model, launch) {
+        (Some(RecordedModel::Exact { model, effort }), _) => (
+            Some(SessionModel {
+                model: model.to_owned(),
+                thinking: effort.map(str::to_owned),
+            }),
+            true,
+        ),
+        (Some(RecordedModel::Legacy(model)), _) => (
+            Some(SessionModel {
+                model: model.to_owned(),
+                thinking: None,
+            }),
+            false,
+        ),
+        (None, Some(launch)) => launch.launch_with_provenance(&s.env).await?,
+        (None, None) => (None, false),
+    };
     Ok(Spawnable {
-        workspace: r,
-        main: main.name,
+        workspace,
+        main,
         cwd,
         model,
+        model_exact,
     })
 }
 
@@ -260,7 +296,8 @@ pub async fn spawn_special(
     spec: &SpecialSpawn<'_>,
 ) -> Result<SpawnedSpecial, Error> {
     let profile = spec.profile;
-    let r = spawnable(s, key, profile)?;
+    let model = spec.model.map(RecordedModel::Legacy);
+    let r = spawnable(s, key, profile, model).await?;
     let old = live_standing(&s.db(), key, profile)?;
     let who = profile.name();
     if let Some(old) = &old
@@ -272,13 +309,7 @@ pub async fn spawn_special(
             old.name
         )));
     }
-    let model = spec
-        .model
-        .map(|model| SessionModel {
-            model: model.to_owned(),
-            thinking: None,
-        })
-        .or(r.model);
+    let model = r.model;
     let label = profile_mark(
         profile,
         &workspace_label(&r.workspace.key, r.workspace.name.as_deref()),
@@ -292,6 +323,7 @@ pub async fn spawn_special(
             name: name.to_owned(),
             label,
             model: model.clone(),
+            model_exact: r.model_exact,
             cwd: Some(r.cwd.clone()),
             workspace: Some(r.workspace.clone()),
             node: None,
@@ -312,6 +344,7 @@ pub async fn spawn_special(
                         brief: Some(brief),
                         model: model.as_ref().map(|m| m.model.as_str()),
                         model_effort: model.as_ref().and_then(|m| m.thinking.as_deref()),
+                        model_exact: r.model_exact,
                     },
                     now,
                 )?;

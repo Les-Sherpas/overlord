@@ -9,7 +9,6 @@
 #![allow(clippy::assert_is_empty)]
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
@@ -27,7 +26,7 @@ use crate::store::tokens::{TokenOwner, token_owner};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::swarm::Swarm;
 use crate::swarm::dispatch::{Dispatch, dispatch};
-use crate::swarm::models::SessionModels;
+use crate::swarm::models::CatalogModels;
 use crate::swarm::sessions_life::{spawn_session, spawn_ticket_session};
 use crate::swarm::tickets::TicketHooks;
 use crate::tests::verb_support;
@@ -48,6 +47,7 @@ mod schedules;
 const KEY: &str = "/test/spawn";
 const T: f64 = 1_800_000_000.0;
 const MODEL: &str = "openrouter/deepseek/deepseek-v4.1-flash-1017";
+const MODEL_CATALOG: &str = "role-catalog.json";
 
 /// `now` frozen at `T`; `sleep` returns at once.
 #[derive(Debug)]
@@ -67,25 +67,6 @@ impl Clock for Frozen {
     }
 }
 
-/// The agent's model resolution: every selector runs as itself; no session records anything.
-#[derive(Debug)]
-struct FakeModels;
-
-impl SessionModels for FakeModels {
-    fn resolve<'a>(&'a self, selector: &'a str) -> BoxFuture<'a, SessionModel> {
-        Box::pin(async move {
-            Ok(SessionModel {
-                model: selector.to_owned(),
-                thinking: None,
-            })
-        })
-    }
-
-    fn record(&self, _: &Path, _: &SessionModel, _: f64) -> Result<Vec<String>, Error> {
-        Ok(Vec::new())
-    }
-}
-
 /// `RpcHost` over the fake session host, refusing each start while `refuse_start` names why
 /// (`FakeSessions.refuseStart`); a stop answers the host's error `refuse_stop` names, and stops nothing, while set.
 /// Each start records in `mcp_at_start` the overlord tools `/api/mcp` lists for the launch's token at that instant:
@@ -97,6 +78,7 @@ struct Sessions {
     refuse_start: Mutex<Option<String>>,
     refuse_stop: Mutex<Option<String>>,
     next_prompt: Mutex<Option<PromptGate>>,
+    next_switch: Mutex<Option<Result<SessionModel, Error>>>,
     linked: Mutex<Vec<crate::node::link::LiveNode>>,
     db: Arc<Mutex<Db>>,
     env: Env,
@@ -194,8 +176,24 @@ impl SessionHost for Sessions {
         self.inner.homes()
     }
 
-    fn switch_model<'a>(&'a self, pane: &'a str, want: &'a SessionModel) -> BoxFuture<'a, ()> {
-        self.inner.switch_model(pane, want)
+    fn switch_model<'a>(
+        &'a self,
+        pane: &'a str,
+        want: &'a SessionModel,
+    ) -> BoxFuture<'a, SessionModel> {
+        let next = self.next_switch.lock().unwrap().take();
+        Box::pin(async move {
+            let applied = match next {
+                Some(Ok(applied)) => applied,
+                Some(Err(error)) => return Err(error),
+                None => return self.inner.switch_model(pane, want).await,
+            };
+            self.inner.switch_model(pane, &applied).await
+        })
+    }
+
+    fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionModel>> {
+        self.inner.live_model(pane)
     }
 
     fn fresh_session<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, String> {
@@ -247,6 +245,8 @@ impl Fx {
         std::fs::create_dir_all(&repo).unwrap();
         world.env = world.env.clone().without("OVERLORD_SESSION");
         std::fs::create_dir_all(world.state_dir()).unwrap();
+        let catalog = world.state_dir().join(MODEL_CATALOG);
+        std::fs::write(&catalog, json!({ "efforts": { (MODEL): [] } }).to_string()).unwrap();
         let rpc = Arc::new(Mutex::new(FakeRpc::new()));
         let host = verb_support::host(&world.state_dir(), Arc::new(FakeHost::of(Arc::clone(&rpc))));
         init_workspace(
@@ -271,6 +271,7 @@ impl Fx {
             refuse_start: Mutex::new(None),
             refuse_stop: Mutex::new(None),
             next_prompt: Mutex::new(None),
+            next_switch: Mutex::new(None),
             linked: Mutex::new(Vec::new()),
             db: Arc::clone(&db),
             env: world.env.clone(),
@@ -282,7 +283,12 @@ impl Fx {
             notify: Arc::<crate::notice::RecordingNotify>::clone(&notices),
             random: Arc::new(|| 0.0),
             db,
-            models: Arc::new(FakeModels),
+            models: Arc::new(CatalogModels {
+                env: world
+                    .env
+                    .clone()
+                    .with(crate::catalog::CATALOG_ENV, catalog.to_str().unwrap()),
+            }),
             clock: Arc::new(Frozen),
             env: world.env.clone(),
             tickets: TicketHooks::baseline(),

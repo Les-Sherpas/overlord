@@ -44,6 +44,8 @@ pub struct Session {
     pub model: Option<String>,
     #[serde(skip)]
     pub model_effort: Option<String>,
+    #[serde(skip)]
+    pub(crate) model_exact: bool,
     pub session_file: Option<String>,
     pub created_ts: f64,
     pub joined_ts: Option<f64>,
@@ -66,7 +68,7 @@ impl Session {
 }
 
 const COLUMNS: &str = "workspace, name, profile, main, pane, home, brief, model, session_file, created_ts, \
-                       joined_ts, last_activity_ts, retired_ts, gone_ts, idle_ts, scan_start_ts, scan_end_ts, model_effort";
+                       joined_ts, last_activity_ts, retired_ts, gone_ts, idle_ts, scan_start_ts, scan_end_ts, model_effort, model_exact";
 
 fn session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
     let profile: Option<String> = r.get(2)?;
@@ -89,6 +91,7 @@ fn session_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Session> {
         scan_start_ts: r.get(15)?,
         scan_end_ts: r.get(16)?,
         model_effort: r.get(17)?,
+        model_exact: r.get(18)?,
     })
 }
 
@@ -233,6 +236,8 @@ pub struct NewSession<'a> {
     /// The model it starts on.
     pub model: Option<&'a str>,
     pub model_effort: Option<&'a str>,
+    /// The model is an exact ID even if its effort is absent.
+    pub model_exact: bool,
 }
 
 /// Record where session `name` of `key` runs: the node named `node` (placed there at its spawn, or moved there), or
@@ -586,12 +591,12 @@ pub fn add_session(db: &Db, key: &str, s: NewSession<'_>, now: f64) -> Result<()
     }
     db.tx(|conn| {
         conn.execute(
-            "INSERT INTO sessions (workspace, name, profile, main, pane, home, brief, model, model_effort, created_ts, joined_ts)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?)
+            "INSERT INTO sessions (workspace, name, profile, main, pane, home, brief, model, model_effort, model_exact, created_ts, joined_ts)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
              ON CONFLICT(workspace, name) DO UPDATE SET pane=COALESCE(excluded.pane, pane), home=COALESCE(excluded.home, home),
                brief=COALESCE(excluded.brief, brief), model=COALESCE(excluded.model, model),
                model_effort=CASE WHEN excluded.model IS NULL THEN model_effort ELSE excluded.model_effort END,
-               model_exact=CASE WHEN excluded.model IS NULL THEN model_exact ELSE 0 END,
+               model_exact=CASE WHEN excluded.model IS NULL THEN model_exact ELSE excluded.model_exact END,
                retired_ts=NULL, node=CASE WHEN retired_ts IS NULL THEN node END",
             rusqlite::params![
                 key,
@@ -603,6 +608,7 @@ pub fn add_session(db: &Db, key: &str, s: NewSession<'_>, now: f64) -> Result<()
                 s.brief,
                 s.model,
                 s.model_effort,
+                s.model_exact,
                 now,
                 now
             ],
@@ -637,6 +643,15 @@ pub(crate) enum RecordedModel<'a> {
         model: &'a str,
         effort: Option<&'a str>,
     },
+}
+
+impl<'a> From<&'a SessionModel> for RecordedModel<'a> {
+    fn from(choice: &'a SessionModel) -> Self {
+        Self::Exact {
+            model: &choice.model,
+            effort: choice.thinking.as_deref(),
+        }
+    }
 }
 
 /// Record `name` as a worker of `key` running on the node named `node` (`overlord node spawn`), in one transaction
@@ -923,7 +938,7 @@ pub fn record_standing(
         rename_session(conn, key, name, s.name, now)?;
     }
     let renamed = conn.execute(
-        "UPDATE sessions SET name=?, pane=?, home=?, brief=?, model=?, model_effort=?, model_exact=0, session_file=NULL, joined_ts=?,
+        "UPDATE sessions SET name=?, pane=?, home=?, brief=?, model=?, model_effort=?, model_exact=?, session_file=NULL, joined_ts=?,
            last_activity_ts=NULL, gone_ts=NULL
          WHERE workspace=? AND profile=? AND retired_ts IS NULL",
         rusqlite::params![
@@ -933,6 +948,7 @@ pub fn record_standing(
             s.brief,
             s.model,
             s.model_effort,
+            s.model_exact,
             now,
             key,
             profile.name()
@@ -940,8 +956,8 @@ pub fn record_standing(
     )?;
     if renamed == 0 {
         conn.execute(
-            "INSERT INTO sessions (workspace, name, profile, main, pane, home, brief, model, model_effort, created_ts, joined_ts)
-             VALUES (?,?,?,0,?,?,?,?,?,?,?)",
+            "INSERT INTO sessions (workspace, name, profile, main, pane, home, brief, model, model_effort, model_exact, created_ts, joined_ts)
+             VALUES (?,?,?,0,?,?,?,?,?,?,?,?)",
             rusqlite::params![
                 key,
                 s.name,
@@ -951,6 +967,7 @@ pub fn record_standing(
                 s.brief,
                 s.model,
                 s.model_effort,
+                s.model_exact,
                 now,
                 now
             ],

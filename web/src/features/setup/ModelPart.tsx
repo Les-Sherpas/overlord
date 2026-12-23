@@ -126,22 +126,35 @@ function MimicForm({ data }: { readonly data: Preflight }) {
 
 /** What the model field needs: the models the agent lists, and what to do when they could not be read. */
 function ModelField({
+  effort,
   models,
   model,
+  modelError,
+  onDraftChange,
   onModel,
 }: {
+  readonly effort: string | null;
   readonly models: UseQueryResult<Models>;
   readonly model: string | null;
-  readonly onModel: (model: string) => void;
+  readonly modelError: string | null;
+  readonly onDraftChange: (pending: boolean) => void;
+  readonly onModel: (model: string | null, effort: string | null) => void;
 }) {
   return (
     <div className="flex flex-col gap-1.5">
-      <Field hint="What the sessions run on. You can change it later in Settings." label="Model">
+      <Field
+        error={modelError}
+        hint="What the sessions run on. You can change it later in Settings."
+        label="Model"
+      >
         {(attrs) => (
           <ModelPicker
             attrs={attrs}
+            efforts={models.data?.efforts}
+            explicitEffort={effort}
             listed={models.data?.models}
-            onPick={onModel}
+            onDraftChange={onDraftChange}
+            onPickPair={onModel}
             pending={models.isPending}
             value={model}
           />
@@ -216,17 +229,23 @@ function ReadFailed({ said, error }: { readonly said: string; readonly error: un
  * while it waits on a model.
  */
 export function ModelPart({
+  effort,
   project,
   query,
   models,
   model,
+  modelError,
+  onDraftChange,
   onModel,
 }: {
+  readonly effort: string | null;
   readonly project: string;
   readonly query: UseQueryResult<Preflight>;
   readonly models: UseQueryResult<Models>;
   readonly model: string | null;
-  readonly onModel: (model: string) => void;
+  readonly modelError: string | null;
+  readonly onDraftChange: (pending: boolean) => void;
+  readonly onModel: (model: string | null, effort: string | null) => void;
 }) {
   const [rechecking, setRechecking] = useState(false);
   const data = query.data;
@@ -272,7 +291,16 @@ export function ModelPart({
       ) : (
         <MimicForm data={data} />
       )}
-      {modelsOk ? <ModelField model={model} models={models} onModel={onModel} /> : null}
+      {modelsOk ? (
+        <ModelField
+          effort={effort}
+          model={model}
+          modelError={modelError}
+          models={models}
+          onDraftChange={onDraftChange}
+          onModel={onModel}
+        />
+      ) : null}
     </div>
   );
 }

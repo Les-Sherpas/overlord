@@ -26,10 +26,9 @@ use crate::api::http::{Params, param};
 use crate::api::schema::{self, Project};
 use crate::api::{ApiError, Call, Reply, Shared, Target, ok};
 use crate::cli::tools::{Tool, for_role, tools};
-use crate::model::thinking::ThinkingLevel;
 use crate::omp::OVERLORD_SERVER;
 use crate::profile::Profile;
-use crate::role_models::{RoleModel, launch_choice, read_role_model, write_role_model};
+use crate::role_models::{RoleCatalog, RoleLaunch, RoleModel};
 use crate::session_files::session::SessionModel;
 use crate::store::sessions::{ListOptions, ListScope, sessions};
 use crate::store::workspaces::assert_workspace;
@@ -577,6 +576,7 @@ fn role_v1(
     key: &str,
     role: Profile,
     server: &ServerTexts<'_>,
+    model: schema::RoleModelV1,
 ) -> Result<schema::RoleV1, Error> {
     let vocab = vocabulary(db, key)?;
     let mut stack = Vec::new();
@@ -626,63 +626,36 @@ fn role_v1(
             .collect(),
         generated: generated_layers(server, a.as_ref()),
         prompt_error,
-        model: role_model_v1(db, key, role, &read_role_model(db, key, role)?)?,
+        model,
     })
 }
 
-fn effort_v1(level: ThinkingLevel) -> Result<Option<schema::EffortV1>, Error> {
-    Ok(Some(match level {
-        ThinkingLevel::Off => schema::EffortV1::Off,
-        ThinkingLevel::Minimal => schema::EffortV1::Minimal,
-        ThinkingLevel::Low => schema::EffortV1::Low,
-        ThinkingLevel::Medium => schema::EffortV1::Medium,
-        ThinkingLevel::High => schema::EffortV1::High,
-        ThinkingLevel::Xhigh => schema::EffortV1::Xhigh,
-        ThinkingLevel::Max => schema::EffortV1::Max,
-        ThinkingLevel::Persistent => return Ok(None),
-        ThinkingLevel::Auto => schema::EffortV1::Auto,
-        ThinkingLevel::Inherit => {
-            return Err(Error::internal(
-                "a stored effort is inherit, which is no level",
-            ));
-        }
-    }))
-}
-
-const fn effort_level(effort: schema::EffortV1) -> ThinkingLevel {
-    match effort {
-        schema::EffortV1::Off => ThinkingLevel::Off,
-        schema::EffortV1::Minimal => ThinkingLevel::Minimal,
-        schema::EffortV1::Low => ThinkingLevel::Low,
-        schema::EffortV1::Medium => ThinkingLevel::Medium,
-        schema::EffortV1::High => ThinkingLevel::High,
-        schema::EffortV1::Xhigh => ThinkingLevel::Xhigh,
-        schema::EffortV1::Max => ThinkingLevel::Max,
-        schema::EffortV1::Auto => ThinkingLevel::Auto,
-    }
-}
-
-fn role_model_v1(
-    db: &Db,
-    key: &str,
-    role: Profile,
-    setting: &RoleModel,
-) -> Result<schema::RoleModelV1, Error> {
-    let choice = launch_choice(db, key, role)?;
+fn role_model_v1(launch: &RoleLaunch, catalog: &RoleCatalog) -> schema::RoleModelV1 {
+    let setting = launch.setting();
+    let effort = setting
+        .effort
+        .as_deref()
+        .and_then(schema::EffortV1::from_name);
+    let (choice, launch_error) = match launch.choice(catalog) {
+        Ok(choice) => (choice, None),
+        Err(error) => (None, Some(error.message().to_owned())),
+    };
     let starts_on = choice.as_ref().map(SessionModel::label);
     let (starts_on_model, starts_on_effort) =
         choice.map_or((None, None), |choice| (Some(choice.model), choice.thinking));
-    Ok(schema::RoleModelV1 {
+    schema::RoleModelV1 {
         model: setting.model.clone(),
-        effort: setting.effort.map(effort_v1).transpose()?.flatten(),
-        configured_effort: setting
-            .effort
-            .filter(|level| *level == ThinkingLevel::Persistent)
-            .map(|level| level.name().to_owned()),
+        effort,
+        configured_effort: if effort.is_none() {
+            setting.effort.clone()
+        } else {
+            None
+        },
         starts_on,
-        starts_on_effort,
         starts_on_model,
-    })
+        starts_on_effort,
+        launch_error,
+    }
 }
 
 fn blast_v1(b: BlastRadius) -> schema::BlastRadiusV1 {
@@ -850,18 +823,28 @@ async fn roles_read(
     call: Call,
     Query(Project { project }): Query<Project>,
 ) -> Result<Reply, ApiError> {
-    let db = call.deps.db();
-    assert_workspace(&db, &project)?;
+    let launches = {
+        let db = call.deps.db();
+        assert_workspace(&db, &project)?;
+        Profile::ALL
+            .into_iter()
+            .map(|role| RoleLaunch::read(&db, &project, role))
+            .collect::<Result<Vec<_>, _>>()?
+    };
+    let models = RoleCatalog::for_previews(&call.deps.env, launches.iter()).await;
     let catalogue = tools(&call.deps.env)?;
     let vigie = crate::vigie::config::enabled(&call.deps.env)?;
+    let db = call.deps.db();
     let roles = Profile::ALL
         .into_iter()
-        .map(|role| {
+        .zip(&launches)
+        .map(|(role, launch)| {
             role_v1(
                 &db,
                 &project,
                 role,
                 &ServerTexts::of(catalogue, role, vigie),
+                role_model_v1(launch, &models),
             )
         })
         .collect::<Result<_, _>>()?;
@@ -1083,7 +1066,7 @@ async fn stack_reset(
         (status = 400, description = "The body, the path or the query does not fit", body = schema::Error),
         (status = 401, description = "Missing or wrong bearer token, and no session", body = schema::Error),
         (status = 403, description = "A session's mutation without a listed Origin or its x-overlord-csrf", body = schema::Error),
-        (status = 409, description = "Not the user's signed-in panel (the bearer, a client token), no such workspace, or refused: the model is no `provider/id`, or carries an `:effort` suffix", body = schema::Error),
+        (status = 409, description = "Not the user's signed-in panel, no such workspace, or invalid model/effort: choose an exact catalog model without an appended effort and an effort supported by that model (including an inherited model). Supply either effort or configuredEffort, not both", body = schema::Error),
         (status = 413, description = "The body is larger than this route's cap", body = schema::Error),
         (status = 429, description = "A session's mutation past its address's or its session's action bucket", body = schema::Error)
     )
@@ -1095,28 +1078,24 @@ async fn role_model_set(
     Json(body): Json<schema::RoleModelBodyV1>,
 ) -> Result<Reply, ApiError> {
     call.user_only(MODEL_WRITE)?;
-    let effort = match (body.effort, body.configured_effort.as_deref()) {
-        (legacy, None) => legacy.map(effort_level),
-        (None, Some("persistent")) => Some(ThinkingLevel::Persistent),
-        _ => {
-            return Err(
-                Error::refused("set effort or a supported configuredEffort, not both").into(),
-            );
+    let effort = match (body.effort, body.configured_effort) {
+        (Some(legacy), None) => Some(legacy.name().to_owned()),
+        (None, configured) => configured,
+        (Some(_), Some(_)) => {
+            return Err(Error::refused("set effort or configuredEffort, not both").into());
         }
     };
+    let setting = RoleModel::from_fields(body.model, effort)?;
+    let proposed = {
+        let db = call.deps.db();
+        assert_workspace(&db, &project)?;
+        RoleLaunch::read(&db, &project, role)?.with_exact_setting(setting)
+    };
+    let catalog = RoleCatalog::for_write(&call.deps.env, &proposed).await?;
     let db = call.deps.db();
     assert_workspace(&db, &project)?;
-    let setting = write_role_model(
-        &db,
-        &project,
-        role,
-        &RoleModel {
-            model: body.model,
-            effort,
-        },
-        call.now(),
-    )?;
-    ok(role_model_v1(&db, &project, role, &setting)?)
+    let launch = proposed.save(&db, &project, &catalog, call.now())?;
+    ok(role_model_v1(&launch, &catalog))
 }
 
 // ── parts ───────────────────────────────────────────────────────────────────────────────────────────────────────

@@ -33,6 +33,7 @@ pub struct Starting<'a> {
     pub brief: Option<&'a str>,
     pub model: Option<String>,
     pub thinking: Option<String>,
+    pub model_exact: bool,
     /// The directory it runs in; `None` keeps the one its home was opened in.
     pub cwd: Option<String>,
     /// The session file it resumes.
@@ -250,6 +251,7 @@ pub fn launch_for(s: &Swarm, key: &str, who: &Starting<'_>) -> Result<Launch, Er
     Ok(Launch {
         model: who.model.clone(),
         thinking: who.thinking.clone(),
+        model_exact: who.model_exact,
         restore: who.restore.clone(),
         env: session_env(who.name, who.profile, who.main, key, &s.env, &token),
         append_system_prompt: vec![prompt.to_string_lossy().into_owned()],

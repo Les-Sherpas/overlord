@@ -1577,6 +1577,9 @@ pub struct Settings {
     /// Every group, in page order.
     pub sections: Vec<SettingsSection>,
     pub rows: Vec<SettingRow>,
+    /// Exact choices for the settings stored by Overlord, absent on legacy text writes.
+    #[serde(rename = "modelChoices", skip_serializing_if = "BTreeMap::is_empty")]
+    pub model_choices: BTreeMap<String, crate::session_files::session::SessionModel>,
 }
 
 /// A group of the page: its name (the rows' `section`), its heading and its one-line purpose.
@@ -1593,9 +1596,26 @@ pub struct Models {
     pub models: Vec<String>,
     /// The enabled models whose provider cannot force a tool call; still offered, marked "validated after the call"
     pub no_tool_choice: Vec<String>,
-    /// Watcher effort suffixes, by exact model ID. An absent key advertises no supported effort.
+    /// Models the OMP gateway marks as unable to call tools.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub no_tools: Vec<String>,
+    /// Catalog IDs that cannot run through the selected Messages or Vigie route.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub no_messages: Vec<String>,
+    /// Extension models that cannot run through the one-shot Mimic print route.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub no_commands: Vec<String>,
+    /// OMP picker levels in display order, by exact model ID. An empty list means no adjustable effort.
+    pub efforts: BTreeMap<String, Vec<String>>,
+    /// OMP picker levels accepted by Watchers and Vigie: direct Messages for Mimic, exact Responses otherwise.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub thinking: BTreeMap<String, Vec<String>>,
+    /// OMP picker levels accepted by Navigator, Footprint and cron: full Mimic ladder, exact Responses otherwise.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub command_efforts: BTreeMap<String, Vec<String>>,
+    /// Why the connected runtime cannot offer all of the otherwise available models.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -1646,6 +1666,16 @@ pub struct CreateWorkspaceBody {
     #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
     #[schema(min_length = 1)]
     pub model: String,
+    /// When supplied, `model` is a literal model ID and this is its exact effort (null: use OMP's default).
+    /// When omitted, `model` is a legacy selector.
+    #[serde(
+        rename = "modelEffort",
+        default,
+        deserialize_with = "extract::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<String>, nullable = true)]
+    pub model_effort: Option<Option<String>>,
     #[serde(deserialize_with = "extract::text::<_, 1, ANY>")]
     #[schema(min_length = 1)]
     pub name: String,
@@ -2919,7 +2949,7 @@ pub struct RoleV1 {
     pub model: RoleModelV1,
 }
 
-/// An omp effort (thinking) level, as omp's `--thinking` names it
+/// A thinking level known to the original v1 role settings API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum EffortV1 {
@@ -2933,6 +2963,36 @@ pub enum EffortV1 {
     Auto,
 }
 
+impl EffortV1 {
+    pub(super) const fn name(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Minimal => "minimal",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Xhigh => "xhigh",
+            Self::Max => "max",
+            Self::Auto => "auto",
+        }
+    }
+
+    pub(super) fn from_name(name: &str) -> Option<Self> {
+        [
+            Self::Off,
+            Self::Minimal,
+            Self::Low,
+            Self::Medium,
+            Self::High,
+            Self::Xhigh,
+            Self::Max,
+            Self::Auto,
+        ]
+        .into_iter()
+        .find(|legacy| legacy.name() == name)
+    }
+}
+
 /// A role's model and effort: what a new session of the role starts on. A live session keeps the model it runs
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -2941,14 +3001,13 @@ pub struct RoleModelV1 {
     /// agent's default)
     #[schema(required = true)]
     pub model: Option<String>,
-    /// A legacy effort. Null follows the main session unless `configuredEffort` supplies a newer OMP effort.
+    /// A legacy effort. Null follows the main session's effort if supported, unless `configuredEffort` is present.
     #[schema(required = true)]
     pub effort: Option<EffortV1>,
-    /// Configured OMP effort, when it is not part of the legacy v1 enum.
+    /// A configured effort outside the legacy enum, as advertised by OMP for the model.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub configured_effort: Option<String>,
-    /// The `provider/id:effort` selector a new session of the role is started on (omp's `--model`); null: the agent's
-    /// default model
+    /// Display selector with `:effort` when applicable; null: the agent's default model.
     #[schema(required = true)]
     pub starts_on: Option<String>,
     /// Effective provider/id, independent of any effort suffix in the display selector.
@@ -2957,19 +3016,22 @@ pub struct RoleModelV1 {
     /// Effective configured effort, if any.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub starts_on_effort: Option<String>,
+    /// Why a new session cannot start on the saved choice, if its model or effort is unavailable.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub launch_error: Option<String>,
 }
 
-/// A role's model and effort as a write sets them; null follows the main session's
+/// A role's model and effort as a write sets them; null follows the main session's compatible setting.
 #[derive(Debug, Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RoleModelBodyV1 {
-    /// A `provider/id` with no `:effort` suffix; null: the main session's
+    /// A catalog `provider/id`, without an appended effort; null: the main session's model
     #[schema(required = true, min_length = 1)]
     pub model: Option<String>,
-    /// Null: follow the main session's, unless `configuredEffort` is supplied.
+    /// Null: use `configuredEffort`, if present; otherwise inherit a compatible effort or use the model's default.
     #[schema(required = true)]
     pub effort: Option<EffortV1>,
-    /// A newer OMP effort, supplied with `effort: null`.
+    /// An exact OMP picker effort, supplied with `effort: null`.
     pub configured_effort: Option<String>,
 }
 

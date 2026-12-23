@@ -17,7 +17,7 @@ use super::launch::{
 };
 use crate::notice::{Notice, OVERLORD, tell};
 use crate::profile::Profile;
-use crate::role_models::launch_choice;
+use crate::role_models::RoleLaunch;
 use crate::session_files::session::SessionModel;
 use crate::session_host::PROGRAM;
 use crate::store::sessions::{
@@ -42,8 +42,8 @@ struct RebriefTarget {
     profile: Profile,
     main: bool,
     pane: Option<String>,
-    model: Option<String>,
-    thinking: Option<String>,
+    model: Option<SessionModel>,
+    model_exact: bool,
     brief: String,
     /// A session's own directory, where its agent starts; none for a special role, which stays in the workspace's.
     cwd: Option<String>,
@@ -150,8 +150,11 @@ fn rewrite_session_brief(
         main: false,
         brief,
         cwd: Some(path_string(&session_dir(&worker.name, state.path())?)),
-        model: worker.model.clone(),
-        thinking: worker.model_effort.clone(),
+        model: worker.model.clone().map(|model| SessionModel {
+            model,
+            thinking: worker.model_effort.clone(),
+        }),
+        model_exact: worker.model_exact || worker.model_effort.is_some(),
         pane: worker.pane.clone(),
     })
 }
@@ -200,8 +203,11 @@ fn rewrite_special_brief(
     Ok(RebriefTarget {
         session: agent.name.clone(),
         brief,
-        model: agent.model.clone(),
-        thinking: agent.model_effort.clone(),
+        model: agent.model.clone().map(|model| SessionModel {
+            model,
+            thinking: agent.model_effort.clone(),
+        }),
+        model_exact: agent.model_exact || agent.model_effort.is_some(),
         pane: agent.pane.clone(),
         profile,
         main: false,
@@ -252,8 +258,8 @@ fn rewrite_main_prompt(
         profile: Profile::Lead,
         main: true,
         pane: main_session.pane.clone(),
-        model: main_session.model.clone(),
-        thinking: main_session.model_effort.clone(),
+        model: None,
+        model_exact: false,
         brief: lead,
         cwd: None,
     }))
@@ -363,13 +369,16 @@ async fn start_in_shell(
     target: &RebriefTarget,
     pane: &str,
 ) -> Result<(), Error> {
-    let model = match &target.model {
-        Some(model) => Some(SessionModel {
-            model: model.clone(),
-            thinking: target.thinking.clone(),
-        }),
-        None => launch_choice(&s.db(), key, target.profile)?,
+    let (model, model_exact) = if let Some(model) = &target.model {
+        if target.model_exact {
+            s.models.validate_choice(model).await?;
+        }
+        (Some(model.clone()), target.model_exact)
+    } else {
+        let launch = RoleLaunch::read(&s.db(), key, target.profile)?;
+        launch.launch_with_provenance(&s.env).await?
     };
+    let (model, thinking) = model.map_or((None, None), |m| (Some(m.model), m.thinking));
     let launch = launch_for(
         s,
         key,
@@ -378,8 +387,9 @@ async fn start_in_shell(
             profile: Some(target.profile),
             main: target.main,
             brief: Some(&target.brief),
-            model: model.as_ref().map(|m| m.model.clone()),
-            thinking: model.and_then(|m| m.thinking),
+            model,
+            thinking,
+            model_exact,
             cwd: target.cwd.clone(),
             restore: None,
         },
