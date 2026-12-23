@@ -6,6 +6,7 @@
 
 import type { ScheduleRole, ScheduleRun, UserSchedule } from "@overlord/api/client/types.gen";
 import type { ScheduleAcknowledgement } from "@overlord/api/schedules";
+import { levelWord } from "@overlord/core/chat/thinking";
 import { type PanelLink, usePanel } from "@overlord/core/panel/context";
 import { checkSchedule, formatRun, nextRuns, SCHEDULE_ZONE } from "@overlord/core/schedules/cron";
 import type { ScheduleTableRow } from "@overlord/core/schedules/rows";
@@ -231,11 +232,20 @@ function UserView({
           <p className="font-mono text-xs [overflow-wrap:anywhere]">
             {schedule.repo ?? <span className="text-muted-foreground">default repository</span>}
           </p>
-          <p className="font-mono text-xs">
-            {schedule.model ?? (
-              <span className="text-muted-foreground">
-                default model{role === undefined ? "" : ` (${role.default_model})`}
-              </span>
+          <p className="font-mono text-xs [overflow-wrap:anywhere]">
+            {schedule.modelChoice === undefined ? (
+              (schedule.model ?? (
+                <span className="text-muted-foreground">
+                  default model{role === undefined ? "" : ` (${role.default_model})`}
+                </span>
+              ))
+            ) : (
+              <>
+                {schedule.modelChoice.model}
+                {schedule.modelChoice.thinking === null
+                  ? ""
+                  : ` · ${levelWord(schedule.modelChoice.thinking)} effort`}
+              </>
             )}
           </p>
           <Prompt text={schedule.prompt} />

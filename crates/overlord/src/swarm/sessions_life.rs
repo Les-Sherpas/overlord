@@ -15,19 +15,18 @@ use utoipa::ToSchema;
 
 use super::Swarm;
 use super::launch::{Starting, launch_for, start_session};
-use super::models::check_launch_selector;
+use super::models::{check_launch_choice, check_launch_selector};
 use super::names::pick_name;
 use super::panes::{close_home, kebab};
 use super::placement::{node_states, place_ticket_session};
 use super::repo::{clone_of, workspace_cwd};
 use super::spawn::{LaunchOptions, LaunchProfile, Named, NodePlace, name_and_launch, spawnable};
 use crate::profile::Profile;
-use crate::role_models::RoleModel;
 use crate::session_files::session::SessionModel;
 use crate::session_host::Home;
 use crate::store::sessions::{
-    ListOptions, NewSession, Session, add_session, is_main_pane, list_sessions, main_session,
-    refuse_retiring_main, retire_worker, session_load, set_session_node,
+    ListOptions, NewSession, RecordedModel, Session, add_session, is_main_pane, list_sessions,
+    main_session, refuse_retiring_main, retire_worker, session_load, set_session_node,
 };
 use crate::store::workspaces::{
     Workspace, WorkspaceFields, check_name, init_workspace_with_model, list_workspaces,
@@ -79,13 +78,17 @@ pub struct TicketPlacing<'a> {
 }
 
 /// Name one worker session, open its home, write its brief, record it, start the agent on it. The model is
-/// `model` when given, else the role's (`role_models::launch_model`). With neither, OMP's default runs.
+/// `model` when given, else the role's. When neither names a model, OMP uses its own default.
 pub async fn spawn_session(s: &Swarm, key: &str, model: Option<&str>) -> Result<Spawned, Error> {
-    let model = model.map(|model| SessionModel {
-        model: model.to_owned(),
-        thinking: None,
-    });
-    spawn_ticket_session(s, key, model, Profile::Worker, None, None).await
+    spawn_ticket_session(
+        s,
+        key,
+        model.map(RecordedModel::Legacy),
+        Profile::Worker,
+        None,
+        None,
+    )
+    .await
 }
 
 /// [`spawn_session`] for a ticket session of `profile` (the worker or the documentalist), placed first: on the central,
@@ -93,15 +96,15 @@ pub async fn spawn_session(s: &Swarm, key: &str, model: Option<&str>) -> Result<
 /// nothing, so it runs on the central.
 /// `custom` is the custom role it runs (`crate::roles`), on `profile`, its placement's built-in: recorded before its
 /// brief is written, which then is the role's prompt.
-pub async fn spawn_ticket_session(
+pub(crate) async fn spawn_ticket_session(
     s: &Swarm,
     key: &str,
-    model: Option<SessionModel>,
+    model: Option<RecordedModel<'_>>,
     profile: Profile,
     custom: Option<&crate::roles::CustomRole>,
     ticket: Option<TicketPlacing<'_>>,
 ) -> Result<Spawned, Error> {
-    let workspace = spawnable(s, key, profile)?;
+    let workspace = spawnable(s, key, profile, model).await?;
     // No node holds a replica yet (plan T8): replica locality has nothing to match.
     let on_node = match ticket {
         None => None,
@@ -117,7 +120,7 @@ pub async fn spawn_ticket_session(
         }
     };
     let node = on_node.as_ref().map(|on| on.node.clone());
-    let chosen = model.or(workspace.model);
+    let chosen = workspace.model;
     let Named { name, launched } = name_and_launch(
         s,
         |name| LaunchOptions {
@@ -140,6 +143,7 @@ pub async fn spawn_ticket_session(
                 },
             ),
             model: chosen.clone(),
+            model_exact: workspace.model_exact,
             cwd: None,
             workspace: Some(workspace.workspace.clone()),
             node: on_node,
@@ -157,6 +161,7 @@ pub async fn spawn_ticket_session(
                     brief: Some(brief),
                     model: chosen.as_ref().map(|m| m.model.as_str()),
                     model_effort: chosen.as_ref().and_then(|m| m.thinking.as_deref()),
+                    model_exact: workspace.model_exact,
                     ..NewSession::default()
                 },
                 s.now(),
@@ -250,6 +255,7 @@ pub(super) struct MainLaunch<'a> {
     /// The main session's name.
     pub session: &'a str,
     pub model: Option<&'a SessionModel>,
+    pub model_exact: bool,
     /// The workspace name its home's label shows.
     pub label: Option<&'a str>,
     /// The workspace's name to record; `None` keeps the recorded one.
@@ -265,28 +271,13 @@ pub(super) async fn launch_main(s: &Swarm, key: &str, m: MainLaunch<'_>) -> Resu
         cwd,
         session: main_session,
         model,
+        model_exact,
         label,
         name,
         restore,
     } = m;
-    let default = if restore.is_none() {
+    let setting = if restore.is_none() && model_exact {
         model
-            .map(|model| {
-                let effort = model
-                    .thinking
-                    .as_deref()
-                    .map(|level| {
-                        crate::model::thinking::ThinkingLevel::parse(level).ok_or_else(|| {
-                            Error::refused(format!("unsupported role effort {level}"))
-                        })
-                    })
-                    .transpose()?;
-                Ok::<_, Error>(RoleModel {
-                    model: Some(model.model.clone()),
-                    effort,
-                })
-            })
-            .transpose()?
     } else {
         None
     };
@@ -303,12 +294,12 @@ pub(super) async fn launch_main(s: &Swarm, key: &str, m: MainLaunch<'_>) -> Resu
         s.now(),
         &WorkspaceFields {
             pane: Some(&home.pane),
-            model: None,
             home: Some(&home.home),
             cwd: Some(cwd),
             name,
+            ..WorkspaceFields::default()
         },
-        default.as_ref(),
+        setting,
     )?;
     let launch = launch_for(
         s,
@@ -319,9 +310,10 @@ pub(super) async fn launch_main(s: &Swarm, key: &str, m: MainLaunch<'_>) -> Resu
             main: true,
             model: model.map(|m| m.model.clone()),
             thinking: model.and_then(|m| m.thinking.clone()),
+            model_exact,
+            brief: None,
             cwd: Some(cwd.to_owned()),
             restore: restore.map(str::to_owned),
-            ..Starting::default()
         },
     )?;
     start_session(s, &home.pane, &launch).await?;
@@ -346,6 +338,17 @@ pub async fn create(
     key: &str,
     spec: &CreateSpec<'_>,
 ) -> Result<CreatedWorkspace, Error> {
+    create_with_model_choice(s, exec, key, spec, None).await
+}
+
+/// As [`create`], but a supplied exact choice replaces the legacy selector in `spec.model`.
+pub(crate) async fn create_with_model_choice(
+    s: &Swarm,
+    exec: &dyn Exec,
+    key: &str,
+    spec: &CreateSpec<'_>,
+    choice: Option<SessionModel>,
+) -> Result<CreatedWorkspace, Error> {
     if spec.size < 0 {
         return Err(Error::refused("size must be an integer ≥ 0"));
     }
@@ -363,10 +366,13 @@ pub async fn create(
         }
         check_name(&db, key, spec.name)?;
     }
-    let model = if spec.model.is_empty() {
-        None
-    } else {
-        Some(check_launch_selector(&s.env, spec.model).await?)
+    let model = match choice {
+        Some(choice) => {
+            check_launch_choice(&s.env, &choice).await?;
+            Some(choice)
+        }
+        None if spec.model.is_empty() => None,
+        None => Some(check_launch_selector(&s.env, spec.model).await?),
     };
     let cwd = match spec.repo {
         None => workspace_cwd(key, None, state.path())?,
@@ -380,6 +386,7 @@ pub async fn create(
             cwd: &cwd,
             session: &main_session,
             model: model.as_ref(),
+            model_exact: model.is_some(),
             label: spec.name,
             name: spec.name,
             restore: None,

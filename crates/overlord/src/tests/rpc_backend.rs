@@ -17,6 +17,7 @@ use crate::rpc::on_runtime::OnRuntime;
 use crate::rpc::supervisor::Quiet;
 use crate::rpc::watch::WatchCursor;
 use crate::rpc::{Foreground, StatusReply};
+use crate::session_files::session::SessionModel;
 use overlord_node_proto::session::{AskReply, ImageContent, SpawnSpec, StreamingBehavior};
 
 #[tokio::test]
@@ -47,9 +48,15 @@ async fn on_runtime_returns_each_ops_answer_and_each_refusal_of_the_inner_backen
                 .to_vec()
         })
     );
-    rpc.set_model("A", "p/m2", Some("high"), None)
-        .await
-        .unwrap();
+    assert_eq!(
+        rpc.set_model("A", "p/m2", Some("high"), None)
+            .await
+            .unwrap(),
+        SessionModel {
+            model: "p/m2".to_owned(),
+            thinking: Some("high".to_owned()),
+        },
+    );
     assert_eq!(rpc.fresh_session("A").await.unwrap(), "/s/A.jsonl.fresh");
     assert_eq!(rpc.move_session("A", &dir_text).await.unwrap(), dir_text);
     assert_eq!(
@@ -163,7 +170,7 @@ impl Backend for Bare {
         _: &'a str,
         _: Option<&'a str>,
         _: Option<&'a str>,
-    ) -> BoxFuture<'a, ()> {
+    ) -> BoxFuture<'a, SessionModel> {
         nothing()
     }
     fn fresh_session<'a>(&'a self, _: &'a str) -> BoxFuture<'a, String> {

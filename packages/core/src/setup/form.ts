@@ -3,8 +3,9 @@ import { messageOf } from "@overlord/api/errors";
 import { modelsQuery } from "@overlord/api/models";
 import { useConnectMimic, useCreateWorkspace } from "@overlord/api/setup/writes";
 import { NO_VOCAB } from "@overlord/api/vocab";
-import { type UseQueryResult, useQuery } from "@tanstack/react-query";
+import { type UseQueryResult, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
+import { isModelPairAvailable } from "../models";
 import { word } from "../vocab";
 import { MIMIC_DEFAULT_URL, modelFor, passes } from "./model";
 import { nameProblem, type Outcome, randomName } from "./steps";
@@ -28,7 +29,7 @@ function useElapsed(running: boolean): number {
 function blockerOf(
   data: Preflight | undefined,
   failed: boolean,
-  model: string | null,
+  modelBlocker: string | null,
   nameError: string | null,
 ): string | null {
   if (data === undefined) {
@@ -40,10 +41,7 @@ function blockerOf(
   if (!passes(data, "session-host")) {
     return `The service that runs ${word(NO_VOCAB, "session", { many: true })} is not answering.`;
   }
-  if (model === null) {
-    return "Choose an AI model to continue.";
-  }
-  return nameError === null ? null : "Fix the name to continue.";
+  return modelBlocker ?? (nameError === null ? null : "Fix the name to continue.");
 }
 
 /** The setup preflight established that Mimic isn't usable; don't offer stale OMP entries for it. */
@@ -74,7 +72,9 @@ export function useSetupForm({
   readonly onOutcome: (outcome: Outcome) => void;
   readonly onCreated: () => Promise<void>;
 }) {
-  const [picked, setPicked] = useState<string | null>(null);
+  const queryClient = useQueryClient();
+  const [picked, setPicked] = useState<{ model: string; effort: string | null } | null>(null);
+  const [modelPending, setModelPending] = useState(false);
   const [name, setName] = useState(() => randomName(workspaces));
   // The workspaces read after a refusal failed too: whether anything was created is not known.
   const [unsure, setUnsure] = useState(false);
@@ -86,7 +86,13 @@ export function useSetupForm({
     retry: false,
     ...(data?.mimic === "connected" ? {} : { select: withoutMimic }),
   });
-  const model = modelFor(data, models.data?.models, picked);
+  const model = modelFor(data, models.data?.models, picked?.model ?? null);
+  const effort = picked?.effort ?? null;
+  const modelError =
+    model !== null &&
+    !isModelPairAvailable(model, effort, models.data?.models, models.data?.efforts)
+      ? "This model or effort is no longer available."
+      : null;
   const nameError = nameProblem(name, project, workspaces);
   const create = useCreateWorkspace(project, {
     onCreated,
@@ -100,24 +106,43 @@ export function useSetupForm({
     },
   });
   const elapsed = useElapsed(create.isPending);
-  const blocker = blockerOf(data, check.isError, model, nameError);
+  const modelBlocker =
+    model === null
+      ? "Choose an AI model to continue."
+      : modelPending
+        ? "Finish choosing the model and effort."
+        : modelError !== null
+          ? "Choose an available AI model to continue."
+          : null;
+  const blocker = blockerOf(data, check.isError, modelBlocker, nameError);
   const blocked = blocker !== null || model === null;
   return {
     blocked,
     blocker,
     createError: create.isError ? messageOf(create.error) : null,
     creating: create.isPending,
+    effort,
     elapsed,
     model,
+    modelError,
     models,
     name,
     nameError,
+    setModelPending,
     setName,
-    setPicked,
+    setPicked: (model: string | null, effort: string | null) => {
+      if (model !== null) {
+        setPicked({ effort, model });
+      }
+    },
     shuffle: () => setName((n) => randomName(workspaces, Math.random, n)),
     submit: () => {
-      if (!blocked && !create.isPending) {
-        create.mutate({ model, name: name.trim() });
+      if (blocked || create.isPending) {
+        return;
+      }
+      const latest = queryClient.getQueryData(modelsQuery.queryKey);
+      if (isModelPairAvailable(model, effort, latest?.models, latest?.efforts)) {
+        create.mutate({ model, modelEffort: effort, name: name.trim() });
       }
     },
     unsure,

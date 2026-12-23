@@ -15,7 +15,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::config::prompt_rows::TASK_PROMPTS_PART;
-use crate::config::row::{Section, SettingRow};
+use crate::config::row::{Control, Section, SettingRow};
 
 use super::client::{Caller, Request};
 use super::forward::forward;
@@ -33,7 +33,7 @@ pub const PROMPTS: [&str; 3] = ["reply-draft", "scout-scan", "calendar-order"];
 const LEGACY_VOICE_ROW: &str = "prompt.voice";
 
 /// The model rows Vigie owns, in the order the page draws them.
-const MODEL_ROWS: [&str; 3] = ["scout.model", "models.default", "replies.model"];
+pub(crate) const MODEL_ROWS: [&str; 3] = ["scout.model", "models.default", "replies.model"];
 
 /// The delivery settings: where Vigie sends what it announces. They belong to the Vigie section.
 const DELIVERY_PREFIX: &str = "delivery.";
@@ -68,9 +68,18 @@ fn words_in_workspace(words: &mut Vec<String>, key: &str) {
     words.splice(at..at, ["--project".to_owned(), key.to_owned()]);
 }
 
-/// A row of Vigie's with the argv of its editors naming the workspace, as the page's rows do.
+/// Draw a Vigie row the same way after a write/reset and in the Settings page.
 pub fn in_workspace_row(row: &mut SettingRow, key: &str) {
     let row = &mut row.row;
+    let (section, part) = place(&row.id);
+    row.section = section;
+    row.part = part.map(str::to_owned);
+    if MODEL_ROWS.contains(&row.id.as_str()) && matches!(row.control, Control::Text { .. }) {
+        row.control = Control::Model {
+            off: None,
+            enforce: None,
+        };
+    }
     for words in [
         &mut row.set,
         &mut row.unset,
@@ -101,9 +110,6 @@ pub fn merge(
             continue;
         }
         in_workspace_row(&mut row, key);
-        let (section, part) = place(&row.row.id);
-        row.row.section = section;
-        row.row.part = part.map(str::to_owned);
         out.push(row);
     }
     out
@@ -136,6 +142,14 @@ async fn read(env: &Env, path: &str) -> Option<Value> {
             None
         }
     }
+}
+
+/// Old sidecars have no witness because their model calls accept only the direct Messages route.
+pub(crate) async fn omp_model_selectors(env: &Env) -> bool {
+    read(env, "/health")
+        .await
+        .and_then(|health| health.get("omp_model_selectors").and_then(Value::as_bool))
+        == Some(true)
 }
 
 /// One source Vigie scouts, switched on, as `status.scouts` lists it.

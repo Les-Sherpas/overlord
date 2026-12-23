@@ -24,7 +24,7 @@ use crate::config::stored::{
     WATCHERS_INTERVAL_DEFAULT, WATCHERS_INTERVAL_MIN, WATCHERS_MODEL, WATCHERS_MODEL_DEFAULT,
 };
 use crate::merge::train::merged_in_train_number;
-use crate::store::stored::{stored_int, stored_text};
+use crate::store::stored::{ModelValue, model_value_of, stored_int, stored_text};
 use crate::store::tickets::{OPEN_TICKET_SQL, head_ticket_sql, held_open_ticket_sql};
 use crate::store::workspaces::list_workspaces;
 
@@ -150,6 +150,17 @@ pub fn model(db: &Db, key: &str) -> Result<String, Error> {
         WATCHERS_MODEL_DEFAULT.to_owned()
     } else {
         stored
+    })
+}
+
+/// Read the selector and its optional picker witness from the same row snapshot.
+pub(super) fn model_for_run(db: &Db, key: &str) -> Result<ModelValue, Error> {
+    Ok(match model_value_of(db, key, WATCHERS_MODEL)? {
+        Some(row) if row.choice.is_some() || !row.value.is_empty() => row,
+        _ => ModelValue {
+            value: WATCHERS_MODEL_DEFAULT.to_owned(),
+            choice: None,
+        },
     })
 }
 

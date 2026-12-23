@@ -104,6 +104,19 @@ impl Fixture {
         self.world.state_dir()
     }
 
+    fn with_efforts(mut self, efforts: &Value) -> Self {
+        let catalog = self.state().join("restore-catalog.json");
+        std::fs::write(&catalog, json!({ "efforts": efforts }).to_string()).unwrap();
+        self.swarm.models = Arc::new(CatalogModels {
+            env: self
+                .swarm
+                .env
+                .clone()
+                .with(crate::catalog::CATALOG_ENV, catalog.to_str().unwrap()),
+        });
+        self
+    }
+
     /// A file on disk under the world, its path.
     fn file(&self, name: &str) -> String {
         let path = self.world.root().join(name);
@@ -220,7 +233,11 @@ impl SessionHost for Deaf {
         self.inner.homes()
     }
 
-    fn switch_model<'a>(&'a self, pane: &'a str, want: &'a SessionModel) -> BoxFuture<'a, ()> {
+    fn switch_model<'a>(
+        &'a self,
+        pane: &'a str,
+        want: &'a SessionModel,
+    ) -> BoxFuture<'a, SessionModel> {
         self.inner.switch_model(pane, want)
     }
 
@@ -526,7 +543,8 @@ async fn restore_starts_a_main_with_no_live_home_on_a_fresh_session_in_a_home_it
             .unwrap();
         crate::store::sessions::write_model(db, KEY, "Lead", Some(model), Some("persistent"))
             .unwrap();
-    });
+    })
+    .with_efforts(&json!({ (model): ["persistent"] }));
     let out = restore(&f.swarm, Duration::ZERO).await.unwrap();
     let main_session = out.workspaces[0].main.clone().unwrap();
     assert_eq!(main_session.action, "started: fresh session");
@@ -535,6 +553,53 @@ async fn restore_starts_a_main_with_no_live_home_on_a_fresh_session_in_a_home_it
     assert_eq!(rpc.sessions["Lead"].label, format!("🧭 main · {KEY}"));
     assert_eq!(rpc.specs[0]["model"], model);
     assert_eq!(rpc.specs[0]["thinking"], "persistent");
+}
+
+#[tokio::test]
+async fn restore_refuses_unavailable_exact_choices_without_touching_running_children() {
+    let f = Fixture::new(|db| {
+        session(db, "Ann", Some("Ann"));
+        session(db, "Bob", Some("Bob"));
+        db.conn()
+            .execute(
+                "INSERT INTO sessions (workspace, name, profile, created_ts) VALUES (?, 'Orc', 'orchestrator', ?)",
+                rusqlite::params![KEY, T0],
+            )
+            .unwrap();
+        for name in ["Ann", "Bob", "Orc"] {
+            crate::store::sessions::write_model(db, KEY, name, Some("p/m:high"), None).unwrap();
+        }
+        crate::store::sessions::write_model(db, KEY, "Lead", Some("p/m"), Some("persistent"))
+            .unwrap();
+    })
+    .with_efforts(&json!({ "p/m": ["high"] }));
+    let pid = f.rpc.lock().unwrap().child("Bob").pid;
+
+    let out = restore_workspace(&f.swarm, KEY).await.unwrap();
+    let workers = out.sessions.unwrap();
+    let ann = workers.iter().find(|row| row.name == "Ann").unwrap();
+    let bob = workers.iter().find(|row| row.name == "Bob").unwrap();
+    let orc = out.orchestrator.unwrap();
+    let lead = out.main.unwrap();
+    for row in [ann, &orc] {
+        assert!(
+            row.action
+                .starts_with("skipped: Refused: unknown model 'p/m:high'"),
+            "{}: {}",
+            row.name,
+            row.action,
+        );
+    }
+    assert_eq!(bob.action, "left: overlord runs there");
+    assert!(
+        lead.action.contains("does not offer effort 'persistent'"),
+        "{}",
+        lead.action,
+    );
+    let rpc = f.rpc.lock().unwrap();
+    assert!(rpc.calls.is_empty(), "{:?}", rpc.calls);
+    assert_eq!(rpc.sessions["Bob"].pid, pid);
+    assert!(rpc.sessions["Bob"].running);
 }
 
 #[tokio::test]

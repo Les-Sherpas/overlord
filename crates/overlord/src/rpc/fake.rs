@@ -20,6 +20,7 @@ use super::protocol::{Foreground, StatusReply};
 use super::supervisor::Quiet;
 use super::watch::{Queue, WatchCursor, WatchFrame};
 use crate::locks::lock;
+use crate::session_files::session::SessionModel;
 use overlord_node_proto::session::{
     AskReply, ImageContent, SessionStatus, SpawnSpec, StreamingBehavior,
 };
@@ -42,6 +43,7 @@ pub struct FakeChild {
     pub settled: Option<bool>,
     pub asking: bool,
     pub model: Option<String>,
+    pub thinking: Option<String>,
     pub label: String,
     pub cwd: Option<String>,
     /// The subagents its agent runs now, as omp's agent mesh would say; `get_subagents` lists them as `<n>-Task`.
@@ -250,6 +252,7 @@ impl FakeRpc {
             settled: Some(true),
             asking: false,
             model: spec.model.clone(),
+            thinking: spec.thinking.clone(),
             label: spec.label.clone().unwrap_or(known.label),
             cwd: spec.cwd.clone().or(known.cwd),
             subagents: 0,
@@ -298,17 +301,21 @@ impl FakeRpc {
         session: &str,
         model: &str,
         thinking: Option<&str>,
-    ) -> Result<(), Error> {
+    ) -> Result<SessionModel, Error> {
         let child = self.running(session)?;
-        child.model = Some(match thinking {
-            Some(level) => format!("{model}:{level}"),
-            None => model.to_owned(),
-        });
+        if let Some(level) = thinking {
+            child.thinking = (level != "inherit").then(|| level.to_owned());
+        }
+        let selection = SessionModel {
+            model: model.to_owned(),
+            thinking: child.thinking.clone(),
+        };
+        child.model = Some(selection.model.clone());
         self.calls.push(format!(
             "setModel {session} {model} {}",
             thinking.unwrap_or("null")
         ));
-        Ok(())
+        Ok(selection)
     }
 
     fn fresh_session(&mut self, session: &str) -> Result<String, Error> {
@@ -378,13 +385,10 @@ impl FakeRpc {
             AgentCommand::GetComposerPrediction => json!({ "choices": child.prediction }),
             AgentCommand::GetState => {
                 let mut state = match child.model.as_deref().and_then(|m| m.split_once('/')) {
-                    Some((provider, rest)) => {
-                        let (id, level) = rest.split_once(':').unzip();
-                        json!({
-                            "model": { "provider": provider, "id": id.unwrap_or(rest) },
-                            "thinkingLevel": level,
-                        })
-                    }
+                    Some((provider, id)) => json!({
+                        "model": { "provider": provider, "id": id },
+                        "thinkingLevel": child.thinking,
+                    }),
                     None if child.background => json!({}),
                     None => Value::Null,
                 };
@@ -626,7 +630,7 @@ impl Backend for FakeHost {
         model: &'a str,
         thinking: Option<&'a str>,
         _role: Option<&'a str>,
-    ) -> BoxFuture<'a, ()> {
+    ) -> BoxFuture<'a, SessionModel> {
         self.reply("set_model", |r| r.set_model(session, model, thinking))
     }
     fn fresh_session<'a>(&'a self, session: &'a str) -> BoxFuture<'a, String> {

@@ -1675,6 +1675,20 @@ END;",
                   AND a.handoff_sent_ts IS NOT NULL AND a.handoff_wake_accepted_ts IS NULL;",
         )
     },
+    // 150: a temporary override can return to an exact ID with a literal effort-looking suffix.
+    &|c: &Connection| {
+        c.execute_batch(
+            "ALTER TABLE model_overrides ADD COLUMN back_exact INTEGER NOT NULL DEFAULT 0;",
+        )
+    },
+    // 151: a picked model retains its exact ID and effort alongside the legacy setting text.
+    &|c: &Connection| c.execute_batch("ALTER TABLE settings ADD COLUMN model_choice TEXT;"),
+    // 152: a role's picker choice stays exact even without an explicit effort or a current catalog match.
+    &|c: &Connection| {
+        c.execute_batch(
+            "ALTER TABLE role_models ADD COLUMN model_exact INTEGER NOT NULL DEFAULT 0;",
+        )
+    },
 ];
 
 fn task_link_wakes(c: &Connection) -> rusqlite::Result<()> {

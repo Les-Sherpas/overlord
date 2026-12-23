@@ -13,19 +13,21 @@ use overlord_core::Error;
 use rustix::process::Signal;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{OnceCell, mpsc, oneshot, watch};
 
 use super::process::{Exit, Launch, Spawned};
 use super::{
     BRIEF_PROMPT_TIMEOUT, COMMAND_TIMEOUT, CUT_TURN_PROMPT, ChildRef, Entry, LogFn, Mode, Nap,
-    QUIET_EVENTS, READY_TIMEOUT, ReassignTerm, ReplyKind, State, Supervisor, TermAdmission,
-    exited_mid_turn, str_of,
+    QUIET_EVENTS, READY_TIMEOUT, ReassignTerm, ReplyKind, RestartFailure, State, Supervisor,
+    TermAdmission, exited_mid_turn, str_of,
 };
 use crate::daemon::events::DaemonEvent;
 use crate::locks::lock;
 use crate::omp::OmpLaunch;
 use crate::rpc::frames::{FRAME_MAX, FrameDecoder, Protocol};
 use crate::rpc::protocol::{ReadyProtocol, negotiate_protocol, negotiated_v2};
+use crate::session_files::session::SessionModel;
+use crate::swarm::models::{Catalog, check_choice_in_picker, fetch_picker};
 use overlord_node_proto::session::Ask;
 use overlord_node_proto::session::{Fork, SpawnSpec};
 
@@ -151,16 +153,19 @@ fn response_frame(entry: &mut Entry, session: &str, current: bool, frame: &Map<S
     };
     let command = frame.get("command").and_then(Value::as_str);
     let success = frame.get("success").and_then(Value::as_bool);
-    if reply.kind == ReplyKind::PromptAck
-        && (!current || command != Some("prompt") || success.is_none())
-    {
+    let expected = match reply.kind {
+        ReplyKind::Command => None,
+        ReplyKind::PromptAck => Some("prompt"),
+        ReplyKind::ModelSwitch => Some("set_model"),
+    };
+    if expected.is_some_and(|expected| !current || command != Some(expected) || success.is_none()) {
         entry.pending.insert(request_id, reply);
         return;
     }
     let answer = if success == Some(true) {
         Ok(frame.get("data").cloned().unwrap_or(Value::Null))
     } else {
-        Err(reply.kind.after_enqueue_error(format!(
+        Err(reply.kind.negative_reply_error(format!(
             "rpc {session} {}: {}{}",
             command.unwrap_or("?"),
             frame
@@ -204,38 +209,129 @@ enum AskCall {
     Raised { id: String, html: String },
 }
 
+/// Inputs shared by a boot's launches, or fresh for one crash restart or wake.
+#[derive(Debug, Default)]
+pub(super) struct LaunchPreparation {
+    omp: OnceCell<Result<OmpLaunch, Error>>,
+    picker: OnceCell<Result<Catalog, Error>>,
+}
+
+enum Prepared<'a> {
+    Omp(&'a Result<OmpLaunch, Error>),
+    SavedChoiceUnavailable(String),
+}
+
+enum LaunchAttempt {
+    Done(Option<Launched>),
+    SpecChanged,
+}
+
 impl Supervisor {
     /// Spawn the session's child and run its handshake.
     pub(super) async fn spawn_child(&self, session: &str, mode: Mode<'_>) -> Result<(), Error> {
-        // omp's setup is blocking file IO: it runs here, outside the state lock, and only when a launch would spawn.
-        let omp = if self.would_spawn(session, &mode) {
-            let env = self.0.opts.env.clone();
-            let exe = self.overlord_exe().to_owned();
-            let prepared =
-                tokio::task::spawn_blocking(move || crate::omp::ensure(&env, &exe, true))
-                    .await
-                    .map_err(Error::internal)?;
-            Some(prepared)
-        } else {
-            None
-        };
-        match self.launch(session, mode, omp.as_ref())? {
+        match self
+            .prepare_launch(session, mode, &LaunchPreparation::default())
+            .await?
+        {
             Some(launched) => self.handshake(launched).await,
             None => Ok(()),
         }
     }
 
-    /// True when `launch(session, mode)` would spawn a child now. Mirrors `launch`'s opening checks, so the (blocking)
-    /// omp setup is not done for the ticks that start nothing.
-    pub(super) fn would_spawn(&self, session: &str, mode: &Mode<'_>) -> bool {
-        let state = lock(&self.0.state);
-        let Some(entry) = state.entries.get(session) else {
-            return false;
-        };
-        if entry.child.is_some() {
-            return false;
+    /// Prepare OMP and any exact-choice validation without the state lock. If the same entry's spec
+    /// changes before launch, check its new spec rather than using a result for the old one.
+    pub(super) async fn prepare_launch(
+        &self,
+        session: &str,
+        mode: Mode<'_>,
+        preparation: &LaunchPreparation,
+    ) -> Result<Option<Launched>, Error> {
+        let mut expected = None;
+        loop {
+            let (id, spec) = {
+                let state = self.lock();
+                let Some(entry) = Self::launchable(&state, session, mode)? else {
+                    return Ok(None);
+                };
+                if expected.is_some_and(|id| id != entry.id) {
+                    return Ok(None);
+                }
+                (entry.id, Arc::clone(&entry.spec))
+            };
+            expected = Some(id);
+            let unrecorded = match mode {
+                Mode::Start(_) => None,
+                Mode::Resume => Some("not resumed"),
+                Mode::Wake(_) => Some("not woken"),
+                Mode::Tick(_) => Some("not restarted"),
+            };
+            if let Some(what) = unrecorded
+                && self.drop_unrecorded(session, what, id, &spec)
+            {
+                return Ok(None);
+            }
+            let selected = match mode {
+                Mode::Start(requested) => requested,
+                Mode::Resume | Mode::Wake(_) | Mode::Tick(_) => &spec,
+            };
+            let prepared = match self.saved_choice_error(selected, preparation).await {
+                Some(why) => Prepared::SavedChoiceUnavailable(why),
+                None => Prepared::Omp(self.prepare_omp(preparation).await),
+            };
+            match self.launch(session, mode, (id, spec), prepared)? {
+                LaunchAttempt::Done(result) => return Ok(result),
+                LaunchAttempt::SpecChanged => {}
+            }
         }
-        !matches!(mode, Mode::Tick(now) if entry.next_start_at > *now)
+    }
+
+    async fn saved_choice_error(
+        &self,
+        spec: &SpawnSpec,
+        preparation: &LaunchPreparation,
+    ) -> Option<String> {
+        if !spec.model_exact {
+            return None;
+        }
+        let Some(model) = &spec.model else {
+            return Some("the saved selection has no model ID".to_owned());
+        };
+        let picker = preparation
+            .picker
+            .get_or_init(|| fetch_picker(&self.0.opts.env))
+            .await;
+        match picker {
+            Ok(picker) => check_choice_in_picker(
+                picker,
+                &SessionModel {
+                    model: model.clone(),
+                    thinking: spec.thinking.clone(),
+                },
+            )
+            .err()
+            .map(|error| error.message().to_owned()),
+            Err(error) => Some(format!(
+                "could not verify {}: {error}",
+                overlord_core::json::repr(model)
+            )),
+        }
+    }
+
+    async fn prepare_omp<'p>(
+        &self,
+        preparation: &'p LaunchPreparation,
+    ) -> &'p Result<OmpLaunch, Error> {
+        preparation
+            .omp
+            .get_or_init(|| async {
+                let sup = self.clone();
+                tokio::task::spawn_blocking(move || {
+                    crate::omp::ensure(&sup.0.opts.env, sup.overlord_exe(), true)
+                })
+                .await
+                .map_err(Error::internal)?
+            })
+            .await
     }
 
     /// The Overlord executable omp gets as `OVERLORD_EXE`, resolved once by [`Supervisor::new`].
@@ -243,20 +339,61 @@ impl Supervisor {
         &self.0.overlord_exe
     }
 
-    /// Start the child alone: its argv, its environment, its tasks, and the entry pointing at it, all under one lock
-    /// so no other launch sees the entry without its child. `None`: nothing to start (see [`Mode`]). `omp` is the
-    /// setup [`Supervisor::would_spawn`] made room for; `None` when it said nothing would start.
-    pub(super) fn launch(
+    /// Commit the launch only for the entry and spec prepared outside the lock. Once admitted, the
+    /// child and its registration are atomic with respect to other launches.
+    fn launch(
         &self,
         session: &str,
         mode: Mode<'_>,
-        omp: Option<&Result<OmpLaunch, Error>>,
-    ) -> Result<Option<Launched>, Error> {
-        let mut state = lock(&self.0.state);
+        (id, spec): (u64, Arc<SpawnSpec>),
+        prepared: Prepared<'_>,
+    ) -> Result<LaunchAttempt, Error> {
+        let mut state = self.lock();
+        let Some(entry) = Self::launchable(&state, session, mode)? else {
+            return Ok(LaunchAttempt::Done(None));
+        };
+        if entry.id != id {
+            return if matches!(mode, Mode::Start(_)) {
+                Err(Error::refused(format!(
+                    "rpc {session}: its entry changed before the start"
+                )))
+            } else {
+                Ok(LaunchAttempt::Done(None))
+            };
+        }
+        if !Arc::ptr_eq(&spec, &entry.spec) {
+            return Ok(LaunchAttempt::SpecChanged);
+        }
+        drop(spec);
+        let Some(entry) = state.entries.get_mut(session) else {
+            return Ok(LaunchAttempt::Done(None));
+        };
+        let omp = match prepared {
+            Prepared::Omp(omp) => omp,
+            Prepared::SavedChoiceUnavailable(why) => {
+                let reason = format!("saved model choice unavailable: {why}");
+                let error = Error::refused(format!("rpc {session}: {reason}"));
+                if !matches!(mode, Mode::Start(_)) {
+                    entry.block_saved_choice(reason);
+                    drop(state);
+                    self.changed();
+                }
+                return Err(error);
+            }
+        };
+        if let Mode::Start(spec) = mode {
+            entry.spec = Arc::new(spec.clone());
+            if let Some(label) = &spec.label {
+                entry.label.clone_from(label);
+            }
+            entry.gave_up = None;
+            entry.attempts = 0;
+            self.persist(&state);
+        }
         // The home `move_session` leaves alone: a session moved into a worktree since removed starts there instead.
         let home = state.known.get(session).map(|(cwd, _)| cwd.clone());
-        let Some(entry) = self.launchable(&mut state, session, mode)? else {
-            return Ok(None);
+        let Some(entry) = state.entries.get_mut(session) else {
+            return Ok(LaunchAttempt::Done(None));
         };
         // A start of any kind ends a hibernation, or the end of one still trimming (which then marks nothing); a wake
         // marks its own end once the start returns.
@@ -266,15 +403,6 @@ impl Supervisor {
         let respecced = self.refresh_access(entry, session, mode)?;
         let resume = self.resumable(entry, session);
         let cwd = self.launch_cwd(entry, session, home)?;
-        // A launch `would_spawn` did not foresee (a concurrent `start` on the same session): rare, so prepare omp here,
-        // under the lock, rather than drop a start.
-        let late;
-        let omp = if let Some(prepared) = omp {
-            prepared
-        } else {
-            late = crate::omp::ensure(&self.0.opts.env, self.overlord_exe(), true);
-            &late
-        };
         // No child, so no exit to back off from: back off here, or `tick` retries at once.
         let omp = match omp {
             Ok(launch) => launch,
@@ -299,71 +427,67 @@ impl Supervisor {
         drop(state);
         self.changed();
         self.wire(session, ids, io);
-        Ok(Some(Launched {
+        Ok(LaunchAttempt::Done(Some(Launched {
             session: session.to_owned(),
             entry_id: ids.entry_id,
             child_id,
             resume,
             ready,
-        }))
+        })))
     }
 
-    /// The session's entry when a launch in `mode` spawns its child now; `None` when it starts nothing (a resume or a
-    /// tick on a session closing, gone, running or not due), refused for a start. A start's spec becomes the entry's,
-    /// and the stored launch, unless a child runs (refused here): a later failure (no home, omp's setup, the spawn)
-    /// keeps it, for a tick retries on it. A start is someone asking for the session again: a session the restarts
-    /// gave up on gets a fresh budget.
+    /// Refuse a manual start when another child is running or the supervisor is closing. Automatic
+    /// launches skip entries that no longer belong to that attempt.
     fn launchable<'s>(
-        &self,
-        state: &'s mut State,
+        state: &'s State,
         session: &str,
         mode: Mode<'_>,
-    ) -> Result<Option<&'s mut Entry>, Error> {
+    ) -> Result<Option<&'s Entry>, Error> {
+        let automatic = !matches!(mode, Mode::Start(_));
         if state.closing {
-            return match mode {
-                Mode::Start(_) => Err(Error::refused(format!(
+            return if automatic {
+                Ok(None)
+            } else {
+                Err(Error::refused(format!(
                     "rpc {session}: overlordd is stopping its sessions to restart"
-                ))),
-                Mode::Resume | Mode::Tick(_) => Ok(None),
+                )))
             };
         }
-        if let Mode::Start(spec) = mode
-            && let Some(entry) = state.entries.get_mut(session)
-            && entry.child.is_none()
-        {
-            entry.spec = spec.clone();
-            if let Some(label) = &spec.label {
-                entry.label.clone_from(label);
-            }
-            entry.gave_up = None;
-            entry.attempts = 0;
-            self.persist(state);
-        }
-        let Some(entry) = state.entries.get_mut(session) else {
-            return match mode {
-                Mode::Start(_) => Err(Error::refused(format!("rpc {session} is not running"))),
-                Mode::Resume | Mode::Tick(_) => Ok(None),
+        let Some(entry) = state.entries.get(session) else {
+            return if automatic {
+                Ok(None)
+            } else {
+                Err(Error::refused(format!("rpc {session} is not running")))
             };
         };
-        if entry.ephemeral() && !matches!(mode, Mode::Start(_)) {
-            return Ok(None);
-        }
         if let Some(child) = &entry.child {
-            return match mode {
-                Mode::Start(_) => Err(Error::refused(format!(
+            return if automatic {
+                Ok(None)
+            } else {
+                Err(Error::refused(format!(
                     "rpc {session} is still {} (pid {})",
                     if entry.ready { "running" } else { "starting" },
                     child.pid
-                ))),
-                Mode::Resume | Mode::Tick(_) => Ok(None),
+                )))
             };
         }
-        if let Mode::Tick(now) = mode
-            && entry.next_start_at > now
+        if automatic
+            && (entry.ephemeral() || matches!(entry.gave_up, Some(RestartFailure::SavedChoice(_))))
         {
             return Ok(None);
         }
-        Ok(Some(entry))
+        let due = match mode {
+            Mode::Start(_) => true,
+            Mode::Resume => {
+                entry.nap == Nap::Awake
+                    && entry.resumable()
+                    && entry.gave_up.is_none()
+                    && entry.next_start_at.is_infinite()
+            }
+            Mode::Wake(id) => entry.id == id && entry.nap == Nap::Waking,
+            Mode::Tick(now) => entry.restart_due(now),
+        };
+        Ok(due.then_some(entry))
     }
 
     /// A start on the stored spec (a resume, a restart after an exit) gets the access the settings give now; a
@@ -382,12 +506,11 @@ impl Supervisor {
             return Ok(false);
         };
         match access(&entry.spec.env) {
-            Ok(Some(config)) => {
-                let respecced = config != entry.spec.config;
-                entry.spec.config = config;
-                Ok(respecced)
+            Ok(Some(config)) if config != entry.spec.config => {
+                Arc::make_mut(&mut entry.spec).config = config;
+                Ok(true)
             }
-            Ok(None) => Ok(false),
+            Ok(_) => Ok(false),
             Err(e) => {
                 self.fail(entry, session, &format!("its access overlay: {e}"));
                 Err(Error::refused(format!(
@@ -436,7 +559,7 @@ impl Supervisor {
             self.log(&format!(
                 "rpc: {session}: {cwd} is gone; starting in its home {home}"
             ));
-            entry.spec.cwd = Some(home.clone());
+            Arc::make_mut(&mut entry.spec).cwd = Some(home.clone());
             return Ok(home);
         }
         Ok(cwd)
@@ -721,7 +844,7 @@ impl Supervisor {
             ready,
         } = launched;
         let Err(e) = self
-            .handshake_steps(&session, entry_id, ready, resume.as_deref())
+            .handshake_steps(&session, entry_id, child_id, ready, resume.as_deref())
             .await
         else {
             return Ok(());
@@ -732,10 +855,14 @@ impl Supervisor {
             if let Some(entry) = state.entries.get_mut(&session).filter(|e| e.id == entry_id)
                 && let Some(child) = entry.child.as_ref().filter(|c| c.child_id == child_id)
             {
-                let live = (!child.reaped).then_some(child.pid);
-                entry.start_error = Some(why.clone());
-                if let Some(pid) = live {
-                    self.0.opts.processes.signal(pid, Signal::TERM);
+                let signal = if matches!(entry.gave_up, Some(RestartFailure::SavedChoice(_))) {
+                    Signal::KILL
+                } else {
+                    entry.start_error = Some(why.clone());
+                    Signal::TERM
+                };
+                if !child.reaped {
+                    self.0.opts.processes.signal(child.pid, signal);
                 }
             }
         }
@@ -746,6 +873,7 @@ impl Supervisor {
         &self,
         session: &str,
         entry_id: u64,
+        child_id: u64,
         ready: oneshot::Receiver<Result<(), Error>>,
         resume: Option<&str>,
     ) -> Result<(), Error> {
@@ -768,26 +896,38 @@ impl Supervisor {
         self.negotiate(session, entry_id).await;
         let filter = json!({ "type": "set_event_filter", "events": QUIET_EVENTS });
         if let Err(e) = self
-            .request(session, Some(entry_id), filter, COMMAND_TIMEOUT)
+            .request_starting_child(session, entry_id, child_id, filter, COMMAND_TIMEOUT)
             .await
         {
             self.log(&format!("rpc: {session} set_event_filter: {e}"));
         }
         let state = self
-            .request(
+            .request_starting_child(
                 session,
-                Some(entry_id),
+                entry_id,
+                child_id,
                 json!({ "type": "get_state" }),
                 COMMAND_TIMEOUT,
             )
             .await?;
         let session_file = str_of(&state, "sessionFile");
         let settled = state.get("isSettled").and_then(Value::as_bool);
-        if let Some(entry) = lock(&self.0.state)
-            .entries
-            .get_mut(session)
-            .filter(|e| e.id == entry_id)
         {
+            let mut supervisor = self.lock();
+            let Some(entry) = supervisor.entries.get_mut(session).filter(|entry| {
+                entry.id == entry_id
+                    && entry
+                        .child
+                        .as_ref()
+                        .is_some_and(|child| child.child_id == child_id)
+            }) else {
+                return Err(Error::refused("its child changed while starting"));
+            };
+            if let Some(reason) = exact_state_error(&entry.spec, &state) {
+                let error = Error::refused(reason.clone());
+                entry.block_saved_choice(reason);
+                return Err(error);
+            }
             entry.session_file.clone_from(&session_file);
             entry.settled = settled;
         }
@@ -800,19 +940,22 @@ impl Supervisor {
                 .as_deref()
                 .is_some_and(|s| exited_mid_turn(Path::new(s)));
         if resume.is_some() && interrupted {
-            self.continue_cut_turn(session, entry_id).await;
+            self.continue_cut_turn(session, entry_id, child_id).await;
         }
         {
             let mut state = lock(&self.0.state);
-            if let Some(entry) = state
-                .entries
-                .get_mut(session)
-                .filter(|e| e.id == entry_id && e.child.is_some())
-            {
-                entry.ready = true;
-                entry.ready_at = Some(self.0.opts.clock.now());
-                entry.idle_since = self.0.opts.clock.now();
-            }
+            let Some(entry) = state.entries.get_mut(session).filter(|entry| {
+                entry.id == entry_id
+                    && entry
+                        .child
+                        .as_ref()
+                        .is_some_and(|child| child.child_id == child_id)
+            }) else {
+                return Err(Error::refused("its child changed while starting"));
+            };
+            entry.ready = true;
+            entry.ready_at = Some(self.0.opts.clock.now());
+            entry.idle_since = self.0.opts.clock.now();
             self.persist(&state);
         }
         self.changed();
@@ -952,12 +1095,40 @@ impl Supervisor {
         }
     }
 
+    /// Enqueue on the child this handshake owns, not a replacement still checking its own model.
+    async fn request_starting_child(
+        &self,
+        session: &str,
+        entry_id: u64,
+        child_id: u64,
+        command: Value,
+        timeout: Duration,
+    ) -> Result<Value, Error> {
+        let pending = {
+            let mut state = self.lock();
+            let entry = state
+                .entries
+                .get_mut(session)
+                .filter(|entry| {
+                    entry.id == entry_id
+                        && entry
+                            .child
+                            .as_ref()
+                            .is_some_and(|child| child.child_id == child_id)
+                })
+                .ok_or_else(|| Error::refused("its child changed while starting"))?;
+            self.begin(entry, session, command, ReplyKind::Command)?
+        };
+        self.finish(session, pending, timeout).await
+    }
+
     /// `resume` the turn a restart cut; when the agent has nothing to resume, prompt it on instead. Never fails.
-    async fn continue_cut_turn(&self, session: &str, entry_id: u64) {
+    async fn continue_cut_turn(&self, session: &str, entry_id: u64, child_id: u64) {
         match self
-            .request(
+            .request_starting_child(
                 session,
-                Some(entry_id),
+                entry_id,
+                child_id,
                 json!({ "type": "resume" }),
                 COMMAND_TIMEOUT,
             )
@@ -975,7 +1146,7 @@ impl Supervisor {
         }
         let prompt = json!({ "type": "prompt", "message": CUT_TURN_PROMPT });
         match self
-            .request(session, Some(entry_id), prompt, BRIEF_PROMPT_TIMEOUT)
+            .request_starting_child(session, entry_id, child_id, prompt, BRIEF_PROMPT_TIMEOUT)
             .await
         {
             Ok(_) => self.log(&format!(
@@ -1294,6 +1465,10 @@ impl Supervisor {
             entry.next_start_at = f64::INFINITY;
             entry.settled = Some(true);
             None
+        } else if matches!(entry.gave_up, Some(RestartFailure::SavedChoice(_))) {
+            // The handshake found a different selection and stopped the child. Keep the requested
+            // spec and the refusal; another automatic launch would do the same thing.
+            None
         } else if let Some(start_error) = entry.start_error.clone() {
             self.fail(entry, session, &format!("start failed: {start_error}"));
             None
@@ -1365,6 +1540,45 @@ async fn collect_stderr(
             held.pop_front();
         }
     }
+}
+
+/// Verify the child resolved the same selection as the host's preflight before letting it continue a turn.
+fn exact_state_error(spec: &SpawnSpec, state: &Value) -> Option<String> {
+    if !spec.model_exact {
+        return None;
+    }
+    let model = spec.model.as_deref().unwrap_or_default();
+    let reported = state
+        .pointer("/model/provider")
+        .and_then(Value::as_str)
+        .zip(state.pointer("/model/id").and_then(Value::as_str));
+    let repr = overlord_core::json::repr;
+    if reported.is_none() || reported != model.split_once('/') {
+        let actual = reported.map_or_else(
+            || "no model".to_owned(),
+            |(provider, id)| repr(&format!("{provider}/{id}")),
+        );
+        return Some(format!(
+            "saved model choice unavailable: OMP started on {actual} instead of {}",
+            repr(model)
+        ));
+    }
+    let configured = state.get("configuredThinkingLevel");
+    if let Some(expected) = &spec.thinking
+        && configured.and_then(Value::as_str) != Some(expected.as_str())
+    {
+        let actual = match configured {
+            Some(Value::String(level)) => repr(level),
+            Some(Value::Null) => "its default".to_owned(),
+            _ => "unreported configured effort".to_owned(),
+        };
+        return Some(format!(
+            "saved model choice unavailable: OMP started on {} with effort {actual} instead of {}",
+            repr(model),
+            repr(expected)
+        ));
+    }
+    None
 }
 
 fn append_model_args(argv: &mut Vec<String>, spec: &SpawnSpec) {

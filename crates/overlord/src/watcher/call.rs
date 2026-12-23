@@ -17,6 +17,8 @@ use crate::mimic::config;
 use crate::mimic::gateway::{ANTHROPIC_VERSION, http_error};
 use crate::model::model_failed;
 use crate::rpc::BoxFuture;
+use crate::store::stored::ModelValue;
+use crate::swarm::models::check_encoded_choice;
 
 /// The HTTP seam the call goes through: [`HttpClient::send`]'s shape, its reply whatever the status; a request that
 /// got no reply is the failure's own text, the caller naming what it could not reach.
@@ -118,17 +120,29 @@ pub fn check_model(model: &str) -> Result<(), Error> {
 }
 
 pub(super) async fn complete(
-    model: &str,
+    model: &ModelValue,
     prompt: &str,
     schema: &Value,
     http: &Arc<dyn Transport>,
     env: &Env,
     timeout: Duration,
 ) -> Result<Value, Error> {
-    if model.starts_with(PREFIX) {
-        return call(&target(model)?, prompt, schema, http, env, timeout).await;
+    let selector = model.value.as_str();
+    let mimic = selector.starts_with(PREFIX);
+    if let Some(choice) = &model.choice {
+        if mimic && choice.model.contains(':') {
+            return Err(model_failed(format!(
+                "{WATCHERS_MODEL} {selector:?}: the Mimic Messages route cannot use a literal colon model ID"
+            )));
+        }
+        check_encoded_choice(env, choice).await.map_err(|err| {
+            model_failed(format!("{WATCHERS_MODEL} {selector:?}: {}", err.message()))
+        })?;
     }
-    check_model(model)?;
+    if mimic {
+        return call(&target(selector)?, prompt, schema, http, env, timeout).await;
+    }
+    check_model(selector)?;
     super::native::call(model, prompt, schema, env, timeout).await
 }
 

@@ -53,6 +53,51 @@ async fn models_lists_every_page_with_the_bearer_key_and_the_limits_mimic_gives(
 }
 
 #[tokio::test]
+async fn chat_and_embedding_catalogs_select_disjoint_rows_across_pages() {
+    use crate::mimic::config::MimicConfig;
+    use overlord_core::http::HttpRoute;
+    use serde_json::json;
+
+    const MIMIC: &str = "https://mimic.test";
+    let env = Env::for_tests();
+    env.http_routes().serve(
+        MIMIC,
+        HttpRoute::from_fn(|request| {
+            let page = match request.uri().query() {
+                Some("limit=1000") => json!({
+                    "data": [{"id":"chat"}, {"id":"vendor/raw:v1", "dimensions":256}],
+                    "has_more":true, "last_id":"vendor/raw:v1",
+                }),
+                Some("limit=1000&after_id=vendor%2Fraw%3Av1") => json!({
+                    "data": [{"id":"zero", "dimensions":0}, {"id":"embed-2", "dimensions":512}],
+                }),
+                query => panic!("unexpected catalog query: {query:?}"),
+            };
+            http::Response::new(page.to_string().into_bytes())
+        }),
+    );
+    let gateway = Gateway::with(
+        MimicConfig {
+            url: MIMIC.to_owned(),
+            key: API_KEY.to_owned(),
+        },
+        &env,
+    )
+    .unwrap();
+    let chat = gateway.models().await.unwrap();
+    assert_eq!(
+        chat.iter()
+            .map(|model| model.id.as_str())
+            .collect::<Vec<_>>(),
+        ["chat", "zero"]
+    );
+    assert_eq!(
+        gateway.embedding_models().await.unwrap(),
+        ["vendor/raw:v1", "embed-2"]
+    );
+}
+
+#[tokio::test]
 async fn a_refused_key_a_missing_route_and_a_closed_port_each_have_their_words() {
     let fake = FakeAnthropic::start(&Env::for_tests());
     let dir = TempDir::new().unwrap();

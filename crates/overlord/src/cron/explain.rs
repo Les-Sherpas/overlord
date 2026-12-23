@@ -18,8 +18,8 @@ use super::describe::describe;
 use super::trigger::{format_paris_iso, trigger};
 use crate::config::stored::{SCHEDULES_MODEL, SCHEDULES_MODEL_DEFAULT};
 use crate::locks::lock;
-use crate::model::{OneShot, json_reply, model_failed};
-use crate::store::stored::stored_text;
+use crate::model::{OneShot, complete_stored, json_reply, model_failed};
+use crate::store::stored::model_value_of;
 use crate::store::workspaces::assert_workspace;
 
 /// How long the model may take to read one text.
@@ -49,16 +49,6 @@ pub struct CronExplain {
     pub words: String,
     /// The next fire times, ISO on the Europe/Paris clock.
     pub next: Vec<String>,
-}
-
-/// The model the workspace reads schedules with: its setting, else the cheap default.
-pub fn model_of(db: &Db, key: &str) -> Result<String, Error> {
-    let stored = stored_text(db, key, SCHEDULES_MODEL, SCHEDULES_MODEL_DEFAULT)?;
-    Ok(if stored.trim().is_empty() {
-        SCHEDULES_MODEL_DEFAULT.to_owned()
-    } else {
-        stored
-    })
 }
 
 /// The prompt asking the model for one crontab expression for `text`, read at `now` on the Paris clock.
@@ -146,14 +136,24 @@ pub async fn explain(
     if trigger(text).is_ok() {
         return preview(text, CronSource::Cron, now);
     }
-    let selector = {
+    let stored = {
         let db = lock(db);
         assert_workspace(&db, key)?;
-        model_of(&db, key)?
+        model_value_of(&db, key, SCHEDULES_MODEL)?
     };
-    let stdout = model
-        .complete(&selector, &prompt(text, now), MODEL_TIMEOUT, env)
-        .await?;
+    let selector = stored
+        .as_ref()
+        .filter(|stored| !stored.value.trim().is_empty())
+        .map_or(SCHEDULES_MODEL_DEFAULT, |stored| stored.value.as_str());
+    let stdout = complete_stored(
+        model,
+        selector,
+        stored.as_ref().and_then(|stored| stored.choice.as_ref()),
+        &prompt(text, now),
+        MODEL_TIMEOUT,
+        env,
+    )
+    .await?;
     let schedule = parse_answer(&stdout)?;
     preview(&schedule, CronSource::Model, now)
 }

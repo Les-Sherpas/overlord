@@ -24,9 +24,10 @@ use overlord_node_proto::{Body, EventBody, NodeId, SessionEvent, SessionFile, Se
 use tokio::sync::mpsc::error::TryRecvError;
 
 use super::{
-    Gathered, Launches, MOVES, MoveDeps, Moved, OnMove, Place, Target, move_session, out_of_turn,
-    replica_path, stop_and_copy_transcript,
+    Gathered, Launches, MOVES, MoveDeps, Moved, OnMove, Place, PreparedLaunch, Target,
+    move_session, out_of_turn, replica_path, stop_and_copy_transcript,
 };
+use crate::future::BoxFuture;
 use crate::node::lease::{self, Holder};
 use crate::node::link::{CALL_WITHIN, Links};
 use crate::node::offline::{OfflineChoice, ParkReason};
@@ -74,16 +75,27 @@ impl Clock for Ticking {
 struct Script(Mutex<Vec<(String, String)>>, Mutex<Vec<(Place, String)>>);
 
 impl Launches for Script {
-    fn launch(&self, session: &str, on: &Place) -> Result<SpawnSpec, overlord_core::Error> {
+    fn prepare<'a>(&'a self, session: &'a str) -> BoxFuture<'a, PreparedLaunch> {
+        Box::pin(async move {
+            let mut spec = SpawnSpec::blank(session);
+            spec.label = Some(session.to_owned());
+            Ok(PreparedLaunch {
+                profile: Profile::Worker,
+                spec,
+            })
+        })
+    }
+
+    fn launch(&self, prepared: &PreparedLaunch, on: &Place) -> Result<SpawnSpec, Error> {
+        let session = prepared.spec.session.as_str();
         self.0
             .lock()
             .unwrap()
             .push((session.to_owned(), on.name().to_owned()));
-        let mut spec = SpawnSpec::blank(session);
-        spec.label = Some(session.to_owned());
+        let mut spec = prepared.spec.clone();
         spec.env = crate::bind::session_layer(
             session,
-            Some(Profile::Worker),
+            Some(prepared.profile),
             false,
             "/test/w",
             &format!("ovl_a_{session}"),
@@ -107,8 +119,12 @@ impl<F> Launches for HookedLaunch<F>
 where
     F: Fn(&Place, &mut SpawnSpec) -> Result<(), Error> + Send + Sync,
 {
-    fn launch(&self, session: &str, on: &Place) -> Result<SpawnSpec, Error> {
-        let mut spec = self.script.launch(session, on)?;
+    fn prepare<'a>(&'a self, session: &'a str) -> BoxFuture<'a, PreparedLaunch> {
+        self.script.prepare(session)
+    }
+
+    fn launch(&self, prepared: &PreparedLaunch, on: &Place) -> Result<SpawnSpec, Error> {
+        let mut spec = self.script.launch(prepared, on)?;
         (self.hook)(on, &mut spec)?;
         Ok(spec)
     }
@@ -124,8 +140,12 @@ struct FailingRetain {
 }
 
 impl Launches for FailingRetain {
-    fn launch(&self, session: &str, on: &Place) -> Result<SpawnSpec, Error> {
-        self.script.launch(session, on)
+    fn prepare<'a>(&'a self, session: &'a str) -> BoxFuture<'a, PreparedLaunch> {
+        self.script.prepare(session)
+    }
+
+    fn launch(&self, prepared: &PreparedLaunch, on: &Place) -> Result<SpawnSpec, Error> {
+        self.script.launch(prepared, on)
     }
 
     fn retain(&self, session: &str, _: &Place, _: &str) -> Result<(), Error> {
@@ -261,7 +281,8 @@ impl Rig {
         let rpc = &self.deps.rpc;
         rpc.place("S", name, REPLICA).await.unwrap();
         rpc.home("S", REPLICA, "S").await.unwrap();
-        let mut spec = self.launches.launch("S", &Place::Central).unwrap();
+        let prepared = self.launches.prepare("S").await.unwrap();
+        let mut spec = self.launches.launch(&prepared, &Place::Central).unwrap();
         self.launches.0.lock().unwrap().clear();
         spec.restore = Some(file.to_string_lossy().into_owned());
         rpc.start(&spec).await.unwrap();
@@ -950,7 +971,8 @@ async fn a_spawn_that_cannot_be_sent_restores_its_claims_stopped_status() {
         },
     );
     let (claim, _) = placement.claimed("S").unwrap();
-    let spec = rig.launches.launch("S", &Place::Central).unwrap();
+    let prepared = rig.launches.prepare("S").await.unwrap();
+    let spec = rig.launches.launch(&prepared, &Place::Central).unwrap();
 
     let err = RemoteBackend::new(Arc::clone(&rig.links))
         .start_claimed(&spec, claim)
@@ -1145,9 +1167,10 @@ async fn a_move_refused_a_node_transfer_stops_nothing_and_restarts_nothing() {
         .expect("the first move registers");
 
     let (claim, _) = rig.links.placed.claimed("S").unwrap();
+    let prepared = rig.launches.prepare("S").await.unwrap();
     let refused = stop_and_copy_transcript(
         &rig.deps,
-        "S",
+        &prepared,
         &place,
         REPLICA,
         &file.to_string_lossy(),

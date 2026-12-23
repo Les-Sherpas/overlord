@@ -17,6 +17,7 @@ use super::backend::{
 use super::protocol::{Foreground, StatusReply};
 use super::supervisor::Quiet;
 use super::watch::WatchCursor;
+use crate::session_files::session::SessionModel;
 use overlord_node_proto::session::{AskReply, ImageContent, SpawnSpec, StreamingBehavior};
 
 /// `inner`, with child IO operations spawned on `handle`'s runtime.
@@ -137,7 +138,7 @@ impl Backend for OnRuntime {
         model: &'a str,
         thinking: Option<&'a str>,
         role: Option<&'a str>,
-    ) -> BoxFuture<'a, ()> {
+    ) -> BoxFuture<'a, SessionModel> {
         let (inner, session, model, thinking, role) = (
             self.inner(),
             session.to_owned(),

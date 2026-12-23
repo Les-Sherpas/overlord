@@ -11,8 +11,9 @@ use crate::config::settings::{Writer, set_setting};
 use crate::config::stored::{WATCHERS_ENABLED, WATCHERS_MODEL, WATCHERS_MODEL_DEFAULT};
 use crate::daemon::Loop as _;
 use crate::rpc::BoxFuture;
+use crate::session_files::session::SessionModel;
 use crate::store::sessions::set_session_file;
-use crate::store::stored::store_value;
+use crate::store::stored::{store_value, store_value_with_choice};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::watcher::call::Transport;
 use crate::watcher::loop_::{OpenDb, WatcherLoop};
@@ -210,6 +211,23 @@ exec /bin/cat "$HOME/reply.json"
         std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
         world.env = world.env.with("OVERLORD_OMP", executable.to_string_lossy());
         world
+    }
+
+    fn with_picker(mut self, efforts: &Value) -> Self {
+        self.picker_efforts(efforts);
+        self.env = self.env.with(
+            crate::catalog::CATALOG_ENV,
+            self.dir.path().join("picker.json").to_string_lossy(),
+        );
+        self
+    }
+
+    fn picker_efforts(&self, efforts: &Value) {
+        std::fs::write(
+            self.dir.path().join("picker.json"),
+            json!({"efforts": efforts}).to_string(),
+        )
+        .unwrap();
     }
 
     fn native_reply(&self, status: u16, body: &Value) {
@@ -470,6 +488,122 @@ async fn saves_and_runs_the_selected_native_provider() {
         "Native model updated the ticket."
     );
     assert!(gateway.requests.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_stale_recorded_effort_does_not_run_either_watcher_route() {
+    for (world, model) in [
+        (World::native(), CODEX),
+        (World::new(), "mimic/vendor/model"),
+    ] {
+        let world = world.with_picker(&json!({(model): ["high"]}));
+        let gateway = Arc::new(Gateway::default());
+        let deps = world.deps(&gateway);
+        let choice = SessionModel {
+            model: model.to_owned(),
+            thinking: Some("high".to_owned()),
+        };
+        let selector = choice.label();
+        store_value_with_choice(&world.db, KEY, WATCHERS_MODEL, &selector, T0, Some(&choice))
+            .unwrap();
+
+        world.append("m1", "user", "Start.", "2026-12-01T12:00:00Z");
+        let tools = json!([native_tool("ticket_state", &input("Started.", 0.3))]);
+        let request_path = world.dir.path().join("request.json");
+        if model == CODEX {
+            world.native_reply(200, &native_answer(model, &tools));
+        }
+        world.tick(&deps, T0 + 10.0).await;
+        let before = world.row();
+        assert_eq!(before.error, None, "{model}");
+        assert_eq!(before.model.as_deref(), Some(selector.as_str()));
+        assert!(before.state.is_some());
+        assert!(before.cursor.is_some());
+        if model == CODEX {
+            std::fs::remove_file(&request_path).unwrap();
+            world.native_reply(200, &native_answer(&selector, &tools));
+        }
+        let http_calls = gateway.requests.lock().unwrap().len();
+
+        // The original model and effort are both still offered, but OMP would now
+        // interpret the same selector as a different, literal model.
+        world.picker_efforts(&json!({(model): ["high"], (selector.as_str()): []}));
+        world.append("m2", "assistant", "Still working.", "2026-12-01T12:00:01Z");
+        world.tick(&deps, T0 + 40.0).await;
+
+        assert!(!request_path.exists(), "{model}: no native inference");
+        assert_eq!(gateway.requests.lock().unwrap().len(), http_calls);
+        let after = world.row();
+        assert_eq!(after.state, before.state);
+        assert_eq!(after.session_file, before.session_file);
+        assert_eq!(after.cursor, before.cursor);
+        assert_eq!(after.model, before.model);
+        assert_eq!(after.last_ok_ts, before.last_ok_ts);
+        assert_eq!(after.failures, 1, "{model}");
+        assert_eq!(after.next_run_ts, Some(T0 + 100.0));
+        let error = after.error.unwrap();
+        assert!(
+            error.contains(WATCHERS_MODEL) && error.contains(selector.as_str()),
+            "{error}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_mimic_messages_route_does_not_turn_a_recorded_literal_id_into_effort() {
+    const MODEL: &str = "mimic/vendor/model:high";
+    let world = World::new().with_picker(&json!({(MODEL): []}));
+    let gateway = Arc::new(Gateway::default());
+    let deps = world.deps(&gateway);
+    let choice = SessionModel {
+        model: MODEL.to_owned(),
+        thinking: None,
+    };
+    store_value_with_choice(&world.db, KEY, WATCHERS_MODEL, MODEL, T0, Some(&choice)).unwrap();
+    world.append("m1", "user", "Start.", "2026-12-01T12:00:00Z");
+
+    world.tick(&deps, T0 + 10.0).await;
+    let refused = world.row();
+    assert!(gateway.requests.lock().unwrap().is_empty());
+    assert!(refused.error.unwrap().contains("literal colon model ID"));
+    assert_eq!(refused.state, None);
+    assert_eq!(refused.cursor, None);
+
+    // Updating via the legacy interface clears the witness. The same label
+    // resumes its original meaning and still runs without reading a picker.
+    std::fs::remove_file(world.dir.path().join("picker.json")).unwrap();
+    store_value(&world.db, KEY, WATCHERS_MODEL, MODEL, T0 + 20.0).unwrap();
+    world.tick(&deps, T0 + 70.0).await;
+    let requests = gateway.requests.lock().unwrap();
+    assert_eq!(requests[0]["body"]["model"], "vendor/model");
+    assert_eq!(requests[0]["body"]["output_config"]["effort"], "high");
+    assert!(world.state().is_some());
+}
+
+#[tokio::test]
+async fn native_reply_does_not_strip_a_recorded_literal_model_suffix() {
+    const MODEL: &str = "openrouter/vendor/model:high";
+    let world = World::native().with_picker(&json!({(MODEL): []}));
+    let gateway = Arc::new(Gateway::default());
+    let choice = SessionModel {
+        model: MODEL.to_owned(),
+        thinking: None,
+    };
+    store_value_with_choice(&world.db, KEY, WATCHERS_MODEL, MODEL, T0, Some(&choice)).unwrap();
+    world.append("m1", "user", "Start.", "2026-12-01T12:00:00Z");
+    let tools = json!([native_tool(
+        "ticket_state",
+        &input("Wrong native model.", 0.3)
+    )]);
+    world.native_reply(200, &native_answer("openrouter/vendor/model", &tools));
+
+    world.tick(&world.deps(&gateway), T0 + 10.0).await;
+
+    let row = world.row();
+    assert!(row.error.unwrap().contains("different model"));
+    assert_eq!(row.state, None);
+    assert_eq!(row.cursor, None);
+    assert_eq!(row.last_ok_ts, None);
 }
 
 #[tokio::test]

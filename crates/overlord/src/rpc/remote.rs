@@ -43,6 +43,7 @@ use crate::node::approval::{command_problem, why_problem};
 use crate::node::link::{Links, LiveNode};
 use crate::node::offline::{OfflineChoice, Parked};
 use crate::node::placed::{AfterStop, PlacedView, PlacementCall, PlacementId, asleep_or_revoked};
+use crate::session_files::session::SessionModel;
 
 /// How long a `stop` lets the node wait for the session's turn to end before it kills the child.
 pub const STOP_DEADLINE_SECS: u32 = 60;
@@ -573,7 +574,7 @@ impl Backend for RemoteBackend {
         _model: &'a str,
         _thinking: Option<&'a str>,
         _role: Option<&'a str>,
-    ) -> BoxFuture<'a, ()> {
+    ) -> BoxFuture<'a, SessionModel> {
         Box::pin(async move { Err(no_frame(session, "switch its model")) })
     }
 
@@ -854,7 +855,7 @@ impl Backend for Routed {
         model: &'a str,
         thinking: Option<&'a str>,
         role: Option<&'a str>,
-    ) -> BoxFuture<'a, ()> {
+    ) -> BoxFuture<'a, SessionModel> {
         Box::pin(async move {
             self.of(session)
                 .await?

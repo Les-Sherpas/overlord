@@ -85,6 +85,19 @@ impl Fixture {
             world,
         }
     }
+
+    fn with_efforts(mut self, efforts: &Value) -> Self {
+        let catalog = self.world.root().join("restart-catalog.json");
+        std::fs::write(&catalog, json!({ "efforts": efforts }).to_string()).unwrap();
+        self.swarm.models = Arc::new(CatalogModels {
+            env: self
+                .swarm
+                .env
+                .clone()
+                .with(crate::catalog::CATALOG_ENV, catalog.to_str().unwrap()),
+        });
+        self
+    }
 }
 
 fn session(db: &Db, name: &str, pane: Option<&str>) {
@@ -558,11 +571,13 @@ async fn close_home_never_closes_the_mains_and_says_what_happened() {
 #[tokio::test]
 async fn a_main_restart_on_its_conversation_stops_for_a_relaunch_never_for_good() {
     let original = "anthropic/claude-opus-5.5:low";
-    let live = "openai-codex/gpt-6.2-sol:persistent";
+    let live = "openai-codex/gpt-6.2-sol";
     let f = Fixture::new(|db| {
         crate::role_models::write_lead_selector(db, KEY, original, T0).unwrap();
-        crate::swarm::set_model::persist_model(db, KEY, "Lead", live).unwrap();
-    });
+        crate::store::sessions::write_model(db, KEY, "Lead", Some(live), Some("persistent"))
+            .unwrap();
+    })
+    .with_efforts(&json!({ (live): ["persistent"] }));
     let file = f.world.root().join("lead-session.jsonl");
     std::fs::write(&file, "{}\n").unwrap();
     let file = file.to_string_lossy().into_owned();
@@ -576,6 +591,7 @@ async fn a_main_restart_on_its_conversation_stops_for_a_relaunch_never_for_good(
     let spec = rpc.specs.last().unwrap();
     assert_eq!(spec["restore"], file);
     assert_eq!(spec["model"], live);
+    assert_eq!(spec["thinking"], "persistent");
     drop(rpc);
     assert_eq!(
         crate::role_models::lead_selector(&f.swarm.db(), KEY)
@@ -584,6 +600,35 @@ async fn a_main_restart_on_its_conversation_stops_for_a_relaunch_never_for_good(
         Some(original),
         "resuming with a live override does not change the workspace's Lead default",
     );
+}
+
+#[tokio::test]
+async fn a_main_resume_preserves_its_running_child_if_its_saved_literal_disappeared() {
+    let f = Fixture::new(|db| {
+        crate::store::sessions::write_model(db, KEY, "Lead", Some("p/m:high"), None).unwrap();
+    })
+    .with_efforts(&json!({ "p/m": ["high"] }));
+    let file = f.world.root().join("lead-session.jsonl");
+    std::fs::write(&file, "{}\n").unwrap();
+    let pid = {
+        let mut rpc = f.rpc.lock().unwrap();
+        let child = rpc.child("Lead");
+        child.session = Some(file.to_string_lossy().into_owned());
+        child.pid
+    };
+
+    let e = resume_main(&f.swarm, KEY, Resume::Restart)
+        .await
+        .unwrap_err();
+    assert!(
+        e.message().contains("unknown model 'p/m:high'"),
+        "{}",
+        e.message()
+    );
+    let rpc = f.rpc.lock().unwrap();
+    assert!(rpc.calls.is_empty(), "{:?}", rpc.calls);
+    assert_eq!(rpc.sessions["Lead"].pid, pid);
+    assert!(rpc.sessions["Lead"].running);
 }
 
 /// The `jobs` section: a `supervisor-pass` row prints `{cron, last_end, run}` (with `incidents`, since the supervisor

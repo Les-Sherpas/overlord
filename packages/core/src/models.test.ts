@@ -1,5 +1,27 @@
 import { describe, expect, it } from "vitest";
-import { modelName } from "./models";
+import { isModelSelectionAvailable, modelName, splitModelSelection } from "./models";
+
+describe("a catalog model selection", () => {
+  const model = "direct/example";
+  const literal = `${model}:high`;
+  const listed = [model, literal, "direct/fixed"];
+  const efforts = { [model]: ["persistent", "off"], [literal]: [], "direct/fixed": [] };
+
+  it("checks literal ids before considering effort suffixes", () => {
+    expect(splitModelSelection(literal, listed)).toEqual({ model: literal, effort: null });
+    expect(isModelSelectionAvailable(literal, listed, efforts)).toBe(true);
+  });
+
+  it.each([
+    ["direct/example:persistent", true],
+    ["direct/example:medium", false],
+    ["direct/fixed", true],
+    ["direct/fixed:off", false],
+    ["direct/removed:persistent", false],
+  ])("validates %s against its exact model's capabilities", (selector, available) => {
+    expect(isModelSelectionAvailable(selector, listed, efforts)).toBe(available);
+  });
+});
 
 describe("a model's name", () => {
   it("reads a person's name off the id's last part, its provider and level left out", () => {

@@ -3,12 +3,14 @@ import {
   deleteApiSettingsById,
   postApiSettingsByIdRemove,
   putApiSettingsById,
+  putApiSettingsByIdModel,
 } from "../client/sdk.gen";
+import type { SessionModel } from "../client/types.gen";
 import { invalidateSettings } from "./query";
 
 /** A write before it runs: a value, or the default given back. */
 export type SettingChange =
-  | { readonly unset: false; readonly value: string }
+  | { readonly unset: false; readonly value: string; readonly modelChoice?: SessionModel }
   | { readonly unset: true };
 
 /**
@@ -28,10 +30,12 @@ export function useWriteSetting(
   return useMutation({
     mutationFn: async (change: SettingChange) => {
       const target = { path: { id }, query: { project }, throwOnError: true } as const;
-      const { data } = change.unset
-        ? await deleteApiSettingsById(target)
-        : await putApiSettingsById({ ...target, body: { value: change.value } });
-      return data;
+      if (change.unset) {
+        return (await deleteApiSettingsById(target)).data;
+      }
+      return change.modelChoice === undefined
+        ? (await putApiSettingsById({ ...target, body: { value: change.value } })).data
+        : (await putApiSettingsByIdModel({ ...target, body: change.modelChoice })).data;
     },
     onMutate: callbacks.onMutate,
     onSuccess: async () => {

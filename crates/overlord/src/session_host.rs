@@ -112,6 +112,7 @@ pub struct Home {
 pub struct Launch {
     pub model: Option<String>,
     pub thinking: Option<String>,
+    pub model_exact: bool,
     /// Session file to resume, the same conversation continued.
     pub restore: Option<String>,
     /// Extra environment for the session process.
@@ -199,9 +200,13 @@ pub trait SessionHost: Send + Sync + std::fmt::Debug {
     /// home id → label.
     fn homes(&self) -> BoxFuture<'_, BTreeMap<String, String>>;
     /// Switch the agent running in `pane` to `want` in place, without restarting it.
-    fn switch_model<'a>(&'a self, pane: &'a str, want: &'a SessionModel) -> BoxFuture<'a, ()>;
-    /// The `provider/id` the agent of `pane` runs now, or `None` when the host cannot tell.
-    fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>> {
+    fn switch_model<'a>(
+        &'a self,
+        pane: &'a str,
+        want: &'a SessionModel,
+    ) -> BoxFuture<'a, SessionModel>;
+    /// The exact model and effort the agent of `pane` runs now, or `None` when the host cannot tell.
+    fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionModel>> {
         let _ = pane;
         Box::pin(async move { Ok(None) })
     }
@@ -385,6 +390,7 @@ impl SessionHost for RpcHost {
                 label: home.map(|(_, label)| label),
                 model,
                 thinking: launch.thinking.clone(),
+                model_exact: launch.model_exact,
                 restore: launch.restore.clone(),
                 fork: None,
             };
@@ -493,22 +499,32 @@ impl SessionHost for RpcHost {
         )
     }
 
-    /// The agent's `get_state`: the model the child runs, `provider/id`.
-    fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<String>> {
+    fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionModel>> {
         Box::pin(async move {
             let state = self.backend.command(pane, &AgentCommand::GetState).await?;
-            let model = state.get("model");
-            let part = |k: &str| model.and_then(|m| m.get(k)).and_then(|v| v.as_str());
-            Ok(part("provider")
-                .zip(part("id"))
-                .map(|(provider, id)| format!("{provider}/{id}")))
+            if state.get("model").is_none_or(serde_json::Value::is_null) {
+                return Ok(None);
+            }
+            crate::rpc::supervisor::state_selection(pane, &state).map(Some)
         })
     }
 
     /// The agent's `set_model` on the running child: same process, same turn, the session records the new model.
-    fn switch_model<'a>(&'a self, pane: &'a str, want: &'a SessionModel) -> BoxFuture<'a, ()> {
-        self.backend
-            .set_model(pane, &want.model, want.thinking.as_deref(), None)
+    fn switch_model<'a>(
+        &'a self,
+        pane: &'a str,
+        want: &'a SessionModel,
+    ) -> BoxFuture<'a, SessionModel> {
+        Box::pin(async move {
+            self.backend
+                .set_model(
+                    pane,
+                    &want.model,
+                    Some(want.thinking.as_deref().unwrap_or("inherit")),
+                    None,
+                )
+                .await
+        })
     }
 
     /// The agent's `compact` on the running child.

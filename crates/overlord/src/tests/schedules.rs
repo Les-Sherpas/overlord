@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use crate::catalog::CATALOG_ENV;
 use crate::config::stored::SCHEDULES_MODEL;
 use crate::cron::explain::{CronSource, explain};
 use crate::cron::index::{CronRowInput, add as cron_add};
@@ -15,7 +16,8 @@ use crate::cron::settings::cron_rows;
 use crate::cron::user::{self, Author, RepoLookup, SCHEDULE_ACTION, ScheduleChange, ScheduleDraft};
 use crate::model::{OneShot, model_failed};
 use crate::rpc::BoxFuture;
-use crate::store::stored::store_value;
+use crate::session_files::session::SessionModel;
+use crate::store::stored::{store_value, store_value_with_choice};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::tests::verb_support;
 use overlord_core::exec::{Call, Exec, Ran};
@@ -291,17 +293,14 @@ async fn english_words_are_read_by_the_workspace_s_schedules_model_and_previewed
     let fx = Fx::new();
     let selector = "openai-codex/gpt-6.2-sol:persistent";
     store_value(&fx.db(), KEY, SCHEDULES_MODEL, selector, T0).unwrap();
+    let env = fx.world.env.clone().with(
+        CATALOG_ENV,
+        fx.world.root().join("no-catalog.json").to_string_lossy(),
+    );
     let model = FakeModel::answering("```json\n{\"cron\": \"0 9 * * 1-5\"}\n```");
-    let out = explain(
-        &fx.db,
-        KEY,
-        "every weekday at 9am",
-        &model,
-        &fx.world.env,
-        T0,
-    )
-    .await
-    .unwrap();
+    let out = explain(&fx.db, KEY, "every weekday at 9am", &model, &env, T0)
+        .await
+        .unwrap();
     assert_eq!(
         (out.schedule.as_str(), out.source),
         ("0 9 * * 1-5", CronSource::Model)
@@ -316,6 +315,91 @@ async fn english_words_are_read_by_the_workspace_s_schedules_model_and_previewed
         asked[0].1
     );
     assert!(asked[0].1.contains("Europe/Paris"), "{}", asked[0].1);
+}
+
+#[tokio::test]
+async fn a_saved_schedules_choice_is_not_sent_after_the_picker_changes_its_meaning() {
+    const MODEL: &str = "openai-codex/test-model";
+    const SELECTOR: &str = "openai-codex/test-model:high";
+    const TEXT: &str = "every weekday at 9am";
+
+    let world = World::new();
+    let catalog = world.root().join("schedules-picker.json");
+    let list = |efforts| {
+        std::fs::write(&catalog, json!({ "efforts": efforts }).to_string()).unwrap();
+    };
+    let env = world
+        .env
+        .clone()
+        .with(CATALOG_ENV, catalog.to_string_lossy());
+    let db = overlord_db::testdb();
+    init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
+    store_value_with_choice(
+        &db,
+        KEY,
+        SCHEDULES_MODEL,
+        SELECTOR,
+        T0,
+        Some(&SessionModel {
+            model: MODEL.to_owned(),
+            thinking: Some("high".to_owned()),
+        }),
+    )
+    .unwrap();
+    let db = Mutex::new(db);
+    list(json!({ (MODEL): ["high"] }));
+    let model = FakeModel::answering("{\"cron\": \"0 9 * * 1-5\"}");
+    let out = explain(&db, KEY, TEXT, &model, &env, T0).await.unwrap();
+    assert_eq!(out.schedule, "0 9 * * 1-5");
+    assert_eq!(model.asked()[0].0, SELECTOR);
+
+    let model = FakeModel::answering("{\"cron\": \"0 9 * * 1-5\"}");
+    for efforts in [
+        json!({ (MODEL): ["high"], (SELECTOR): [] }),
+        json!({ (MODEL): ["low"] }),
+    ] {
+        list(efforts);
+        let err = explain(&db, KEY, TEXT, &model, &env, T0).await.unwrap_err();
+        assert!(matches!(err, Error::Refused { .. }), "{err}");
+        assert_eq!(model.asked(), Vec::<(String, String)>::new());
+    }
+}
+
+#[tokio::test]
+async fn schedule_explanation_never_calls_an_extension_model_through_the_bare_print_route() {
+    const MODEL: &str = "mimic/from-extension";
+    let world = World::new();
+    let catalog = world.root().join("schedules-picker.json");
+    std::fs::write(
+        &catalog,
+        json!({"efforts": {(MODEL): ["auto"]}, "bare_efforts": {}}).to_string(),
+    )
+    .unwrap();
+    let env = world
+        .env
+        .clone()
+        .with(CATALOG_ENV, catalog.to_string_lossy());
+    let db = overlord_db::testdb();
+    init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
+    let choice = SessionModel {
+        model: MODEL.to_owned(),
+        thinking: Some("auto".to_owned()),
+    };
+    store_value_with_choice(
+        &db,
+        KEY,
+        SCHEDULES_MODEL,
+        &choice.label(),
+        T0,
+        Some(&choice),
+    )
+    .unwrap();
+    let fake = FakeModel::answering(r#"{"cron":"0 9 * * *"}"#);
+    let error = explain(&Mutex::new(db), KEY, "every day at 9am", &fake, &env, T0)
+        .await
+        .unwrap_err();
+    assert!(error.message().contains(MODEL), "{error}");
+    assert_eq!(fake.asked(), Vec::<(String, String)>::new());
 }
 
 #[tokio::test]

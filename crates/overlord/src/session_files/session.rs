@@ -9,12 +9,19 @@ use std::path::Path;
 
 use overlord_core::Error;
 use overlord_core::state::iso_millis;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use utoipa::ToSchema;
 
 /// What the agent runs for a selector: a `model_change`'s `provider/id`, and a `thinking_level_change`'s level.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct SessionModel {
+    /// The exact provider-qualified model ID, including any literal colon.
     pub model: String,
+    /// The exact effort, or `null` to leave it to the agent.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    #[schema(required = true)]
     pub thinking: Option<String>,
 }
 

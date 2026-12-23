@@ -7,7 +7,8 @@
 import type { Preflight, WorkspaceListing } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
 import { NO_VOCAB } from "@overlord/api/vocab";
-import { modelName } from "@overlord/core/models";
+import { levelWord } from "@overlord/core/chat/thinking";
+import { levelOf, modelName } from "@overlord/core/models";
 import { useSetupForm } from "@overlord/core/setup/form";
 import { MIMIC_AUTO } from "@overlord/core/setup/model";
 import { useSetupPage } from "@overlord/core/setup/page";
@@ -74,24 +75,25 @@ function Part({
 /** What the bar under the form says while nothing is running: what is left, else what the button will do. */
 function Summary({
   blocker,
+  effort,
   name,
   model,
 }: {
   readonly blocker: string | null;
+  readonly effort: string | null;
   readonly name: string;
   readonly model: string | null;
 }) {
   if (blocker !== null || model === null) {
     return <>{blocker ?? "Choose an AI model to continue."}</>;
   }
+  const label = model === MIMIC_AUTO ? "Mimic" : levelOf(model) === "" ? modelName(model) : model;
   return (
     <>
       Creates <strong className="font-semibold text-foreground">{name.trim()}</strong> and starts
       its {word(NO_VOCAB, "main-session")} on{" "}
-      <strong className="font-semibold text-foreground">
-        {model === MIMIC_AUTO ? "Mimic" : modelName(model)}
-      </strong>
-      .
+      <strong className="font-semibold text-foreground">{label}</strong>
+      {effort === null ? "" : ` at ${levelWord(effort)} effort`}.
     </>
   );
 }
@@ -145,8 +147,11 @@ function SetupForm({
         }
       >
         <ModelPart
+          effort={form.effort}
           model={model}
+          modelError={form.modelError}
           models={form.models}
+          onDraftChange={form.setModelPending}
           onModel={form.setPicked}
           project={project}
           query={check}
@@ -225,7 +230,7 @@ function SetupForm({
               </>
             ) : (
               <span>
-                <Summary blocker={blocker} model={model} name={name} />
+                <Summary blocker={blocker} effort={form.effort} model={model} name={name} />
               </span>
             )}
           </p>

@@ -467,7 +467,13 @@ export function history(sealed: Sealed): string {
 /** Model rows that use their own backend default, not the main session's model, when empty. */
 const OWN_DEFAULT: Readonly<Record<string, true>> = {
   "footprint.model": true,
+  "memory.api-model": true,
   "model.fallback": true,
+  "models.default": true,
+  "navigator.model": true,
+  "replies.model": true,
+  "schedules.model": true,
+  "scout.model": true,
   "watchers.model": true,
 };
 

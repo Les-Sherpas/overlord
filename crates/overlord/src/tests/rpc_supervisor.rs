@@ -13,6 +13,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::os::unix::process::ExitStatusExt as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -43,7 +44,7 @@ use support::{
     supervisor, until_logged,
 };
 use tokio::io::{AsyncReadExt as _, DuplexStream};
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 
 fn clock() -> FakeClock {
     FakeClock::new(T0)
@@ -1132,9 +1133,9 @@ async fn load_stored_drops_and_logs_a_session_whose_row_is_gone_and_never_starts
         )]
     );
     // Only the live entry holds an entry: the dropped one starts no child even when resumed by name.
-    sup.resume(&to_start);
+    sup.resume(&to_start).await;
     until_argvs(&fake, 1).await;
-    sup.resume(&["GhostAgent".to_owned()]);
+    sup.resume(&["GhostAgent".to_owned()]).await;
     assert_eq!(argvs(&fake).len(), 1);
     sup.shutdown().await;
 }
@@ -1171,9 +1172,9 @@ async fn load_stored_starts_one_child_for_two_entries_naming_one_row() {
         )]
     );
     // One child, whichever entry the load kept, and a resume of the dropped name starts nothing.
-    sup.resume(&to_start);
+    sup.resume(&to_start).await;
     until_argvs(&fake, 1).await;
-    sup.resume(&["SharedAgent".to_owned()]);
+    sup.resume(&["SharedAgent".to_owned()]).await;
     assert_eq!(argvs(&fake).len(), 1);
     sup.shutdown().await;
 }
@@ -1210,8 +1211,8 @@ async fn load_stored_keeps_an_entry_whose_row_cannot_be_read_and_still_starts_on
             ),
         ]
     );
-    sup.resume(&to_start);
-    sup.resume(&["SharedAgent".to_owned()]);
+    sup.resume(&to_start).await;
+    sup.resume(&["SharedAgent".to_owned()]).await;
     until_argvs(&fake, 1).await;
     assert_eq!(argvs(&fake).len(), 1);
     sup.shutdown().await;
@@ -1485,16 +1486,22 @@ async fn a_crash_restart_keeps_the_exact_active_model_and_effort_of_a_live_switc
     // When the base model takes high effort, joining it to the model would wrongly select its literal sibling.
     for (model, model_id, effort, role) in [
         ("prov/m2", "m2", "high", "default"),
-        ("prov/m2:high", "m2:high", "low", "smol"),
+        ("prov/m2:high", "m2:high", "auto", "smol"),
     ] {
-        let fake = Fake::new();
+        let fake = Fake::new().with_picker(&json!({
+            "prov/m2": ["high"],
+            "prov/m2:high": ["auto"],
+        }));
         let clock = clock();
         let (sup, _, mut exits) = supervisor(&fake, &clock, |_| {});
         sup.start(&spec(&fake)).await.unwrap();
         let pid = pid_of(&sup).await;
-        sup.set_model(SESSION, model, Some(effort), Some(role))
+        let applied = sup
+            .set_model(SESSION, model, Some(effort), Some(role))
             .await
             .unwrap();
+        assert_eq!(applied.model, model);
+        assert_eq!(applied.thinking.as_deref(), Some(effort));
         assert_eq!(pid_of(&sup).await, pid);
         let commands = recorded(&fake);
         let sent: Vec<_> = commands
@@ -1522,14 +1529,177 @@ async fn a_crash_restart_keeps_the_exact_active_model_and_effort_of_a_live_switc
     }
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn overlapping_ticks_do_not_discover_the_same_restart_twice() {
+    let fake = Fake::new().with_picker(&json!({ "prov/m2:high": ["high"] }));
+    let clock = clock();
+    let armed = Arc::new(AtomicBool::new(false));
+    let discoveries = Arc::new(AtomicUsize::new(0));
+    let reached = Arc::new(Notify::new());
+    let (release, gate) = std::sync::mpsc::channel();
+    let gate = Mutex::new(gate);
+    let records: SessionRecords = {
+        let armed = Arc::clone(&armed);
+        let discoveries = Arc::clone(&discoveries);
+        let reached = Arc::clone(&reached);
+        Arc::new(move |_| {
+            if armed.load(Ordering::Acquire) && discoveries.fetch_add(1, Ordering::Relaxed) == 0 {
+                reached.notify_one();
+                gate.lock().unwrap().recv().unwrap();
+            }
+            Ok(None)
+        })
+    };
+    let (sup, _, mut exits) = supervisor(&fake, &clock, |options| options.records = Some(records));
+    sup.start(&spec(&fake)).await.unwrap();
+    sup.set_model(SESSION, "prov/m2:high", Some("high"), None)
+        .await
+        .unwrap();
+    fake.kill(pid_of(&sup).await, Signal::KILL);
+    exits.next().await;
+    clock.advance(ms(1000));
+    armed.store(true, Ordering::Release);
+    let first = tokio::spawn({
+        let sup = sup.clone();
+        async move { sup.tick().await }
+    });
+    reached.notified().await;
+    sup.tick().await;
+    let overlaps = discoveries.load(Ordering::Relaxed);
+    release.send(()).unwrap();
+    first.await.unwrap();
+
+    assert_eq!(overlaps, 1);
+    assert_eq!(argvs(&fake).len(), 2);
+    sup.stop(SESSION).await.unwrap();
+}
+
 #[tokio::test]
-async fn an_effort_only_switch_restores_auto_or_a_legacy_childs_fixed_effort_on_crash() {
+async fn manual_exact_start_checks_the_destination_picker_without_replacing_the_previous_spec() {
+    let literal = "prov/m2:high";
+    let fake = Fake::new().with_picker(&json!({ "prov/m2": ["high"] }));
+    let clock = clock();
+    let store = fake.root().join("session-host.json");
+    let (sup, logs, mut exits) = supervisor(&fake, &clock, |options| {
+        options.store = Some(store.clone());
+    });
+    let mut launch = spec(&fake);
+    sup.start(&launch).await.unwrap();
+    let prior = read_store(&store, &logs.log_fn())[SESSION].spec.clone();
+    fake.kill(pid_of(&sup).await, Signal::KILL);
+    exits.next().await;
+
+    launch.model = Some(literal.to_owned());
+    launch.model_exact = true;
+    let refused = sup.start(&launch).await.unwrap_err();
+    assert!(refused.message().contains(literal));
+    let status = sup.status(SESSION).await.unwrap().status.unwrap();
+    assert!(!status.running);
+    assert_eq!(status.failed, None);
+    assert_eq!(argvs(&fake).len(), 1);
+    assert_eq!(read_store(&store, &logs.log_fn())[SESSION].spec, prior);
+
+    clock.advance(ms(1000));
+    sup.tick().await;
+    assert!(sup.status(SESSION).await.unwrap().status.unwrap().ready);
+    assert_eq!(argvs(&fake).len(), 2);
+    sup.stop(SESSION).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_exact_start_stops_a_child_that_resolved_a_different_model_before_continuing() {
+    let literal = "prov/m2:high";
+    let fake = Fake::new()
+        .with_picker(&json!({ "prov/m2": ["high"], "prov/m2:high": [] }))
+        .with("FAKE_AGENT_LAUNCH_MODEL", "prov/m2")
+        .with("FAKE_AGENT_SETTLED", "false");
+    let clock = clock();
+    let (sup, _, mut exits) = supervisor(&fake, &clock, |_| {});
+    let mut launch = spec(&fake);
+    launch.restore = Some(fake.session_text());
+    launch.model = Some(literal.to_owned());
+    launch.model_exact = true;
+    let refused = sup.start(&launch).await.unwrap_err();
+    assert!(refused.message().contains("OMP started on"));
+    assert!(refused.message().contains(literal));
+    exits.next().await;
+    clock.advance(ms(60_000));
+    sup.tick().await;
+
+    let status = sup.status(SESSION).await.unwrap().status.unwrap();
+    assert!(!status.running);
+    assert!(status.failed.unwrap().contains(literal));
+    assert_eq!(argvs(&fake).len(), 1);
+    assert!(
+        !recorded(&fake)
+            .iter()
+            .any(|frame| matches!(frame["type"].as_str(), Some("resume" | "prompt")))
+    );
+}
+
+#[tokio::test]
+async fn a_removed_literal_live_selection_does_not_launch_as_a_base_with_effort() {
+    let literal = "prov/m2:high";
+    let fake = Fake::new().with_picker(&json!({ "prov/m2": ["high"], "prov/m2:high": [] }));
+    let clock = clock();
+    let store = fake.root().join("session-host.json");
+    let (before, logs, mut exits) = supervisor(&fake, &clock, |options| {
+        options.store = Some(store.clone());
+    });
+    before.start(&spec(&fake)).await.unwrap();
+    let selected = before
+        .set_model(SESSION, literal, Some("inherit"), None)
+        .await
+        .unwrap();
+    assert_eq!(selected.thinking, None);
+
+    fake.set_picker(&json!({ "prov/m2": ["high"] }));
+    fake.kill(pid_of(&before).await, Signal::KILL);
+    exits.next().await;
+    clock.advance(ms(1000));
+    before.tick().await;
+    clock.advance(ms(600_000));
+    before.tick().await;
+    let status = before.status(SESSION).await.unwrap().status.unwrap();
+    assert!(!status.running);
+    let unavailable = status.failed.unwrap();
+    assert!(unavailable.contains("saved model choice unavailable"));
+    assert!(unavailable.contains(literal));
+    assert_eq!(
+        logs.lines()
+            .iter()
+            .filter(|line| line.contains("saved model choice unavailable"))
+            .count(),
+        1,
+    );
+    let saved = read_store(&store, &logs.log_fn())[SESSION].spec.clone();
+    assert_eq!(saved.model.as_deref(), Some(literal));
+    assert_eq!(saved.thinking, None);
+    before.shutdown().await;
+
+    let (after, logs, _) = supervisor(&fake, &clock, |options| {
+        options.store = Some(store.clone());
+    });
+    let to_start = after.load_stored().await;
+    assert_eq!(to_start, [SESSION]);
+    after.resume(&to_start).await;
+    let status = after.status(SESSION).await.unwrap().status.unwrap();
+    assert!(!status.running);
+    assert_eq!(status.failed.as_deref(), Some(unavailable.as_str()));
+    assert_eq!(argvs(&fake).len(), 1);
+    assert_eq!(read_store(&store, &logs.log_fn())[SESSION].spec, saved);
+}
+
+#[tokio::test]
+async fn an_effort_only_switch_restores_the_saved_effort_only_if_the_child_confirms_it() {
     for (legacy, level, effective, restored) in [
         (false, "auto", Some("medium"), Some("auto")),
         (true, "high", Some("high"), Some("high")),
         (false, "inherit", None, None),
     ] {
-        let fake = Fake::new();
+        let fake = Fake::new().with_picker(&json!({
+            "openai-codex/gpt-6.1-terra:high": ["auto", "high", "low"],
+        }));
         let clock = clock();
         let (sup, _, mut exits) = supervisor(&fake, &clock, |o| {
             if legacy {
@@ -1567,7 +1737,20 @@ async fn an_effort_only_switch_restores_auto_or_a_legacy_childs_fixed_effort_on_
         };
         assert_eq!(after("--model"), Some(model), "{level}");
         assert_eq!(after("--thinking"), restored, "{level}");
-        sup.stop(SESSION).await.unwrap();
+        if legacy {
+            // Effective `high` is not proof of configured `high`.
+            exits.next().await;
+            let status = sup.status(SESSION).await.unwrap().status.unwrap();
+            assert!(!status.running);
+            assert!(
+                status
+                    .failed
+                    .unwrap()
+                    .contains("unreported configured effort")
+            );
+        } else {
+            sup.stop(SESSION).await.unwrap();
+        }
     }
 }
 
@@ -1600,6 +1783,21 @@ async fn switches_without_a_thinking_level_and_refuses_a_bare_id_or_a_session_wi
     assert!(switch.get("thinkingLevel").is_none());
     assert!(switch.get("role").is_none());
     assert!(!commands.iter().any(|e| e["type"] == "set_thinking_level"));
+}
+
+#[tokio::test]
+async fn an_acknowledged_switch_with_unreadable_state_is_not_a_known_refusal() {
+    let fake = Fake::new();
+    let (sup, _, _) = supervisor(&fake, &clock(), |_| {});
+    sup.start(&spec(&fake)).await.unwrap();
+    let failure = sup
+        .set_model(SESSION, "prov/ ", Some("high"), None)
+        .await
+        .unwrap_err();
+    assert!(matches!(failure, overlord_core::Error::Unanswered(_)));
+    let state = sup.command(SESSION, &AgentCommand::GetState).await.unwrap();
+    assert_eq!(state["model"]["id"], " ");
+    sup.stop(SESSION).await.unwrap();
 }
 
 // asks
@@ -2249,7 +2447,7 @@ async fn a_stored_session_whose_row_is_gone_is_not_resumed_and_its_entry_leaves_
     });
     let to_start = next.load_stored().await;
     assert!(to_start.is_empty(), "{to_start:?}");
-    next.resume(&to_start);
+    next.resume(&to_start).await;
     assert_eq!(argvs(&fake).len(), 1, "only the first start ran a child");
     assert!(!tmpdir.exists(), "its temp directory goes with its entry");
     assert!(

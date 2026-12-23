@@ -4,7 +4,11 @@ import { expect, fn, userEvent, waitFor, within } from "storybook/test";
 import { NEVER_ANSWERED, withPanel } from "../../../.storybook/app";
 import { ScheduleForm } from "./ScheduleForm";
 
-const MODELS = { models: ["mimic/claude-haiku-5-5", "mimic/claude-opus-5-5"], no_tool_choice: [] };
+const MODELS = {
+  efforts: { "mimic/claude-opus-5-5": ["steady", "deliberate"] },
+  models: ["mimic/claude-haiku-5-5", "mimic/claude-opus-5-5"],
+  no_tool_choice: [],
+};
 const EXPLAIN = "POST /api/schedules/explain";
 
 const meta = {
@@ -19,7 +23,7 @@ const meta = {
   decorators: [
     withPanel,
     (Story) => (
-      <div className="flex h-[46rem] w-96 flex-col border border-border bg-sidebar">
+      <div className="flex h-[46rem] w-full max-w-96 flex-col border border-border bg-sidebar">
         <Story />
       </div>
     ),
@@ -41,12 +45,25 @@ export const BlankDark: Story = { globals: { theme: "dark" } };
 export const Editing: Story = {
   args: {
     schedule: userSchedule({
-      model: "mimic/claude-opus-5-5",
+      model: "mimic/claude-opus-5-5:deliberate",
       name: "morning-digest",
       prompt: "Summarise yesterday's merged pull requests.",
       schedule: "0 8 * * 1-5",
       title: "Morning digest",
     }),
+  },
+};
+
+/** Edit: the role's override remains visible after a catalog update removed its effort. */
+export const RemovedEffort: Story = {
+  ...Editing,
+  parameters: {
+    api: {
+      "GET /api/models": {
+        ...MODELS,
+        efforts: { "mimic/claude-opus-5-5": ["steady"] },
+      },
+    },
   },
 };
 

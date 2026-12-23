@@ -326,7 +326,12 @@ function RolePage({
           <RoleAccess onSection={onSection} project={project} role={role} rows={rows} />
         </TabsContent>
         <TabsContent className="pt-3" value="model">
-          <RoleModel project={project} role={role} />
+          <RoleModel
+            key={role.role}
+            leadModel={roles.find((r) => r.role === "lead")?.model ?? null}
+            project={project}
+            role={role}
+          />
         </TabsContent>
         <TabsContent className="pt-3" value="final">
           {view === "final" ? (

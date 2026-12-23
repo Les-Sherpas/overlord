@@ -24,17 +24,19 @@ use super::stored::{
     AUTO_CLOSE_SETTING, CALLABLE_NUDGE_SETTING, CAPACITY_SCALE_IN, CHAT_NOTICES, CI_RED_SETTING,
     CI_STALE_AFTER_SETTING, DOCUMENTALIST_CLOSE_AFTER_IDLE_SETTING, FALLBACK_SETTING,
     FOOTPRINT_MODEL, INCIDENT_WINDOW_SETTING, LAVISH_KEEP_SETTING, MEMORY_API_MODEL,
-    MEMORY_BACKEND, MEMORY_EMBEDDER, MEMORY_RERANK, MEMORY_SESSIONS, NO_TURN_RED_SETTING,
-    NO_TURN_SETTING, PANEL_INTERVAL, PLACEMENT_LONG_TASK_SETTING, PLACEMENT_MIN_DISK_SETTING,
-    RESUME_SETTLE_POLL_SETTING, RESUME_SETTLE_SETTING, SPAWN_BACKOFF_SETTING,
-    STALL_ESCALATE_SETTING, STALL_HUNG_SESSION_SETTING, STALL_HUNG_SETTING, STALL_PROGRESS_SETTING,
-    STUCK_SETTING, StoredSpec, TICKET_TTL_SETTING, TITLES_ENABLED, TITLES_MODEL,
-    TOOL_CALL_GRACE_SETTING, USAGE_RESET, WATCHER_HISTORY_SETTING, WATCHERS_ENABLED,
-    WATCHERS_INTERVAL, WATCHERS_MODEL, forget_stored, stored_row, stored_spec, write_stored,
+    MEMORY_BACKEND, MEMORY_EMBEDDER, MEMORY_RERANK, MEMORY_SESSIONS, MODEL_CHOICE_SETTINGS,
+    NO_TURN_RED_SETTING, NO_TURN_SETTING, PANEL_INTERVAL, PLACEMENT_LONG_TASK_SETTING,
+    PLACEMENT_MIN_DISK_SETTING, RESUME_SETTLE_POLL_SETTING, RESUME_SETTLE_SETTING,
+    SPAWN_BACKOFF_SETTING, STALL_ESCALATE_SETTING, STALL_HUNG_SESSION_SETTING, STALL_HUNG_SETTING,
+    STALL_PROGRESS_SETTING, STUCK_SETTING, StoredSpec, TICKET_TTL_SETTING, TITLES_ENABLED,
+    TITLES_MODEL, TOOL_CALL_GRACE_SETTING, USAGE_RESET, WATCHER_HISTORY_SETTING, WATCHERS_ENABLED,
+    WATCHERS_INTERVAL, WATCHERS_MODEL, forget_stored, stored_row, stored_spec,
+    write_stored_with_choice,
 };
 use super::vocab_rows::{vocab_rows, vocab_term, write_vocab};
 use crate::cron::settings::cron_rows;
 use crate::profile::Profile;
+use crate::session_files::session::SessionModel;
 use crate::store::workspaces::read_workspace;
 use crate::vocab::{Say, TermId, Vocabulary, WordCase, vocabulary, word};
 
@@ -571,12 +573,12 @@ fn static_write(
     env: &Env,
     key: &str,
     id: &str,
-    value: &str,
+    (value, choice): (&str, Option<&SessionModel>),
     v: &Vocabulary,
     now: f64,
 ) -> Option<Result<(), Error>> {
     static_row(id).map(|row| match row {
-        StaticRow::Stored(spec) => write_stored(db, key, spec, value, v, now),
+        StaticRow::Stored(spec) => write_stored_with_choice(db, key, spec, value, v, now, choice),
         StaticRow::MimicKey => crate::mimic::config::write_key(env, value),
         StaticRow::VigieToken => crate::vigie::config::write_token(env, value),
         StaticRow::VigieWebhookKey => crate::vigie::config::write_webhook_key(env, value),
@@ -689,8 +691,26 @@ pub fn plan_set(
     now: f64,
     opts: &Writer<'_>,
 ) -> Result<Planned, Error> {
+    plan_set_with_model_choice(db, env, key, id, (value, None), now, opts)
+}
+
+/// Plan a write with an exact model choice already validated against the setting's execution route.
+pub(crate) fn plan_set_with_model_choice(
+    db: &Db,
+    env: &Env,
+    key: &str,
+    id: &str,
+    (value, choice): (&str, Option<&SessionModel>),
+    now: f64,
+    opts: &Writer<'_>,
+) -> Result<Planned, Error> {
+    if choice.is_some() && !MODEL_CHOICE_SETTINGS.contains(&id) {
+        return Err(Error::refused(format!(
+            "{id} does not store an exact model choice"
+        )));
+    }
     let v = vocabulary(db, key)?;
-    if let Some(written) = static_write(db, env, key, id, value, &v, now) {
+    if let Some(written) = static_write(db, env, key, id, (value, choice), &v, now) {
         written?;
         announce_section(db, env, key, id, now)?;
     } else {

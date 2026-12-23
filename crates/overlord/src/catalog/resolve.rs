@@ -1,16 +1,8 @@
 //! How a selector names a catalog model, and the thinking levels a model serves. Not fuzzy: Overlord validates every
 //! stored model with this rule.
 
-use super::{Catalog, CatalogError};
+use super::CatalogError;
 use crate::model::thinking::ThinkingLevel;
-
-/// The catalog model a selector names, and the level its suffix names.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Resolved {
-    pub provider: String,
-    pub id: String,
-    pub level: Option<String>,
-}
 
 /// `selector` trimmed, a leading `omniroute/` stripped, its `:level` suffix split: the `provider/id` text before the
 /// level, and the level. The provider is the text before the first `/`; a `:suffix` after the last `/` is a level only
@@ -81,10 +73,12 @@ pub fn resolve_key<'a, 's>(
 }
 
 fn effort<'s>(suffix: &'s str, levels: &[String]) -> Option<&'s str> {
+    if levels.iter().any(|name| name == suffix) {
+        return Some(suffix);
+    }
     match ThinkingLevel::parse(suffix) {
-        Some(ThinkingLevel::Persistent) if !levels.iter().any(|level| level == suffix) => None,
+        Some(ThinkingLevel::Persistent) | None => None,
         Some(level) => Some(level.name()),
-        None => levels.iter().any(|name| name == suffix).then_some(suffix),
     }
 }
 
@@ -126,32 +120,4 @@ fn find_key<'a>(
             keys: ambiguous,
         })
     }
-}
-
-/// The catalog model `selector` names ([`resolve_key`]), and the level it names; an empty selector is the catalog's
-/// first listed model.
-pub fn resolve(catalog: &Catalog, selector: &str) -> Result<Resolved, CatalogError> {
-    let (entry, level) = if selector.trim().is_empty() {
-        (catalog.entries.first().ok_or(CatalogError::NoModel)?, None)
-    } else {
-        let keys: Vec<String> = catalog.keys().collect();
-        let entries = keys
-            .iter()
-            .zip(&catalog.entries)
-            .map(|(key, entry)| (key.as_str(), entry.thinking.as_slice()));
-        let (key, level) = resolve_key(entries, selector)?;
-        let entry = keys
-            .iter()
-            .position(|k| k == key)
-            .and_then(|at| catalog.entries.get(at))
-            .ok_or_else(|| CatalogError::Unknown {
-                selector: selector.to_owned(),
-            })?;
-        (entry, level)
-    };
-    Ok(Resolved {
-        provider: entry.provider.clone(),
-        id: entry.id.clone(),
-        level: level.map(str::to_owned),
-    })
 }

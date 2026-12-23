@@ -272,12 +272,12 @@ impl Hosting {
 
     /// Relaunch the loaded sessions on their session files (`--resume`; an interrupted turn continues) and start the
     /// restart tick. overlordd calls it once its API listens; a second call relaunches nothing.
-    pub fn resume(&self) {
+    pub async fn resume(&self) {
         let sessions = std::mem::take(&mut *lock(&self.to_resume));
         if !sessions.is_empty() {
             (self.log)(&format!("overlordd: resuming {}", sessions.join(", ")));
         }
-        self.supervisor.resume(&sessions);
+        self.supervisor.resume(&sessions).await;
         let mut tick = lock(&self.tick);
         if tick.is_none() {
             *tick = Some(spawn_tick(self.supervisor.clone(), Arc::clone(&self.clock)));

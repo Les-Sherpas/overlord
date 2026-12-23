@@ -12,7 +12,7 @@ export function passes(p: Preflight, id: "session-host" | "models"): boolean {
   return p.checks.find((c) => c.id === id)?.ok === true;
 }
 
-/** Use the picked model if it is still available, otherwise the first available model in OMP's order. */
+/** Use the first model in OMP's order until the owner picks one. Keep that pick visible if the catalog changes. */
 export function modelFor(
   p: Preflight | undefined,
   listed: readonly string[] | undefined,
@@ -21,5 +21,5 @@ export function modelFor(
   if (p === undefined || !passes(p, "models")) {
     return null;
   }
-  return picked !== null && listed?.includes(picked) ? picked : (listed?.[0] ?? null);
+  return picked ?? listed?.[0] ?? null;
 }

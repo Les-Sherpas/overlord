@@ -26,7 +26,7 @@ use crate::merge::attach::repo_auth;
 use crate::model::{json_reply, model_failed};
 use crate::omp::{Contained, contained, omp_not_found, omp_program};
 use crate::profile::Profile;
-use crate::role_models::launch_choice;
+use crate::role_models::RoleLaunch;
 use crate::rpc::backend::BoxFuture;
 use crate::session_files::session::SessionModel;
 use crate::swarm::Swarm;
@@ -68,7 +68,14 @@ impl HeadReviewer for OmpReviewer {
     fn review<'a>(&'a self, s: &'a Swarm, ask: &'a ReviewAsk) -> BoxFuture<'a, Verdict> {
         Box::pin(async move {
             let auth = repo_auth(&s.db, &self.exec, &s.github, &ask.key, &ask.repo).await?;
-            let model = launch_choice(&s.db(), &ask.key, Profile::Worker)?;
+            let launch = RoleLaunch::read(&s.db(), &ask.key, Profile::Worker)?;
+            let (model, exact) = launch.launch_with_provenance(&s.env).await?;
+            if exact && let Some(choice) = &model {
+                let picker = crate::catalog::load_bare_picker_catalog(&s.env)
+                    .await
+                    .map_err(|why| Error::refused(why.to_string()))?;
+                crate::swarm::models::check_choice_in_picker(&picker, choice)?;
+            }
             let dir = tempfile::Builder::new()
                 .prefix("overlord-review-")
                 .tempdir_in(s.env.tmpdir())

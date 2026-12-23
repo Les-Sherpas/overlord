@@ -5,7 +5,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { postApiSetupModelsMimic, postApiWorkspaces } from "../client/sdk.gen";
-import type { Preflight } from "../client/types.gen";
+import type { CreateWorkspaceBody, Preflight } from "../client/types.gen";
 import { modelsQuery } from "../models";
 import { workspacesQuery } from "../shell/query";
 import { preflightQuery } from "./query";
@@ -51,7 +51,7 @@ export function useCreateWorkspace(
 ) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: async (body: { readonly model: string; readonly name: string }) =>
+    mutationFn: async (body: CreateWorkspaceBody) =>
       (await postApiWorkspaces({ body, query: { project }, throwOnError: true })).data,
     mutationKey: CREATE_WORKSPACE_KEY,
     onError: async (e) => callbacks.onRefused(e, await recordedAfterRefusal(queryClient, project)),

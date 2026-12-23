@@ -329,7 +329,18 @@ async fn a_refused_notice_leaves_that_session_owed_and_never_stops_the_next_one(
 
 #[tokio::test]
 async fn a_plain_shell_gets_its_agent_started_on_the_new_brief_when_the_caller_says_so() {
-    let f = Fixture::new();
+    let mut f = Fixture::new();
+    let catalog = f.world.root().join("rebrief-catalog.json");
+    std::fs::write(
+        &catalog,
+        r#"{"efforts":{"openai-codex/gpt-6.2-sol":["high"]}}"#,
+    )
+    .unwrap();
+    f.swarm.env = f
+        .swarm
+        .env
+        .clone()
+        .with(crate::catalog::CATALOG_ENV, catalog.to_str().unwrap());
     let selector = "openai-codex/gpt-6.2-sol:high";
     crate::role_models::write_lead_selector(&f.swarm.db(), KEY, selector, T0).unwrap();
     stale(&session(&f, "Ann", true, true));
@@ -340,8 +351,33 @@ async fn a_plain_shell_gets_its_agent_started_on_the_new_brief_when_the_caller_s
     assert!(rpc.calls.iter().any(|c| c == "start Ann"));
     assert_eq!(rpc.specs[0]["model"], "openai-codex/gpt-6.2-sol");
     assert_eq!(rpc.specs[0]["thinking"], "high");
+    assert_eq!(rpc.specs[0]["model_exact"], true);
     drop(rpc);
     assert!(f.notice("Ann").is_none());
+}
+
+#[tokio::test]
+async fn rebrief_does_not_start_a_shell_on_a_missing_literal_model_as_an_effort_selector() {
+    let mut f = Fixture::new();
+    let catalog = f.world.root().join("rebrief-catalog.json");
+    std::fs::write(&catalog, r#"{"efforts":{"p/m":["high"]}}"#).unwrap();
+    f.swarm.models = Arc::new(CatalogModels {
+        env: f
+            .swarm
+            .env
+            .clone()
+            .with(crate::catalog::CATALOG_ENV, catalog.to_str().unwrap()),
+    });
+    stale(&session(&f, "Ann", true, true));
+    crate::store::sessions::write_model(&f.swarm.db(), KEY, "Ann", Some("p/m:high"), None).unwrap();
+
+    let e = rebrief_held(&f.swarm, KEY, true).await.unwrap_err();
+    assert!(
+        e.message().contains("unknown model 'p/m:high'"),
+        "{}",
+        e.message()
+    );
+    assert!(f.rpc.lock().unwrap().specs.is_empty());
 }
 
 #[tokio::test]

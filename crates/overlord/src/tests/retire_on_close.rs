@@ -641,7 +641,7 @@ impl SessionHost for UnclosedHome {
         unexpected_host_call()
     }
 
-    fn switch_model<'a>(&'a self, _: &'a str, _: &'a SessionModel) -> BoxFuture<'a, ()> {
+    fn switch_model<'a>(&'a self, _: &'a str, _: &'a SessionModel) -> BoxFuture<'a, SessionModel> {
         unexpected_host_call()
     }
 

@@ -1,4 +1,5 @@
 import type { SchedulesList, Snapshot, UserSchedule } from "@overlord/api/client/types.gen";
+import { modelsQuery } from "@overlord/api/models";
 import { schedulesQuery } from "@overlord/api/schedules";
 import { snapshotQuery } from "@overlord/api/snapshot";
 import { type Call, type Routes, serve } from "@overlord/api/testing/fakeOverlordd";
@@ -19,7 +20,7 @@ import {
   createRouter,
   RouterProvider,
 } from "@tanstack/react-router";
-import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -147,10 +148,16 @@ function Harness({
   );
 }
 
+const MODELS = {
+  efforts: { "mimic/claude-haiku-5-5": ["steady", "deliberate"], "example/plain": [] },
+  models: ["mimic/claude-haiku-5-5", "example/plain"],
+  no_tool_choice: [],
+};
+
 function serveSchedules(routes: Routes = {}): Call[] {
   window.localStorage.clear();
   const calls = serve({
-    "GET /api/models": () => ({ models: ["mimic/claude-haiku-5-5"], no_tool_choice: [] }),
+    "GET /api/models": () => MODELS,
     "DELETE /api/schedules/:name": ({ params }) => ({ removed: params.name }),
     "POST /api/schedules": ({ body }) => ({ ...DIGEST, ...(body as object), name: "new-one" }),
     "POST /api/schedules/:name/pause": () => PAUSED,
@@ -167,10 +174,10 @@ function serveSchedules(routes: Routes = {}): Call[] {
   return calls;
 }
 
-function renderSchedules(setup: Setup = {}, routes?: Routes): Call[] {
+function renderSchedules(setup: Setup = {}, routes?: Routes, client = new QueryClient()): Call[] {
   const calls = serveSchedules(routes);
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <SidebarProvider>
         <Harness {...setup} />
       </SidebarProvider>
@@ -363,6 +370,58 @@ describe("a user schedule's panel", () => {
     expect(within(reopened).getByLabelText("Title")).toHaveProperty("value", DIGEST.title);
   });
 
+  it("keeps an unconfirmed model change and blocks Save when returning to its dock tab", async () => {
+    const user = userEvent.setup();
+    const model = "mimic/claude-haiku-5-5:steady";
+    const { calls } = await renderDockedSchedules({
+      schedules: [{ ...DIGEST, model }, PAUSED],
+      shown: "user:morning-digest",
+    });
+    let panel = await screen.findByRole("tabpanel", { name: DIGEST.title });
+    await user.click(within(panel).getByRole("button", { name: "Edit" }));
+    const choosePlain = async () => {
+      await user.click(within(panel).getByRole("combobox", { name: "Model" }));
+      await user.click(await screen.findByRole("option", { name: /example\/plain/u }));
+    };
+
+    await user.click(within(panel).getByRole("button", { name: "Explain" }));
+    const save = within(panel).getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveProperty("disabled", false));
+    await choosePlain();
+    expect(save).toHaveProperty("disabled", true);
+
+    await user.click(within(row(PAUSED.title)).getByRole("link", { name: PAUSED.title }));
+    await screen.findByRole("tabpanel", { name: PAUSED.title });
+    await user.click(screen.getByRole("tab", { name: DIGEST.title }));
+
+    panel = await screen.findByRole("tabpanel", { name: DIGEST.title });
+    expect(within(panel).getByRole("combobox", { name: "Model" })).toHaveProperty(
+      "title",
+      "example/plain",
+    );
+    expect(within(panel).getByText("Effort “steady” is unavailable for this model.")).toBeTruthy();
+    expect(within(panel).getByText("Finish choosing the model and effort.")).toBeTruthy();
+    expect(within(panel).getByRole("button", { name: "Save" })).toHaveProperty("disabled", true);
+    await user.click(within(panel).getByLabelText("Title"));
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+
+    await user.click(within(panel).getByRole("button", { name: "Cancel model change" }));
+    expect(within(panel).getByRole("button", { name: "Save" })).toHaveProperty("disabled", false);
+
+    await choosePlain();
+    await user.click(screen.getByRole("tab", { name: PAUSED.title }));
+    await user.click(await closeOfTab(DIGEST.title, `Close ${DIGEST.title} (Delete)`));
+    await user.click(within(row(DIGEST.title)).getByRole("link", { name: DIGEST.title }));
+    panel = await screen.findByRole("tabpanel", { name: DIGEST.title });
+    await user.click(within(panel).getByRole("button", { name: "Edit" }));
+    expect(within(panel).queryByRole("button", { name: "Cancel model change" })).toBeNull();
+    expect(within(panel).getByRole("combobox", { name: "Model" })).toHaveProperty(
+      "title",
+      "mimic/claude-haiku-5-5",
+    );
+  });
+
   it("closes a live schedule's editor when a delayed deletion reaches the list", async () => {
     const user = userEvent.setup();
     const refresh = holdResponse<SchedulesList>();
@@ -398,6 +457,37 @@ describe("a user schedule's panel", () => {
     expect(screen.queryByLabelText("Title")).toBeNull();
   });
 
+  it("keeps a removed stored effort when saving the title after canceling a model change", async () => {
+    const user = userEvent.setup();
+    const model = "mimic/claude-haiku-5-5:retired";
+    const schedule = { ...DIGEST, model };
+    const calls = renderSchedules(
+      { schedules: [schedule], shown: "user:morning-digest" },
+      { "PUT /api/schedules/:name": () => ({ ...schedule, title: `${DIGEST.title} revised` }) },
+    );
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    expect(await screen.findByText("Effort “retired” is unavailable for this model.")).toBeTruthy();
+    await user.type(screen.getByLabelText("Title"), " revised");
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveProperty("disabled", false));
+    await user.click(screen.getByRole("combobox", { name: "Model" }));
+    await user.click(await screen.findByRole("option", { name: /example\/plain/u }));
+    expect(save).toHaveProperty("disabled", true);
+    await user.click(screen.getByLabelText("Title"));
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+
+    await user.click(screen.getByRole("button", { name: "Cancel model change" }));
+    await user.click(save);
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "PUT")?.body).toMatchObject({
+        model,
+        title: `${DIGEST.title} revised`,
+      }),
+    );
+  });
+
   it("keeps a newer edit when an older save succeeds", async () => {
     const user = userEvent.setup();
     const { finish, pending } = holdResponse();
@@ -424,6 +514,30 @@ describe("a user schedule's panel", () => {
       "value",
       `${DIGEST.title} first and second`,
     );
+  });
+
+  it("keeps a model change started while an earlier save was in flight", async () => {
+    const user = userEvent.setup();
+    const { finish, pending } = holdResponse();
+    const schedule = { ...DIGEST, model: "mimic/claude-haiku-5-5:steady" };
+    const calls = renderSchedules(
+      { schedules: [schedule], shown: "user:morning-digest" },
+      { "PUT /api/schedules/:name": () => pending },
+    );
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveProperty("disabled", false));
+    await user.click(save);
+    await waitFor(() => expect(calls.some((call) => call.method === "PUT")).toBe(true));
+
+    await user.click(screen.getByRole("combobox", { name: "Model" }));
+    await user.click(await screen.findByRole("option", { name: /example\/plain/u }));
+    finish(schedule);
+    const saved = await screen.findByRole("button", { name: "Save" });
+    expect(saved).toHaveProperty("disabled", true);
+    await user.click(screen.getByRole("button", { name: "Cancel model change" }));
+    expect(saved).toHaveProperty("disabled", false);
   });
 
   it("does not interrupt the active editor when another tab finishes saving", async () => {
@@ -572,6 +686,98 @@ describe("the new schedule form", () => {
       schedule: "0 9 * * 1-5",
       title: "Digest",
     });
+  });
+
+  it("blocks a removed draft effort even when its label becomes a literal model ID", async () => {
+    const user = userEvent.setup();
+    const client = new QueryClient();
+    let catalog = MODELS;
+    const calls = renderSchedules({ shown: "new" }, { "GET /api/models": () => catalog }, client);
+    await fill(user);
+    await user.click(screen.getByRole("combobox", { name: "Model" }));
+    await user.click(await screen.findByRole("option", { name: /mimic\/claude-haiku-5-5/u }));
+    await user.click(screen.getByRole("combobox", { name: "Effort" }));
+    await user.click(await screen.findByRole("option", { name: "steady" }));
+    expect(
+      within(screen.getByRole("combobox", { name: "Effort" })).getByText("steady"),
+    ).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveProperty("disabled", false));
+    expect(
+      within(screen.getByRole("combobox", { name: "Effort" })).getByText("steady"),
+    ).toBeTruthy();
+    catalog = {
+      ...MODELS,
+      efforts: { ...MODELS.efforts, "mimic/claude-haiku-5-5": ["deliberate"] },
+      models: [...MODELS.models, "mimic/claude-haiku-5-5:steady"],
+    };
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: modelsQuery.queryKey });
+    });
+    expect(await screen.findByText("Effort “steady” is unavailable for this model.")).toBeTruthy();
+    await user.click(screen.getByLabelText("Title"));
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(save).toHaveProperty("disabled", true);
+    const form = save.closest("form");
+    if (form === null) {
+      throw new Error("Schedule editor unmounted instead of blocking save");
+    }
+    fireEvent.submit(form);
+    expect(calls.some((call) => call.path === "/api/schedules" && call.method === "POST")).toBe(
+      false,
+    );
+
+    await user.click(screen.getByRole("combobox", { name: "Effort" }));
+    await user.click(await screen.findByRole("option", { name: "deliberate" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() =>
+      expect(
+        calls.find((call) => call.path === "/api/schedules" && call.method === "POST")?.body,
+      ).toMatchObject({
+        model: "mimic/claude-haiku-5-5:deliberate",
+        modelChoice: { model: "mimic/claude-haiku-5-5", thinking: "deliberate" },
+      }),
+    );
+  });
+
+  it("keeps a saved literal model distinct from the effort revealed when it disappears", async () => {
+    const user = userEvent.setup();
+    const client = new QueryClient();
+    const literal = "mimic/claude-haiku-5-5:steady";
+    const schedule = { ...DIGEST, model: literal, modelChoice: { model: literal, thinking: null } };
+    let catalog = { ...MODELS, models: [...MODELS.models, literal] };
+    const calls = renderSchedules(
+      { schedules: [schedule], shown: "user:morning-digest" },
+      {
+        "GET /api/models": () => catalog,
+        "PUT /api/schedules/:name": () => ({ ...schedule, title: `${DIGEST.title} revised` }),
+      },
+      client,
+    );
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await waitFor(() => expect(client.getQueryData(modelsQuery.queryKey)).toEqual(catalog));
+    catalog = MODELS;
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: modelsQuery.queryKey });
+    });
+    expect(
+      await screen.findByText(
+        `Saved model “${literal}” is no longer listed. Search to replace it.`,
+      ),
+    ).toBeTruthy();
+    await user.type(screen.getByLabelText("Title"), " revised");
+    await user.click(screen.getByRole("button", { name: "Explain" }));
+    const save = screen.getByRole("button", { name: "Save" });
+    await waitFor(() => expect(save).toHaveProperty("disabled", false));
+    await user.click(save);
+    await waitFor(() =>
+      expect(calls.find((call) => call.method === "PUT")?.body).toMatchObject({
+        model: literal,
+        modelChoice: { model: literal, thinking: null },
+        title: `${DIGEST.title} revised`,
+      }),
+    );
   });
 
   it("updates the newly created schedule instead of creating it again after more typing", async () => {

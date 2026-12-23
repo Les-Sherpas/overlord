@@ -38,6 +38,7 @@ use crate::store::overrides::{drop_override, override_of};
 use crate::store::sessions::{find_session, set_session_file, write_model};
 use crate::swarm::brief::session_prompt_path;
 use crate::swarm::panes::{brief_dir, session_home};
+use crate::swarm::set_model::lock_model;
 
 /// The most files `GET /files` answers.
 const MAX_FILES: usize = 50;
@@ -285,13 +286,14 @@ async fn picker_row(
     rpc: &dyn Backend,
     session: &str,
     selector: &str,
+    role: Option<&str>,
 ) -> Result<Option<Value>, Error> {
     let (provider, id) = selector
         .split_once('/')
         .filter(|(provider, id)| !provider.is_empty() && !id.is_empty())
         .ok_or_else(|| Error::refused(format!("model {}: expect provider/id", repr(selector))))?;
     let command = AgentCommand::GetModelPicker {
-        query: Some(selector.to_owned()),
+        query: Some(role.map_or_else(|| selector.to_owned(), |role| format!("@{role}"))),
         limit: Some(500),
     };
     let data = rpc.command(session, &command).await?;
@@ -299,7 +301,14 @@ async fn picker_row(
     Ok(picker.rows.into_iter().find(|row| {
         row.get("provider").and_then(Value::as_str) == Some(provider)
             && row.get("id").and_then(Value::as_str) == Some(id)
+            && row.get("role").and_then(Value::as_str) == role
     }))
+}
+
+fn picker_offers(row: &Value, effort: &str) -> bool {
+    row.get("thinking")
+        .and_then(Value::as_array)
+        .is_some_and(|levels| levels.iter().any(|level| level.as_str() == Some(effort)))
 }
 
 /// A whole selector can be an exact id containing `:` or an id with an `:effort` suffix, in that order.
@@ -308,22 +317,21 @@ async fn selector_from_text<'s>(
     session: &str,
     text: &'s str,
 ) -> Result<(&'s str, Option<&'s str>), Error> {
-    if picker_row(rpc, session, text).await?.is_some() {
+    if picker_row(rpc, session, text, None).await?.is_some() {
         return Ok((text, None));
     }
     if let Some((id, suffix)) = text.rsplit_once(':')
         && !suffix.is_empty()
         && !suffix.contains('/')
         && id.split_once('/').is_some_and(|(_, id)| !id.is_empty())
-        && let Some(row) = picker_row(rpc, session, id).await?
+        && let Some(row) = picker_row(rpc, session, id, None).await?
     {
-        let effort = ThinkingLevel::parse(suffix).map_or(suffix, |level| level.name());
-        if matches!(effort, "auto" | "inherit" | "off")
-            || row
-                .get("thinking")
-                .and_then(Value::as_array)
-                .is_some_and(|levels| levels.iter().any(|level| level.as_str() == Some(effort)))
-        {
+        let effort = if picker_offers(&row, suffix) {
+            suffix
+        } else {
+            ThinkingLevel::parse(suffix).map_or(suffix, |level| level.name())
+        };
+        if effort == "inherit" || picker_offers(&row, effort) {
             return Ok((id, Some(effort)));
         }
         return Err(Error::refused(format!(
@@ -412,35 +420,57 @@ async fn session_model(
         return Err(Error::NotFound(format!("no session {}", repr(&name))).into());
     };
     refuse_bearer_to_main(&call.deps, &rec.name, &call.caller())?;
-    let (picked, thinking) = if let Some(text) = body
+    let _guard = lock_model(&call.deps.env, &rec.workspace, &rec.name).await?;
+    let selector = body
         .model
         .as_deref()
         .map(str::trim)
-        .filter(|m| !m.is_empty())
-    {
+        .filter(|m| !m.is_empty());
+    let (picked, thinking) = if let Some(text) = selector {
         let (model, effort) = selector_from_text(call.deps.rpc.as_ref(), &rec.name, text).await?;
         (Cow::Borrowed(model), effort)
     } else {
         let (model, effort) = selector_from_row(&body)?;
         (Cow::Owned(model), effort)
     };
-    call.deps
+    let role = body.role.as_deref();
+    if role.is_some() || (selector.is_none() && thinking.is_some()) {
+        // A picker can outlive a provider sign-out or a reconfigured quick role,
+        // including a role with no explicit effort. Check its exact live association.
+        let row = picker_row(call.deps.rpc.as_ref(), &rec.name, &picked, role).await?;
+        let valid = row.as_ref().is_some_and(|row| {
+            if role.is_some() {
+                row.get("thinkingLevel").and_then(Value::as_str) == thinking
+            } else {
+                thinking.is_some_and(|level| level == "inherit" || picker_offers(row, level))
+            }
+        });
+        if !valid {
+            return Err(Error::refused(format!(
+                "model {} no longer offers the selected effort or quick role",
+                repr(&picked)
+            ))
+            .into());
+        }
+    }
+    let applied = call
+        .deps
         .rpc
-        .set_model(&rec.name, &picked, thinking, body.role.as_deref())
+        .set_model(&rec.name, &picked, thinking, role)
         .await?;
     let db = call.deps.db();
     write_model(
         &db,
         &rec.workspace,
         &rec.name,
-        Some(&picked),
-        thinking.filter(|level| *level != "inherit"),
+        Some(&applied.model),
+        applied.thinking.as_deref(),
     )?;
     // A model picked by hand ends any temporary provider fallback.
     drop_override(&db, &rec.workspace, &rec.name)?;
-    let stored = match thinking {
-        Some(level) => format!("{picked}:{level}"),
-        None => picked.into_owned(),
+    let stored = match applied.thinking {
+        Some(level) => format!("{}:{level}", applied.model),
+        None => applied.model,
     };
     Ok(ok(schema::ModelSet {
         session: rec.name,
@@ -514,6 +544,7 @@ async fn set_thinking(
     let Some(rec) = find_session(&call.deps.db(), &name, project.as_deref())? else {
         return Err(Error::NotFound(format!("no session {}", repr(&name))).into());
     };
+    let _guard = lock_model(&call.deps.env, &rec.workspace, &rec.name).await?;
     let command = AgentCommand::SetThinkingLevel {
         level: wire_name(&body.level),
     };

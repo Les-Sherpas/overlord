@@ -8,20 +8,23 @@ use serde_json::{Value, json};
 use super::call::{MAX_TOKENS, STATE_TOOL};
 use crate::config::stored::WATCHERS_MODEL;
 use crate::model::{gateway, model_failed};
+use crate::store::stored::ModelValue;
 
 // Some providers reject a configurable output-token limit. Independently bound the state we accept.
 const MAX_ARGUMENT_BYTES: usize = 32 * 1024;
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 
 pub(super) async fn call(
-    model: &str,
+    model: &ModelValue,
     prompt: &str,
     schema: &Value,
     env: &Env,
     timeout: Duration,
 ) -> Result<Value, Error> {
+    let selector = model.value.as_str();
+    let exact = model.choice.as_ref().map(|choice| choice.model.as_str());
     let body = json!({
-        "model": model,
+        "model": selector,
         "input": prompt,
         "max_output_tokens": MAX_TOKENS,
         "tool_choice": "auto",
@@ -43,9 +46,9 @@ pub(super) async fn call(
         MAX_OUTPUT_BYTES,
     )
     .await
-    .and_then(|reply| reply.completed(model))
+    .and_then(|reply| reply.completed(selector, exact))
     .and_then(|body| tool_input(&body))
-    .map_err(|why| model_failed(format!("{WATCHERS_MODEL} {model:?}: {why}")))
+    .map_err(|why| model_failed(format!("{WATCHERS_MODEL} {selector:?}: {why}")))
 }
 
 fn tool_input(body: &Value) -> Result<Value, String> {

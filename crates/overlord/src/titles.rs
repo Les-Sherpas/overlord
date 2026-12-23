@@ -21,9 +21,9 @@ use tokio::sync::Semaphore;
 
 use crate::config::stored::{TITLES_ENABLED, TITLES_MODEL, TITLES_MODEL_DEFAULT, stored_value};
 use crate::locks::lock;
-use crate::model::{OneShot, json_reply, model_failed};
+use crate::model::{OneShot, complete_stored, json_reply, model_failed};
 use crate::prompts;
-use crate::store::stored::stored_text;
+use crate::store::stored::model_value_of;
 
 /// The prompt a batch renders.
 pub const PROMPT: &str = "chat-titles";
@@ -84,16 +84,6 @@ impl Wanted {
 /// Whether the workspace titles its chats with a model (`navigator.titles`, on by default).
 pub fn enabled(db: &Db, key: &str) -> Result<bool, Error> {
     Ok(stored_value(db, key, TITLES_ENABLED)? == "on")
-}
-
-/// The model the row names, else the cheap default.
-pub fn model_of(db: &Db, key: &str) -> Result<String, Error> {
-    let stored = stored_text(db, key, TITLES_MODEL, TITLES_MODEL_DEFAULT)?;
-    Ok(if stored.is_empty() {
-        TITLES_MODEL_DEFAULT.to_owned()
-    } else {
-        stored
-    })
 }
 
 /// The titles the table holds for `wanted`, by entry key.
@@ -306,21 +296,33 @@ impl Titler {
         key: &str,
         batch: &[Wanted],
     ) -> Result<HashSet<usize>, Error> {
-        let (model, template) = {
+        let (stored, template) = {
             let db = lock(db);
-            (model_of(&db, key)?, prompts::effective(&db, PROMPT)?)
+            (
+                model_value_of(&db, key, TITLES_MODEL)?,
+                prompts::effective(&db, PROMPT)?,
+            )
         };
+        let model = stored
+            .as_ref()
+            .filter(|stored| !stored.value.is_empty())
+            .map_or(TITLES_MODEL_DEFAULT, |stored| stored.value.as_str());
         let text = prompt(&template, batch, None)?;
-        let stdout = self
-            .model
-            .complete(&model, &text, MODEL_TIMEOUT, &self.env)
-            .await?;
+        let stdout = complete_stored(
+            &*self.model,
+            model,
+            stored.as_ref().and_then(|stored| stored.choice.as_ref()),
+            &text,
+            MODEL_TIMEOUT,
+            &self.env,
+        )
+        .await?;
         let titles = parse_reply(&stdout, batch.len())?;
         let now = self.clock.now();
         let db = lock(db);
         for (at, title) in &titles {
             if let Some(w) = batch.get(*at) {
-                record(&db, &w.hash(), title, &model, now)?;
+                record(&db, &w.hash(), title, model, now)?;
             }
         }
         Ok(titles.into_keys().collect())
