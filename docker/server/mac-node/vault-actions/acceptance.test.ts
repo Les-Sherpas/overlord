@@ -25,8 +25,9 @@ import {
   type DatabaseProfile,
   type DatabaseRecovery,
   DatabaseWorkflow,
+  databaseTarget,
 } from "./database.ts";
-import { VaultJournal } from "./journal.ts";
+import { databaseMutationKey, VaultJournal } from "./journal.ts";
 import { ItemRef, SecretHandle } from "./local.ts";
 import {
   NativeApprovals,
@@ -190,6 +191,8 @@ it("inspect → private save → one verified host-row rotation → separately a
 
     let savedItem: Item | undefined;
     let issuedShare: ItemShareParams | undefined;
+    let beforeProviderRead: (() => void) | undefined;
+    let shareCalls = 0;
     let viewed = false;
     const app: OnePasswordSdk = {
       items: {
@@ -226,6 +229,7 @@ it("inspect → private save → one verified host-row rotation → separately a
           if (id !== vault.vaultId || item !== itemId || !savedItem) {
             return Promise.reject(new Error("missing synthetic item"));
           }
+          beforeProviderRead?.();
           return Promise.resolve(savedItem);
         },
         create(input): Promise<Item> {
@@ -264,6 +268,7 @@ it("inspect → private save → one verified host-row rotation → separately a
               mailbox === inbox ? [{ type: "Email", parameters: { email: mailbox } }] : [],
             ),
           create(item, _policy, params) {
+            shareCalls += 1;
             expect(savedItem).toBe(item);
             expect(issuedShare).toBeUndefined();
             events.push("link_created");
@@ -489,6 +494,74 @@ it("inspect → private save → one verified host-row rotation → separately a
       expireAfter: ItemShareDuration.OneHour,
       oneTimeOnly: true,
     });
+
+    const nextRotation = request("rotate_database", "9");
+    const reissuedShare = request("share_recipient", "a");
+    const spare = ItemRef.onePassword(vault, "e".repeat(26));
+    if (!spare) {
+      throw new Error("fixture staged item ref malformed");
+    }
+    const nextSnapshot = { ref: spare, revision: 1 };
+    const nextTarget = databaseTarget("rotate_database", profile, {
+      ...recovery,
+      snapshot: nextSnapshot,
+    });
+    if (!nextTarget) {
+      throw new Error("fixture next rotation scope malformed");
+    }
+    let finalReads = 0;
+    beforeProviderRead = () => {
+      finalReads += 1;
+      if (finalReads === 2) {
+        const newer = journal.reserve(nextRotation, caller, {
+          targetDigest: nextTarget.digest,
+          mutationKey: databaseMutationKey(endpoint.serverId, target.user, target.host),
+        });
+        if ("outcome" in newer || newer.dispatch(nextSnapshot)) {
+          throw new Error("fixture could not dispatch the newer rotation");
+        }
+        newer.finish({ state: "unknown" });
+      }
+    };
+    expect(
+      await run(reissuedShare, shareRecipientPlan(reissuedShare, adapter, destination)),
+    ).toMatchObject({ outcome: { state: "refused", code: "scope_revoked" } });
+    expect(finalReads).toBe(2);
+    expect(shareCalls).toBe(1);
+
+    const ordinaryVault = { ...vault, vaultId: "o".repeat(26) };
+    let ordinaryCreates = 0;
+    const relabeledAdapter = new OnePasswordAdapter(
+      {
+        items: {
+          ...app.items,
+          list() {
+            journal.pinPrivateRecoveryVault(ordinaryVault);
+            return Promise.resolve([]);
+          },
+          create() {
+            ordinaryCreates += 1;
+            return Promise.reject(new Error("a late private-vault transition should not write"));
+          },
+        },
+      },
+      {
+        vault: ordinaryVault,
+        purpose: "ordinary",
+        checkBlacklist: () => Promise.resolve("clear"),
+      },
+    );
+    expect(
+      await run(
+        request("save_new", "b"),
+        saveNewPlan(relabeledAdapter, draft, {
+          kind: "owner_input",
+          read: () => Promise.resolve(encoder.encode(dbaPassword)),
+        }),
+      ),
+    ).toMatchObject({ outcome: { state: "refused" } });
+    expect(ordinaryCreates).toBe(0);
+
     function redeem(verifiedMailbox: string): boolean {
       if (
         viewed ||

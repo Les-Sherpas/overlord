@@ -231,6 +231,30 @@ it("only exact approved reconciliation changes a save-title block from unknown t
   });
 });
 
+it("an adapter-confirmed pre-call refusal keeps its receipt without poisoning the share target", async () => {
+  await temporaryJournal((_path, open) => {
+    const first = request(22, "share_recipient");
+    const chosen = {
+      targetDigest: "a".repeat(64),
+      mutationKey: shareMutationKey(snapshot, "refused-share@example.test"),
+    };
+    const journal = open();
+    const execution = operation(journal.reserve(first, caller, chosen));
+    expect(execution.dispatch()).toBeUndefined();
+    expect(execution.refuseUnattempted("stale_snapshot").outcome).toEqual({
+      state: "refused",
+      code: "stale_snapshot",
+    });
+    const reopened = open();
+    expect(reopened.status(first, caller)?.outcome).toEqual({
+      state: "refused",
+      code: "stale_snapshot",
+    });
+    const next = operation(reopened.reserve(request(23, "share_recipient"), caller, chosen));
+    expect(next.dispatch()).toBeUndefined();
+  });
+});
+
 it("share creation survives an interruption and transport uncertainty keeps a separate logical lock", async () => {
   await temporaryJournal((path, open) => {
     const journal = open();

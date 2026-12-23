@@ -72,6 +72,8 @@ export interface JournalOperation {
   readonly mutationKey: MutationKey | undefined;
   dispatch(stagedSnapshot?: ItemSnapshot): Refusal | undefined;
   finish(outcome: JournalEnd): Receipt;
+  /** Release a dispatch reservation only with an adapter-confirmed pre-call refusal. */
+  refuseUnattempted(code: Refusal): Receipt;
   confirmInspection(fingerprint: string): Receipt;
   confirmSave(snapshot: ItemSnapshot, recoveryBinding?: string): Receipt;
   confirmRotation(snapshot: ItemSnapshot, handoffPlanDigest: string): Receipt;
@@ -707,6 +709,23 @@ export class VaultJournal {
               .run(state, detail, this.#enrollment, id, phase).changes,
           );
           return state === "unknown" ? unknown(request) : receipt(request, outcome);
+        }),
+      refuseUnattempted: (code: Refusal) =>
+        finalize(() => {
+          if (
+            !isRefusal(code) ||
+            (request.action !== "save_new" && request.action !== "share_recipient")
+          ) {
+            throw new Error("invalid unattempted mutation refusal");
+          }
+          assertChanged(
+            this.#db
+              .query(`UPDATE operations SET phase = 'finished', outcome = 'refused', detail = ?
+                WHERE enrollment = ? AND operation = ? AND phase = 'dispatched'`)
+              .run(code, this.#enrollment, id).changes,
+          );
+          release();
+          return refused(request, code);
         }),
       confirmInspection: (fingerprint: string) =>
         finalize(() => {

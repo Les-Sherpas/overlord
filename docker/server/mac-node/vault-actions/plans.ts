@@ -139,26 +139,31 @@ export function saveNewPlan(
         operation.finish({ state: "refused", code: "recovery_not_confirmed" });
         return;
       }
+      const saveLive = (): boolean =>
+        lease.valid() &&
+        (recovery
+          ? recoveryDatabaseKey(recovery) === recoveryBinding
+          : !journal.isPrivateRecoveryVault(vault));
+      const authorization = { ...lease, valid: saveLive };
       const bytes =
         source.kind === "private_recovery" ? recoveryPassword() : await source.read(lease);
-      const secret = bytes && SecretHandle.create(bytes, lease, "save");
+      const secret = bytes && SecretHandle.create(bytes, authorization, "save");
       if (!secret) {
-        operation.finish({ state: "refused", code: lease.failure() ?? "invalid_selection" });
+        operation.finish({
+          state: "refused",
+          code: lease.failure() ?? (saveLive() ? "invalid_selection" : "scope_changed"),
+        });
         return;
       }
       let dispatched = false;
       let blocked: Refusal | undefined;
       const result = await adapter.saveNew({
-        authorization: lease,
+        authorization,
         draft: exact,
         secret,
         ...recoveryOption,
         checkpoint(stage): Promise<boolean> {
-          if (
-            stage !== "save" ||
-            !lease.valid() ||
-            (recovery && recoveryDatabaseKey(recovery) !== recoveryBinding)
-          ) {
+          if (stage !== "save" || !saveLive()) {
             return Promise.resolve(false);
           }
           blocked = operation.dispatch();
@@ -169,7 +174,11 @@ export function saveNewPlan(
       if ("snapshot" in result) {
         operation.confirmSave(result.snapshot, recoveryBinding);
       } else if (dispatched) {
-        operation.finish({ state: "unknown" });
+        if (result.outcome.state === "refused") {
+          operation.refuseUnattempted(result.outcome.code);
+        } else {
+          operation.finish({ state: "unknown" });
+        }
       } else {
         operation.finish({
           state: "refused",
@@ -182,6 +191,9 @@ export function saveNewPlan(
     async reconcileSave(lease, journal) {
       if (lease.intent !== "reconcile_save" || lease.targetDigest !== target.digest) {
         return "scope_changed";
+      }
+      if (!recovery && journal.isPrivateRecoveryVault(vault)) {
+        return "recovery_not_confirmed";
       }
       const operationId = lease.request.operationId;
       const found = await adapter.reconcileSave({
@@ -366,13 +378,16 @@ export function shareRecipientPlan(
       let created = false;
       let attempted = false;
       let blocked: Refusal | undefined;
+      // The SDK adapter checks again after awaits, including the final item
+      // read. A newer durable DB dispatch invalidates the old password proof.
+      const handoffLive = (): boolean => lease.valid() && verifiedRotation(lease.caller, journal);
       const result = await adapter.shareRecipient({
-        authorization: lease,
+        authorization: { ...lease, valid: handoffLive },
         approval,
         checkpoint(stage): Promise<boolean> {
           switch (stage) {
             case "create_share": {
-              if (!(lease.valid() && verifiedRotation(lease.caller, journal))) {
+              if (!handoffLive()) {
                 return Promise.resolve(false);
               }
               blocked = operation.dispatch();
@@ -385,7 +400,7 @@ export function shareRecipientPlan(
               return Promise.resolve(true);
             }
             case "deliver": {
-              if (!(created && lease.valid() && verifiedRotation(lease.caller, journal))) {
+              if (!(created && handoffLive())) {
                 return Promise.resolve(false);
               }
               operation.beginShareDelivery();
@@ -403,7 +418,11 @@ export function shareRecipientPlan(
           attempted ? (evidence === "not_attempted" ? "unknown" : evidence) : "not_attempted",
         );
       } else if (dispatched) {
-        operation.finish({ state: "unknown" });
+        if (result.state === "refused") {
+          operation.refuseUnattempted(result.code);
+        } else {
+          operation.finish({ state: "unknown" });
+        }
       } else {
         operation.finish({
           state: "refused",
