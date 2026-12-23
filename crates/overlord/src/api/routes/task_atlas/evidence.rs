@@ -287,20 +287,19 @@ fn read_cards(db: &Db, projection: &mut Projection<'_>) -> Result<(), BuildError
         }
         let attached_ci = attached_ci_scope_fields(kind, name, derived, ci_detail);
         let target = if let Some(scope) = attached_ci {
-            if attached_ci_scope_superseded(db, projection.workspace(), scope)? {
-                continue;
-            }
-            // The evaluator looks up the attached link on this waiter. A slot on another ticket cannot
-            // make this record's head or PR destination readable, even if its fence is still current.
-            let (own_link, exact_destination) =
-                attached_target(db, projection.workspace(), slug, scope.0, target)?;
-            if !own_link {
+            // Authorize the exact owning link before checking workspace-wide scheduler state.
+            let Some(exact_destination) =
+                attached_target(db, projection.workspace(), slug, scope.0, target)?
+            else {
                 annotate_boundary(
                     projection,
                     slug,
                     AtlasAnnotationReason::UnavailableHold,
                     None,
                 )?;
+                continue;
+            };
+            if attached_ci_scope_superseded(db, projection.workspace(), scope)? {
                 continue;
             }
             target.filter(|_| exact_destination)
@@ -350,7 +349,7 @@ fn attached_target(
     slug: &str,
     slot: i64,
     target: Option<&str>,
-) -> Result<(bool, bool), BuildError> {
+) -> Result<Option<bool>, BuildError> {
     let pr = target.and_then(canonical_pull);
     let params = (
         workspace,
@@ -360,13 +359,13 @@ fn attached_target(
         pr.as_ref().map(|(_, number)| *number),
     );
     let mut statement = db.conn().prepare_cached(
-        "SELECT COALESCE(repo=lower(?4) AND pr=?5, 0) FROM task_links
-          WHERE workspace=?1 AND slug=?2 AND slot_no=?3 AND pr IS NOT NULL",
+        "SELECT COALESCE(l.repo=lower(?4) AND l.pr=?5, 0)
+           FROM task_links l JOIN merge_slot s
+             ON s.workspace=l.workspace AND s.slot_no=l.slot_no AND s.slug=l.slug
+                AND l.repo=lower(s.repo) AND l.pr=s.pr
+          WHERE l.workspace=?1 AND l.slug=?2 AND l.slot_no=?3",
     )?;
-    Ok(statement
-        .query_row(params, |row| Ok((true, row.get(0)?)))
-        .optional()?
-        .unwrap_or((false, false)))
+    Ok(statement.query_row(params, |row| row.get(0)).optional()?)
 }
 
 fn add_card(
@@ -745,7 +744,9 @@ static OUTBOX: LazyLock<String> = LazyLock::new(|| {
     format!(
     "SELECT w.slug, w.card_id, w.state,
         COALESCE(b.cleared_ts,d.resolved_ts) AS settled,
-        CASE WHEN length(CAST(COALESCE(b.outcome,d.outcome) AS BLOB))<=32
+        CASE WHEN substr(CAST(COALESCE(b.outcome,d.outcome) AS BLOB),1,9)=CAST('cleared: ' AS BLOB)
+             THEN 'cleared'
+             WHEN length(CAST(COALESCE(b.outcome,d.outcome) AS BLOB))<=32
              THEN COALESCE(b.outcome,d.outcome) END AS outcome,
         d.on_slug,
         COALESCE(b.name=?3, 0) AS ticket_watch,

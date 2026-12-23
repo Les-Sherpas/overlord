@@ -35,7 +35,7 @@ const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 #[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields)]
 struct AtlasScope {
-    /// Exact workspace key, never a project within the workspace or a host-wide fallback.
+    /// Exact workspace key, never a project within the workspace or a host-wide fallback; at most 1,024 UTF-16 code units.
     #[serde(deserialize_with = "extract::text::<_, 1, 1024>")]
     #[param(min_length = 1, max_length = 1024)]
     project: String,

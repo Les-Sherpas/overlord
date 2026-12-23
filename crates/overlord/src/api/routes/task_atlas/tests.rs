@@ -326,8 +326,8 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
         VALUES (?1,1,'example/widgets','main','owner','AtlasLead',42,?2,'preparing',?3,?3)", (KEY, HEAD, OLDER)).unwrap();
     db.conn()
         .execute(
-            "INSERT INTO task_links (workspace,link_id,slug,repo,pr,slot_no,state,how,seen_ts)
-        VALUES (?1,4,'owner','example/widgets',42,1,'open','recorded',?2)",
+            "INSERT INTO task_links (workspace,link_id,slug,repo,repo_id,pr,slot_no,state,how,seen_ts)
+        VALUES (?1,4,'owner','example/widgets',11,42,1,'open','recorded',?2)",
             (KEY, OLDER),
         )
         .unwrap();
@@ -356,27 +356,29 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
         1,
         "an existing queue SHA does not prove which PR it belongs to",
     );
-    let current_link = || {
-        task_link_checks::queue_link(&db, KEY, "example/widgets", 42)
-            .unwrap()
-            .unwrap()
-    };
-    let queue_on = |base, head| {
+    let owners = || task_link_checks::queue_links(&db, KEY).unwrap();
+    let queue_on = |base, head, repo_id| {
         task_link_checks::record_queue(
             &db,
             KEY,
-            &current_link(),
+            ("example/widgets", 42),
+            &owners()["example/widgets"][&42],
             QueueObservation {
                 base,
                 head,
                 candidate: QUEUE,
+                repo_id,
                 checks: &checks,
             },
             NOW,
         )
         .unwrap();
     };
-    queue_on("main", HEAD);
+    queue_on("main", HEAD, None);
+    assert_eq!(snapshot(&db, Visibility::OWNER), legacy);
+    queue_on("main", HEAD, Some(99));
+    assert_eq!(snapshot(&db, Visibility::OWNER), legacy);
+    queue_on("main", HEAD, Some(11));
     let branch = snapshot(&db, Visibility::OWNER);
     let links = branch["relationships"].as_array().unwrap();
     assert_eq!(links.len(), 2);
@@ -410,6 +412,7 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
     assert_eq!(mixed["topology_revision"], branch["topology_revision"]);
     task_link_checks::record(&db, KEY, 4, HEAD, &checks, NOW).unwrap();
 
+    let old_head = owners();
     db.conn()
         .execute(
             "UPDATE merge_slot SET head_sha=?2 WHERE workspace=?1 AND slot_no=1",
@@ -419,7 +422,27 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
     let moved = snapshot(&db, Visibility::OWNER);
     assert!(refs(&moved).is_null());
     assert_eq!(moved["topology_revision"], branch["topology_revision"]);
-    queue_on("main", OTHER_HEAD);
+    task_link_checks::record_queue(
+        &db,
+        KEY,
+        ("example/widgets", 42),
+        &old_head["example/widgets"][&42],
+        QueueObservation {
+            base: "main",
+            head: HEAD,
+            candidate: OTHER_HEAD,
+            repo_id: Some(11),
+            checks: &checks,
+        },
+        NOW,
+    )
+    .unwrap();
+    let retained = task_link_checks::trunk_of_tasks(&db, KEY, &["owner".to_owned()]).unwrap();
+    assert_eq!(
+        retained[&4][0].sha, QUEUE,
+        "a late old-head result cannot replace the last candidate"
+    );
+    queue_on("main", OTHER_HEAD, Some(11));
     assert_eq!(refs(&snapshot(&db, Visibility::OWNER))[0]["phase"], "queue");
 
     db.conn()
@@ -428,12 +451,12 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
             [KEY],
         )
         .unwrap();
-    queue_on("main", OTHER_HEAD);
+    queue_on("main", OTHER_HEAD, Some(11));
     assert!(
         refs(&snapshot(&db, Visibility::OWNER)).is_null(),
         "old base must not decorate a retargeted PR"
     );
-    queue_on("release", OTHER_HEAD);
+    queue_on("release", OTHER_HEAD, Some(11));
     assert_eq!(refs(&snapshot(&db, Visibility::OWNER))[0]["phase"], "queue");
 
     db.conn()
@@ -451,7 +474,7 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
         refs(&snapshot(&db, Visibility::OWNER)).is_null(),
         "a legacy writer cannot bless the same candidate"
     );
-    queue_on("release", OTHER_HEAD);
+    queue_on("release", OTHER_HEAD, Some(12));
     assert_eq!(refs(&snapshot(&db, Visibility::OWNER))[0]["phase"], "queue");
 
     db.conn()
@@ -504,8 +527,8 @@ fn an_orphan_queue_candidate_and_an_unrepresentable_link_id_do_not_acquire_ci_re
     }
     db.conn()
         .execute(
-            "INSERT INTO task_links (workspace,link_id,slug,repo,pr,state,how,seen_ts)
-          VALUES (?1,1,'old-owner','example/widgets',42,'open','recorded',?2)",
+            "INSERT INTO task_links (workspace,link_id,slug,repo,repo_id,pr,base,state,how,seen_ts)
+          VALUES (?1,1,'old-owner','example/widgets',11,42,'main','open','recorded',?2)",
             (KEY, OLDER),
         )
         .unwrap();
@@ -519,17 +542,19 @@ fn an_orphan_queue_candidate_and_an_unrepresentable_link_id_do_not_acquire_ci_re
         finished: None,
         queued: true,
     }];
-    let previous = task_link_checks::queue_link(&db, KEY, "example/widgets", 42)
-        .unwrap()
-        .unwrap();
+    task_link_checks::record(&db, KEY, 1, HEAD, &checks, NOW).unwrap();
+    let previous = task_link_checks::queue_links(&db, KEY).unwrap();
+    let previous = &previous["example/widgets"][&42];
     task_link_checks::record_queue(
         &db,
         KEY,
-        &previous,
+        ("example/widgets", 42),
+        previous,
         QueueObservation {
             base: "main",
             head: HEAD,
             candidate: QUEUE,
+            repo_id: Some(11),
             checks: &checks,
         },
         NOW,
@@ -538,8 +563,8 @@ fn an_orphan_queue_candidate_and_an_unrepresentable_link_id_do_not_acquire_ci_re
     tickets::remove(&db, KEY, "old-owner").unwrap();
     db.conn()
         .execute(
-            "INSERT INTO task_links (workspace,slug,repo,pr,base,state,how,seen_ts)
-          VALUES (?1,'new-owner','example/widgets',42,'main','open','recorded',?2)",
+            "INSERT INTO task_links (workspace,slug,repo,repo_id,pr,base,state,how,seen_ts)
+          VALUES (?1,'new-owner','example/widgets',11,42,'main','open','recorded',?2)",
             (KEY, NOW),
         )
         .unwrap();
@@ -548,11 +573,13 @@ fn an_orphan_queue_candidate_and_an_unrepresentable_link_id_do_not_acquire_ci_re
     task_link_checks::record_queue(
         &db,
         KEY,
-        &previous,
+        ("example/widgets", 42),
+        previous,
         QueueObservation {
             base: "main",
             head: HEAD,
             candidate: OTHER_HEAD,
+            repo_id: Some(11),
             checks: &checks,
         },
         NOW,
@@ -596,6 +623,69 @@ fn an_orphan_queue_candidate_and_an_unrepresentable_link_id_do_not_acquire_ci_re
     assert_eq!(oversized["provenance"], orphan["provenance"]);
     assert_eq!(oversized["binding_key"], orphan["binding_key"]);
     assert!(oversized.get("ci_refs").is_none());
+}
+
+#[test]
+fn a_closed_pr_can_finish_its_existing_queue_checks_without_an_atlas_ref() {
+    let db = world();
+    task(&db, "owner", None, false, OLDER);
+    task(&db, "waiter", None, false, OLDER);
+    row(
+        &db,
+        1,
+        "waiter",
+        "probe:pr-merged",
+        &json!({"pr":PR}).to_string(),
+    );
+    db.conn().execute(
+        "INSERT INTO task_links (workspace,link_id,slug,repo,repo_id,pr,base,state,how,seen_ts,checks_head)
+         VALUES (?1,1,'owner','example/widgets',11,42,'main','closed','recorded',?2,?3)",
+        (KEY, NOW, HEAD),
+    ).unwrap();
+    let check = |state| CheckRead {
+        check: CiCheck {
+            name: "Synthetic build".to_owned(),
+            url: String::new(),
+        },
+        state,
+        started: None,
+        finished: None,
+        queued: false,
+    };
+    task_link_checks::record_trunk(
+        &db,
+        KEY,
+        1,
+        TrunkCiKind::Queue,
+        QUEUE,
+        &[check(CheckState::Pending)],
+        NOW,
+    )
+    .unwrap();
+    assert!(task_link_checks::trunk_running(&db, KEY, TrunkCiKind::Queue, OLDER).unwrap());
+    let links = task_link_checks::queue_links(&db, KEY).unwrap();
+    task_link_checks::record_queue(
+        &db,
+        KEY,
+        ("example/widgets", 42),
+        &links["example/widgets"][&42],
+        QueueObservation {
+            base: "main",
+            head: HEAD,
+            candidate: QUEUE,
+            repo_id: Some(11),
+            checks: &[check(CheckState::Pass)],
+        },
+        NOW,
+    )
+    .unwrap();
+    assert!(!task_link_checks::trunk_running(&db, KEY, TrunkCiKind::Queue, OLDER).unwrap());
+    let sample = snapshot(&db, Visibility::OWNER);
+    assert!(
+        sample["relationships"][0]["bindings"][0]
+            .get("ci_refs")
+            .is_none()
+    );
 }
 
 #[test]
@@ -794,6 +884,30 @@ fn facts_remain_on_one_deferred_snapshot_while_an_independent_writer_commits() {
     let earlier: Value = serde_json::from_slice(&bytes).unwrap();
     assert!(keys(&earlier).contains_key("read-before-close"));
     assert!(keys(&snapshot(&reader, Visibility::OWNER)).is_empty());
+}
+
+#[test]
+fn exact_ticket_slug_and_direct_dependency_round_trip_tabs() {
+    let db = world();
+    let prerequisite = "tab\tbetween";
+    task(&db, prerequisite, None, false, OLDER);
+    task(&db, "waiting", None, false, OLDER);
+    task_deps::declare(
+        &db,
+        KEY,
+        "waiting",
+        prerequisite,
+        "invented gate",
+        "Worker",
+        OLDER,
+    )
+    .unwrap();
+    let sample = snapshot(&db, Visibility::OWNER);
+    let known = keys(&sample);
+    assert_eq!(
+        pairs(&sample, false),
+        BTreeSet::from([(known[prerequisite], known["waiting"])])
+    );
 }
 
 #[test]

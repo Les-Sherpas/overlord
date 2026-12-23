@@ -2359,7 +2359,7 @@ const QUEUE_CHECK_OBSERVATIONS: &str = "
         link_id INTEGER PRIMARY KEY REFERENCES task_links(link_id) ON DELETE CASCADE,
         incarnation INTEGER NOT NULL REFERENCES ticket_assignments(incarnation) ON DELETE CASCADE,
         repo TEXT NOT NULL,
-        repo_id INTEGER,
+        repo_id INTEGER NOT NULL CHECK (repo_id > 0),
         pr INTEGER NOT NULL,
         slot_no INTEGER,
         base TEXT NOT NULL,

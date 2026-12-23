@@ -5,6 +5,7 @@
 //! show an ignored check greyed.
 
 use std::collections::HashMap;
+use std::sync::LazyLock;
 
 use overlord_core::Error;
 use overlord_core::github::{CheckRead, CheckState, CiCheck};
@@ -332,52 +333,69 @@ impl TrunkCiKind {
     }
 }
 
-/// The PR owner and its lane as observed before asynchronous provider reads. A numeric link ID alone can be reused.
+/// The PR owner and its lane captured before the Queue request. A numeric link ID alone can be reused.
 #[derive(PartialEq, Eq)]
-pub(crate) struct QueueLink<'a> {
-    repo: &'a str,
-    pr: i64,
+pub(crate) struct QueueLink {
     id: i64,
     incarnation: i64,
     repo_id: Option<i64>,
     slot_no: Option<i64>,
     base: Option<String>,
+    head: Option<String>,
 }
 
-impl QueueLink<'_> {
+impl QueueLink {
     pub(crate) fn base(&self) -> Option<&str> {
         self.base.as_deref()
     }
+
+    fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
+        Ok(Self {
+            id: r.get(0)?,
+            incarnation: r.get(1)?,
+            repo_id: r.get(2)?,
+            slot_no: r.get(3)?,
+            base: r.get(4)?,
+            head: r.get(5)?,
+        })
+    }
 }
 
-pub(crate) fn queue_link<'a>(
+const QUEUE_LINKS_SQL: &str = "SELECT p.link_id,a.incarnation,p.repo_id,p.slot_no,
+            CASE WHEN p.slot_no IS NULL THEN NULLIF(p.base,'')
+                 ELSE NULLIF(q.base,'') END AS base,
+            CASE WHEN p.slot_no IS NULL THEN NULLIF(p.checks_head,'')
+                 ELSE NULLIF(q.head_sha,'') END AS head,
+            p.repo,p.pr
+       FROM task_links p JOIN ticket_assignments a ON a.workspace=p.workspace AND a.slug=p.slug
+       LEFT JOIN merge_slot q ON q.workspace=p.workspace AND q.slot_no=p.slot_no
+             AND q.slug=p.slug AND lower(q.repo)=p.repo AND q.pr=p.pr
+      WHERE p.workspace=?1 AND p.pr IS NOT NULL AND p.state IN ('open','merged','closed')";
+
+fn queue_link(db: &Db, workspace: &str, repo: &str, pr: i64) -> Result<Option<QueueLink>, Error> {
+    static LOOKUP: LazyLock<String> =
+        LazyLock::new(|| format!("{QUEUE_LINKS_SQL} AND p.repo=lower(?2) AND p.pr=?3"));
+    let mut statement = db.conn().prepare_cached(&LOOKUP)?;
+    Ok(statement
+        .query_row(params![workspace, repo, pr], QueueLink::from_row)
+        .optional()?)
+}
+
+/// Take the owner/head snapshot before fetching Queue entries, not after: an in-flight response cannot be inherited.
+pub(crate) fn queue_links(
     db: &Db,
     workspace: &str,
-    repo: &'a str,
-    pr: i64,
-) -> Result<Option<QueueLink<'a>>, Error> {
-    let mut statement = db.conn().prepare_cached(
-        "SELECT p.link_id,a.incarnation,p.repo_id,p.slot_no,
-                CASE WHEN p.slot_no IS NULL THEN NULLIF(p.base,'')
-                     ELSE NULLIF(q.base,'') END AS base
-           FROM task_links p JOIN ticket_assignments a ON a.workspace=p.workspace AND a.slug=p.slug
-           LEFT JOIN merge_slot q ON q.workspace=p.workspace AND q.slot_no=p.slot_no
-                 AND q.slug=p.slug AND lower(q.repo)=p.repo AND q.pr=p.pr
-          WHERE p.workspace=?1 AND p.repo=lower(?2) AND p.pr=?3 AND p.state IN ('open','merged')",
-    )?;
-    Ok(statement
-        .query_row(params![workspace, repo, pr], |r| {
-            Ok(QueueLink {
-                repo,
-                pr,
-                id: r.get(0)?,
-                incarnation: r.get(1)?,
-                repo_id: r.get(2)?,
-                slot_no: r.get(3)?,
-                base: r.get(4)?,
-            })
-        })
-        .optional()?)
+) -> Result<HashMap<String, HashMap<i64, QueueLink>>, Error> {
+    let mut statement = db.conn().prepare_cached(QUEUE_LINKS_SQL)?;
+    let mut rows = statement.query([workspace])?;
+    let mut links = HashMap::<_, HashMap<_, _>>::new();
+    while let Some(row) = rows.next()? {
+        links
+            .entry(row.get(6)?)
+            .or_default()
+            .insert(row.get(7)?, QueueLink::from_row(row)?);
+    }
+    Ok(links)
 }
 
 #[derive(Clone, Copy)]
@@ -386,6 +404,8 @@ pub(crate) struct QueueObservation<'a> {
     /// The observed PR's own head, even when another batch entry built the candidate.
     pub head: &'a str,
     pub candidate: &'a str,
+    /// Repository ID asserted by GitHub for this exact candidate, not copied from the local link.
+    pub repo_id: Option<i64>,
     pub checks: &'a [CheckRead],
 }
 
@@ -394,7 +414,8 @@ pub(crate) struct QueueObservation<'a> {
 pub(crate) fn record_queue(
     db: &Db,
     workspace: &str,
-    link: &QueueLink<'_>,
+    (repo, pr): (&str, i64),
+    link: &QueueLink,
     observation: QueueObservation<'_>,
     now: f64,
 ) -> Result<(), Error> {
@@ -402,30 +423,41 @@ pub(crate) fn record_queue(
         base,
         head,
         candidate,
+        repo_id,
         checks,
     } = observation;
     if base.is_empty()
         || link.base().is_some_and(|known| known != base)
+        || link.head.as_deref().is_some_and(|known| known != head)
+        || matches!((link.repo_id, repo_id), (Some(expected), Some(observed)) if expected != observed)
         || !crate::sha::is_sha40(head)
         || !crate::sha::is_sha40(candidate)
     {
         return Ok(());
     }
+    let verified_repo = repo_id.filter(|&id| {
+        Some(id) == link.repo_id
+            && id > 0
+            && link.base() == Some(base)
+            && link.head.as_deref() == Some(head)
+    });
     db.atomically(|| -> Result<(), Error> {
-        if queue_link(db, workspace, link.repo, link.pr)?.as_ref() != Some(link) {
+        if queue_link(db, workspace, repo, pr)?.as_ref() != Some(link) {
             return Ok(());
         }
-        let params = params![workspace, link.id, link.incarnation, link.repo, link.repo_id, link.pr, link.slot_no, base, head, candidate];
-        db.conn().execute(
-            "DELETE FROM task_link_trunk_checks
-              WHERE workspace=?1 AND link_id=?2 AND kind='queue' AND NOT EXISTS (
-                 SELECT 1 FROM task_link_queue_observations
-                  WHERE workspace=?1 AND link_id=?2 AND incarnation=?3 AND repo=lower(?4)
-                    AND repo_id IS ?5 AND pr=?6 AND slot_no IS ?7 AND base=?8 AND head=?9 AND candidate=?10)",
-            params,
-        )?;
+        let params = params![workspace, link.id, link.incarnation, repo, verified_repo, pr, link.slot_no, base, head, candidate];
+        if verified_repo.is_some() {
+            db.conn().execute(
+                "DELETE FROM task_link_trunk_checks
+                  WHERE workspace=?1 AND link_id=?2 AND kind='queue' AND NOT EXISTS (
+                     SELECT 1 FROM task_link_queue_observations
+                      WHERE workspace=?1 AND link_id=?2 AND incarnation=?3 AND repo=lower(?4)
+                        AND repo_id=?5 AND pr=?6 AND slot_no IS ?7 AND base=?8 AND head=?9 AND candidate=?10)",
+                params,
+            )?;
+        }
         record_trunk(db, workspace, link.id, TrunkCiKind::Queue, candidate, checks, now)?;
-        if !checks.is_empty() {
+        if verified_repo.is_some() && !checks.is_empty() {
             db.conn().execute(
                 "INSERT INTO task_link_queue_observations
                     (workspace,link_id,incarnation,repo,repo_id,pr,slot_no,base,head,candidate)

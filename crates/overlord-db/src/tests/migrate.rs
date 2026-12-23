@@ -6443,9 +6443,9 @@ fn step_153_tracks_recorded_route_changes_and_does_not_mark_legacy_wakes_admitte
 fn queue_check_links() -> Connection {
     let c = two_tickets(153);
     c.execute_batch(
-        "INSERT INTO task_links (link_id, workspace, slug, repo, pr, base, state, head, how, seen_ts)
-         VALUES (1, '/w', 'a', 'owner/repo', 10, 'main', 'open', 'head-a', 'manual', 0),
-                (2, '/w', 'b', 'owner/repo', 11, 'main', 'open', 'head-b', 'manual', 0);
+        "INSERT INTO task_links (link_id, workspace, slug, repo, repo_id, pr, base, state, head, how, seen_ts)
+         VALUES (1, '/w', 'a', 'owner/repo', 7, 10, 'main', 'open', 'head-a', 'manual', 0),
+                (2, '/w', 'b', 'owner/repo', 7, 11, 'main', 'open', 'head-b', 'manual', 0);
          INSERT INTO task_link_trunk_checks (workspace, link_id, kind, sha, name, state, since)
          VALUES ('/w', 1, 'queue', 'candidate', 'build', 'fail', 1),
                 ('/w', 2, 'queue', 'candidate', 'lint', 'fail', 1);",

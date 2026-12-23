@@ -764,6 +764,72 @@ async fn distinct_merge_check_release_slack_and_unknown_records_never_share_by_l
     );
 }
 
+#[tokio::test]
+async fn another_tasks_slot_cannot_change_attached_ci_coverage() {
+    let w = World::new();
+    w.ticket("owner", "Unrelated slot owner", Some("Ann"), None);
+    w.ticket("waiter", "Invented waiter", Some("Bob"), None);
+    w.db.conn().execute(
+        "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha,
+             state, ordered_ts, updated_ts) VALUES (?1, 21, 'atlas-example/imaginary', 'main', 'owner', 'Ann', 42, ?2, 'ready', ?3, ?3)",
+        (KEY, BRANCH_HEAD, T0),
+    ).unwrap();
+    w.own_pr("owner", Some(21));
+    w.card_with(
+        "waiter",
+        "pr-checks-done",
+        Some(PR),
+        Some(&format!("21:{BRANCH_HEAD}")),
+        "overlord",
+    );
+
+    let baseline = w.snapshot(KEY).await;
+    assert_eq!(baseline["coverage"], "partial");
+    assert_eq!(baseline["blockages"], json!([]));
+    let [annotation] = list(&baseline, "annotations") else {
+        panic!("expected one opaque hold: {baseline}");
+    };
+    assert_eq!(annotation["task_key"], key(&baseline, "waiter"));
+    assert_eq!(annotation["reason"], "unavailable_hold");
+    assert!(annotation.get("read_ref").is_none());
+
+    for (sql, head) in [
+        (
+            "UPDATE merge_slot SET head_sha=?2 WHERE workspace=?1 AND slot_no=21",
+            Some(MAIN_HEAD),
+        ),
+        (
+            "UPDATE merge_slot SET state='cancelled', head_sha=?2 WHERE workspace=?1 AND slot_no=21",
+            Some(BRANCH_HEAD),
+        ),
+        (
+            "UPDATE merge_slot SET state='ready' WHERE workspace=?1 AND slot_no=21",
+            None,
+        ),
+        // Claiming another task's slot locally does not make it the waiter's.
+        (
+            "UPDATE task_links SET slug='waiter' WHERE workspace=?1 AND slot_no=21",
+            None,
+        ),
+        // A stale local repo/PR still cannot prove ownership, even when both slugs match.
+        (
+            "UPDATE task_links SET repo='atlas-example/stale', pr=43 WHERE workspace=?1 AND slot_no=21",
+            None,
+        ),
+        (
+            "UPDATE merge_slot SET slug='waiter' WHERE workspace=?1 AND slot_no=21",
+            None,
+        ),
+    ] {
+        let args = rusqlite::params_from_iter(std::iter::once(KEY).chain(head));
+        assert_eq!(w.db.conn().execute(sql, args).unwrap(), 1);
+        let sample = w.snapshot(KEY).await;
+        for field in ["coverage", "blockages", "annotations"] {
+            assert_eq!(sample[field], baseline[field], "{field} after {sql}");
+        }
+    }
+}
+
 fn question(id: &str) -> Question {
     Question {
         id: id.into(),
@@ -935,6 +1001,44 @@ async fn a_main_failure_receipt_requires_its_exact_outstanding_alert() {
         .unwrap();
     assert!(blockers::clear(&w.db, KEY, alert.id, "user", "cleared", T0 + 3.0).unwrap());
     assert_eq!(w.snapshot(KEY).await["annotations"], json!([]));
+}
+
+#[tokio::test]
+async fn delivery_reports_a_long_manual_reason_as_typed_cleared_only() {
+    let w = World::new();
+    w.ticket("waiter", "Invented waiter", Some("Ann"), None);
+    let id = w.card("waiter", "local-jobs-done", "invented worker");
+    let reason = format!("cleared: {}", PROSE_CANARY.repeat(1024));
+    assert!(blockers::clear(&w.db, KEY, id, "user", &reason, T0 + 1.0).unwrap());
+    w.db.conn().execute(
+        "INSERT INTO task_link_wakes (card_id,workspace,slug,incarnation,epoch,session,state,terminal_ts)
+         SELECT ?2,s.workspace,s.slug,a.incarnation,a.epoch,s.session,'accepted',?3
+           FROM subjects s JOIN ticket_assignments a USING (workspace,slug)
+          WHERE s.workspace=?1 AND s.slug='waiter'",
+        (KEY, id, T0 + 2.0),
+    ).unwrap();
+
+    let reply = w.sample(KEY).await;
+    let sample = reply.json();
+    let [delivery] = list(&sample, "annotations") else {
+        panic!("expected one delivery receipt: {sample}");
+    };
+    assert_eq!(delivery["task_key"], key(&sample, "waiter"));
+    assert_eq!(delivery["delivery"], "accepted");
+    assert_eq!(delivery["outcome"], "cleared");
+    assert!(!reply.text.contains(PROSE_CANARY));
+    for malformed in ["Cleared: reason", "cleared:reason"] {
+        w.db.conn()
+            .execute(
+                "UPDATE blockers SET outcome=?2 WHERE id=?1",
+                (id, malformed),
+            )
+            .unwrap();
+        let sample = w.snapshot(KEY).await;
+        assert_eq!(sample["annotations"][0]["delivery"], "accepted");
+        assert!(sample["annotations"][0]["outcome"].is_null());
+        assert!(!sample.to_string().contains(malformed));
+    }
 }
 
 // Store writers used above are deliberately not called thousands of times. The cap cases need many real, distinct
@@ -1207,17 +1311,17 @@ async fn producer_fixture_preserves_shared_bindings_until_each_clears_and_never_
             (KEY, link),
         )
         .unwrap();
-    let queue_link = task_link_checks::queue_link(&w.db, KEY, "atlas-example/imaginary", 42)
-        .unwrap()
-        .unwrap();
+    let queue_links = task_link_checks::queue_links(&w.db, KEY).unwrap();
     task_link_checks::record_queue(
         &w.db,
         KEY,
-        &queue_link,
+        ("atlas-example/imaginary", 42),
+        &queue_links["atlas-example/imaginary"][&42],
         task_link_checks::QueueObservation {
             base: "main",
             head: BRANCH_HEAD,
             candidate: QUEUE_CANDIDATE,
+            repo_id: Some(702),
             checks: &[check(CheckState::Pending, CHECK_CANARY)],
         },
         NOW,

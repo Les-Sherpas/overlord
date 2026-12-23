@@ -50,7 +50,7 @@ use super::slots::{
 use crate::github_app::daemon::{DaemonGithub, GhAuth};
 use crate::sha::short;
 use crate::store::stored::stored_text;
-use crate::store::task_link_checks::{QueueObservation, TrunkCiKind, queue_link, record_queue};
+use crate::store::task_link_checks::{QueueObservation, TrunkCiKind, queue_links, record_queue};
 use crate::swarm::Swarm;
 
 /// `merge.ecluse-url`: where écluse's API answers.
@@ -924,6 +924,17 @@ pub fn queue_builds_watched(db: &Db, key: &str, now: f64) -> Result<bool, Error>
 /// jobs, the unit the branch CI counts too), plus each of écluse's required checks GitHub does not show yet
 /// ([`candidate_reads`]). A queue écluse could not be read leaves every row as it was, and is logged.
 pub async fn record_queue_builds(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now: f64) {
+    let links = queue_links(&s.db(), key);
+    let links = match links {
+        Ok(links) => links,
+        Err(e) => {
+            tracing::warn!(
+                "overlordd: slots {key}: écluse queue build owners: {}",
+                e.message()
+            );
+            return;
+        }
+    };
     let queues = match workspace_queues(&s.db, &s.env, key).await {
         Ok(WorkspaceQueues::Read(queues)) => queues,
         Ok(WorkspaceQueues::NotConfigured) => return,
@@ -941,19 +952,9 @@ pub async fn record_queue_builds(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now
     };
     let mut auths: HashMap<String, Option<GhAuth>> = HashMap::new();
     for ((repo, pr), builds) in queue_builds(&queues) {
-        let link = i64::try_from(pr)
-            .map_err(Error::internal)
-            .and_then(|pr| queue_link(&s.db(), key, &repo, pr));
-        let link = match link {
-            Ok(Some(link)) => link,
-            Ok(None) => continue,
-            Err(e) => {
-                tracing::warn!(
-                    "overlordd: slots {key}: écluse queue build of {repo}#{pr}: {}",
-                    e.message()
-                );
-                continue;
-            }
+        let Ok(pr) = i64::try_from(pr) else { continue };
+        let Some(link) = links.get(&repo).and_then(|ours| ours.get(&pr)) else {
+            continue;
         };
         // A retarget can leave builds on two bases. Fetch checks only for the recorded base, or for the only build
         // if the legacy link does not name a base. Atlas itself requires that base to be proven.
@@ -978,39 +979,41 @@ pub async fn record_queue_builds(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now
             };
             auths.insert(repo.clone(), auth);
         }
-        let on_github = match auths.get(&repo).cloned().flatten() {
+        let (on_github, repo_id) = match auths.get(&repo).cloned().flatten() {
             Some(auth) => {
                 let (reader, of, sha) =
                     (Arc::clone(exec), repo.clone(), build.candidate.to_owned());
                 let read = tokio::task::spawn_blocking(move || {
-                    super::gh_rest::checks(reader.as_ref(), &auth, &of, &sha, now)
+                    super::gh_rest::queue_checks(reader.as_ref(), &auth, &of, &sha, now)
                 })
                 .await
                 .map_err(Error::internal)
                 .flatten();
                 match read {
-                    Ok(rollup) => overlord_core::github::check_reads(&rollup),
+                    Ok((rollup, repo_id)) => (overlord_core::github::check_reads(&rollup), repo_id),
                     Err(e) => {
                         tracing::info!(
                             "overlordd: slots {key}: écluse queue build of {repo}#{pr}: candidate checks: {}",
                             e.message()
                         );
-                        Vec::new()
+                        (Vec::new(), None)
                     }
                 }
             }
-            None => Vec::new(),
+            None => (Vec::new(), None),
         };
         let reads = candidate_reads(on_github, &build);
         let db = s.db();
         let recorded = record_queue(
             &db,
             key,
-            &link,
+            (&repo, pr),
+            link,
             QueueObservation {
                 base,
                 head: build.head,
                 candidate: build.candidate,
+                repo_id,
                 checks: &reads,
             },
             now,

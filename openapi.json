@@ -1046,7 +1046,7 @@
           {
             "name": "project",
             "in": "query",
-            "description": "Exact workspace key, never a project within the workspace or a host-wide fallback.",
+            "description": "Exact workspace key, never a project within the workspace or a host-wide fallback; at most 1,024 UTF-16 code units.",
             "required": true,
             "schema": {
               "type": "string",

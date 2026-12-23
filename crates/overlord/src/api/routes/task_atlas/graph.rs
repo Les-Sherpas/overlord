@@ -470,7 +470,7 @@ fn exact_key(text: &str) -> Result<String, BuildError> {
     if text.len() > MAX_KEY_BYTES {
         return Err(BuildError::OverLimit);
     }
-    if text.is_empty() || text.chars().any(char::is_control) {
+    if text.is_empty() {
         return Err(BuildError::Unavailable);
     }
     Ok(text.to_owned())

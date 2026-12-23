@@ -74,7 +74,7 @@ fn exact_link(
                       JOIN ticket_assignments a ON a.workspace=p.workspace AND a.slug=p.slug
                      WHERE o.workspace=p.workspace AND o.link_id=p.link_id
                        AND o.incarnation=a.incarnation AND o.repo=p.repo
-                       AND o.repo_id IS p.repo_id AND o.pr=p.pr AND o.slot_no IS p.slot_no
+                       AND o.repo_id=p.repo_id AND o.pr=p.pr AND o.slot_no IS p.slot_no
                        AND ((p.slot_no IS NULL AND o.head=p.checks_head AND o.base=p.base)
                             OR (q.state IN ('preparing','ready','called','merged')
                                 AND o.head=q.head_sha AND o.base=q.base))
