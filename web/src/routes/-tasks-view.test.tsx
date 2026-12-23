@@ -4,10 +4,13 @@ import fixture from "@overlord/api/testing/fixtures/snapshot.json";
 import atlas from "@overlord/api/testing/fixtures/task-atlas.json";
 import { QueryClient, QueryClientProvider, queryOptions } from "@tanstack/react-query";
 import { createMemoryHistory, createRouter, RouterProvider } from "@tanstack/react-router";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
-import type { ReactNode } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ComponentProps, ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { TooltipProvider } from "@/components/atoms/Tooltip";
 import { writeMode } from "@/features/sessions/graph/graphStore";
+import type * as AtlasModule from "@/features/sessions/graph/TaskAtlas";
 import { routeTree } from "@/routeTree.gen";
 
 vi.mock("@overlord/api/auth", async (original) => ({
@@ -23,15 +26,32 @@ vi.mock("@/features/shell/Shell", () => ({
   Shell: ({ children }: { readonly children: ReactNode }) => children,
 }));
 
+const atlasFailure = vi.hoisted(() => ({ active: false }));
+vi.mock("@/features/sessions/graph/TaskAtlas", async (original) => {
+  const { default: TaskAtlas } = await original<typeof AtlasModule>();
+  return {
+    default: (props: ComponentProps<typeof TaskAtlas>) => {
+      if (atlasFailure.active) throw new Error("Atlas rendering failed");
+      return <TaskAtlas {...props} />;
+    },
+  };
+});
+
 const PROJECT = atlas.shared.workspace;
 const TASKS = `/tasks?${new URLSearchParams({ project: PROJECT })}`;
 
-function fixtureReads(graph: boolean | undefined, reply: () => unknown) {
+function fixtureReads(
+  graph: boolean | undefined,
+  reply: () => unknown,
+  subjects = fixture.table.subjects,
+) {
   return serve({
     "GET /api/snapshot": () => ({
       ...fixture,
       sections: graph === undefined ? fixture.sections : { ...fixture.sections, graph },
+      table: { ...fixture.table, subjects },
     }),
+    "GET /api/tickets/:slug/history": () => ({ entries: [], next_before: null }),
     "GET /api/tasks/atlas": ({ query }) => {
       expect(query.project).toBe(PROJECT);
       return reply();
@@ -42,6 +62,10 @@ function fixtureReads(graph: boolean | undefined, reply: () => unknown) {
 
 beforeEach(() => {
   fixtureReads(true, () => atlas.shared);
+});
+afterEach(() => {
+  atlasFailure.active = false;
+  vi.restoreAllMocks();
 });
 
 async function openAt(path: string) {
@@ -54,7 +78,9 @@ async function openAt(path: string) {
   await router.load();
   render(
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <TooltipProvider delay={0}>
+        <RouterProvider router={router} />
+      </TooltipProvider>
     </QueryClientProvider>,
   );
   return router;
@@ -89,6 +115,83 @@ describe("the Tasks view", () => {
       "login",
     );
   });
+
+  it.each([
+    [288, false],
+    [343, false],
+    [520, false],
+    [960, true],
+  ] as const)("fits both view controls at %i px of page width", async (width, inHeader) => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(
+      new DOMRect(0, 0, width, 40),
+    );
+    await openAt(`${TASKS}&view=table&q=login`);
+    const search = await screen.findByRole("textbox", { name: "Search" });
+    const toggle = screen.getByRole("button", { name: "Atlas" });
+    const header = screen.getByRole("heading", { name: "Tasks" }).closest("header");
+    expect(header?.contains(search)).toBe(inHeader);
+    expect(header?.contains(toggle)).toBe(inHeader);
+  });
+
+  it("can open Table and keep an open task when Atlas crashes", async () => {
+    atlasFailure.active = true;
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    await openAt(`${TASKS}&view=graph&task=fix-login`);
+    await screen.findByText("Dependency Atlas could not be displayed", {
+      selector: "[role=alert]",
+    });
+    await screen.findByRole("region", { name: "Fix the login redirect" });
+    fireEvent.click(screen.getByRole("button", { name: "Open Table" }));
+    await screen.findByRole("table", { name: "Tasks" });
+    expect(screen.getByRole("region", { name: "Fix the login redirect" })).toBeTruthy();
+  });
+
+  it.each(["invoker", "search", "heading"] as const)(
+    "restores focus to the %s after closing the evidence owner's panel",
+    async (destination) => {
+      const blockage = atlas.shared.blockages.find((one) => one.case === "catalog_pr_merged");
+      if (!blockage) throw new Error("Missing synthetic merge milestone");
+      fixtureReads(
+        true,
+        () => atlas.shared,
+        fixture.table.subjects.map((one) =>
+          one.slug === "fix-login" ? { ...one, slug: "a" } : one,
+        ),
+      );
+      const router = await openAt(`${TASKS}&view=graph&trace=blockage:${blockage.blockage_key}`);
+      const owners = await screen.findAllByRole("link", {
+        name: "PR owner: Fix the login redirect",
+      });
+      expect(owners).toHaveLength(2);
+      const opener = owners[1];
+      if (!opener) throw new Error("Missing second owner link");
+      await userEvent.click(opener);
+      const panel = await screen.findByRole("region", { name: "Fix the login redirect" });
+      expect(document.activeElement).toBe(panel);
+      if (destination !== "invoker") {
+        await act(() =>
+          router.navigate({
+            replace: true,
+            search: {
+              project: PROJECT,
+              task: "a",
+              view: destination === "search" ? "graph" : "table",
+            },
+            to: "/tasks",
+          }),
+        );
+        expect(opener.isConnected).toBe(false);
+      }
+      const target =
+        destination === "search"
+          ? screen.getByRole("textbox", { name: /Find a /u })
+          : destination === "heading"
+            ? screen.getByRole("heading", { name: "Tasks" })
+            : opener;
+      fireEvent.keyDown(panel, { key: "Escape" });
+      await waitFor(() => expect(document.activeElement).toBe(target));
+    },
+  );
 
   it.each([undefined, false])(
     "preserves plain Table without fetching Atlas when graph is %s",

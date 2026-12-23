@@ -1,4 +1,4 @@
-import type { AtlasBinding, AtlasReadRef, Snapshot } from "@overlord/api/client/types.gen";
+import type { AtlasBinding, AtlasReadRef, Snapshot, Term } from "@overlord/api/client/types.gen";
 import { Button, buttonVariants } from "@/components/atoms/Button";
 import { openBlockerAt, openQuestionsAt } from "@/features/dock/readerRequests";
 import { followInApp } from "@/lib/links";
@@ -23,8 +23,8 @@ const ANNOTATION = {
 const BINDING = {
   blockage: "Recorded hold",
   pending_start: "Shown FIFO gate",
-  task_dependency: "Task dependency",
-  ticket_closed_watch: "Ticket closed watch",
+  task_dependency: "Declared dependency",
+  ticket_closed_watch: "Closure watch",
 } as const;
 
 export type AtlasReaders = {
@@ -33,7 +33,8 @@ export type AtlasReaders = {
   readonly captured: Snapshot | undefined;
   readonly stale: boolean;
   readonly hrefOfTicket: (slug: string) => string;
-  readonly showTask: (slug: string) => void;
+  readonly showTask: (slug: string, anchor: HTMLAnchorElement) => void;
+  readonly taskTerm: Term;
 };
 
 function readerTask(ref: Extract<AtlasReadRef, { kind: "task" }>, readers: AtlasReaders) {
@@ -67,9 +68,10 @@ function ReaderLink({
           className: "pointer-coarse:min-h-11",
         })}
         href={hrefOfTicket(task.slug)}
-        onClick={(event) => followInApp(event, () => showTask(task.slug))}
+        data-primary=""
+        onClick={(event) => followInApp(event, () => showTask(task.slug, event.currentTarget))}
       >
-        {text ?? `Open task ${task.id}`}
+        {text ?? `Open ${readers.taskTerm.one} ${task.id}`}
       </a>
     );
   }
@@ -208,7 +210,7 @@ export function AtlasEvidence({
   const gates = atlasStartGates(index, node.key);
   const further = [...trace.downstream].filter((key) => !trace.direct.has(key));
   const lists = [
-    ["Direct waiting tasks", [...trace.direct]],
+    [`Direct waiting ${readers.taskTerm.many}`, [...trace.direct]],
     ["Further downstream", further],
     ["Upstream prerequisites", [...trace.upstream]],
     ["Direct start gates", gates],
@@ -237,8 +239,8 @@ export function AtlasEvidence({
         <p className="text-sm text-muted-foreground">Blockage · {PHASE[node.record.phase]}</p>
       ) : null}
       <p className="text-xs text-muted-foreground">
-        {trace.partial ? "Partial scope · " : ""}Confirmed reach only; no prediction that tasks
-        resume.
+        {trace.partial ? "Partial scope · " : ""}
+        Confirmed reach only; no prediction of resumption.
       </p>
       <div className="grid gap-3 sm:grid-cols-2">
         {lists.map(([label, keys]) => (

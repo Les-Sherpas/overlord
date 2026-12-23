@@ -27,8 +27,6 @@ const PATTERNS: Record<string, RegExp> = {
 /** The files that may draw one: the component itself. */
 const ALLOWED: Record<string, string> = {
   "components/atoms/Tooltip.tsx": "the shared tooltip",
-  "features/sessions/graph/GraphCard.tsx":
-    "the task graph's hover card: a task's facts (status, PR, session), not a label, in the popover tokens already",
 };
 
 function offenders(sources: Readonly<Record<string, string>>): string[] {

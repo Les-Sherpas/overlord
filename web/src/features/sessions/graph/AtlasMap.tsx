@@ -57,8 +57,8 @@ const SHORT_LABELS: Record<Extract<AtlasNode, { kind: "blockage" }>["record"]["c
   release_tag: "Release tag",
   run_done: "Run done",
   slack_reply: "Slack reply",
-  task_dependency: "Task wait",
-  ticket_closed: "Task closed",
+  task_dependency: "Dependency",
+  ticket_closed: "Closure watch",
   timeout: "Timeout",
   trunk_checks_done: "Main checks",
   window_opened: "Window opens",
@@ -74,7 +74,7 @@ const PR_CASES: Partial<Record<Extract<AtlasNode, { kind: "blockage" }>["record"
   };
 
 function footprint(node: AtlasNode | undefined, narrow: boolean) {
-  if (node?.kind !== "blockage") return { height: 72, width: narrow ? 124 : 168 };
+  if (node?.kind !== "blockage") return { height: 80, width: narrow ? 124 : 168 };
   // Reserve the CI lines for supported PR milestones even before an observation arrives; fresh checks never reflow the map.
   return PR_CASES[node.record.case]
     ? { height: 104, width: narrow ? 196 : 212 }
@@ -95,6 +95,7 @@ type AtlasMapProps = {
   readonly meters: ReadonlyMap<string, readonly AtlasMeter[]>;
   readonly focusKey: string | undefined;
   readonly traceKey: string | undefined;
+  readonly taskLabel: string;
   readonly traceEdges: readonly AtlasRelationship[];
   readonly traced: ReadonlySet<string>;
   readonly zoom: number;
@@ -205,6 +206,7 @@ type RegionDiagramProps = Pick<
   | "waiting"
   | "meters"
   | "traceKey"
+  | "taskLabel"
   | "traceEdges"
   | "traced"
   | "onFocus"
@@ -268,7 +270,7 @@ function RegionDiagram({
   if (geometry === null)
     return (
       <p className="p-3 text-sm text-muted-foreground">
-        Map layout unavailable. Find a task or blockage to read its dependencies.
+        Map layout unavailable. Use the index to read dependencies.
       </p>
     );
   return (
@@ -359,7 +361,7 @@ function RegionDiagram({
                 style={{ top: y, left: x, width, height }}
               >
                 <Button
-                  aria-label={`${isTask ? "Task" : "Blockage"}: ${title} · ${phase}`}
+                  aria-label={`${isTask ? props.taskLabel : "Blockage"}: ${title} · ${phase}`}
                   aria-pressed={picked}
                   className={cn(
                     "group/atlas-node flex text-left",
@@ -385,9 +387,9 @@ function RegionDiagram({
                     >
                       <span className="flex items-center gap-1.5 text-muted-foreground">
                         <SquareIcon aria-hidden="true" className="size-3" />
-                        {node.record.display_id ?? "Task"}
+                        {node.record.display_id ?? props.taskLabel}
                       </span>
-                      <span className="line-clamp-2 font-semibold leading-tight whitespace-normal text-foreground [overflow-wrap:anywhere]">
+                      <span className="line-clamp-2 shrink-0 font-semibold leading-tight whitespace-normal text-foreground [overflow-wrap:anywhere]">
                         {title}
                       </span>
                       <span
