@@ -1,4 +1,6 @@
 import type { CheckRun, LinkChecks } from "@overlord/api/client/types.gen";
+import { zLinkChecks } from "@overlord/api/client/zod.gen";
+import atlas from "@overlord/api/testing/fixtures/task-atlas.json";
 import { describe, expect, it } from "vitest";
 import { ciProgress, ciRunning } from "./ciProgress";
 
@@ -16,6 +18,20 @@ function checks(runs: CheckRun[]): LinkChecks {
 }
 
 describe("a link's CI progress", () => {
+  it("formats the Atlas fixture's branch and main observations independently without inventing an estimate", () => {
+    const now = Date.parse(atlas.shared.as_of);
+    const branch = ciProgress(zLinkChecks.parse(atlas.branch_reader.links[0]?.checks), now);
+    const mainObservation = atlas.main_reader.links[0]?.trunk.find((ci) => ci.kind === "main");
+    const main = ciProgress(zLinkChecks.parse(mainObservation?.checks), now);
+    expect(branch).toMatchObject({
+      count: "4/7",
+      segments: ["passed", "passed", "passed", "passed", "running", "running", "queued"],
+      left: null,
+    });
+    expect(main).toMatchObject({ count: "0/1", segments: ["running"], left: null });
+    expect(atlas.main_while_waiting.topology_revision).toBe(atlas.shared.topology_revision);
+  });
+
   it("is nothing while no check was read", () => {
     expect(ciProgress(checks([]), NOW)).toBeNull();
     expect(ciRunning(checks([]))).toBe(false);

@@ -1,0 +1,492 @@
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use overlord_core::github::{CheckRead, CheckState, CiCheck};
+use overlord_db::{Db, testdb};
+use rusqlite::params;
+use serde_json::{Value, json};
+
+use super::{BoundedJson, BuildError, Visibility, read_snapshot};
+use crate::store::task_link_checks::{self, TrunkCiKind};
+use crate::store::tickets::{self, NewTicket};
+use crate::store::workspaces::{WorkspaceFields, init_workspace};
+use std::io::Write as _;
+
+const KEY: &str = "/atlas/synthetic";
+const KEY_BYTES: &[u8] = b"invented atlas test key";
+const NOW: f64 = 1_800_000_100.0;
+const OLDER: f64 = 1_800_000_000.0;
+const PR: &str = "https://github.com/example/widgets/pull/42";
+const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const OTHER_HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const MERGE: &str = "cccccccccccccccccccccccccccccccccccccccc";
+const QUEUE: &str = "dddddddddddddddddddddddddddddddddddddddd";
+
+fn world() -> Db {
+    let db = testdb();
+    init_workspace(&db, KEY, "AtlasLead", OLDER, &WorkspaceFields::default()).unwrap();
+    db.conn().execute("INSERT INTO sessions (workspace,name,profile,created_ts) VALUES (?1,'Worker','worker',?2)", (KEY, OLDER)).unwrap();
+    db
+}
+
+fn task(db: &Db, slug: &str, holder: Option<&str>, pending: bool, at: f64) {
+    tickets::add(
+        db,
+        KEY,
+        &NewTicket {
+            slug,
+            title: slug,
+            session: holder,
+            ..NewTicket::default()
+        },
+        at,
+    )
+    .unwrap();
+    if pending {
+        db.conn().execute("UPDATE subjects SET pending_brief='synthetic brief' WHERE workspace=?1 AND slug=?2", (KEY, slug)).unwrap();
+    }
+}
+
+fn row(db: &Db, id: i64, slug: &str, name: &str, target: &str) {
+    db.conn().execute(
+        "INSERT INTO blockers (id,workspace,slug,kind,name,target,prose,raised_by,raised_ts,next_ts,every_s)
+             VALUES (?1,?2,?3,'wait',?4,?5,'private invented prose','Worker',?6,?7,300)",
+        params![id, KEY, slug, name, target, OLDER + 10.0, NOW + 100.0],
+    ).unwrap();
+}
+
+fn snapshot(db: &Db, visible: Visibility<'_>) -> Value {
+    serde_json::from_slice(&read_snapshot(db, KEY, KEY_BYTES, || NOW, visible).unwrap()).unwrap()
+}
+
+fn keys(sample: &Value) -> BTreeMap<&str, &str> {
+    sample["tasks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|task| {
+            (
+                task["slug"].as_str().unwrap(),
+                task["task_key"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn pairs(sample: &Value, quarantined: bool) -> BTreeSet<(&str, &str)> {
+    sample["relationships"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|edge| edge["quarantined"] == quarantined)
+        .map(|edge| {
+            (
+                edge["prerequisite"].as_str().unwrap(),
+                edge["waiter"].as_str().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn fifo_direct_gates_follow_visible_sql_order_including_younger_nonpending_siblings() {
+    let db = world();
+    // Equal timestamps use slug ordering, not insertion order. A younger sibling without a brief gates the first.
+    for (slug, pending, at) in [
+        ("pending-c", true, OLDER),
+        ("pending-a", true, OLDER),
+        ("pending-b", true, OLDER),
+        ("nonpending-early", false, OLDER - 1.0),
+        ("nonpending-late", false, OLDER + 1.0),
+    ] {
+        task(&db, slug, Some("Worker"), pending, at);
+    }
+    let all = snapshot(&db, Visibility::OWNER);
+    let k = keys(&all);
+    assert_eq!(
+        pairs(&all, false),
+        BTreeSet::from([
+            (k["nonpending-early"], k["pending-a"]),
+            (k["nonpending-late"], k["pending-a"]),
+            (k["pending-a"], k["pending-b"]),
+            (k["pending-b"], k["pending-c"]),
+        ])
+    );
+    let lane = &all["lanes"][0];
+    assert_eq!(
+        lane["pending"],
+        json!([k["pending-a"], k["pending-b"], k["pending-c"]])
+    );
+    assert_eq!(
+        lane["nonpending"],
+        json!([k["nonpending-early"], k["nonpending-late"]])
+    );
+
+    let hide = |slug: &str| {
+        snapshot(
+            &db,
+            Visibility {
+                task: &|s| s != slug,
+                ..Visibility::OWNER
+            },
+        )
+    };
+    let middle = hide("pending-b");
+    assert_eq!(
+        pairs(&middle, false),
+        BTreeSet::from([
+            (k["nonpending-early"], k["pending-a"]),
+            (k["nonpending-late"], k["pending-a"]),
+            (k["pending-a"], k["pending-c"]),
+        ])
+    );
+    let first = hide("pending-a");
+    assert_eq!(
+        pairs(&first, false),
+        BTreeSet::from([
+            (k["nonpending-early"], k["pending-b"]),
+            (k["nonpending-late"], k["pending-b"]),
+            (k["pending-b"], k["pending-c"]),
+        ])
+    );
+    let no_lane = snapshot(
+        &db,
+        Visibility {
+            lane: &|_| false,
+            ..Visibility::OWNER
+        },
+    );
+    assert_eq!(no_lane["lanes"], json!([]));
+    assert!(pairs(&no_lane, false).is_empty());
+
+    db.conn()
+        .execute(
+            "UPDATE subjects SET closed_ts=?2 WHERE workspace=?1 AND slug='nonpending-early'",
+            (KEY, NOW),
+        )
+        .unwrap();
+    db.conn().execute("INSERT INTO sessions (workspace,name,profile,created_ts) VALUES (?1,'Elsewhere','worker',?2)", (KEY, NOW)).unwrap();
+    db.conn()
+        .execute(
+            "UPDATE subjects SET session='Elsewhere' WHERE workspace=?1 AND slug='pending-b'",
+            [KEY],
+        )
+        .unwrap();
+    let after = snapshot(&db, Visibility::OWNER);
+    assert_eq!(keys(&after)["pending-b"], k["pending-b"]);
+    assert_eq!(
+        pairs(&after, false),
+        BTreeSet::from([
+            (k["nonpending-late"], k["pending-a"]),
+            (k["pending-a"], k["pending-c"]),
+        ])
+    );
+}
+
+#[test]
+fn legacy_cycle_self_loop_and_incident_edges_are_diagnostics_not_paths() {
+    let db = world();
+    for slug in ["a", "b", "c", "d", "e", "self", "unknown"] {
+        task(&db, slug, None, false, OLDER);
+    }
+    for (id, waiter, prereq) in [
+        (1, "a", "b"),
+        (2, "b", "a"),
+        (3, "b", "c"),
+        (4, "c", "d"),
+        (5, "e", "a"),
+        (6, "self", "self"),
+    ] {
+        row(
+            &db,
+            id,
+            waiter,
+            "probe:ticket-closed",
+            &json!({"ticket":prereq}).to_string(),
+        );
+    }
+    row(
+        &db,
+        7,
+        "unknown",
+        "probe:ticket-closed",
+        "{\"ticket\":false}",
+    );
+    let sample = snapshot(&db, Visibility::OWNER);
+    let k = keys(&sample);
+    assert_eq!(sample["coverage"], "partial");
+    assert_eq!(pairs(&sample, false), BTreeSet::from([(k["d"], k["c"])]));
+    assert_eq!(
+        pairs(&sample, true),
+        BTreeSet::from([
+            (k["a"], k["b"]),
+            (k["b"], k["a"]),
+            (k["c"], k["b"]),
+            (k["a"], k["e"]),
+            (k["self"], k["self"]),
+        ])
+    );
+    let cycles: BTreeSet<BTreeSet<&str>> = sample["cycles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|cycle| {
+            cycle["task_keys"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_str().unwrap())
+                .collect()
+        })
+        .collect();
+    assert_eq!(
+        cycles,
+        BTreeSet::from([
+            BTreeSet::from([k["a"], k["b"]]),
+            BTreeSet::from([k["self"]])
+        ])
+    );
+    assert!(sample["annotations"].as_array().unwrap().iter().any(|a| {
+        a["task_key"] == k["unknown"]
+            && a["reason"] == "unavailable_hold"
+            && a["direction"] == "upstream"
+    }));
+    assert_eq!(sample["blockages"], json!([]));
+    assert!(
+        sample["relationships"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["quarantined"] == true && e["bindings"][0]["read_ref"]["id"] == "B6")
+    );
+}
+
+#[test]
+fn hidden_membership_and_unreadable_cards_cannot_change_payload_or_limit_decision() {
+    let db = world();
+    for slug in ["a", "c"] {
+        task(&db, slug, Some("Worker"), true, OLDER);
+    }
+    row(
+        &db,
+        1,
+        "c",
+        "probe:pr-merged",
+        &json!({"pr":PR}).to_string(),
+    );
+    let visible = || Visibility {
+        task: &|slug| !slug.starts_with("hidden"),
+        record: &|_, id| id < 100,
+        ..Visibility::OWNER
+    };
+    let before = snapshot(&db, visible());
+    let transaction = db.conn().unchecked_transaction().unwrap();
+    transaction
+        .execute(
+            "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<1001)
+         INSERT INTO subjects (workspace,slug,title,created_ts,session,pending_brief)
+         SELECT ?1,'hidden'||i,CAST(x'ff' AS TEXT),?2,'Worker','hidden pending brief' FROM n",
+            (KEY, OLDER - 1.0),
+        )
+        .unwrap();
+    transaction
+        .execute(
+            "WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<4001)
+         INSERT INTO blockers (id,workspace,slug,kind,name,target,prose,raised_by,raised_ts)
+         SELECT 100+i,?1,'c','wait',CAST(x'ff' AS TEXT),zeroblob(4096),'hidden','Hidden',?2 FROM n",
+            (KEY, OLDER),
+        )
+        .unwrap();
+    transaction.execute(
+        "INSERT INTO task_links (workspace,slug,repo,pr,state,how,seen_ts) VALUES (?1,'hidden0','example/widgets',42,'open','recorded',?2)",
+        (KEY, OLDER),
+    ).unwrap();
+    transaction.commit().unwrap();
+    assert_eq!(snapshot(&db, visible()), before);
+}
+
+#[test]
+fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
+    let db = world();
+    for slug in ["owner", "waiter-a", "waiter-b"] {
+        task(&db, slug, None, false, OLDER);
+    }
+    for (id, waiter) in [(1, "waiter-a"), (2, "waiter-b")] {
+        row(
+            &db,
+            id,
+            waiter,
+            "probe:pr-merged",
+            &json!({"pr":PR}).to_string(),
+        );
+    }
+    db.conn().execute("INSERT INTO merge_slot (workspace,slot_no,repo,base,slug,session,pr,head_sha,state,ordered_ts,updated_ts)
+        VALUES (?1,1,'example/widgets','main','owner','AtlasLead',42,?2,'preparing',?3,?3)", (KEY, HEAD, OLDER)).unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO task_links (workspace,link_id,slug,repo,pr,slot_no,state,how,seen_ts)
+        VALUES (?1,4,'owner','example/widgets',42,1,'open','recorded',?2)",
+            (KEY, OLDER),
+        )
+        .unwrap();
+    let checks = [CheckRead {
+        check: CiCheck {
+            name: "synthetic check output is not copied".to_owned(),
+            url: "https://ci.example.invalid".to_owned(),
+        },
+        state: CheckState::Pending,
+        started: None,
+        finished: None,
+        queued: true,
+    }];
+    task_link_checks::record(&db, KEY, 4, HEAD, &checks, NOW).unwrap();
+    task_link_checks::record_trunk(&db, KEY, 4, TrunkCiKind::Queue, QUEUE, &checks, NOW).unwrap();
+    let branch = snapshot(&db, Visibility::OWNER);
+    let links = branch["relationships"].as_array().unwrap();
+    assert_eq!(links.len(), 2);
+    let refs = |sample: &Value| sample["relationships"][0]["bindings"][0]["ci_refs"].clone();
+    let branch_refs = refs(&branch);
+    assert_eq!(branch_refs, links[1]["bindings"][0]["ci_refs"]);
+    assert_eq!(branch_refs[0]["phase"], "branch");
+    assert_eq!(branch_refs[0]["sha"], HEAD);
+    assert_eq!(branch_refs[0]["link_id"], 4);
+    assert_eq!(branch_refs[1]["phase"], "queue");
+    assert_eq!(branch_refs[1]["sha"], QUEUE);
+    assert!(branch["blockages"][0].get("ci_refs").is_none());
+    assert!(!branch.to_string().contains("synthetic check output"));
+
+    db.conn()
+        .execute(
+            "UPDATE merge_slot SET head_sha=?2 WHERE workspace=?1 AND slot_no=1",
+            (KEY, OTHER_HEAD),
+        )
+        .unwrap();
+    let moved = snapshot(&db, Visibility::OWNER);
+    assert_eq!(refs(&moved)[0]["phase"], "queue");
+    assert_eq!(moved["topology_revision"], branch["topology_revision"]);
+
+    db.conn()
+        .execute(
+            "UPDATE task_links SET state='merged',merge_sha=?2 WHERE workspace=?1 AND link_id=4",
+            (KEY, MERGE),
+        )
+        .unwrap();
+    task_link_checks::record_trunk(&db, KEY, 4, TrunkCiKind::Main, OTHER_HEAD, &checks, NOW)
+        .unwrap();
+    assert_eq!(refs(&snapshot(&db, Visibility::OWNER))[0]["phase"], "queue");
+    task_link_checks::record_trunk(&db, KEY, 4, TrunkCiKind::Main, MERGE, &checks, NOW).unwrap();
+    let main = snapshot(&db, Visibility::OWNER);
+    assert_eq!(refs(&main)[0]["phase"], "main");
+    assert_eq!(refs(&main)[0]["sha"], MERGE);
+    assert_eq!(main["topology_revision"], branch["topology_revision"]);
+    assert_eq!(main["blockages"], branch["blockages"]);
+    assert_eq!(pairs(&main, false), pairs(&branch, false));
+
+    let hidden = || {
+        snapshot(
+            &db,
+            Visibility {
+                task: &|slug| slug != "owner",
+                ..Visibility::OWNER
+            },
+        )
+    };
+    let before = hidden();
+    assert!(refs(&before).is_null());
+    db.conn()
+        .execute(
+            "UPDATE task_links SET merge_sha=?2 WHERE workspace=?1 AND link_id=4",
+            (KEY, OTHER_HEAD),
+        )
+        .unwrap();
+    assert_eq!(hidden(), before);
+}
+
+#[test]
+fn the_byte_writer_caps_actual_utf8_and_json_escaping_instead_of_character_count() {
+    // Quotation marks, a backslash, a control escape, and a four-byte character all affect actual wire size.
+    let value = "\"\\\u{001f}😀";
+    let encoded = serde_json::to_vec(value).unwrap();
+    for (limit, permitted) in [(encoded.len(), true), (encoded.len() - 1, false)] {
+        let mut writer = BoundedJson {
+            bytes: Vec::new(),
+            limit,
+        };
+        let result = serde_json::to_writer(&mut writer, value);
+        assert_eq!(result.is_ok(), permitted);
+        assert!(writer.bytes.len() <= limit);
+        if permitted {
+            assert_eq!(writer.bytes, encoded);
+            assert!(writer.write_all(b" ").is_err());
+        }
+    }
+    assert!(encoded.len() > value.chars().count());
+}
+
+#[test]
+fn facts_remain_on_one_deferred_snapshot_while_an_independent_writer_commits() {
+    let dir = tempfile::tempdir().unwrap();
+    let env = overlord_core::Env::empty();
+    let path = dir.path().join("synthetic.db");
+    let writer = Db::open(&path, &env).unwrap();
+    init_workspace(
+        &writer,
+        KEY,
+        "AtlasLead",
+        OLDER,
+        &WorkspaceFields::default(),
+    )
+    .unwrap();
+    task(&writer, "read-before-close", None, false, OLDER);
+    let reader = Db::open_read_only(&path, &env).unwrap();
+    let bytes = read_snapshot(
+        &reader,
+        KEY,
+        KEY_BYTES,
+        || {
+            // The workspace existence read has fixed the snapshot. No writer mutex or BEGIN IMMEDIATE blocks this commit.
+            tickets::close(
+                &writer,
+                KEY,
+                "read-before-close",
+                "user",
+                "invented close",
+                NOW,
+            )
+            .unwrap();
+            NOW
+        },
+        Visibility::OWNER,
+    )
+    .unwrap();
+    let earlier: Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(keys(&earlier).contains_key("read-before-close"));
+    assert!(keys(&snapshot(&reader, Visibility::OWNER)).is_empty());
+}
+
+#[test]
+fn an_unreadable_authorized_sample_is_not_empty_stale_or_over_limit() {
+    let db = world();
+    task(&db, "a", None, false, OLDER);
+    let good = snapshot(&db, Visibility::OWNER);
+    db.conn()
+        .execute(
+            "UPDATE subjects SET title=CAST(x'ff' AS TEXT) WHERE workspace=?1 AND slug='a'",
+            [KEY],
+        )
+        .unwrap();
+    assert!(matches!(
+        read_snapshot(&db, KEY, KEY_BYTES, || NOW, Visibility::OWNER),
+        Err(BuildError::Unavailable)
+    ));
+    db.conn()
+        .execute(
+            "UPDATE subjects SET title='Restored' WHERE workspace=?1 AND slug='a'",
+            [KEY],
+        )
+        .unwrap();
+    let fresh = snapshot(&db, Visibility::OWNER);
+    assert_eq!(fresh["topology_revision"], good["topology_revision"]);
+    assert_eq!(fresh["tasks"][0]["safe_title"], "Restored");
+}

@@ -266,7 +266,7 @@ async fn slot(
 }
 
 /// `(owner/name, number)` of a pull request URL.
-fn pull_url(url: &str) -> Option<(String, u64)> {
+pub(super) fn pull_url(url: &str) -> Option<(String, u64)> {
     let rest = url.strip_prefix("https://github.com/")?;
     let mut parts = rest.split('/');
     let (owner, name, pull, number) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);

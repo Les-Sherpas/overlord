@@ -272,11 +272,21 @@ struct Watched {
     kind: ChannelKind,
 }
 
+/// The sole safe timing boundary Atlas exposes from a recorded watch. No conversation or installation identity.
+pub(crate) fn recorded_watch_after(raw: &str) -> Option<String> {
+    let micros = i64::try_from(Watched::parse(raw)?.target.after.0).ok()?;
+    Some(jiff::Timestamp::from_microsecond(micros).ok()?.to_string())
+}
+
 impl Watched {
+    fn parse(raw: &str) -> Option<Self> {
+        serde_json::from_str(raw).ok()
+    }
+
     fn from_row(row: &BlockerRow) -> Result<Self, Error> {
         row.target
             .as_deref()
-            .and_then(|raw| serde_json::from_str(raw).ok())
+            .and_then(Self::parse)
             .ok_or_else(|| Error::internal("invalid stored Slack reply target"))
     }
 

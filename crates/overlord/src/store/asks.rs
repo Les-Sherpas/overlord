@@ -648,15 +648,32 @@ impl HandoffWait {
     }
 }
 
-const HANDOFF_WAITS: &str =
-    "SELECT t.slug, MAX(a.state='pending')
-       FROM asks a JOIN ticket_assignments t ON t.incarnation=a.handoff_incarnation
-      WHERE t.workspace=?1 AND (?2 IS NULL OR t.slug=?2)
-        AND (a.state='pending' OR
-             (a.state IN ('answered', 'cancelled') AND a.answered_ts IS NULL AND a.handoff_epoch=t.epoch))
-        AND (a.handoff_sent_ts IS NOT NULL OR EXISTS (
-            SELECT 1 FROM sessions m WHERE m.workspace=t.workspace AND m.main=1 AND m.name=a.session))
-      GROUP BY t.slug";
+// Both readers use the same authority and dispatch-epoch predicate. The task status groups by slug;
+// Atlas must preserve every immutable ask id without reading question content.
+macro_rules! handoff_wait_from {
+    () => {
+        " FROM asks a JOIN ticket_assignments t ON t.incarnation=a.handoff_incarnation
+         WHERE t.workspace=?1
+           AND (a.state='pending' OR
+                (a.state IN ('answered', 'cancelled') AND a.answered_ts IS NULL AND a.handoff_epoch=t.epoch))
+           AND (a.handoff_sent_ts IS NOT NULL OR EXISTS (
+               SELECT 1 FROM sessions m WHERE m.workspace=t.workspace AND m.main=1 AND m.name=a.session))"
+    };
+}
+
+const HANDOFF_WAITS: &str = concat!(
+    "SELECT t.slug, MAX(a.state='pending')",
+    handoff_wait_from!(),
+    " AND (?2 IS NULL OR t.slug=?2) GROUP BY t.slug"
+);
+
+pub(crate) const HANDOFF_WAIT_RECORDS: &str = concat!(
+    "SELECT t.slug, t.incarnation, a.id, a.state='pending' AS pending, a.created_ts,
+            EXISTS (SELECT 1 FROM sessions m WHERE m.workspace=t.workspace AND m.main=1 AND m.name=a.session) AS current_main",
+    handoff_wait_from!(),
+    " AND a.kind='question' AND EXISTS (SELECT 1 FROM subjects s WHERE s.workspace=t.workspace
+                                       AND s.slug=t.slug AND s.closed_ts IS NULL) ORDER BY a.id"
+);
 
 pub(crate) fn handoff_wait(db: &Db, key: &str, slug: &str) -> Result<Option<HandoffWait>, Error> {
     Ok(db
