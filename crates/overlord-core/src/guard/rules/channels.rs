@@ -159,8 +159,11 @@ pub(crate) fn code_reaches_host(code: &str, probe: &dyn Probe) -> Result<bool, P
 /// The supported shell diagnostic shape is `jq [switches] filter [file…]`. The filter is program text, never a path.
 /// Calls with value-taking flags and positional-data modes are not inferred to have this shape.
 fn jq_diagnostic_files(args: &[String]) -> &[String] {
-    let (flags, rest) =
-        args.split_at(args.partition_point(|arg| arg.starts_with('-') && arg != "--"));
+    let switch_count = args
+        .iter()
+        .take_while(|arg| arg.starts_with('-') && *arg != "-" && *arg != "--")
+        .count();
+    let (flags, rest) = args.split_at(switch_count);
     let switches = flags.iter().all(|arg| match arg.as_str() {
         "--raw-output"
         | "--raw-output0"
@@ -232,4 +235,15 @@ pub(crate) fn host_reach(
         (reaches && host_barred(ctx.who) && ctx.applies(Rule::SessionHostReach))
             .then(|| hit(Rule::SessionHostReach, words)),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::jq_diagnostic_files;
+
+    #[test]
+    fn jq_input_files_preserve_stdin_and_a_named_input_after_the_filter() {
+        let args = ["-r", "keys", "-", "source-notes.json"].map(str::to_owned);
+        assert_eq!(jq_diagnostic_files(&args), ["-", "source-notes.json"]);
+    }
 }
