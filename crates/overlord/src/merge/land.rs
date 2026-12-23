@@ -597,13 +597,28 @@ fn read_recorded(db: &Db, key: &str, slot: &Slot, pr: i64, now: f64) -> Result<R
 }
 
 fn still_called(db: &Db, slot: &Slot) -> Result<bool, Error> {
-    Ok(
-        slot_of_no(db, &slot.workspace, slot.slot_no)?.is_some_and(|current| {
-            current.state == SlotState::Called
-                && current.head_sha == slot.head_sha
-                && current.called_ts == slot.called_ts
-        }),
+    is_current_call(
+        db,
+        &slot.workspace,
+        slot.slot_no,
+        &slot.head_sha,
+        slot.called_ts,
     )
+}
+
+fn is_current_call(
+    db: &Db,
+    key: &str,
+    slot_no: i64,
+    head: &str,
+    called_ts: Option<f64>,
+) -> Result<bool, Error> {
+    Ok(db.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM merge_slot WHERE workspace=?1 AND slot_no=?2 AND state='called'
+                        AND head_sha=?3 AND called_ts IS ?4)",
+        params![key, slot_no, head, called_ts],
+        |r| r.get(0),
+    )?)
 }
 
 async fn land(
@@ -843,14 +858,24 @@ async fn merge(
     } else {
         auth
     };
-    // The mass-deletion, repository and auth reads can outlive the call.
-    if !still_called(&s.db(), slot)? {
-        return Ok(());
-    }
     let merged_as = auth.who().to_owned();
-    let (reader, repo, head) = (Arc::clone(exec), slot.repo.clone(), slot.head_sha.clone());
-    let asked = tokio::task::spawn_blocking(move || {
-        merge_pr(
+    let (reader, db, repo, head) = (
+        Arc::clone(exec),
+        Arc::clone(&s.db),
+        slot.repo.clone(),
+        slot.head_sha.clone(),
+    );
+    let (workspace, slot_no, called_ts) = (slot.workspace.clone(), slot.slot_no, slot.called_ts);
+    let asked = tokio::task::spawn_blocking(move || -> Result<_, Error> {
+        // Check at dispatch, after the blocking pool starts this work. A SHA match at GitHub cannot see
+        // a local review that revoked this call. Do not hold the store lock across the remote request.
+        {
+            let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !is_current_call(&db, &workspace, slot_no, &head, called_ts)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(merge_pr(
             reader.as_ref(),
             auth.env(),
             &repo,
@@ -858,10 +883,11 @@ async fn merge(
             &head,
             method,
             message.as_ref(),
-        )
+        )))
     })
     .await
-    .map_err(Error::internal)?;
+    .map_err(Error::internal)??;
+    let Some(asked) = asked else { return Ok(()) };
     super::gh_rest::forget_pulls(s.github.ledger(), &slot.repo);
     match asked {
         Asked::Done(sha) => {

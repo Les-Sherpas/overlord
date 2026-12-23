@@ -2541,6 +2541,20 @@ mod tests {
         let sent = fx.sent();
         assert_eq!(sent.len(), 1, "{sent:?}");
         assert!(sent[0].1.contains("CI is still running"), "{sent:?}");
+        crate::merge::slots::record_self_review(
+            &fx.db(),
+            KEY,
+            &slot,
+            &crate::merge::slots::NewSelfReview {
+                sha: SHA,
+                tool: crate::merge::slots::ReviewTool::Ocr,
+                findings: 0,
+                summary: "clean on the attached head",
+                session: "Ann",
+            },
+            T0 + 1.5,
+        )
+        .unwrap();
 
         round(&fx, &ops, &mut memory, T0 + 2.0).await;
         let open = blockers::open_of(&fx.db(), KEY, "a").unwrap();
@@ -2571,7 +2585,7 @@ mod tests {
         );
         assert!(
             !covered(T0 + 3.0).declared(),
-            "review alone must not cover a stop"
+            "finished CI must not cover a stop"
         );
     }
 

@@ -32,8 +32,8 @@ use super::ecluse::{Lane, Lanes};
 use super::policy::{AutoMerge, auto_merge, auto_merge_for};
 use super::sequenced::Sequenced;
 use super::slots::{
-    Slot, SlotState, approved, deploy_effect, event, event_kind::OWNER_REVIEW_REQUIRED,
-    event_logged, minutes, plan, slot_of_no, tell_orchestrator,
+    Slot, SlotState, approved, deploy_effect, event, event_kind::OWNER_REVIEW_REQUIRED, minutes,
+    plan, slot_of_no, tell_orchestrator,
 };
 use crate::config::stored::{CALLABLE_NUDGE_SECONDS, CALLABLE_NUDGE_SETTING};
 use crate::lenses::questions::{Question, QuestionKind};
@@ -207,7 +207,7 @@ async fn tell_one(
         }
         Lane::Land => {}
     }
-    let Some(told_ts) = event_ts(&s.db(), key, slot_no, TOLD, &t.head_sha)? else {
+    let Some(told_ts) = notice_since_review_reset(&s.db(), &t, TOLD)? else {
         let body = format!(
             "slot {} ({}) is ready to call: {why}. Call it (`merge_call` with `slot`: {slot_no}).",
             t.label(),
@@ -223,7 +223,7 @@ async fn tell_one(
     }
     let since = base_freed_ts(&s.db(), key, &t)?.map_or(told_ts, |freed| freed.max(told_ts));
     let idle = now - since;
-    if idle >= nudge && !event_logged(&s.db(), key, slot_no, NUDGED, &t.head_sha)? {
+    if idle >= nudge && notice_since_review_reset(&s.db(), &t, NUDGED)?.is_none() {
         let body = format!(
             "slot {} ({}) has been ready to call for {} minutes and its base holds no call: {why}. Call it now \
              (`merge_call` with `slot`: {slot_no}).",
@@ -330,14 +330,23 @@ async fn tell(s: &Swarm, slot: &Slot, body: &str, what: &str) -> bool {
     }
 }
 
-/// An earlier ask may have been withdrawn after an owner-review reset, even on the same head.
 fn approval_already_asked(db: &Db, slot: &Slot) -> Result<bool, Error> {
+    Ok(notice_since_review_reset(db, slot, ASKED)?.is_some())
+}
+
+fn notice_since_review_reset(db: &Db, slot: &Slot, kind: &str) -> Result<Option<f64>, Error> {
     Ok(db.conn().query_row(
-        "SELECT EXISTS(SELECT 1 FROM merge_event a
-                        WHERE a.workspace=?1 AND a.slot_no=?2 AND a.kind=?3 AND a.detail=?4
-                          AND a.id>COALESCE((SELECT MAX(r.id) FROM merge_event r
-                                              WHERE r.workspace=?1 AND r.slot_no=?2 AND r.kind=?5), 0))",
-        params![slot.workspace, slot.slot_no, ASKED, slot.head_sha, OWNER_REVIEW_REQUIRED],
+        "SELECT MIN(a.ts) FROM merge_event a
+          WHERE a.workspace=?1 AND a.slot_no=?2 AND a.kind=?3 AND a.detail=?4
+            AND a.id>COALESCE((SELECT MAX(r.id) FROM merge_event r
+                                WHERE r.workspace=?1 AND r.slot_no=?2 AND r.kind=?5), 0)",
+        params![
+            slot.workspace,
+            slot.slot_no,
+            kind,
+            slot.head_sha,
+            OWNER_REVIEW_REQUIRED
+        ],
         |r| r.get(0),
     )?)
 }
@@ -366,25 +375,6 @@ fn withdraw_questions(
         }
     }
     Ok(())
-}
-
-/// When the slot's event `kind` with `detail` was first logged.
-fn event_ts(
-    db: &Db,
-    key: &str,
-    slot_no: i64,
-    kind: &str,
-    detail: &str,
-) -> Result<Option<f64>, Error> {
-    Ok(db
-        .conn()
-        .query_row(
-            "SELECT MIN(ts) FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3 AND detail=?4",
-            params![key, slot_no, kind, detail],
-            |r| r.get::<_, Option<f64>>(0),
-        )
-        .optional()?
-        .flatten())
 }
 
 /// Whether another slot of `slot`'s base is called now.

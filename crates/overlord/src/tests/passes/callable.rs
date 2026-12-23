@@ -251,6 +251,33 @@ async fn a_slot_left_uncalled_is_nudged_once_and_asks_the_user_nothing() {
 }
 
 #[tokio::test]
+async fn a_clean_owner_verdict_restarts_call_notices_after_findings_on_the_same_head() {
+    use super::auto_ready::{open_for_gate, self_reviewed};
+
+    let fx = Fx::new();
+    merge_slot(&fx, "ready");
+    orchestrator(&fx);
+    open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
+    let told = T0 + 1.0;
+    round(&fx, told).await;
+    round(&fx, told + NUDGE_AFTER_SECONDS).await;
+    assert_eq!(told_orch(&fx).len(), 2);
+
+    self_reviewed(&fx, HEAD_A, 1, told + NUDGE_AFTER_SECONDS + 1.0);
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+    self_reviewed(&fx, HEAD_A, 0, told + NUDGE_AFTER_SECONDS + 2.0);
+    let ready_again = told + NUDGE_AFTER_SECONDS + 3.0;
+    round(&fx, ready_again).await;
+    assert_eq!(told_orch(&fx).last(), Some(&ready_to_call(HEAD_A)));
+    round(&fx, ready_again + NUDGE_AFTER_SECONDS - 1.0).await;
+    let sent = told_orch(&fx).len();
+    round(&fx, ready_again + NUDGE_AFTER_SECONDS).await;
+    let nudged = told_orch(&fx);
+    assert_eq!(nudged.len(), sent + 1);
+    assert!(nudged.last().unwrap().contains("has been ready to call"));
+}
+
+#[tokio::test]
 async fn a_slot_beside_a_call_on_its_base_is_not_nudged_and_counts_idle_from_when_the_base_freed() {
     let fx = Fx::new();
     merge_slot(&fx, "ready");

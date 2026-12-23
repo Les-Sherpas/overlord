@@ -565,22 +565,22 @@ fn merge_fact(
             )
         });
     }
-    if let Some(reason) = crate::merge::slots::review_missing(db, key, slot)? {
-        if let Some(n) = slot.pr
-            && ci.is_some_and(|ci| slot_checks_running(slot, ci))
-        {
-            return Ok(WaitingOn {
-                ci_target: Some(format!("https://github.com/{}/pull/{n}", slot.repo)),
-                ..fact(
-                    WaitingKind::CiRunning,
-                    format!("CI running · {pr}"),
-                    format!(
-                        "Checks still run on {pr}'s head {}. The owner review is still needed: {reason}.",
-                        short(&slot.head_sha)
-                    ),
-                )
-            });
+    let review = crate::merge::slots::review_missing(db, key, slot)?;
+    if let Some(n) = slot.pr
+        && ci.is_some_and(|ci| slot_checks_running(slot, ci))
+    {
+        let mut detail = format!("Checks still run on {pr}'s head {}.", short(&slot.head_sha));
+        if let Some(reason) = &review {
+            detail.push_str(" The owner review is still needed: ");
+            detail.push_str(reason);
+            detail.push('.');
         }
+        return Ok(WaitingOn {
+            ci_target: Some(format!("https://github.com/{}/pull/{n}", slot.repo)),
+            ..fact(WaitingKind::CiRunning, format!("CI running · {pr}"), detail)
+        });
+    }
+    if let Some(reason) = review {
         return Ok(fact(
             WaitingKind::MergeNeedsReview,
             format!("Needs review · {pr}"),
@@ -1197,7 +1197,7 @@ mod tests {
     }
 
     #[test]
-    fn failing_checks_win_over_the_merge_slot_and_running_ones_only_without_one() {
+    fn both_red_and_running_ci_are_reported_on_the_attached_pr() {
         let db = fresh();
         ticket(&db, "t", "A", Some("Ann"), 0.0);
         checks(&db, "t", 887, Some(CheckState::Pending));
@@ -1213,10 +1213,13 @@ mod tests {
         checks(&db, "i", 10, Some(CheckState::Fail));
         assert_eq!(of(&db, "i").kind, WaitingKind::CiFailing);
         checks(&db, "i", 10, Some(CheckState::Pending));
+        let wait = of(&db, "i");
         assert_eq!(
-            of(&db, "i").kind,
-            WaitingKind::MergeCall,
-            "the merge slot says more than running checks"
+            (wait.kind, wait.ci_target.as_deref()),
+            (
+                WaitingKind::CiRunning,
+                Some("https://github.com/acme/app/pull/10")
+            )
         );
     }
 
