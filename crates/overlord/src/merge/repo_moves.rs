@@ -50,10 +50,25 @@ pub fn adopt_repo(
             stranded.extend(move_carried_slots_in(db, key, repo, m)?);
             move_pr_rows_in(db, key, repo, m)?;
             task_links::move_links_in(db, key, repo, m)?;
+            move_attached_ci_targets(db, key, repo, m)?;
         }
         task_links::stamp_repo_id_in(db, key, repo, repo_id)?;
         Ok(stranded)
     })
+}
+
+fn move_attached_ci_targets(db: &Db, key: &str, repo: &str, m: &Moved) -> Result<(), Error> {
+    db.conn().execute(
+        "UPDATE blockers AS b SET target='https://github.com/' || l.repo || '/pull/' || l.pr
+         FROM task_links AS l
+         WHERE b.workspace=?1 AND l.workspace=b.workspace AND l.slug=b.slug
+           AND l.repo=lower(?2) AND l.repo_id=?3 AND l.pr IS NOT NULL
+           AND b.kind='wait' AND b.name='pr-checks-done' AND b.raised_by='overlord' AND b.cleared_ts IS NULL
+           AND b.detail LIKE CAST(l.slot_no AS TEXT) || ':%'
+           AND b.target='https://github.com/' || lower(?4) || '/pull/' || l.pr",
+        params![key, m.to, m.repo_id, repo],
+    )?;
+    Ok(())
 }
 
 /// Move the merge slots carrying `m`'s links, and the trains they are or ride, from `repo` to `m.to`; a slot whose pull

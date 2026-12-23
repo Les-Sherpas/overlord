@@ -14,7 +14,7 @@ use crate::cron::scheduler::{
     CHANGES_POLL_SECONDS, CronScheduler, RECONCILE_SECONDS, apply_changes, reconcile,
 };
 use crate::daemon::events::DaemonEvents;
-use crate::jobs::queue::{BLOCK, ClaimFilter, WorkOpts, work_once};
+use crate::jobs::queue::{BLOCK, WorkOpts, work_once};
 use crate::jobs::{JobDeps, JobTables};
 use crate::locks::lock;
 
@@ -55,21 +55,13 @@ impl std::fmt::Debug for Consumer {
 }
 
 impl Consumer {
-    /// Consumer `name` over `deps` (its own db handle), claiming what `filter` lets it.
-    pub fn new(
-        name: String,
-        deps: JobDeps,
-        tables: Arc<JobTables>,
-        filter: ClaimFilter,
-    ) -> Consumer {
+    /// Consumer `name` over `deps` (its own db handle).
+    pub fn new(name: String, deps: JobDeps, tables: Arc<JobTables>) -> Consumer {
         Consumer {
             name,
             deps,
             tables,
-            opts: WorkOpts {
-                filter,
-                ..WorkOpts::default()
-            },
+            opts: WorkOpts::default(),
             stop: None,
             wait: Duration::ZERO,
         }

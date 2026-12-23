@@ -194,10 +194,8 @@ pub fn slot_line(db: &Db, slot: &Slot, now: f64) -> Result<String, Error> {
     } else {
         String::new()
     };
-    let overlords = crate::merge::head_review::review_label(db, &slot.workspace, slot, now)?
-        .map_or_else(String::new, |label| format!(" ({label})"));
     Ok(format!(
-        "{} {} {}m{expires} · self-review: {}{overlords}{train} · {session} · {}{note}",
+        "{} {} {}m{expires} · self-review: {}{train} · {session} · {}{note}",
         slot.label(),
         slot.name(),
         minutes(now - slot.ordered_ts).max(0),

@@ -389,7 +389,8 @@ pub async fn label(
     let detail = format!("{head} {label}");
     {
         let db = s.db();
-        if label_on(&db, key, slot.slot_no, &detail)?
+        if !still_ready(&db, slot)?
+            || label_on(&db, key, slot.slot_no, &detail)?
             || event_logged(&db, key, slot.slot_no, REFUSED, head)?
         {
             return Ok(());
@@ -425,6 +426,10 @@ pub async fn label(
         Ok(auth) => auth,
         Err(why) => return refuse(s, slot, &why, now).await,
     };
+    // A review can send the slot back while the GitHub reads are in flight.
+    if !still_ready(&s.db(), slot)? {
+        return Ok(());
+    }
     add_label(exec, &auth, &slot.repo, pr, label).await?;
     event(&s.db(), key, slot.slot_no, now, LABELLED, &detail)?;
     tracing::info!(
@@ -498,15 +503,19 @@ async fn withdraw(
     let Some((head, label)) = detail.split_once(' ') else {
         return Ok(());
     };
-    let Some(slot) = slot_of_no(&s.db(), key, slot_no)? else {
-        return Ok(());
+    let slot = {
+        let db = s.db();
+        let Some(slot) = slot_of_no(&db, key, slot_no)? else {
+            return Ok(());
+        };
+        if slot.state == SlotState::Merged {
+            return event(&db, key, slot_no, now, UNLABELLED, detail);
+        }
+        if slot.head_sha == head && independently_ready(&db, &slot)? {
+            return Ok(());
+        }
+        slot
     };
-    if slot.state == SlotState::Merged {
-        return event(&s.db(), key, slot_no, now, UNLABELLED, detail);
-    }
-    if slot.state == SlotState::Ready && slot.head_sha == head {
-        return Ok(());
-    }
     let Some(pr) = slot.pr else { return Ok(()) };
     lanes.of(&s.db, exec, &s.github, key, &slot).await?;
     let auth = label_auth(&s.github, &slot.repo)
@@ -579,15 +588,36 @@ async fn unready(s: &Swarm, slot: &Slot, problem: &NotReady, now: f64) -> Result
     Ok(())
 }
 
+fn independently_ready(db: &Db, slot: &Slot) -> Result<bool, Error> {
+    Ok(slot.state == SlotState::Ready
+        && slot.hold.is_none()
+        && super::train::carrying_slot(db, &slot.workspace, slot.slot_no)?.is_none())
+}
+
+fn still_ready(db: &Db, slot: &Slot) -> Result<bool, Error> {
+    let Some(current) =
+        slot_of_no(db, &slot.workspace, slot.slot_no)?.filter(|t| t.head_sha == slot.head_sha)
+    else {
+        return Ok(false);
+    };
+    independently_ready(db, &current)
+}
+
 async fn refuse(s: &Swarm, slot: &Slot, why: &str, now: f64) -> Result<(), Error> {
-    event(
-        &s.db(),
-        &slot.workspace,
-        slot.slot_no,
-        now,
-        REFUSED,
-        &slot.head_sha,
-    )?;
+    {
+        let db = s.db();
+        if !still_ready(&db, slot)? {
+            return Ok(());
+        }
+        event(
+            &db,
+            &slot.workspace,
+            slot.slot_no,
+            now,
+            REFUSED,
+            &slot.head_sha,
+        )?;
+    }
     let body = format!(
         "slot {} ({}) is callable but écluse lands {} and it was not {DONE}: {why}. Nothing is retried on this head.",
         slot.label(),

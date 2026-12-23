@@ -1,12 +1,8 @@
-//! Recorded reviews of a slot's exact attached head (`merge_self_reviews`, [`record_self_review`]): overlordd's own
-//! (`crate::merge::head_review`, session `overlord`, tool `omp-review`), run on every new head of an attached slot,
-//! and the holder's optional ones (`merge_review`: dismissing findings of overlord's, or the fallback when overlord's
-//! was skipped or failed). `findings` counts the findings still open on that head, the summary lists what was found,
-//! fixed or dismissed; the newest record on a head wins. `merge update --ready` needs one on the current head that left
-//! no finding open ([`self_review_refusal`]); a head that moved needs a new one, which overlordd runs itself.
+//! Owner-recorded reviews of a slot's exact attached head (`merge_self_reviews`, [`record_self_review`]).
+//! Readiness requires the newest owner verdict on that head to leave no findings open. Historical daemon verdicts
+//! (session `overlord`) remain in storage but are not owner verdicts.
 
-use super::rows::{Slot, event, event_kind};
-use crate::merge::head_review::{ReviewState, review_on};
+use super::rows::{Slot, SlotState, event, event_kind};
 use crate::sha::short;
 use overlord_core::Error;
 use overlord_db::Db;
@@ -67,8 +63,8 @@ pub struct NewSelfReview<'a> {
 }
 
 /// Record a self-review of `slot`'s attached head and log `self-review` on the slot. Refused for a slot with no pull
-/// request, a sha other than the slot's head, an empty summary or a negative number of findings. Rows are never
-/// edited: the newest one on a head is its self-review.
+/// request, a sha other than the supplied slot's head, an empty summary or a negative number of findings. The
+/// newest owner review with open findings sends a ready or called slot still on that head back to preparing.
 pub fn record_self_review(
     db: &Db,
     key: &str,
@@ -126,20 +122,52 @@ pub fn record_self_review(
                 now
             ],
         )?;
-        event(
-            db,
-            key,
-            slot.slot_no,
-            now,
-            event_kind::SELF_REVIEW,
-            &described(&review),
-        )
+        let description = described(&review);
+        let can_demote = review.findings > 0 && review.session != "overlord";
+        let called_base: Option<String> = if can_demote {
+            db.conn().query_row(
+                "SELECT base FROM merge_slot WHERE workspace=?1 AND slot_no=?2 AND state='called'",
+                params![key, slot.slot_no],
+                |r| r.get(0),
+            ).optional()?
+        } else {
+            None
+        };
+        let demoted = can_demote
+            && db.conn().execute(
+                "UPDATE merge_slot SET state='preparing', called_ts=NULL, expires_ts=NULL,
+                        phase_ts=?1, updated_ts=?1, note=?2
+                  WHERE workspace=?3 AND slot_no=?4 AND lower(repo)=lower(?5) AND pr=?6 AND head_sha=?7
+                    AND state IN ('ready','called')
+                    AND last_insert_rowid()=(
+                        SELECT id FROM merge_self_reviews
+                         WHERE workspace=?3 AND repo=lower(?5) AND pr=?6 AND sha=?7 AND session <> 'overlord'
+                         ORDER BY ts DESC, id DESC LIMIT 1
+                    )",
+                params![
+                    now,
+                    format!("record a clean owner review of this head; {description}"),
+                    key,
+                    slot.slot_no,
+                    slot.repo,
+                    pr,
+                    review.sha,
+                ],
+            )? > 0;
+        event(db, key, slot.slot_no, now, event_kind::SELF_REVIEW, &description)?;
+        if demoted {
+            let reason = match called_base {
+                Some(base) => format!("called:{base} {} → preparing: {description}", review.sha),
+                None => format!("ready: {} → preparing: {description}", review.sha),
+            };
+            event(db, key, slot.slot_no, now, event_kind::OWNER_REVIEW_REQUIRED, &reason)?;
+        }
+        Ok(())
     })?;
     Ok(review)
 }
 
-/// The newest self-review recorded on exactly `slot`'s head; `None` for a slot with no pull request or a head none was
-/// recorded on.
+/// The newest owner review recorded on exactly `slot`'s head, excluding historical daemon verdicts.
 pub fn self_review_on(db: &Db, key: &str, slot: &Slot) -> Result<Option<SelfReview>, Error> {
     let Some(pr) = slot.pr else {
         return Ok(None);
@@ -170,6 +198,7 @@ fn newest(db: &Db, filter: &str, args: impl rusqlite::Params) -> Result<Option<S
         .query_row(
             &format!(
                 "SELECT sha, tool, findings, summary, session, ts FROM merge_self_reviews {filter}
+                   AND session <> 'overlord'
                  ORDER BY ts DESC, id DESC LIMIT 1"
             ),
             args,
@@ -222,58 +251,19 @@ pub fn self_review_label(db: &Db, key: &str, slot: &Slot) -> Result<String, Erro
     })
 }
 
-/// What a refusal tells the holder to do when overlord's review of its head failed or was skipped.
-const OWN_REVIEW: &str = "run omp's reviewer yourself (the `task` tool with `agent: \"reviewer\"`) and record it with `merge_review`";
-
-/// Why `merge update --ready` refuses `slot` on its review at `now`, `None` when it may be ready: the newest review on
-/// the current head left findings open; overlord's review of it is still waiting, queued or running; overlord's review
-/// failed or was skipped (record one with `merge_review`); or none is recorded and none is under way (naming the head an
-/// older one was recorded on).
-pub(crate) fn self_review_refusal(
-    db: &Db,
-    key: &str,
-    slot: &Slot,
-    now: f64,
-) -> Result<Option<Error>, Error> {
+/// Why the current head still needs work from the owner, for the ready gate and the waiting state.
+fn review_issue(db: &Db, key: &str, slot: &Slot) -> Result<Option<String>, Error> {
     let head = short(&slot.head_sha);
     if let Some(r) = self_review_on(db, key, slot)? {
         if r.findings == 0 {
             return Ok(None);
         }
         let plural = if r.findings == 1 { "" } else { "s" };
-        return Ok(Some(Error::refused(format!(
-            "slot {}: the review on {head} (by {}) left {} finding{plural} open: fix them and push (overlord reviews \
-             the new head), or dismiss what is wrong with `merge_review` (`findings: 0`, `summary` why)",
-            slot.label(),
-            r.session,
-            r.findings
-        ))));
-    }
-    match review_on(db, key, slot)? {
-        Some(r) if r.state.is_live() => {
-            return Ok(Some(Error::refused(format!(
-                "slot {}: overlord is reviewing {head} ({} {}m ago): it marks the slot ready once that review leaves \
-                 no finding open and every check is green",
-                slot.label(),
-                r.state.as_str(),
-                super::minutes(now - r.queued_ts).max(0)
-            ))));
-        }
-        Some(r) if r.state == ReviewState::Failed => {
-            return Ok(Some(Error::refused(format!(
-                "slot {}: overlord's review of {head} failed: {}; {OWN_REVIEW}",
-                slot.label(),
-                r.error.as_deref().unwrap_or("no reason recorded")
-            ))));
-        }
-        Some(r) if r.state == ReviewState::Skipped => {
-            return Ok(Some(Error::refused(format!(
-                "slot {}: overlord skipped its review of {head}: {}; {OWN_REVIEW}",
-                slot.label(),
-                r.error.as_deref().unwrap_or("no reason recorded")
-            ))));
-        }
-        _ => {}
+        return Ok(Some(format!(
+            "the review on {head} (by {}) left {} finding{plural} open: fix them and push, then review the new head; \
+             dismiss incorrect findings with `merge_review` and explain why",
+            r.session, r.findings
+        )));
     }
     let moved = match latest_self_review(db, key, slot)? {
         Some(r) => format!(
@@ -282,10 +272,25 @@ pub(crate) fn self_review_refusal(
         ),
         None => String::new(),
     };
-    Ok(Some(Error::refused(format!(
-        "slot {}: no review on {head}{moved}: overlord reviews each head of an attached slot within a couple of minutes \
-         of seeing it and marks the slot ready once that review leaves no finding open and every check is green; or \
-         record one yourself with `merge_review`",
-        slot.label()
-    ))))
+    Ok(Some(format!(
+        "no owner review on {head}{moved}: run `/review` or `ocr delegate` on that head and record the verdict \
+         with `merge_review`"
+    )))
+}
+
+pub(crate) fn self_review_refusal(db: &Db, key: &str, slot: &Slot) -> Result<Option<Error>, Error> {
+    Ok(review_issue(db, key, slot)?
+        .map(|issue| Error::refused(format!("slot {}: {issue}", slot.label()))))
+}
+
+/// Review work only the holder can do; never a derived wait on Overlord. CI may run in parallel.
+pub(crate) fn review_missing(db: &Db, key: &str, slot: &Slot) -> Result<Option<String>, Error> {
+    if slot.state != SlotState::Preparing
+        || slot.hold.is_some()
+        || slot.pr.is_none()
+        || crate::merge::train::carrying_slot(db, key, slot.slot_no)?.is_some()
+    {
+        return Ok(None);
+    }
+    review_issue(db, key, slot)
 }

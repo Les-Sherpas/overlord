@@ -30,7 +30,10 @@ use crate::idleness::cases::{Case, parse_datetime, parse_window};
 use crate::idleness::local_jobs::{self, JobsVerdict, LocalJobs};
 use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::{self, ChecksVerdict, RunStatus};
-use crate::idleness::records::{WaitSettlement, covered, open_broken, settle_wait};
+use crate::idleness::records::{
+    WaitSettlement, attached_ci_scope, attached_ci_wait_superseded, covered, open_broken,
+    settle_wait,
+};
 use crate::idleness::wake;
 use crate::merge::attach::repo_auth;
 use crate::node::link::Links;
@@ -48,7 +51,7 @@ use crate::store::task_links::{LinkState, links_of, primary_pr};
 use crate::store::tickets::{self, Ticket, record_of};
 use crate::store::tokens::{issue_condition_token, revoke_token};
 use crate::swarm::Swarm;
-use crate::swarm::waiting_on::{WaitingKind, waiting_on};
+use crate::swarm::waiting_on::{WaitingKind, slot_checks_running, waiting_on};
 use rusqlite::params;
 
 /// Where a merge slot stands, for `wait-pr-merged`.
@@ -56,9 +59,7 @@ use rusqlite::params;
 pub enum MergeFact {
     /// Not merged yet: preparing, called, busy, or waiting for the call.
     Pending,
-    /// Its slot is green but has no clean review on its head and none of overlord's in flight
-    /// ([`crate::merge::head_review::review_missing`], the reason): it waits on its holder alone, so no card of
-    /// overlord's holds it.
+    /// Its slot needs an owner review of its attached head, not a wait on Overlord.
     ReviewMissing(String),
     /// Every pull request of the ticket merged.
     Merged,
@@ -197,10 +198,19 @@ pub fn decide(case: &Case, facts: &CaseFacts, now: f64) -> Settled {
                 "cant-hold",
                 "its pull request was closed without merging: the merge this card waited for cannot happen".to_owned(),
             ),
-            Some(MergeFact::ReviewMissing(reason)) => ended_with(
-                "cant-hold",
-                format!("its slot is green but {reason}: it waits on its holder, not on overlord"),
-            ),
+            Some(MergeFact::ReviewMissing(reason)) => {
+                let ci = if matches!(facts.checks, Some(ChecksVerdict::Pending)) {
+                    ". CI is still running; use a `pr-checks-done` wait for that separately."
+                } else {
+                    ""
+                };
+                ended_with(
+                    "cant-hold",
+                    format!(
+                        "its slot needs review: {reason}; it waits on its holder, not on overlord{ci}"
+                    ),
+                )
+            }
             Some(MergeFact::Pending) | None => Settled::Holds,
         },
         Case::OutsidePrMerged => {
@@ -604,8 +614,6 @@ async fn settle_workspace(
     close_records_of_closed(s, key, &closed, now)?;
     close_cards_of_retired(s, key, &by_slug, now)?;
     blockers::sync_wait_wake_failures(&s.db(), key, now)?;
-    raise_derived(s, key, &all, now)?;
-
     settle_reviews(s, key, now).await?;
     let open = blockers::open_all(&s.db(), key)?;
     for card in open.iter().filter(|c| c.kind == BlockerKind::Wait) {
@@ -619,6 +627,8 @@ async fn settle_workspace(
             tracing::info!("blockers: {key} B{}: {}", card.id, e.message());
         }
     }
+    // Reconcile obsolete cards first so a new attached head's CI wait replaces its old card this round.
+    raise_derived(s, key, &all, now)?;
     run_probes(s, ops, key, &open, now).await?;
     clear_local_jobs_alerts(s, key, now)?;
     wake_migration_clears(s, key, now).await?;
@@ -715,7 +725,7 @@ fn derived_case(kind: WaitingKind) -> Option<Case> {
         WaitingKind::MergePreparing | WaitingKind::MergeCalled | WaitingKind::BaseBusy => {
             Some(Case::PrMerged)
         }
-        // `MergeNeedsReview` among them: green and unreviewed, its holder acts on it, nothing of overlord's to wait for.
+        // `MergeNeedsReview` among them: its holder must act, not Overlord.
         _ => None,
     }
 }
@@ -736,16 +746,19 @@ fn raise_derived(s: &Swarm, key: &str, all: &[Ticket], now: f64) -> Result<(), E
             continue;
         }
         // A merge card is about the one pull request its ticket's newest slot holds.
-        let target = if case == Case::PrMerged {
-            crate::merge::slots::live_slots(&db, key)?
+        let (target, detail) = if case == Case::PrMerged {
+            let target = crate::merge::slots::live_slots(&db, key)?
                 .into_iter()
                 .filter(|m| m.slug == slug && m.pr.is_some())
                 .max_by(|a, b| a.ordered_ts.total_cmp(&b.ordered_ts))
                 .and_then(|m| {
                     m.pr.map(|n| format!("https://github.com/{}/pull/{n}", m.repo))
-                })
+                });
+            (target, None)
+        } else if let Some(ci) = wait.attached_ci {
+            (Some(ci.url), Some(format!("{}:{}", ci.slot_no, ci.head)))
         } else {
-            None
+            (None, None)
         };
         let prose = if wait.detail.is_empty() {
             &wait.text
@@ -761,7 +774,7 @@ fn raise_derived(s: &Swarm, key: &str, all: &[Ticket], now: f64) -> Result<(), E
                 name: &name,
                 target: target.as_deref(),
                 prose,
-                detail: None,
+                detail: detail.as_deref(),
                 owner: None,
                 raised_by: "overlord",
                 next_ts: None,
@@ -810,19 +823,30 @@ async fn read_facts(
         Case::PrChecksDone => {
             let (stored_link, stored_verdict, fallback_url) = {
                 let db = s.db();
-                let pr = match target.and_then(pr_ref) {
-                    Some(pr) => Some(pr),
-                    None => primary_pr(&db, key, &card.slug)?,
-                };
-                let link = match &pr {
-                    Some((repo, n)) => links_of(&db, key, &card.slug)?
+                let (link, url) = if let Some((slot, _)) = attached_ci_scope(card) {
+                    let link = links_of(&db, key, &card.slug)?
                         .into_iter()
-                        .find(|l| l.pr == Some(*n) && l.repo.eq_ignore_ascii_case(repo)),
-                    None => None,
+                        .find(|l| l.slot_no == Some(slot) && l.pr.is_some());
+                    let url = link.as_ref().and_then(|l| {
+                        l.pr.map(|pr| format!("https://github.com/{}/pull/{pr}", l.repo))
+                    });
+                    (link, url)
+                } else {
+                    let pr = match target.and_then(pr_ref) {
+                        Some(pr) => Some(pr),
+                        None => primary_pr(&db, key, &card.slug)?,
+                    };
+                    let link = match &pr {
+                        Some((repo, n)) => links_of(&db, key, &card.slug)?
+                            .into_iter()
+                            .find(|l| l.pr == Some(*n) && l.repo.eq_ignore_ascii_case(repo)),
+                        None => None,
+                    };
+                    let url = target.map(str::to_owned).or_else(|| {
+                        pr.map(|(repo, n)| format!("https://github.com/{repo}/pull/{n}"))
+                    });
+                    (link, url)
                 };
-                let url = target
-                    .map(str::to_owned)
-                    .or_else(|| pr.map(|(repo, n)| format!("https://github.com/{repo}/pull/{n}")));
                 if let Some(link) = link {
                     let link_id = link.link_id;
                     let link_verdict = crate::merge::ci::link_verdict(&db, key, link_id)?;
@@ -931,12 +955,17 @@ async fn read_facts(
                     Some(slot) if slot.state == crate::merge::slots::SlotState::Expired => {
                         MergeFact::Expired
                     }
-                    Some(slot) => {
-                        match crate::merge::head_review::review_missing(&db, key, &slot)? {
-                            Some(reason) => MergeFact::ReviewMissing(reason),
-                            None => MergeFact::Pending,
+                    Some(slot) => match crate::merge::slots::review_missing(&db, key, &slot)? {
+                        Some(reason) => {
+                            if crate::merge::ci::slot_ci(&db, key, slot.slot_no)?
+                                .is_some_and(|ci| slot_checks_running(&slot, &ci))
+                            {
+                                facts.checks = Some(ChecksVerdict::Pending);
+                            }
+                            MergeFact::ReviewMissing(reason)
                         }
-                    }
+                        None => MergeFact::Pending,
+                    },
                     None => MergeFact::Pending,
                 }
             });
@@ -1099,6 +1128,19 @@ async fn settle_card(
     let Some(evaluated) = blockers::wait_generation(&s.db(), key, &card.slug)? else {
         return Ok(());
     };
+    if attached_ci_wait_superseded(&s.db(), key, card)? {
+        settle_with_notice(
+            s,
+            key,
+            card,
+            &evaluated,
+            "head-moved",
+            Some("The attached head changed. Check the new head's CI and owner review."),
+            now,
+        )
+        .await?;
+        return Ok(());
+    }
     let (facts, polled_network) = if let Some(pr) = known {
         (
             CaseFacts {
@@ -1836,16 +1878,15 @@ mod tests {
             decide(
                 &merge,
                 &with(MergeFact::ReviewMissing(
-                    "overlord's review of abc1234 failed (omp died): record one by hand with `merge_review`"
-                        .to_owned()
+                    "no owner review on abc1234: record it with `merge_review`".to_owned()
                 )),
                 T0
             ),
             end(
                 "cant-hold",
                 Some(
-                    "its slot is green but overlord's review of abc1234 failed (omp died): record one by hand with \
-                     `merge_review`: it waits on its holder, not on overlord"
+                    "its slot needs review: no owner review on abc1234: record it with `merge_review`; \
+                     it waits on its holder, not on overlord"
                 )
             )
         );
@@ -2362,12 +2403,9 @@ mod tests {
         assert_eq!(fx.sent().len(), 1);
     }
 
-    /// Slot #1122's regression: a green `preparing` slot whose holder is down kept overlord's derived `pr-merged` card
-    /// open forever, so the holder's stop read as a declared wait. While overlord reviews the head the card holds; once
-    /// that review failed, only the holder can move the slot: the card ends `cant-hold`, is not raised again, and the
-    /// stop is no longer covered.
+    /// A derived merge wait stops covering the ticket when a new head needs the owner's review.
     #[tokio::test]
-    async fn a_green_slot_whose_review_failed_ends_its_merge_card_and_no_longer_covers_the_stop() {
+    async fn a_new_head_without_owner_review_ends_its_merge_wait() {
         use crate::tests::slot_support::{ReadySlot, ready_slot};
         const SHA: &str = "1111111111111111111111111111111111111111";
         let fx = Fixture::new();
@@ -2391,14 +2429,20 @@ mod tests {
                 params![KEY, slot.slot_no],
             )
             .unwrap();
-        fx.db()
-            .conn()
-            .execute(
-                "INSERT INTO merge_head_reviews (workspace, repo, pr, sha, slot_no, state, due_ts, queued_ts)
-                 VALUES (?1, 'o/r', 10, ?2, ?3, 'running', ?4, ?4)",
-                params![KEY, SHA, slot.slot_no, T0],
-            )
-            .unwrap();
+        crate::merge::slots::record_self_review(
+            &fx.db(),
+            KEY,
+            &slot,
+            &crate::merge::slots::NewSelfReview {
+                sha: SHA,
+                tool: crate::merge::slots::ReviewTool::OmpReview,
+                findings: 0,
+                summary: "reviewed original head",
+                session: "Ann",
+            },
+            T0,
+        )
+        .unwrap();
         let (ops, mut memory) = (FakeOps::default(), Memory::default());
         round(&fx, &ops, &mut memory, T0 + 10.0).await;
         let open = blockers::open_of(&fx.db(), KEY, "a").unwrap();
@@ -2412,14 +2456,18 @@ mod tests {
             crate::idleness::records::covered(&fx.db(), KEY, "a", Some("Ann"), T0 + 10.0)
                 .unwrap()
                 .declared(),
-            "overlord reviews the head: the stop waits on overlord"
+            "the reviewed head can move without the holder"
         );
 
         fx.db()
             .conn()
             .execute(
-                "UPDATE merge_head_reviews SET state='failed', error='omp died', ended_ts=?1 WHERE workspace=?2",
-                params![T0 + 15.0, KEY],
+                "UPDATE merge_slot SET head_sha=?1 WHERE workspace=?2 AND slot_no=?3",
+                params![
+                    "2222222222222222222222222222222222222222",
+                    KEY,
+                    slot.slot_no
+                ],
             )
             .unwrap();
         round(&fx, &ops, &mut memory, T0 + 20.0).await;
@@ -2429,9 +2477,7 @@ mod tests {
         let sent = fx.sent();
         assert_eq!(sent.len(), 1, "its holder is told once: {sent:?}");
         assert!(
-            sent[0]
-                .1
-                .contains("overlord's review of 1111111 failed (omp died)"),
+            sent[0].1.contains("no owner review on 2222222"),
             "{}",
             sent[0].1
         );
@@ -2442,6 +2488,255 @@ mod tests {
         let stop =
             crate::idleness::records::covered(&fx.db(), KEY, "a", Some("Ann"), T0 + 30.0).unwrap();
         assert!(!stop.declared(), "{stop:?}");
+    }
+
+    #[tokio::test]
+    async fn stale_merge_wait_ends_but_the_attached_heads_running_ci_has_its_own_wait_and_wake() {
+        use crate::merge::ci::{record_ci, rollup_of};
+        use crate::tests::slot_support::{ReadySlot, ready_slot};
+
+        const SHA: &str = "1111111111111111111111111111111111111111";
+        let fx = Fixture::new();
+        let slot = ready_slot(
+            &fx.db(),
+            KEY,
+            &ReadySlot {
+                repo: "o/r",
+                base: "main",
+                pr: 10,
+                slug: "a",
+                session: "Ann",
+                head: SHA,
+            },
+            T0,
+        );
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE merge_slot SET state='preparing' WHERE workspace=?1 AND slot_no=?2",
+                params![KEY, slot.slot_no],
+            )
+            .unwrap();
+        // The latest link is a different, red PR. The wait still follows the attached slot's own CI.
+        link(&fx, 11, "open");
+        let other = crate::store::task_links::link_of_pr(&fx.db(), KEY, "o/r", 11, None)
+            .unwrap()
+            .unwrap();
+        crate::store::task_link_checks::record(
+            &fx.db(),
+            KEY,
+            other,
+            "3333333333333333333333333333333333333333",
+            &[overlord_core::github::CheckRead {
+                check: overlord_core::github::CiCheck {
+                    name: "test".to_owned(),
+                    url: String::new(),
+                },
+                state: overlord_core::github::CheckState::Fail,
+                queued: false,
+                started: None,
+                finished: None,
+            }],
+            T0,
+        )
+        .unwrap();
+        let rollup = rollup_of(&[], &["test"]);
+        let covered =
+            |at| crate::idleness::records::covered(&fx.db(), KEY, "a", Some("Ann"), at).unwrap();
+        record_ci(
+            &fx.db(),
+            KEY,
+            slot.slot_no,
+            "2222222222222222222222222222222222222222",
+            &rollup,
+            T0 - 1.0,
+        )
+        .unwrap();
+        assert!(!covered(T0).declared(), "a stale rollup is not a CI wait");
+        record_ci(&fx.db(), KEY, slot.slot_no, SHA, &rollup, T0).unwrap();
+        let wait = crate::swarm::waiting_on::waiting_on_one(&fx.db(), KEY, "a", T0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (wait.kind, wait.text.as_str()),
+            (WaitingKind::CiRunning, "CI running · #10")
+        );
+        assert!(covered(T0).declared());
+
+        let url = "https://github.com/o/r/pull/10";
+        let previous = card(&fx, "a", "pr-merged", Some(url));
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 1.0).await;
+        assert_eq!(row(&fx, previous).outcome.as_deref(), Some("cant-hold"));
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].1.contains("CI is still running"), "{sent:?}");
+        crate::merge::slots::record_self_review(
+            &fx.db(),
+            KEY,
+            &slot,
+            &crate::merge::slots::NewSelfReview {
+                sha: SHA,
+                tool: crate::merge::slots::ReviewTool::Ocr,
+                findings: 0,
+                summary: "clean on the attached head",
+                session: "Ann",
+            },
+            T0 + 1.5,
+        )
+        .unwrap();
+
+        round(&fx, &ops, &mut memory, T0 + 2.0).await;
+        let open = blockers::open_of(&fx.db(), KEY, "a").unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(
+            (open[0].name.as_str(), open[0].target.as_deref()),
+            ("pr-checks-done", Some(url))
+        );
+        let link = crate::store::task_links::link_of_slot(&fx.db(), KEY, slot.slot_no)
+            .unwrap()
+            .unwrap();
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE task_link_checks SET state='pass' WHERE workspace=?1 AND link_id=?2",
+                params![KEY, link],
+            )
+            .unwrap();
+
+        round(&fx, &ops, &mut memory, T0 + 3.0).await;
+        assert_eq!(row(&fx, open[0].id).outcome.as_deref(), Some("passed"));
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[1].0, "Ann");
+        assert!(
+            sent[1].1.contains("wait-pr-checks-done ended: passed"),
+            "{sent:?}"
+        );
+        assert!(
+            !covered(T0 + 3.0).declared(),
+            "finished CI must not cover a stop"
+        );
+    }
+
+    #[tokio::test]
+    async fn moving_the_attached_head_ends_its_old_ci_wait_before_the_new_review() {
+        use crate::merge::ci::{record_ci, rollup_of};
+        use crate::tests::slot_support::{ReadySlot, ready_slot};
+
+        const SHA: &str = "1111111111111111111111111111111111111111";
+        let fx = Fixture::new();
+        let slot = ready_slot(
+            &fx.db(),
+            KEY,
+            &ReadySlot {
+                repo: "o/r",
+                base: "main",
+                pr: 10,
+                slug: "a",
+                session: "Ann",
+                head: SHA,
+            },
+            T0,
+        );
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE merge_slot SET state='preparing' WHERE workspace=?1 AND slot_no=?2",
+                params![KEY, slot.slot_no],
+            )
+            .unwrap();
+        record_ci(
+            &fx.db(),
+            KEY,
+            slot.slot_no,
+            SHA,
+            &rollup_of(&[], &["test"]),
+            T0,
+        )
+        .unwrap();
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 1.0).await;
+        let open = blockers::open_of(&fx.db(), KEY, "a").unwrap();
+        let [card] = open.as_slice() else {
+            panic!("expected one CI card: {open:?}")
+        };
+        assert_eq!(card.name, "pr-checks-done");
+        let wait_id = card.id;
+
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE merge_slot SET state='preparing', head_sha='2222222222222222222222222222222222222222'
+                  WHERE workspace=?1 AND slot_no=?2",
+                params![KEY, slot.slot_no],
+            )
+            .unwrap();
+        let stop = covered(&fx.db(), KEY, "a", Some("Ann"), T0 + 2.0).unwrap();
+        assert!(!stop.declared(), "{stop:?}");
+        let wait = crate::swarm::waiting_on::waiting_on_one(&fx.db(), KEY, "a", T0 + 2.0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(wait.kind, WaitingKind::MergeNeedsReview);
+        record_ci(
+            &fx.db(),
+            KEY,
+            slot.slot_no,
+            "2222222222222222222222222222222222222222",
+            &rollup_of(&[], &["test"]),
+            T0 + 2.0,
+        )
+        .unwrap();
+        round(&fx, &ops, &mut memory, T0 + 2.0).await;
+        assert_eq!(row(&fx, wait_id).outcome.as_deref(), Some("head-moved"));
+        let open = blockers::open_of(&fx.db(), KEY, "a").unwrap();
+        let [replacement] = open.as_slice() else {
+            panic!("expected replacement CI card: {open:?}")
+        };
+        assert_ne!(replacement.id, wait_id);
+        assert_eq!(
+            replacement.target.as_deref(),
+            Some("https://github.com/o/r/pull/10")
+        );
+        assert!(
+            fx.sent()
+                .iter()
+                .any(|(_, text)| text.contains("The attached head changed"))
+        );
+    }
+
+    #[test]
+    fn an_explicit_pr_wait_is_not_limited_to_the_automatically_selected_head() {
+        let fx = Fixture::new();
+        let url = "https://github.com/o/r/pull/10";
+        let derived = NewBlocker {
+            slug: "a",
+            kind: BlockerKind::Wait,
+            name: "pr-checks-done",
+            target: Some(url),
+            prose: "checks run on the attached head",
+            detail: Some("1:1111111111111111111111111111111111111111"),
+            owner: None,
+            raised_by: "overlord",
+            next_ts: None,
+            every_s: None,
+        };
+        let (auto, _) = blockers::raise(&fx.db(), KEY, &derived, T0).unwrap();
+        let automatic = row(&fx, auto);
+        assert!(attached_ci_wait_superseded(&fx.db(), KEY, &automatic).unwrap());
+        // The declaring session can have the same display name as the daemon.
+        let pr_wait = NewBlocker {
+            detail: None,
+            prose: "follow the PR",
+            ..derived
+        };
+        assert_eq!(
+            blockers::raise(&fx.db(), KEY, &pr_wait, T0 + 1.0).unwrap(),
+            (auto, false)
+        );
+        let explicit = row(&fx, auto);
+        assert_eq!(explicit.prose, "follow the PR");
+        assert!(!attached_ci_wait_superseded(&fx.db(), KEY, &explicit).unwrap());
     }
 
     /// Ticket `a`'s link to `o/r#<pr>` in `state`.

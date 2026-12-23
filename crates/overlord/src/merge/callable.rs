@@ -32,8 +32,8 @@ use super::ecluse::{Lane, Lanes};
 use super::policy::{AutoMerge, auto_merge, auto_merge_for};
 use super::sequenced::Sequenced;
 use super::slots::{
-    Slot, SlotState, approved, deploy_effect, event, event_logged, minutes, plan, slot_of_no,
-    tell_orchestrator,
+    Slot, SlotState, approved, deploy_effect, event, event_kind::OWNER_REVIEW_REQUIRED, minutes,
+    plan, slot_of_no, tell_orchestrator,
 };
 use crate::config::stored::{CALLABLE_NUDGE_SECONDS, CALLABLE_NUDGE_SETTING};
 use crate::lenses::questions::{Question, QuestionKind};
@@ -174,9 +174,9 @@ async fn tell_one(
     let lane = lanes.of(&s.db, exec, &s.github, key, &t).await?;
     let awaiting =
         auto_merge_for(&s.db(), key, &t.repo)? == AutoMerge::Ask && !approved(&s.db(), key, &t)?;
-    let asked = awaiting && event_logged(&s.db(), key, slot_no, ASKED, &t.head_sha)?;
+    let keep_ask = || Ok(awaiting && approval_already_asked(&s.db(), &t)?);
     let Some(read) = read.filter(|r| r.head == t.head_sha) else {
-        return Ok(asked);
+        return keep_ask();
     };
     // An écluse lane admits a head on its admission checks, not écluse's own check run, and a `ci_override` on this
     // head covers the red checks it names.
@@ -194,7 +194,7 @@ async fn tell_one(
     let green = match checks {
         PrChecks::Pass => "green",
         PrChecks::None => "no checks",
-        PrChecks::Pending | PrChecks::Fail => return Ok(asked),
+        PrChecks::Pending | PrChecks::Fail => return keep_ask(),
     };
     let why = format!("{green} on {}", short(&t.head_sha));
     if awaiting {
@@ -207,14 +207,37 @@ async fn tell_one(
         }
         Lane::Land => {}
     }
-    let Some(told_ts) = event_ts(&s.db(), key, slot_no, TOLD, &t.head_sha)? else {
+    let snapshot = {
+        let db = s.db();
+        db.atomically(|| -> Result<_, Error> {
+            let Some(current) = slot_of_no(&db, key, slot_no)?.filter(|slot| {
+                slot.state == SlotState::Ready
+                    && slot.pr == t.pr
+                    && slot.head_sha == t.head_sha
+                    && slot.hold.is_none()
+            }) else {
+                return Ok(None);
+            };
+            if super::train::carrying_slot(&db, key, slot_no)?.is_some() {
+                return Ok(None);
+            }
+            Ok(Some((
+                review_generation(&db, &current)?,
+                notice_since_review_reset(&db, &current, TOLD)?,
+            )))
+        })?
+    };
+    let Some((generation, told_ts)) = snapshot else {
+        return Ok(false);
+    };
+    let Some(told_ts) = told_ts else {
         let body = format!(
             "slot {} ({}) is ready to call: {why}. Call it (`merge_call` with `slot`: {slot_no}).",
             t.label(),
             t.name()
         );
         if tell(s, &t, &body, "callable").await {
-            event(&s.db(), key, slot_no, now, TOLD, &t.head_sha)?;
+            record_delivered(&s.db(), &t, generation, TOLD, now)?;
         }
         return Ok(false);
     };
@@ -223,7 +246,7 @@ async fn tell_one(
     }
     let since = base_freed_ts(&s.db(), key, &t)?.map_or(told_ts, |freed| freed.max(told_ts));
     let idle = now - since;
-    if idle >= nudge && !event_logged(&s.db(), key, slot_no, NUDGED, &t.head_sha)? {
+    if idle >= nudge && notice_since_review_reset(&s.db(), &t, NUDGED)?.is_none() {
         let body = format!(
             "slot {} ({}) has been ready to call for {} minutes and its base holds no call: {why}. Call it now \
              (`merge_call` with `slot`: {slot_no}).",
@@ -232,39 +255,58 @@ async fn tell_one(
             minutes(idle)
         );
         if tell(s, &t, &body, "uncalled").await {
-            event(&s.db(), key, slot_no, now, NUDGED, &t.head_sha)?;
+            record_delivered(&s.db(), &t, generation, NUDGED, now)?;
         }
     }
     Ok(false)
 }
 
 /// `merge.auto-merge` asks for this callable slot (`ask`, or `deploys-ask` on a repository that deploys) and the user
-/// has not approved it: raise the main session's `go` question that asks them (once per head) and tell the
-/// orchestrator to wait for the approval. True while the question should stay open.
+/// has not approved it: raise the main session's `go` question and tell the orchestrator to wait. True while the
+/// question should stay open.
 async fn ask_user(s: &Swarm, slot: &Slot, why: &str, lane: &Lane, now: f64) -> Result<bool, Error> {
     let key = &slot.workspace;
-    if !event_logged(&s.db(), key, slot.slot_no, ASKED, &slot.head_sha)? {
-        let effect = deploy_effect(&s.db(), key, slot)?;
-        let main = crate::store::sessions::main_name(&s.db(), key)?;
-        let question = ask_question(slot, why, effect)?;
-        crate::lenses::store::set_question(&s.db(), key, &main, &question, None, now)?;
-        event(&s.db(), key, slot.slot_no, now, ASKED, &slot.head_sha)?;
-        let then = if lane.is_ecluse() {
-            "overlordd hands it to écluse once they approved it; nobody calls it"
-        } else {
-            "you are told once they approved it, then call it. Do not call it before"
-        };
-        let body = format!(
-            "slot {} ({}) is ready to call: {why}. {}: overlord asked the user (a question in the main session's \
-             chat naming its pull request, base {} and {effect}); {then}.",
-            slot.label(),
-            slot.name(),
-            auto_merge(&s.db(), key)?.asks_because(),
-            slot.base
-        );
+    let (keep, body) = {
+        let db = s.db();
+        db.atomically(|| -> Result<_, Error> {
+            // A review can demote this head while the pass reads GitHub. Do not log an ask after that reset.
+            let Some(current) = slot_of_no(&db, key, slot.slot_no)?
+                .filter(|t| t.state == SlotState::Ready && t.head_sha == slot.head_sha)
+            else {
+                return Ok((false, None));
+            };
+            let mode = auto_merge(&db, key)?;
+            if mode.for_repo(&db, key, &current.repo)? != AutoMerge::Ask || approved(&db, key, &current)? {
+                return Ok((false, None));
+            }
+            if approval_already_asked(&db, &current)? {
+                return Ok((true, None));
+            }
+            let effect = deploy_effect(&db, key, &current)?;
+            let main = crate::store::sessions::main_name(&db, key)?;
+            let question = ask_question(&current, why, effect)?;
+            crate::lenses::store::set_question(&db, key, &main, &question, None, now)?;
+            event(&db, key, current.slot_no, now, ASKED, &current.head_sha)?;
+            let then = if lane.is_ecluse() {
+                "overlordd hands it to écluse once they approved it; nobody calls it"
+            } else {
+                "you are told once they approved it, then call it. Do not call it before"
+            };
+            let body = format!(
+                "slot {} ({}) is ready to call: {why}. {}: overlord asked the user (a question in the main session's \
+                 chat naming its pull request, base {} and {effect}); {then}.",
+                current.label(),
+                current.name(),
+                mode.asks_because(),
+                current.base
+            );
+            Ok((true, Some(body)))
+        })?
+    };
+    if let Some(body) = body {
         tell(s, slot, &body, "ask").await;
     }
-    Ok(true)
+    Ok(keep)
 }
 
 /// The `go` question that asks the user whether the slot may be called: its pull request, base and deploy effect; a Go
@@ -311,6 +353,50 @@ async fn tell(s: &Swarm, slot: &Slot, body: &str, what: &str) -> bool {
     }
 }
 
+fn approval_already_asked(db: &Db, slot: &Slot) -> Result<bool, Error> {
+    Ok(notice_since_review_reset(db, slot, ASKED)?.is_some())
+}
+
+fn review_generation(db: &Db, slot: &Slot) -> Result<Option<i64>, Error> {
+    Ok(db.conn().query_row(
+        "SELECT MAX(id) FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3",
+        params![slot.workspace, slot.slot_no, OWNER_REVIEW_REQUIRED],
+        |r| r.get(0),
+    )?)
+}
+
+fn record_delivered(
+    db: &Db,
+    slot: &Slot,
+    generation: Option<i64>,
+    kind: &str,
+    now: f64,
+) -> Result<(), Error> {
+    db.atomically(|| {
+        if review_generation(db, slot)? == generation {
+            event(db, &slot.workspace, slot.slot_no, now, kind, &slot.head_sha)?;
+        }
+        Ok(())
+    })
+}
+
+fn notice_since_review_reset(db: &Db, slot: &Slot, kind: &str) -> Result<Option<f64>, Error> {
+    Ok(db.conn().query_row(
+        "SELECT MIN(a.ts) FROM merge_event a
+          WHERE a.workspace=?1 AND a.slot_no=?2 AND a.kind=?3 AND a.detail=?4
+            AND a.id>COALESCE((SELECT MAX(r.id) FROM merge_event r
+                                WHERE r.workspace=?1 AND r.slot_no=?2 AND r.kind=?5), 0)",
+        params![
+            slot.workspace,
+            slot.slot_no,
+            kind,
+            slot.head_sha,
+            OWNER_REVIEW_REQUIRED
+        ],
+        |r| r.get(0),
+    )?)
+}
+
 /// The id of slot `slot_no`'s approval question: `merge-call-<slot>`.
 pub fn question_id(slot_no: i64) -> String {
     format!("{QUESTION_PREFIX}{slot_no}")
@@ -335,25 +421,6 @@ fn withdraw_questions(
         }
     }
     Ok(())
-}
-
-/// When the slot's event `kind` with `detail` was first logged.
-fn event_ts(
-    db: &Db,
-    key: &str,
-    slot_no: i64,
-    kind: &str,
-    detail: &str,
-) -> Result<Option<f64>, Error> {
-    Ok(db
-        .conn()
-        .query_row(
-            "SELECT MIN(ts) FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3 AND detail=?4",
-            params![key, slot_no, kind, detail],
-            |r| r.get::<_, Option<f64>>(0),
-        )
-        .optional()?
-        .flatten())
 }
 
 /// Whether another slot of `slot`'s base is called now.
@@ -386,10 +453,11 @@ fn base_freed_ts(db: &Db, key: &str, slot: &Slot) -> Result<Option<f64>, Error> 
     Ok(db.conn().query_row(
         &format!(
             "SELECT MAX(e.ts) FROM merge_event e JOIN merge_slot s ON s.workspace=e.workspace AND s.slot_no=e.slot_no
-             WHERE e.workspace=?1 AND s.repo=lower(?2) AND s.base=?3 AND s.called_ts IS NOT NULL
-             AND e.kind IN ({kinds})"
+             WHERE e.workspace=?1 AND s.repo=lower(?2)
+               AND ((s.base=?3 AND s.called_ts IS NOT NULL AND e.kind IN ({kinds}))
+                     OR (e.kind=?4 AND instr(e.detail,'called:' || ?3 || ' ')=1))"
         ),
-        params![key, slot.repo, slot.base],
+        params![key, slot.repo, slot.base, OWNER_REVIEW_REQUIRED],
         |r| r.get::<_, Option<f64>>(0),
     )?)
 }

@@ -204,7 +204,7 @@ fn is_train_candidate(db: &Db, key: &str, from: &str, slot: &Slot) -> Result<boo
 
 /// End the trains `from` declares (`assembling`) on a base where `to` declares one too, each with `note`: what a rename
 /// of `from` to `to` cannot hand over (one declared train per driver per base), and what would otherwise stay under a
-/// name no session holds. What they carry is ready again on its own head ([`end_train`]). Must run inside the caller's
+/// name no session holds. What they carry returns to its own head ([`end_train`]). Must run inside the caller's
 /// transaction: outside one, each train's end would commit on its own.
 pub fn end_trains_shadowed_in(
     db: &Db,

@@ -472,12 +472,24 @@ fn ready_needs_green_checks_and_a_self_review_of_the_exact_head() {
     let none = s.ready_unreviewed(slot);
     assert_eq!(none.code, 1, "{}", none.out);
     assert!(
-        none.error().starts_with(
-            "slot #1: no review on 1111111: overlord reviews each head of an attached slot"
-        ),
+        none.error()
+            .starts_with("slot #1: no owner review on 1111111")
+            && none.error().contains("`merge_review`"),
         "{}",
         none.error()
     );
+
+    s.db()
+        .conn()
+        .execute(
+            "INSERT INTO merge_self_reviews (workspace, repo, pr, sha, tool, findings, summary, session, ts)
+             VALUES (?1, lower(?2), 10, ?3, 'omp-review', 0, 'old daemon verdict', 'overlord', ?4)",
+            rusqlite::params![KEY, REPO, SHA, T0 + 500.0],
+        )
+        .unwrap();
+    let daemon = s.ready_unreviewed(slot);
+    assert_eq!(daemon.code, 1, "{}", daemon.out);
+    assert!(daemon.error().contains("no owner review on 1111111"));
 
     let open = s.review(slot, SHA, "2");
     assert_eq!(open.code, 0, "{}{}", open.out, open.err);
@@ -493,11 +505,92 @@ fn ready_needs_green_checks_and_a_self_review_of_the_exact_head() {
         left.error()
     );
 
-    assert_eq!(s.review(slot, SHA, "0").code, 0);
+    let clean = s.merge(
+        Some(ANN),
+        "review",
+        &[
+            "--slot",
+            &slot.to_string(),
+            "--tool",
+            "ocr",
+            "--head",
+            SHA,
+            "--findings",
+            "0",
+            "--summary",
+            "delegate verdict; findings resolved",
+        ],
+    );
+    assert_eq!(clean.code, 0, "{}{}", clean.out, clean.err);
+    assert_eq!(clean.json()["self_review"]["tool"], "ocr");
     let ready = s.ready_unreviewed(slot);
     assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
     assert_eq!(ready.json()["state"], "ready");
     assert_eq!(count_events(&s.db(), KEY, slot, "self-review").unwrap(), 2);
+}
+
+#[test]
+fn a_new_owner_review_with_findings_invalidates_ready_and_called_slots() {
+    for call in [false, true] {
+        let s = Suite::new();
+        let slot = s.preparing();
+        s.checks(10, &[("pr / rust", "FAILURE")]);
+        let ready = s.update(slot, &["--ready", "--ci-override", "known base failure"]);
+        assert_eq!(ready.json()["state"], "ready");
+        if call {
+            let called = s.call(slot);
+            assert_eq!(called.json()["state"], "called");
+        }
+
+        let review = s.review(slot, SHA, "1");
+        assert_eq!(review.code, 0, "{}{}", review.out, review.err);
+        let current = s.slot(slot);
+        assert_eq!(current.state.as_str(), "preparing");
+        assert_eq!(current.head_sha, SHA);
+        assert_eq!(current.called_ts, None);
+        assert_eq!(current.expires_ts, None);
+        assert_eq!(
+            count_events(&s.db(), KEY, slot, "owner-review-required").unwrap(),
+            1
+        );
+        let ci = crate::merge::ci::slot_ci(&s.db(), KEY, slot)
+            .unwrap()
+            .unwrap();
+        assert_eq!(ci.covered_on(SHA), ["rust"]);
+        assert!(
+            s.call(slot).error().contains("only a ready slot is called"),
+            "the slot must not be callable after an open finding"
+        );
+    }
+}
+
+#[test]
+fn a_review_started_on_an_old_head_does_not_invalidate_the_new_head() {
+    let s = Suite::new();
+    let slot = s.ready("fix-one", 10, SHA, &[]);
+    let old = s.slot(slot);
+    s.pr(REPO, 10, "OPEN", "main", HEAD2);
+    let ready = s.update(slot, &["--head", HEAD2, "--ready"]);
+    assert_eq!(ready.json()["state"], "ready");
+
+    record_self_review(
+        &s.db(),
+        KEY,
+        &old,
+        &NewSelfReview {
+            sha: SHA,
+            tool: ReviewTool::OmpReview,
+            findings: 1,
+            summary: "review started before the push",
+            session: ANN,
+        },
+        T0 + 1.0,
+    )
+    .unwrap();
+
+    let current = s.slot(slot);
+    assert_eq!(current.state.as_str(), "ready");
+    assert_eq!(current.head_sha, HEAD2);
 }
 
 #[test]
@@ -630,7 +723,7 @@ fn a_self_review_of_an_older_head_does_not_make_the_new_head_ready() {
     );
     assert_eq!(moved.code, 1, "{}", moved.out);
     assert!(
-        moved.error().contains("no review on 2222222")
+        moved.error().contains("no owner review on 2222222")
             && moved
                 .error()
                 .contains("the head moved since: the last one was recorded on 1111111"),

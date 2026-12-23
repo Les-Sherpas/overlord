@@ -22,7 +22,7 @@ fn told_to(fx: &Fx, who: &str) -> Vec<String> {
 }
 
 #[tokio::test]
-async fn new_commits_the_train_already_holds_move_the_row_to_the_new_head_and_tell_nobody() {
+async fn new_commits_the_train_already_holds_drop_its_members_old_readiness() {
     let fx = Fx::new();
     train_of_two(&fx, "called");
     on_pr(&fx, 30, "OPEN", HEAD_A, None);
@@ -36,7 +36,7 @@ async fn new_commits_the_train_already_holds_move_the_row_to_the_new_head_and_te
         vec![(5, HEAD_C.to_owned()), (6, HEAD_B.to_owned())]
     );
     assert_eq!(slot_with_pr(&fx, 5).head_sha, HEAD_C);
-    assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Ready);
+    assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Preparing);
     assert!(
         events_of(&fx, 5)
             .iter()

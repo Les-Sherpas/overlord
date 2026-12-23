@@ -21,7 +21,6 @@ use overlord_core::errors::{ERROR_TEXT_MAX, one_of};
 use overlord_core::json::{js_number_of, repr, slice_utf16, stringify};
 use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
-use rusqlite::types::Value as SqlValue;
 use serde_json::{Map, Value, json};
 
 use super::actions::sorted_job_actions;
@@ -365,54 +364,26 @@ fn record_result(
     }
 }
 
-/// Which jobs a consumer takes: `only` these types, or every type but those in `except`, `batch` per claim.
-#[derive(Clone, Debug, Default)]
-pub struct ClaimFilter {
-    pub only: Option<Vec<String>>,
-    pub except: Option<Vec<String>>,
-    pub batch: Option<i64>,
-}
-
-/// Claim up to the filter's batch: rows claimed at or before `stale_before` when given, else the ones never claimed.
+/// Claim up to `batch` rows claimed at or before `stale_before` when given, else the ones never claimed.
 fn claim(
     db: &Db,
     consumer: &str,
     stale_before: Option<f64>,
-    filter: &ClaimFilter,
+    batch: i64,
     now: f64,
 ) -> Result<Vec<JobRow>, Error> {
     let which = if stale_before.is_some() {
-        "claimed_ts IS NOT NULL AND claimed_ts <= ?"
+        "claimed_ts <= ?3"
     } else {
-        "claimed_ts IS NULL"
+        "claimed_ts IS ?3"
     };
-    let types: &[String] = filter
-        .only
-        .as_deref()
-        .or(filter.except.as_deref())
-        .unwrap_or_default();
-    let type_clause = if types.is_empty() {
-        String::new()
-    } else {
-        let marks = vec!["?"; types.len()].join(",");
-        let op = if filter.only.is_some() {
-            "IN"
-        } else {
-            "NOT IN"
-        };
-        format!(" AND type {op} ({marks})")
-    };
-    let batch = filter.batch.unwrap_or(BATCH).max(1);
-    let mut params = vec![SqlValue::Text(consumer.to_owned()), SqlValue::Real(now)];
-    params.extend(stale_before.map(SqlValue::Real));
-    params.extend(types.iter().map(|t| SqlValue::Text(t.clone())));
-    let mut stmt = db.conn().prepare(&format!(
-        "UPDATE jobs SET claimed_by=?, claimed_ts=?, deliveries=deliveries+1
-          WHERE id IN (SELECT id FROM jobs WHERE {which}{type_clause} ORDER BY id LIMIT {batch})
+    let mut stmt = db.conn().prepare_cached(&format!(
+        "UPDATE jobs SET claimed_by=?1, claimed_ts=?2, deliveries=deliveries+1
+          WHERE id IN (SELECT id FROM jobs WHERE {which} ORDER BY id LIMIT ?4)
           RETURNING id, type, payload, enqueued, deliveries, error"
     ))?;
     let mut rows = stmt
-        .query_map(rusqlite::params_from_iter(params), |r| {
+        .query_map(rusqlite::params![consumer, now, stale_before, batch], |r| {
             Ok(JobRow {
                 id: r.get(0)?,
                 kind: r.get(1)?,
@@ -464,12 +435,13 @@ pub fn release_claims(db: &Db, host: &str) -> Result<Vec<Released>, Error> {
     Ok(rows)
 }
 
-/// How a pass claims: `block` waits for a new job (`None`: one try), `claim_idle` before a claimed one is taken again.
+/// How a pass claims: wait up to `block` for new jobs (`None`: one try), retake claims idle for `claim_idle`,
+/// and take up to `batch` rows per claim.
 #[derive(Clone, Debug)]
 pub struct WorkOpts {
     pub block: Option<Duration>,
     pub claim_idle: Duration,
-    pub filter: ClaimFilter,
+    pub batch: i64,
 }
 
 impl Default for WorkOpts {
@@ -477,7 +449,7 @@ impl Default for WorkOpts {
         WorkOpts {
             block: Some(BLOCK),
             claim_idle: CLAIM_IDLE,
-            filter: ClaimFilter::default(),
+            batch: BATCH,
         }
     }
 }
@@ -499,7 +471,7 @@ pub async fn work_once(
         &lock(&deps.db),
         consumer,
         Some(now - opts.claim_idle.as_secs_f64()),
-        &opts.filter,
+        opts.batch,
         now,
     )?;
     for job in stale {
@@ -522,7 +494,7 @@ pub async fn work_once(
             &lock(&deps.db),
             consumer,
             None,
-            &opts.filter,
+            opts.batch,
             deps.clock.now(),
         ) {
             Ok(rows) if rows.is_empty() => None,
@@ -642,6 +614,11 @@ pub fn requeue(db: &Db, dead_id: &str, now: f64) -> Result<Value, Error> {
             )
             .optional()?
             .ok_or_else(missing)?;
+        if row.kind == "merge.review" {
+            return Err(Error::refused(
+                "daemon PR reviews retired; this job cannot be retried",
+            ));
+        }
         let mut payload = parse_payload(&row.payload)?;
         // An early requeue must consume the legacy witness before replacing the original job id.
         // Never rebind an already tagged retry, even if a different schedule now has the same name.

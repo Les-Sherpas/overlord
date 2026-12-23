@@ -161,13 +161,11 @@ impl SendBack {
             SendBack::Conflict(why) => format!(
                 "it conflicts with {base} ({why}). `git fetch origin` and `git rebase origin/{base}`, resolve every \
                  conflict, rerun your gate, `git push --force-with-lease`, give the slot its new `head` \
-                 (`merge_update`): overlord reviews that head and marks it ready again once its review left no finding \
-                 open and it is green.",
+                 (`merge_update`), then run and record a review of that exact head with `merge_review`.",
                 base = slot.base
             ),
             SendBack::MassDeletion(refusal) => format!(
-                "{refusal} Then push the fix: overlord reviews the new head and marks it ready once its review left \
-                 no finding open and it is green; or, once \
+                "{refusal} Then push the fix, review the new head and record the verdict with `merge_review`; or, once \
                  the deletion is allowed, mark it ready again (`merge_update` with `ready: true`)."
             ),
             SendBack::NotConventional(why) => {
@@ -177,8 +175,8 @@ impl SendBack {
                 "the checks {base} requires never reported on its head {head} in {minutes} minutes ({names}): its CI \
                  never built that commit, so GitHub blocks the merge. Start the CI with a new commit on that head: \
                  `git pull --ff-only` on your branch (it fetches {head}), `git commit --allow-empty -m \"ci: run the \
-                 required checks\"`, `git push` and give the slot its new `head` (`merge_update`): overlord reviews \
-                 it and marks it ready again once its review left no finding open and every check on it is green.",
+                 required checks\"`, `git push`, give the slot its new `head` (`merge_update`), then review that \
+                 head and record the verdict with `merge_review`.",
                 base = slot.base,
                 head = short(&slot.head_sha),
                 minutes = REQUIRED_CHECKS_MISSING_SECONDS / 60.0,
@@ -188,8 +186,7 @@ impl SendBack {
                 "no check reported on its head {head} in {minutes} minutes: nothing shows it builds, and overlord never \
                  lands such a head. Start the CI with a new commit on that head: `git pull --ff-only` on your branch (it \
                  fetches {head}), `git commit --allow-empty -m \"ci: run the checks\"`, `git push`, give the slot its \
-                 new `head` (`merge_update`): overlord reviews it and marks it ready again once its review left no \
-                 finding open and every check on it is green.",
+                 new `head` (`merge_update`), then review it and record the verdict with `merge_review`.",
                 head = short(&slot.head_sha),
                 minutes = REQUIRED_CHECKS_MISSING_SECONDS / 60.0,
             ),
@@ -599,6 +596,31 @@ fn read_recorded(db: &Db, key: &str, slot: &Slot, pr: i64, now: f64) -> Result<R
     })
 }
 
+fn still_called(db: &Db, slot: &Slot) -> Result<bool, Error> {
+    is_current_call(
+        db,
+        &slot.workspace,
+        slot.slot_no,
+        &slot.head_sha,
+        slot.called_ts,
+    )
+}
+
+fn is_current_call(
+    db: &Db,
+    key: &str,
+    slot_no: i64,
+    head: &str,
+    called_ts: Option<f64>,
+) -> Result<bool, Error> {
+    Ok(db.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM merge_slot WHERE workspace=?1 AND slot_no=?2 AND state='called'
+                        AND head_sha=?3 AND called_ts IS ?4)",
+        params![key, slot_no, head, called_ts],
+        |r| r.get(0),
+    )?)
+}
+
 async fn land(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -670,7 +692,13 @@ async fn land(
             read_required_checks(exec, &auth, &t.repo, &view.base, checkless).await?;
         (missing_required(&required, &own, &ignored), no_ci)
     };
-    let recorded = read_recorded(&s.db(), key, &t, pr, now)?;
+    let recorded = {
+        let db = s.db();
+        if !still_called(&db, &t)? {
+            return Ok(());
+        }
+        read_recorded(&db, key, &t, pr, now)?
+    };
     let step = decide(&LandFacts {
         view: &view,
         ci: &ci,
@@ -707,6 +735,28 @@ async fn land(
     }
 }
 
+async fn dispatch_for_call<T: Send + 'static>(
+    s: &Swarm,
+    slot: &Slot,
+    request: impl FnOnce(&str, &str) -> T + Send + 'static,
+) -> Result<Option<T>, Error> {
+    let (db, repo, head) = (Arc::clone(&s.db), slot.repo.clone(), slot.head_sha.clone());
+    let (workspace, slot_no, called_ts) = (slot.workspace.clone(), slot.slot_no, slot.called_ts);
+    tokio::task::spawn_blocking(move || -> Result<_, Error> {
+        // Check at dispatch, after the blocking pool starts this work. A SHA match at GitHub cannot see
+        // a local review that revoked this call. Do not hold the store lock across the remote request.
+        {
+            let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !is_current_call(&db, &workspace, slot_no, &head, called_ts)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(request(&repo, &head)))
+    })
+    .await
+    .map_err(Error::internal)?
+}
+
 async fn update(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -715,12 +765,14 @@ async fn update(
     auth: GhAuth,
     now: f64,
 ) -> Result<(), Error> {
-    let (reader, repo, head) = (Arc::clone(exec), slot.repo.clone(), slot.head_sha.clone());
-    let asked = tokio::task::spawn_blocking(move || {
-        update_branch(reader.as_ref(), auth.env(), &repo, pr, &head)
+    let reader = Arc::clone(exec);
+    let Some(asked) = dispatch_for_call(s, slot, move |repo, head| {
+        update_branch(reader.as_ref(), auth.env(), repo, pr, head)
     })
-    .await
-    .map_err(Error::internal)?;
+    .await?
+    else {
+        return Ok(());
+    };
     super::gh_rest::forget_pulls(s.github.ledger(), &slot.repo);
     match asked {
         Asked::Done(_) => {
@@ -732,15 +784,19 @@ async fn update(
                 slot.base
             );
             db.tx(|_| -> Result<(), Error> {
-                change_called(
-                    &db,
-                    slot,
-                    CalledChange::Updated {
-                        expires,
-                        note: &note,
-                    },
-                    now,
-                )?;
+                if !still_called(&db, slot)?
+                    || !change_called(
+                        &db,
+                        slot,
+                        CalledChange::Updated {
+                            expires,
+                            note: &note,
+                        },
+                        now,
+                    )?
+                {
+                    return Ok(());
+                }
                 event(
                     &db,
                     &slot.workspace,
@@ -827,20 +883,22 @@ async fn merge(
         auth
     };
     let merged_as = auth.who().to_owned();
-    let (reader, repo, head) = (Arc::clone(exec), slot.repo.clone(), slot.head_sha.clone());
-    let asked = tokio::task::spawn_blocking(move || {
+    let reader = Arc::clone(exec);
+    let Some(asked) = dispatch_for_call(s, slot, move |repo, head| {
         merge_pr(
             reader.as_ref(),
             auth.env(),
-            &repo,
+            repo,
             pr,
-            &head,
+            head,
             method,
             message.as_ref(),
         )
     })
-    .await
-    .map_err(Error::internal)?;
+    .await?
+    else {
+        return Ok(());
+    };
     super::gh_rest::forget_pulls(s.github.ledger(), &slot.repo);
     match asked {
         Asked::Done(sha) => {

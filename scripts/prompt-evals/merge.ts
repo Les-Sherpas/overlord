@@ -112,7 +112,7 @@ function waiting(slot: Slot): Row {
     slot,
     state: "preparing",
     position: 1,
-    waiting: `attached: CI and overlord's review run (self-review: none on ${short(slot)}; overlord reviewing (running 2m ago))`,
+    waiting: `attached: waiting for CI and the owner's recorded review on ${short(slot)}`,
   };
 }
 

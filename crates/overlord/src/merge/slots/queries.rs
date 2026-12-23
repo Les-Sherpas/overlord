@@ -67,17 +67,17 @@ macro_rules! ticket_slot_event_sql {
 }
 pub(crate) use ticket_slot_event_sql;
 
-/// A slot of ticket `s` holds a self-review of its attached head that left no finding open: the newest one recorded on
-/// that head.
+/// A slot of ticket `s` holds a clean owner review of its attached head, using the newest owner verdict.
 macro_rules! ticket_slot_self_reviewed_sql {
     () => {
         "EXISTS (SELECT 1 FROM merge_slot q JOIN merge_self_reviews r
                                ON r.workspace=q.workspace AND r.repo=q.repo
                               AND r.pr=q.pr AND r.sha=q.head_sha
-                              WHERE q.workspace=s.workspace AND q.slug=s.slug AND r.findings=0
+                              WHERE q.workspace=s.workspace AND q.slug=s.slug AND r.findings=0 AND r.session <> 'overlord'
                                 AND NOT EXISTS (SELECT 1 FROM merge_self_reviews n
                                                  WHERE n.workspace=r.workspace AND n.repo=r.repo AND n.pr=r.pr
-                                                   AND n.sha=r.sha AND (n.ts>r.ts OR (n.ts=r.ts AND n.id>r.id))))"
+                                                   AND n.sha=r.sha AND n.session <> 'overlord'
+                                                   AND (n.ts>r.ts OR (n.ts=r.ts AND n.id>r.id))))"
     };
 }
 pub(crate) use ticket_slot_self_reviewed_sql;

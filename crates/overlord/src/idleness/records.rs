@@ -66,8 +66,7 @@ impl Covered {
 
 /// What records `slug`'s stop. `session` is the holder whose own open ask counts. `derived` is true
 /// when `waiting_on` gives `CiRunning`, `MergePreparing`, `MergeCall`, `MergeCalled` or `BaseBusy`; never on
-/// `MergeNeedsReview`: a green slot with no clean review on its head and none of overlord's in flight waits on its
-/// holder alone.
+/// `MergeNeedsReview`: the slot needs a clean owner review of its current head, not a wait on Overlord.
 pub fn covered(
     db: &Db,
     key: &str,
@@ -81,10 +80,14 @@ pub fn covered(
         }
         None => false,
     };
-    let cards = blockers::open_of(db, key, slug)?
-        .iter()
-        .filter(|c| matches!(c.kind, BlockerKind::Wait | BlockerKind::Parked))
-        .count();
+    let mut cards = 0;
+    for card in blockers::open_of(db, key, slug)? {
+        if matches!(card.kind, BlockerKind::Wait | BlockerKind::Parked)
+            && !attached_ci_wait_superseded(db, key, &card)?
+        {
+            cards += 1;
+        }
+    }
     let derived = waiting_on_one(db, key, slug, now)?.is_some_and(|w| {
         matches!(
             w.kind,
@@ -107,6 +110,38 @@ pub fn covered(
         merge_closes: crate::config::stored::auto_close(db, key)?
             && !needs_handoff_close(db, key, slug)?,
     })
+}
+
+pub(crate) fn attached_ci_scope(card: &BlockerRow) -> Option<(i64, &str)> {
+    if card.kind != BlockerKind::Wait
+        || card.name != "pr-checks-done"
+        || card.raised_by != crate::notice::OVERLORD
+    {
+        return None;
+    }
+    let (slot, head) = card.detail.as_deref()?.split_once(':')?;
+    Some((slot.parse().ok()?, head))
+}
+
+/// An automatically derived CI card for an attached head holds only while that same slot/head is current.
+pub(crate) fn attached_ci_wait_superseded(
+    db: &Db,
+    key: &str,
+    card: &BlockerRow,
+) -> Result<bool, Error> {
+    let Some((slot_no, head)) = attached_ci_scope(card) else {
+        return Ok(false);
+    };
+    Ok(db.conn().query_row(
+        "SELECT NOT EXISTS (
+            SELECT 1 FROM merge_slot s JOIN task_links l
+              ON l.workspace=s.workspace AND l.slot_no=s.slot_no AND l.pr=s.pr AND l.repo=lower(s.repo)
+             WHERE s.workspace=?1 AND s.slot_no=?2 AND s.head_sha=?3
+               AND s.state<>'cancelled' AND (l.checks_head IS NULL OR l.checks_head=?3)
+        )",
+        (key, slot_no, head),
+        |row| row.get(0),
+    )?)
 }
 
 /// A terminal probe with a tracked wake; only its exact holder assignment can inherit the stop or wake.
@@ -356,6 +391,16 @@ pub(crate) fn settle_wait(
     now: f64,
 ) -> Result<WaitSettlement, Error> {
     let settled = db.tx(|conn| -> Result<_, Error> {
+        if attached_ci_scope(row).is_some() {
+            let same_scope = blockers::get(db, key, row.id)?.is_some_and(|current| {
+                current.raised_by == row.raised_by && current.detail == row.detail
+            });
+            if !same_scope
+                || attached_ci_wait_superseded(db, key, row)? != (outcome == "head-moved")
+            {
+                return Ok(WaitSettlement::Stale);
+            }
+        }
         if blockers::wait_generation(db, key, &row.slug)?.as_ref() != Some(evaluated)
             || blockers::clear_on(conn, key, row.id, "overlord", outcome, now)? == 0
         {
@@ -779,8 +824,7 @@ mod tests {
     }
 
     #[test]
-    fn a_green_preparing_slot_is_covered_while_overlord_reviews_it_and_not_once_its_review_failed()
-    {
+    fn a_green_preparing_slot_without_owner_review_is_not_covered_by_a_legacy_job() {
         use crate::tests::slot_support::{ReadySlot, ready_slot};
         const SHA: &str = "1111111111111111111111111111111111111111";
         let db = world();
@@ -810,23 +854,8 @@ mod tests {
                 params![KEY, SHA, slot.slot_no, T0],
             )
             .unwrap();
-        let reviewing = covered(&db, KEY, "a", Some("Ann"), T0 + 1.0).unwrap();
-        assert!(
-            reviewing.derived && reviewing.declared(),
-            "overlord's review runs on the head: the slot waits on overlord, {reviewing:?}"
-        );
-
-        db.conn()
-            .execute(
-                "UPDATE merge_head_reviews SET state='failed', error='omp died', ended_ts=?1 WHERE sha=?2",
-                params![T0 + 1.0, SHA],
-            )
-            .unwrap();
-        let failed = covered(&db, KEY, "a", Some("Ann"), T0 + 2.0).unwrap();
-        assert!(
-            !failed.derived && !failed.declared(),
-            "green with overlord's review failed: only its holder can move it, {failed:?}"
-        );
+        let stop = covered(&db, KEY, "a", Some("Ann"), T0 + 1.0).unwrap();
+        assert!(!stop.derived && !stop.declared(), "{stop:?}");
     }
 
     #[test]

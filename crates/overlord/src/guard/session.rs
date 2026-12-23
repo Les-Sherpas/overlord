@@ -312,7 +312,7 @@ impl<'a> Guard<'a> {
 }
 
 /// Why no session merges a pull request (`gh pr merge`, `--admin` included, and the merge API), for every session.
-pub(crate) const MERGE_TOLD: &str = "No session merges a pull request: overlord lands it. A worker pushes until its head is green and ends its turn: overlord reviews each head itself and marks its merge slot ready once the newest review on the head left no finding open and the head is green, and once the orchestrator calls the slot, overlord lands it itself: it brings it up to date with its base, waits for its checks and merges it through the GitHub API. The orchestrator calls a ready slot with `merge_call` and never merges by hand.";
+pub(crate) const MERGE_TOLD: &str = "No session merges a pull request by hand. The owner runs `/review` or `ocr delegate` on the exact pushed head and records the result with `merge_review`. Overlord marks the slot ready when the recorded review has no open findings, CI is green and the other gates pass. Let Écluse handle bases it manages; otherwise the orchestrator calls the ready slot with `merge_call` and overlord lands it through the protected flow.";
 
 /// What a session other than the main one reads after a refusal whose text does not already route it to the main
 /// session.

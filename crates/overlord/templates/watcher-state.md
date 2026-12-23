@@ -17,8 +17,8 @@ Now (ISO 8601): {{ NOW }}.
 Answer with exactly these fields and no others:
 - updated_at: an ISO 8601 instant (overlord replaces it).
 - summary: one or two sentences, cumulative, on what has been done so far. Empty turns mean no work yet.
-- remaining: "about N minutes left: <what is left>", naming every stage ahead (the pull request, overlord's review and the fixes,
-  the wait for the merge call, overlord's land, the close). Never restate what is done; never empty.
+- remaining: "about N minutes left: <what is left>", naming every stage ahead (the pull request, the owner's
+  exact-head review and fixes, the wait for landing, the close). Never restate what is done; never empty.
 - remaining_minutes: minutes of wall clock the whole remainder takes, those stages included, estimated from how the turns
   show this session works, not optimism: code written but pull request, review and merge ahead is at least ~20.
   Only the close left is 0.

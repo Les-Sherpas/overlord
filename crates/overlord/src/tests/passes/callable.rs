@@ -251,6 +251,33 @@ async fn a_slot_left_uncalled_is_nudged_once_and_asks_the_user_nothing() {
 }
 
 #[tokio::test]
+async fn a_clean_owner_verdict_restarts_call_notices_after_findings_on_the_same_head() {
+    use super::auto_ready::{open_for_gate, self_reviewed};
+
+    let fx = Fx::new();
+    merge_slot(&fx, "ready");
+    orchestrator(&fx);
+    open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
+    let told = T0 + 1.0;
+    round(&fx, told).await;
+    round(&fx, told + NUDGE_AFTER_SECONDS).await;
+    assert_eq!(told_orch(&fx).len(), 2);
+
+    self_reviewed(&fx, HEAD_A, 1, told + NUDGE_AFTER_SECONDS + 1.0);
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+    self_reviewed(&fx, HEAD_A, 0, told + NUDGE_AFTER_SECONDS + 2.0);
+    let ready_again = told + NUDGE_AFTER_SECONDS + 3.0;
+    round(&fx, ready_again).await;
+    assert_eq!(told_orch(&fx).last(), Some(&ready_to_call(HEAD_A)));
+    round(&fx, ready_again + NUDGE_AFTER_SECONDS - 1.0).await;
+    let sent = told_orch(&fx).len();
+    round(&fx, ready_again + NUDGE_AFTER_SECONDS).await;
+    let nudged = told_orch(&fx);
+    assert_eq!(nudged.len(), sent + 1);
+    assert!(nudged.last().unwrap().contains("has been ready to call"));
+}
+
+#[tokio::test]
 async fn a_slot_beside_a_call_on_its_base_is_not_nudged_and_counts_idle_from_when_the_base_freed() {
     let fx = Fx::new();
     merge_slot(&fx, "ready");
@@ -334,6 +361,30 @@ async fn under_ask_a_callable_slot_raises_a_go_question_once_and_is_told_to_call
     round(&fx, T0 + 4.0).await;
     assert_eq!(told_orch(&fx).last(), Some(&ready_to_call(HEAD_A)));
     assert_eq!(approval_questions(&fx), Vec::<Question>::new());
+}
+
+#[tokio::test]
+async fn owner_review_cutover_reasks_a_withdrawn_approval_on_the_same_head() {
+    use super::auto_ready::{open_for_gate, self_reviewed};
+
+    let fx = Fx::new();
+    set_auto_merge(&fx, "ask");
+    merge_slot(&fx, "ready");
+    orchestrator(&fx);
+    open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(approval_questions(&fx).len(), 1);
+
+    crate::daemon::restart::retire_daemon_reviews(&fx.db(), T0 + 2.0).unwrap();
+    round(&fx, T0 + 3.0).await;
+    assert_eq!(approval_questions(&fx), Vec::<Question>::new());
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+
+    self_reviewed(&fx, HEAD_A, 0, T0 + 4.0);
+    round(&fx, T0 + 5.0).await;
+    assert_eq!(approval_questions(&fx).len(), 1);
+    round(&fx, T0 + 6.0).await;
+    assert_eq!(approval_questions(&fx).len(), 1);
 }
 
 #[tokio::test]
@@ -620,6 +671,24 @@ async fn the_label_comes_off_once_its_slot_is_cancelled() {
         removed[0].contains("repos/alice-dev/minutier/issues/5/labels/queue"),
         "{removed:?}"
     );
+}
+
+#[tokio::test]
+async fn a_labelled_pr_leaves_ecluse_when_a_train_takes_its_slot() {
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx);
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(added_labels(&fx).len(), 1);
+    fx.sql(&format!(
+        "INSERT INTO merge_train (id, workspace, repo, base, driver, state, created_ts, updated_ts)
+           VALUES (1, '{KEY}', '{MERGE_REPO}', 'main', 'Ann', 'assembling', {T0}, {T0});
+         INSERT INTO merge_train_member (workspace, repo, train_id, slot_no, pos, head_sha, added_ts)
+           VALUES ('{KEY}', '{MERGE_REPO}', 1, 1, 1, '{HEAD_A}', {T0});"
+    ));
+    round(&fx, T0 + 2.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    assert_eq!(added_labels(&fx).len(), 1);
+    assert_eq!(removed_labels(&fx).len(), 1);
 }
 
 #[tokio::test]

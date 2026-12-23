@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::idleness::cases::Case;
 use crate::idleness::json::{BlockerJson, blocker_card_json};
-use crate::merge::ci::{link_verdict, names, slot_ci};
+use crate::merge::ci::{SlotCi, link_verdict, names, slot_ci};
 use crate::merge::policy::{AutoMerge, auto_merge};
 use crate::merge::slots::{Slot, SlotState, live_slots, minutes};
 use crate::merge::train::{carrying_slot, landed_member, landed_slot_rows};
@@ -24,7 +24,7 @@ use crate::store::task_links::LinkState;
 use crate::store::tickets::Ticket;
 use overlord_core::github::PrChecks;
 
-/// Why a ticket waits, first match wins in this order.
+/// Why a ticket waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitingKind {
@@ -55,12 +55,9 @@ pub enum WaitingKind {
     /// Another slot holds it back: that slot holds its base's call, or its session named that slot in its `depends`
     /// and it has not merged.
     BaseBusy,
-    /// Its pull request is attached to its slot: overlord reviews its head and marks it ready once that review left no
-    /// finding open and every check is green.
+    /// Its pull request is attached; Overlord marks it ready after the recorded owner review and ready gate pass.
     MergePreparing,
-    /// Its slot is green, but no review on its head is clean (none left zero findings) and none of overlord's is in flight
-    /// (`merge::head_review::review_missing`): it waits on its holder alone, to fix or dismiss the findings or to
-    /// record a review by hand. No declared wait.
+    /// The slot needs a clean owner review on this head. Only its holder can act; no derived wait.
     MergeNeedsReview,
     /// Ready: the orchestrator calls it in its turn.
     MergeCall,
@@ -86,6 +83,16 @@ pub struct WaitingOn {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub card: Option<Box<BlockerJson>>,
+    /// The exact attached head to watch when this wait doesn't come from the newest task link.
+    #[serde(skip)]
+    pub(crate) attached_ci: Option<AttachedCi>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AttachedCi {
+    pub url: String,
+    pub slot_no: i64,
+    pub head: String,
 }
 
 fn fact(kind: WaitingKind, text: String, detail: String) -> WaitingOn {
@@ -95,6 +102,7 @@ fn fact(kind: WaitingKind, text: String, detail: String) -> WaitingOn {
         detail,
         ticket: None,
         card: None,
+        attached_ci: None,
     }
 }
 
@@ -213,7 +221,9 @@ fn open_records(db: &Db, key: &str) -> Result<OpenRecords, Error> {
     }
     let mut cards = HashMap::new();
     for c in open_cards(db, key)? {
-        cards.entry(c.slug.clone()).or_insert(c);
+        if !crate::idleness::records::attached_ci_wait_superseded(db, key, &c)? {
+            cards.entry(c.slug.clone()).or_insert(c);
+        }
     }
     Ok((deps, cards))
 }
@@ -361,36 +371,47 @@ fn waiting_fact_of_ticket(
             ..fact(WaitingKind::Blocker, text, card.prose.clone())
         });
     }
-    if let Some(red) = slot_red_fact(db, key, session, newest)? {
+    let ci = match newest.filter(|slot| {
+        matches!(
+            slot.state,
+            SlotState::Preparing | SlotState::Ready | SlotState::Expired
+        )
+    }) {
+        Some(slot) => slot_ci(db, key, slot.slot_no)?,
+        None => None,
+    };
+    if let (Some(slot), Some(ci)) = (newest, &ci)
+        && let Some(red) = slot_red_fact(session, slot, ci)
+    {
         return Ok(red);
     }
-    let pr = row.pr.map(|n| format!("#{n}"));
-    let checks = row.pr_checks;
-    if let (Some(pr), Some(PrChecks::Fail)) = (&pr, checks) {
-        return Ok(fact(
+    // An ordered slot holds no pull request yet. An exact-head CI wait on an attached slot is not a wait on
+    // the latest task link, which can be a different PR with different checks.
+    let slot_wait = newest
+        .filter(|slot| slot.state != SlotState::Ordered)
+        .map(|slot| merge_fact(db, key, slot, ci.as_ref(), facts, now))
+        .transpose()?;
+    Ok(match (slot_wait, row.pr, row.pr_checks) {
+        (Some(wait), _, _) if wait.attached_ci.is_some() => wait,
+        (_, Some(pr), Some(PrChecks::Fail)) => fact(
             WaitingKind::CiFailing,
-            format!("CI failing · {pr}"),
-            format!("Checks fail on {pr}: {session} fixes them."),
-        ));
-    }
-    // An ordered slot holds no pull request yet: the ticket waits on its own session's work, not on the merge.
-    if let Some(m) = newest.filter(|m| m.state != SlotState::Ordered) {
-        return merge_fact(db, key, m, facts, now);
-    }
-    if let (Some(pr), Some(PrChecks::Pending)) = (&pr, checks) {
-        return Ok(fact(
-            WaitingKind::CiRunning,
-            format!("CI running · {pr}"),
-            format!("Checks still run on {pr}."),
-        ));
-    }
-    Ok(fact(
-        WaitingKind::Unknown,
-        "Waiting on: unknown".to_owned(),
-        format!(
-            "Overlord can see no reason it waits: no task ahead of it, no question for you, nothing {session} said it waits for, no checks running and no merge in line. Ask {session} where it stands."
+            format!("CI failing · #{pr}"),
+            format!("Checks fail on #{pr}: {session} fixes them."),
         ),
-    ))
+        (Some(wait), _, _) => wait,
+        (_, Some(pr), Some(PrChecks::Pending)) => fact(
+            WaitingKind::CiRunning,
+            format!("CI running · #{pr}"),
+            format!("Checks still run on #{pr}."),
+        ),
+        _ => fact(
+            WaitingKind::Unknown,
+            "Waiting on: unknown".to_owned(),
+            format!(
+                "Overlord can see no reason it waits: no task ahead of it, no question for you, nothing {session} said it waits for, no checks running and no merge in line. Ask {session} where it stands."
+            ),
+        ),
+    })
 }
 
 struct SessionQueue<'t> {
@@ -461,44 +482,33 @@ impl<'t> SessionQueues<'t> {
             ),
             ticket: Some(head.slug.clone()),
             card: None,
+            attached_ci: None,
         })
     }
 }
 
-/// The checks that failed on the own head of `newest`, the ticket's newest live slot, while it prepares, is ready or
-/// its call expired. A slot whose own head was read red names the failed checks; the verdict of the ticket's pull
-/// request's checks (its link's, whatever head GitHub shows) only says that some fail.
-fn slot_red_fact(
-    db: &Db,
-    key: &str,
-    session: &str,
-    newest: Option<&Slot>,
-) -> Result<Option<WaitingOn>, Error> {
-    let Some(m) = newest.filter(|m| {
-        matches!(
-            m.state,
-            SlotState::Preparing | SlotState::Ready | SlotState::Expired
-        )
-    }) else {
-        return Ok(None);
-    };
-    let Some(ci) = slot_ci(db, key, m.slot_no)? else {
-        return Ok(None);
-    };
-    let red = ci.red_on(&m.head_sha);
+/// A slot whose own head was read red names the failed checks; the verdict of its task link, whatever head GitHub
+/// shows, only says that some fail.
+fn slot_red_fact(session: &str, slot: &Slot, ci: &SlotCi) -> Option<WaitingOn> {
+    let red = ci.red_on(&slot.head_sha);
     if red.is_empty() {
-        return Ok(None);
+        return None;
     }
-    let slot_pr = m.pr.map_or_else(|| m.label(), |n| format!("#{n}"));
-    Ok(Some(fact(
+    let slot_pr = slot.pr.map_or_else(|| slot.label(), |n| format!("#{n}"));
+    let names = names(&red);
+    Some(fact(
         WaitingKind::CiFailing,
-        format!("CI red: {} · {slot_pr}", names(&red)),
+        format!("CI red: {names} · {slot_pr}"),
         format!(
-            "{} failed on {slot_pr}'s head {}: {session} fixes it and pushes; a red head is neither marked ready nor called.",
-            names(&red),
-            short(&m.head_sha)
+            "{names} failed on {slot_pr}'s head {}: {session} fixes it and pushes; a red head is neither marked ready nor called.",
+            short(&slot.head_sha)
         ),
-    )))
+    ))
+}
+
+/// An actual CI-completion wait on the attached head, not a stale rollup or a failed check.
+pub(crate) fn slot_checks_running(slot: &Slot, ci: &SlotCi) -> bool {
+    ci.head.as_deref() == Some(slot.head_sha.as_str()) && ci.pending > 0 && ci.red.is_empty()
 }
 
 fn session_gone_reason(
@@ -529,6 +539,7 @@ fn merge_fact(
     db: &Db,
     key: &str,
     slot: &Slot,
+    ci: Option<&SlotCi>,
     facts: &Facts,
     now: f64,
 ) -> Result<WaitingOn, Error> {
@@ -563,16 +574,30 @@ fn merge_fact(
             )
         });
     }
-    if slot.state == SlotState::Preparing
-        && let Some(reason) = crate::merge::head_review::review_missing(db, key, slot)?
+    let review = crate::merge::slots::review_missing(db, key, slot)?;
+    if let Some(n) = slot.pr
+        && ci.is_some_and(|ci| slot_checks_running(slot, ci))
     {
+        let mut detail = format!("Checks still run on {pr}'s head {}.", short(&slot.head_sha));
+        if let Some(reason) = &review {
+            detail.push_str(" The owner review is still needed: ");
+            detail.push_str(reason);
+            detail.push('.');
+        }
+        return Ok(WaitingOn {
+            attached_ci: Some(AttachedCi {
+                url: format!("https://github.com/{}/pull/{n}", slot.repo),
+                slot_no: slot.slot_no,
+                head: slot.head_sha.clone(),
+            }),
+            ..fact(WaitingKind::CiRunning, format!("CI running · {pr}"), detail)
+        });
+    }
+    if let Some(reason) = review {
         return Ok(fact(
             WaitingKind::MergeNeedsReview,
-            format!("Review missing · {pr}"),
-            format!(
-                "{pr} is green on slot {} but {reason}: {session} acts on it.",
-                slot.label()
-            ),
+            format!("Needs review · {pr}"),
+            format!("{pr}, slot {}: {reason}.", slot.label()),
         ));
     }
     Ok(turn_fact(slot, &pr, facts))
@@ -685,8 +710,7 @@ fn turn_fact(slot: &Slot, pr: &str, facts: &Facts) -> WaitingOn {
             WaitingKind::MergePreparing,
             format!("Slot {} attached · {pr}", slot.label()),
             format!(
-                "{pr} is attached to slot {}: overlord reviews its head and marks it ready once that review left no \
-                 finding open and every check is green.",
+                "{pr} is attached to slot {}: overlord marks it ready after its owner review and ready gate pass.",
                 slot.label()
             ),
         );
@@ -714,6 +738,7 @@ fn turn_fact(slot: &Slot, pr: &str, facts: &Facts) -> WaitingOn {
             ),
             ticket: Some(o.slug.clone()),
             card: None,
+            attached_ci: None,
         };
     }
     fact(
@@ -1185,7 +1210,7 @@ mod tests {
     }
 
     #[test]
-    fn failing_checks_win_over_the_merge_slot_and_running_ones_only_without_one() {
+    fn both_red_and_running_ci_are_reported_on_the_attached_pr() {
         let db = fresh();
         ticket(&db, "t", "A", Some("Ann"), 0.0);
         checks(&db, "t", 887, Some(CheckState::Pending));
@@ -1201,10 +1226,16 @@ mod tests {
         checks(&db, "i", 10, Some(CheckState::Fail));
         assert_eq!(of(&db, "i").kind, WaitingKind::CiFailing);
         checks(&db, "i", 10, Some(CheckState::Pending));
+        let wait = of(&db, "i");
         assert_eq!(
-            of(&db, "i").kind,
-            WaitingKind::MergeCall,
-            "the merge slot says more than running checks"
+            (
+                wait.kind,
+                wait.attached_ci.as_ref().map(|ci| ci.url.as_str())
+            ),
+            (
+                WaitingKind::CiRunning,
+                Some("https://github.com/acme/app/pull/10")
+            )
         );
     }
 
@@ -1309,7 +1340,7 @@ mod tests {
         let prep = of(&db, "i");
         assert_eq!(
             (prep.kind, prep.text.as_str()),
-            (WaitingKind::MergePreparing, "Slot #2 attached · #10")
+            (WaitingKind::MergeNeedsReview, "Needs review · #10")
         );
         db.conn()
             .execute("UPDATE merge_slot SET state='expired' WHERE pr=10", [])
@@ -1324,7 +1355,7 @@ mod tests {
     }
 
     #[test]
-    fn a_green_preparing_slot_whose_review_was_skipped_waits_on_its_holder() {
+    fn a_green_preparing_slot_with_only_a_legacy_review_needs_owner_review() {
         let db = fresh();
         let slot = requested(&db, "i");
         db.conn()
@@ -1340,12 +1371,11 @@ mod tests {
         let missing = of(&db, "i");
         assert_eq!(
             (missing.kind, missing.text.as_str()),
-            (WaitingKind::MergeNeedsReview, "Review missing · #10")
+            (WaitingKind::MergeNeedsReview, "Needs review · #10")
         );
         assert!(
-            missing
-                .detail
-                .contains("overlord skipped 1111111 (20000 changed lines)"),
+            missing.detail.contains("no owner review on 1111111")
+                && missing.detail.contains("`merge_review`"),
             "{}",
             missing.detail
         );

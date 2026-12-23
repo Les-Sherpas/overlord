@@ -11,8 +11,8 @@ use super::{
     train_of_slot_no,
 };
 use crate::merge::slots::{
-    Slot, SlotState, event, event_kind, set_head, set_state, settle_outside_in, slot_of_no,
-    slot_of_pr,
+    Slot, SlotState, event, event_kind, move_head, set_head, set_state, settle_outside_in,
+    slot_of_no, slot_of_pr,
 };
 
 /// The slots the pull requests `named` belong to, each one's live slot; refused naming the first pull request with no
@@ -308,7 +308,7 @@ pub fn leave_train_in(db: &Db, key: &str, slot_no: i64, now: f64) -> Result<(), 
     Ok(())
 }
 
-/// Take slot `slot_no` out of `train`: it is `ready` again on its own head. A train with no pull
+/// Take slot `slot_no` out of `train`: it returns to its own head and readiness gate. A train with no pull
 /// request yet is dropped from the same way. Refused for a slot the train does not carry, and for its only one (end
 /// the train instead). Joins the caller's transaction.
 pub fn drop_carried(
@@ -425,9 +425,30 @@ pub fn set_carried_head(
                 train.name()
             )));
         }
-        set_head(db, key, slot_no, head, now)?;
+        update_member_slot_head(db, key, slot_no, head, now)?;
         event(db, key, slot_no, now, event_kind::CARRIED_HEAD, head)
     })
+}
+
+/// The train still needs its own review. The member cannot keep its old readiness if it later comes off the train.
+fn update_member_slot_head(
+    db: &Db,
+    key: &str,
+    slot_no: i64,
+    head: &str,
+    now: f64,
+) -> Result<(), Error> {
+    let Some(slot) = slot_of_no(db, key, slot_no)? else {
+        return Ok(());
+    };
+    if slot.head_sha == head {
+        return Ok(());
+    }
+    if slot.state == SlotState::Ready && !crate::sha::same_commit(&slot.head_sha, head) {
+        move_head(db, key, &slot, head, now)
+    } else {
+        set_head(db, key, slot_no, head, now)
+    }
 }
 
 /// The train merged and `m`'s commits went with it: its slot is `merged` (`merged-in-train`, naming the train and the
@@ -501,8 +522,7 @@ pub fn carried_settled_outside(
     })
 }
 
-/// A carried slot that gained commits the train does not contain, when its train merged: back to `ready` on its new
-/// head, its row ended.
+/// A carried slot that gained commits the train does not contain: end the carriage and return it on its own head.
 pub fn carried_left_behind(
     db: &Db,
     key: &str,
@@ -512,12 +532,8 @@ pub fn carried_left_behind(
 ) -> Result<Option<Slot>, Error> {
     db.tx(|_| {
         let why = format!("{} merged without its commits {head}", m.train_name());
-        let back = requeue_carried(db, key, m, "head-moved", "left-behind", &why, now)?;
-        // `requeue_carried` just set `updated_ts` to `now`: writing it again with the head changes nothing more.
-        if let Some(s) = &back {
-            set_head(db, key, s.slot_no, head, now)?;
-        }
-        Ok(back)
+        update_member_slot_head(db, key, m.slot_no, head, now)?;
+        requeue_carried(db, key, m, "head-moved", "left-behind", &why, now)
     })
 }
 

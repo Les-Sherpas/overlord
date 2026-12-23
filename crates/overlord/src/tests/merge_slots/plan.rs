@@ -143,15 +143,12 @@ fn ready_slots_are_called_before_preparing_ones_and_those_before_ordered_ones() 
     );
     assert_eq!(plan.callable, [ready_one]);
     assert_eq!(waiting(&plan, ready_one), "ready to call");
-    assert_eq!(
-        waiting(&plan, preparing),
-        "attached: CI and overlord's review run (self-review: none on 0000000)"
-    );
+    assert!(waiting(&plan, preparing).starts_with("needs review: no owner review on 0000000"));
     assert_eq!(waiting(&plan, only_ordered), "no pull request attached yet");
 }
 
 #[test]
-fn a_preparing_slots_line_says_overlords_review_of_its_head() {
+fn a_legacy_running_review_does_not_hide_the_owners_work() {
     let s = Suite::new();
     let db = s.db();
     let preparing = ordered(&db, Want::default(), 1.0);
@@ -164,9 +161,9 @@ fn a_preparing_slots_line_says_overlords_review_of_its_head() {
             rusqlite::params![KEY, REPO, sha, preparing, T0 - 180.0],
         )
         .unwrap();
-    assert_eq!(
-        waiting(&plan(&db, KEY, T0).unwrap(), preparing),
-        "attached: CI and overlord's review run (self-review: none on 0000000; overlord reviewing (running 3m ago))"
+    assert!(
+        waiting(&plan(&db, KEY, T0).unwrap(), preparing)
+            .starts_with("needs review: no owner review on 0000000")
     );
 }
 

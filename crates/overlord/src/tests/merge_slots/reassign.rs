@@ -115,8 +115,8 @@ fn an_assign_keeps_a_landing_call_and_tells_both_sessions_who_holds_the_slot() {
     assert!(
         new.iter().any(|t| t.ends_with(
             "Slot #1 of `fix-one` is yours now: it came from Ann with its ticket. You update it and fix what comes \
-             back; overlord reviews each head and marks it ready once that review left no finding open and the head is \
-             green, and lands it once it is called."
+             back. Review each new head and record the verdict with `merge_review`; overlord marks it ready once \
+             the owner review is clean and its ready gate passes, and lands it once called."
         )),
         "{new:?}"
     );
@@ -436,7 +436,7 @@ fn renaming_the_main_session_to_a_driver_on_the_same_base_ends_its_old_train_and
     assert!(
         holder.iter().any(|t| t.ends_with(&format!(
             "was carried by the merge train `{STORED} (assembling)`, which ended: {MAIN} became the main session {ANN}, \
-             who already declares a train on {STORED} main.\n\nIt is ready again on its own head and merges on its own call."
+             who already declares a train on {STORED} main.\n\nIt is ordered on its own head; its own readiness gate applies."
 
         ))),
         "{holder:?}"

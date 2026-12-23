@@ -149,8 +149,7 @@ pub struct SlotRow {
     pub position: Option<usize>,
     /// One line on what it waits for, or why it is not callable.
     pub waiting: String,
-    /// The newest review recorded on its current head (overlord's own, session `overlord`, or its holder's
-    /// `merge_review`); null while none is.
+    /// The newest owner review recorded with `merge_review` on the slot's current head; null if none is recorded.
     #[schema(required = true)]
     pub self_review: Option<SelfReview>,
     /// The slot it waits behind and the change they share, as `waiting` says it in words; null when it waits behind no

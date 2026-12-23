@@ -143,7 +143,7 @@ const LAUNCH_STORE_CHECKER_UNAVAILABLE = [
  * is not quoted. */
 const FALLBACK_REASON = [
   "merge guard: refused before it ran (rule `unparsed-merge`)",
-  "No session merges a pull request: overlord lands it. A worker pushes until its head is green and ends its turn: overlord reviews each head itself and marks its merge slot ready once the newest review on the head left no finding open and the head is green, and once the orchestrator calls the slot, overlord lands it itself: it brings it up to date with its base, waits for its checks and merges it through the GitHub API. The orchestrator calls a ready slot with `merge_call` and never merges by hand.",
+  "No session merges a pull request by hand. The owner runs `/review` or `ocr delegate` on the exact pushed head and records the result with `merge_review`. Overlord marks the slot ready when the recorded review has no open findings, CI is green and the other gates pass. Let Écluse handle bases it manages; otherwise the orchestrator calls the ready slot with `merge_call` and overlord lands it through the protected flow.",
 ].join("\n");
 
 /** The refusal a non-main session reads when the checker cannot answer a call naming a guarded program, worded as the
