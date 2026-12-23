@@ -1195,7 +1195,8 @@ async fn panel_model_rows_refuse_unusable_routes_without_overwriting_saved_effor
     let fixture = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
         fixture.path(),
-        r#"{"efforts":{"p/a:batch":["off","low"],"q/b":[],"mimic/one":["auto","high"]},"no_tools":["q/b"]}"#,
+        r#"{"efforts":{"p/a:batch":["off","low"],"q/b":[],"mimic/one":["auto","high"]},
+            "bare_efforts":{"mimic/one":["auto"]},"no_tools":["q/b"]}"#,
     )
     .unwrap();
     let a = api(Setup {
@@ -1207,7 +1208,7 @@ async fn panel_model_rows_refuse_unusable_routes_without_overwriting_saved_effor
     });
     let cases = [
         ("navigator.model", "p/a:batch:low", "p/a:batch:off"),
-        ("schedules.model", "mimic/one:auto", "mimic/one:low"),
+        ("schedules.model", "mimic/one:auto", "mimic/one:high"),
         ("model.fallback", "p/a:batch:off", "missing/provider:off"),
         ("watchers.model", "mimic/one:high", "mimic/one:auto"),
         ("watchers.model", "mimic/one:high", "q/b"),
@@ -1230,6 +1231,13 @@ async fn panel_model_rows_refuse_unusable_routes_without_overwriting_saved_effor
         assert_eq!(row_of(&a.list().await, id)["value"], valid, "{id}");
     }
 
+    let command = a
+        .call(Method::GET, "/models?kind=command", None, false)
+        .await;
+    assert_eq!(
+        command.json()["command_efforts"]["mimic/one"],
+        json!(["auto"])
+    );
     let cached = a.call(Method::GET, "/models", None, false).await;
     assert_eq!(cached.json()["efforts"]["p/a:batch"], json!(["off", "low"]));
     std::fs::write(
@@ -1322,6 +1330,7 @@ async fn embedding_picker_and_setting_accept_only_exact_advertised_embedding_ids
                 {"provider": "test-provider", "id": "vendor/native-embed:literal", "kind": "embedding"},
                 {"provider": "test-provider", "id": "native-chat", "kind": "chat"},
                 {"provider": "vendor", "id": "embed", "kind": "embedding"},
+                {"provider": "vendor", "id": "embed\u{feff}", "kind": "embedding"},
             ],
             "efforts": {"p/a:batch": [], "q/b": [], "mimic/one": []},
         })
@@ -1361,6 +1370,7 @@ async fn embedding_picker_and_setting_accept_only_exact_advertised_embedding_ids
                     "data": [
                         {"id": "raw-embedding-v1", "dimensions": 256},
                         {"id": "vendor/embed", "dimensions": 256},
+                        {"id": "\u{feff}unroundtrippable", "dimensions": 256},
                         {"id": "other-chat"},
                     ],
                     "has_more": false,
@@ -1473,7 +1483,7 @@ async fn embedding_picker_and_setting_accept_only_exact_advertised_embedding_ids
 }
 
 #[tokio::test]
-async fn vigie_catalog_only_limits_choices_while_the_sidecar_lacks_native_routing() {
+async fn vigie_catalog_keeps_literal_ids_visible_to_parsing_and_filters_available_routes() {
     let fixture = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(
         fixture.path(),
@@ -1497,7 +1507,9 @@ async fn vigie_catalog_only_limits_choices_while_the_sidecar_lacks_native_routin
         .call(Method::GET, "/models?kind=vigie", None, false)
         .await
         .json();
-    assert_eq!(old["models"], json!(["mimic/one"]));
+    let ids = json!(["p/a:batch", "q/b", "mimic/one"]);
+    assert_eq!(old["models"], ids);
+    assert_eq!(old["no_messages"], json!(["p/a:batch", "q/b"]));
     assert!(old["notice"].as_str().unwrap().contains("Direct providers"));
     assert_eq!(
         a.call(Method::GET, "/models", None, false).await.json()["models"],
@@ -1513,9 +1525,10 @@ async fn vigie_catalog_only_limits_choices_while_the_sidecar_lacks_native_routin
         .call(Method::GET, "/models?kind=vigie", None, false)
         .await
         .json();
-    assert_eq!(new["models"], json!(["p/a:batch", "q/b", "mimic/one"]));
-    assert_eq!(new["thinking"]["p/a:batch"], json!(["low"]));
-    assert!(new.get("notice").is_none());
+    assert_eq!(new["models"], ids);
+    assert_eq!(new["no_messages"], json!(["p/a:batch"]));
+    assert_eq!(new["thinking"], json!({"mimic/one": ["high"]}));
+    assert!(new["notice"].as_str().unwrap().contains("default effort"));
 }
 
 #[tokio::test]

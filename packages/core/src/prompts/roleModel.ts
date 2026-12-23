@@ -3,7 +3,7 @@ import { messageOf } from "@overlord/api/errors";
 import { modelsQuery } from "@overlord/api/models";
 import { useRoleModelWrite } from "@overlord/api/prompts/roles";
 import { useQuery } from "@tanstack/react-query";
-import { modelName, splitModelSelection } from "../models";
+import { catalogModelName, splitModelSelection } from "../models";
 
 /** Prefer the exact launch pair; only an older daemon's display selector needs to be split. */
 function launchChoice(config: RoleV1["model"] | null, listed: readonly string[] | undefined) {
@@ -24,7 +24,7 @@ export function roleModelSummary(role: RoleV1, listed: readonly string[] | undef
   const on =
     model === null
       ? "the agent's default model"
-      : `${modelName(model)}${effort === null ? "" : ` at ${effort} effort`}`;
+      : `${catalogModelName(model)}${effort === null ? "" : ` at ${effort} effort`}`;
   return `A new ${role.word} starts on ${on}; a live one keeps the model it runs.`;
 }
 

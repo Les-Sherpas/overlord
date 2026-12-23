@@ -766,6 +766,25 @@ fn run(
             json!({ "customType": "system-prompt-digest", "data": "fake", "type": "custom" });
         append(Path::new(resumed), &format!("{exited}\n{digest}\n"));
     }
+    let arg = |name: &str| {
+        argv.windows(2)
+            .find(|pair| pair.first().is_some_and(|arg| arg == name))
+            .and_then(|pair| pair.get(1))
+            .map(String::as_str)
+    };
+    {
+        let mut state = lock(&fake.state);
+        if let Some((provider, id)) = env
+            .raw("FAKE_AGENT_LAUNCH_MODEL")
+            .or_else(|| arg("--model"))
+            .and_then(|model| model.split_once('/'))
+        {
+            state.model = json!({ "id": id, "name": id, "provider": provider });
+        }
+        if let Some(level) = arg("--thinking") {
+            state.set_thinking(level);
+        }
+    }
     fake.record(
         &json!({ "argv": argv, "overlordSession": env.raw("OVERLORD_SESSION"), "env": launch_env(env) }),
     );

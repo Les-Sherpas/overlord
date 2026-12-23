@@ -157,23 +157,17 @@ async fn catalog_models_preserve_effort_for_omp_and_drop_inherit() {
         model: model.to_owned(),
         thinking: thinking.map(str::to_owned),
     };
-    // Overlord records the requested effort, including levels absent from the legacy CLI listing.
+    // The picker, not the legacy CLI listing or a recognized suffix, decides what a model supports.
     assert_eq!(
         models.resolve("mimic/opus:synthetic-extra").await.unwrap(),
         run("mimic/opus", Some("synthetic-extra"))
     );
-    assert_eq!(
-        models.resolve("mimic/opus:max").await.unwrap(),
-        run("mimic/opus", Some("max"))
-    );
+    assert!(refused(models.resolve("mimic/opus:max").await.map(drop)));
     assert_eq!(
         models.resolve("mimic/opus:med").await.unwrap(),
         run("mimic/opus", Some("medium"))
     );
-    assert_eq!(
-        models.resolve("mimic/plain:high").await.unwrap(),
-        run("mimic/plain", Some("high"))
-    );
+    assert!(refused(models.resolve("mimic/plain:high").await.map(drop)));
     let enabled = enabled_models(&fetch_catalog(&models.env).await.unwrap());
     for (selector, want) in [
         (

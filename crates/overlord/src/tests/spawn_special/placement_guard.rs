@@ -361,6 +361,7 @@ async fn lifecycle(fx: &Fx, asks: &[PlacementInputs]) -> HostRun {
 
 #[tokio::test]
 async fn named_switch_and_restart_use_one_listing_each_and_keep_its_resolved_model() {
+    use crate::store::overrides::{ModelOverride, override_of, put_override};
     use crate::swarm::models::Catalog;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -419,11 +420,31 @@ async fn named_switch_and_restart_use_one_listing_each_and_keep_its_resolved_mod
             .contains(&format!("setModel {pane} openai-codex/gpt-6.2-sol high"))
     );
 
+    let previous = ModelOverride {
+        session: name.to_owned(),
+        slug: None,
+        configured: Some(MODEL.to_owned()),
+        back: MODEL.to_owned(),
+        back_effort: None,
+        back_exact: true,
+        model: "openai-codex/gpt-6.2-sol".to_owned(),
+        reason: "provider fallback".to_owned(),
+        since: T,
+    };
+    put_override(&fx.db(), KEY, &previous).unwrap();
+    fx.swarm.host.stop(&pane).await.unwrap();
+    restart_session(&fx.swarm, KEY, name, None, &options)
+        .await
+        .unwrap();
+    assert_eq!(listing.0.load(Ordering::Relaxed), 1);
+    assert_eq!(override_of(&fx.db(), KEY, name).unwrap(), Some(previous));
+
     fx.swarm.host.stop(&pane).await.unwrap();
     restart_session(&fx.swarm, KEY, name, Some(selector), &options)
         .await
         .unwrap();
     assert_eq!(listing.0.load(Ordering::Relaxed), 2);
+    assert!(override_of(&fx.db(), KEY, name).unwrap().is_none());
     let recorded = crate::store::sessions::read_session(&fx.db(), KEY, name)
         .unwrap()
         .unwrap();

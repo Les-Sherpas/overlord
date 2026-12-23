@@ -209,11 +209,9 @@ async fn run(
             resolved = if let Some(selector) = model {
                 Some(check_launch_selector(&s.env, selector).await?)
             } else if let Some(launch) = default {
-                let choice = launch.launch(&s.env).await?;
-                if let Some(choice) = &choice {
-                    check_launch_choice(&s.env, choice).await?;
-                }
-                choice
+                let (choice, exact) = launch.launch_with_provenance(&s.env).await?;
+                // Legacy defaults still go through the ordinary role launch, not an exact override.
+                choice.filter(|_| exact)
             } else {
                 None
             };

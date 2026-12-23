@@ -53,7 +53,19 @@ pub(crate) async fn complete_stored(
     env: &Env,
 ) -> Result<String, Error> {
     if let Some(choice) = choice {
-        check_encoded_choice(env, choice).await?;
+        if choice.model.starts_with("mimic/") {
+            let picker = crate::catalog::load_bare_picker_catalog(env)
+                .await
+                .map_err(|e| Error::refused(e.to_string()))?;
+            crate::swarm::models::check_choice_in_picker(&picker, choice)?;
+            if choice.thinking.is_some() && picker.contains_key(selector) {
+                return Err(Error::refused(
+                    "the saved selector also names a literal model in the print route",
+                ));
+            }
+        } else {
+            check_encoded_choice(env, choice).await?;
+        }
         one_shot
             .complete_resolved(selector, &choice.model, prompt, timeout, env)
             .await

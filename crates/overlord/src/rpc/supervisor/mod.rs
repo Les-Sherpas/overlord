@@ -313,12 +313,20 @@ struct Watcher {
 enum ReplyKind {
     Command,
     PromptAck,
+    ModelSwitch,
 }
 
 impl ReplyKind {
     fn after_enqueue_error(self, message: String) -> Error {
         match self {
             Self::Command => Error::refused(message),
+            Self::PromptAck | Self::ModelSwitch => Error::Unanswered(message),
+        }
+    }
+
+    fn negative_reply_error(self, message: String) -> Error {
+        match self {
+            Self::Command | Self::ModelSwitch => Error::refused(message),
             Self::PromptAck => Error::Unanswered(message),
         }
     }
@@ -343,12 +351,8 @@ pub(crate) fn configured_thinking(state: &Value) -> Option<&str> {
         .filter(|level| *level != "inherit")
 }
 
-fn switched_selection(session: &str, state: &Value) -> Result<SessionModel, Error> {
-    let invalid = |field| {
-        Error::internal(format!(
-            "rpc {session}: invalid {field} in get_state after the model switch"
-        ))
-    };
+pub(crate) fn state_selection(session: &str, state: &Value) -> Result<SessionModel, Error> {
+    let invalid = |field| Error::internal(format!("rpc {session}: invalid {field} in get_state"));
     let provider = state
         .pointer("/model/provider")
         .and_then(Value::as_str)
@@ -374,7 +378,7 @@ fn switched_selection(session: &str, state: &Value) -> Result<SessionModel, Erro
 
 #[cfg(test)]
 mod selection_tests {
-    use super::{Error, json, switched_selection};
+    use super::{Error, json, state_selection};
 
     #[test]
     fn current_null_does_not_inherit_the_legacy_effective_level() -> Result<(), Error> {
@@ -387,17 +391,17 @@ mod selection_tests {
             })
         };
         let legacy = json!({ "model": model, "thinkingLevel": "medium" });
-        let selection = switched_selection("A", &state(json!(null)))?;
+        let selection = state_selection("A", &state(json!(null)))?;
         assert_eq!(selection.model, "p/routing/model:high");
         assert_eq!(selection.thinking, None);
         assert_eq!(
-            switched_selection("A", &state(json!("opaque-effort")))?
+            state_selection("A", &state(json!("opaque-effort")))?
                 .thinking
                 .as_deref(),
             Some("opaque-effort"),
         );
         assert_eq!(
-            switched_selection("A", &legacy)?.thinking.as_deref(),
+            state_selection("A", &legacy)?.thinking.as_deref(),
             Some("medium"),
         );
         Ok(())
@@ -415,7 +419,7 @@ mod selection_tests {
             }),
         ] {
             assert!(matches!(
-                switched_selection("A", &state),
+                state_selection("A", &state),
                 Err(Error::Internal(_))
             ));
         }
@@ -460,6 +464,8 @@ struct Entry {
     gave_up: Option<RestartFailure>,
     /// Epoch seconds `tick` may start it again at.
     next_start_at: f64,
+    /// A tick is already preparing or starting this entry's restart.
+    restart_claimed: bool,
     pending: HashMap<String, Reply>,
     last_stderr: Arc<Mutex<VecDeque<String>>>,
     ready_waiter: Option<oneshot::Sender<Result<(), Error>>>,
@@ -503,6 +509,12 @@ impl Entry {
         self.child.is_none() && self.nap == Nap::Awake && self.next_start_at <= now
     }
 
+    fn block_saved_choice(&mut self, reason: String) {
+        self.gave_up = Some(RestartFailure::SavedChoice(reason));
+        self.next_start_at = f64::INFINITY;
+        self.settled = None;
+    }
+
     /// Its child runs ready and does nothing the host can see: no form, no tool call, no compaction, no request in
     /// flight, nobody watching nor a lingering tail; not the main session, and resumable. Whether a turn runs is the
     /// agent's to say. A compacting child is not idle: stopping it would cut the pass (and, for `remote`, leave the
@@ -542,6 +554,27 @@ impl RestartFailure {
     fn reason(&self) -> &str {
         match self {
             Self::CrashLoop(reason) | Self::SavedChoice(reason) => reason,
+        }
+    }
+}
+
+/// Keeps a restart single-flight even when the next tick arrives during preparation.
+struct RestartClaim<'a> {
+    sup: &'a Supervisor,
+    session: &'a str,
+    id: u64,
+}
+
+impl Drop for RestartClaim<'_> {
+    fn drop(&mut self) {
+        if let Some(entry) = self
+            .sup
+            .lock()
+            .entries
+            .get_mut(self.session)
+            .filter(|entry| entry.id == self.id)
+        {
+            entry.restart_claimed = false;
         }
     }
 }
@@ -728,6 +761,7 @@ impl Supervisor {
             attempts: 0,
             gave_up: None,
             next_start_at: f64::INFINITY,
+            restart_claimed: false,
             pending: HashMap::new(),
             last_stderr: Arc::new(Mutex::new(VecDeque::new())),
             ready_waiter: None,
@@ -1920,7 +1954,13 @@ impl Supervisor {
                 Value::from(model)
             )));
         };
-        let id = self.ready_awake(session, "a model switch").await?;
+        let id = self
+            .ready_awake(session, "a model switch")
+            .await
+            .map_err(|e| match e {
+                Error::Unanswered(why) => Error::refused(why), // The switch was not sent.
+                other => other,
+            })?;
         let mut command = serde_json::Map::from_iter([
             ("type".into(), "set_model".into()),
             ("provider".into(), provider.into()),
@@ -1932,10 +1972,21 @@ impl Supervisor {
         if let Some(role) = role {
             command.insert("role".into(), role.into());
         }
-        self.request(session, Some(id), Value::Object(command), COMMAND_TIMEOUT)
-            .await?;
-        let state = self.get_state(session, id).await?;
-        let selection = switched_selection(session, &state)?;
+        let pending = self.begin_request(
+            session,
+            Some(id),
+            Value::Object(command),
+            ReplyKind::ModelSwitch,
+        )?;
+        self.finish(session, pending, COMMAND_TIMEOUT).await?;
+        let unconfirmed = |e: Error| {
+            Error::Unanswered(format!(
+                "rpc {session}: cannot confirm the applied model switch: {}",
+                e.message()
+            ))
+        };
+        let state = self.get_state(session, id).await.map_err(unconfirmed)?;
+        let selection = state_selection(session, &state).map_err(unconfirmed)?;
         self.persist_selection(
             session,
             id,
@@ -2091,6 +2142,23 @@ impl Supervisor {
         Ok(cwd)
     }
 
+    fn claim_restart<'a>(&'a self, session: &'a str, now: f64) -> Option<RestartClaim<'a>> {
+        let mut state = self.lock();
+        if state.closing {
+            return None;
+        }
+        let entry = state.entries.get_mut(session)?;
+        if entry.restart_claimed || !entry.restart_due(now) {
+            return None;
+        }
+        entry.restart_claimed = true;
+        Some(RestartClaim {
+            sup: self,
+            session,
+            id: entry.id,
+        })
+    }
+
     /// Start every entry whose restart delay has elapsed, one after the other. Before them, every [`RECORD_SWEEP`],
     /// stop the children whose `sessions` row went while they ran, and every [`IDLE_SWEEP`] hibernate the idle ones.
     pub async fn tick(&self) {
@@ -2101,10 +2169,13 @@ impl Supervisor {
             .lock()
             .entries
             .iter()
-            .filter(|(_, entry)| entry.restart_due(now))
+            .filter(|(_, entry)| !entry.restart_claimed && entry.restart_due(now))
             .map(|(session, _)| session.clone())
             .collect();
         for session in sessions {
+            let Some(_claim) = self.claim_restart(&session, now) else {
+                continue;
+            };
             if let Err(e) = self.spawn_child(&session, Mode::Tick(now)).await {
                 self.log(&format!("rpc: {session} restart failed: {e}"));
             }
@@ -2289,7 +2360,9 @@ impl Supervisor {
         tokio::select! {
             reply = rx => reply.unwrap_or_else(|_| Err(kind.after_enqueue_error(match kind {
                 ReplyKind::Command => format!("rpc {session} is not running"),
-                ReplyKind::PromptAck => format!("rpc {session} {what}: the acknowledgment channel closed"),
+                ReplyKind::PromptAck | ReplyKind::ModelSwitch => {
+                    format!("rpc {session} {what}: the acknowledgment channel closed")
+                }
             }))),
             () = sleep => {
                 if let Some(entry) = self.lock().entries.get_mut(session) {

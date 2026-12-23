@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use overlord_core::http::{HttpClient, JSON_CONTENT_TYPE};
+use overlord_core::json::js_trim;
 use overlord_core::{Env, Error, RealExec};
 use overlord_db::Db;
 use serde_json::{Value, json};
@@ -34,7 +35,7 @@ const MIMIC_PREFIX: &str = "mimic/";
 
 /// Returns the persisted selector for a raw Mimic embedding ID, if it can round-trip unchanged.
 pub(crate) fn mimic_embedding_selector(raw: &str) -> Option<Cow<'_, str>> {
-    if raw.is_empty() || raw.trim() != raw {
+    if raw.is_empty() || raw.trim() != raw || js_trim(raw) != raw {
         None
     } else if raw.contains('/') {
         Some(Cow::Owned(format!("{MIMIC_PREFIX}{raw}")))
@@ -46,6 +47,7 @@ pub(crate) fn mimic_embedding_selector(raw: &str) -> Option<Cow<'_, str>> {
 /// Returns whether a native embedding ID can be persisted without selecting Mimic instead.
 pub(crate) fn is_native_embedding_selector(selector: &str) -> bool {
     selector.trim() == selector
+        && js_trim(selector) == selector
         && !selector.starts_with(MIMIC_PREFIX)
         && selector
             .split_once('/')

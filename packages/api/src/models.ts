@@ -17,6 +17,11 @@ export const embeddingModelsQuery = queryOptions({
   staleTime: MODELS_STALE_MS,
 });
 
+export const commandModelsQuery = queryOptions({
+  ...MODEL_READ({ query: { kind: "command" } }),
+  staleTime: MODELS_STALE_MS,
+});
+
 export const vigieModelsQuery = queryOptions({
   ...MODEL_READ({ query: { kind: "vigie" } }),
   staleTime: MODELS_STALE_MS,

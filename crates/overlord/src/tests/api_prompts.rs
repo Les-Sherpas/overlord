@@ -1741,17 +1741,15 @@ async fn a_removed_model_stays_configured_but_is_not_previewed_as_a_launch_choic
         Some(json!({ "model": "p/old", "effort": null })),
     )
     .await;
-    std::fs::write(
-        a.f.world.state_dir().join("role-catalog.json"),
-        json!({ "efforts": {} }).to_string(),
-    )
-    .unwrap();
-    let roles = a.get("/roles").await;
-    let saved = &role_of(&roles, "worker")["model"];
-    assert_eq!(saved["model"], "p/old");
-    assert_eq!(saved["startsOn"], Value::Null);
-    assert!(saved.get("startsOnModel").is_none());
-    assert!(saved["launchError"].as_str().unwrap().contains("p/old"));
+    for contents in [r#"{"efforts":{}}"#, "catalog discovery failed"] {
+        std::fs::write(a.f.world.state_dir().join("role-catalog.json"), contents).unwrap();
+        let roles = a.get("/roles").await;
+        let saved = &role_of(&roles, "worker")["model"];
+        assert_eq!(saved["model"], "p/old");
+        assert_eq!(saved["startsOn"], Value::Null);
+        assert!(saved.get("startsOnModel").is_none());
+        assert!(saved["launchError"].as_str().unwrap().contains("p/old"));
+    }
 }
 
 #[tokio::test]

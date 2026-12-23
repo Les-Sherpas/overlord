@@ -9799,7 +9799,7 @@
           {
             "name": "kind",
             "in": "query",
-            "description": "`embedding` lists embedding IDs, `vigie` lists chat models the connected Vigie can execute, else all chat models.",
+            "description": "`embedding`: embedding IDs; `vigie`: the connected Vigie's route; `command`: one-shot inference route.",
             "required": false,
             "schema": {
               "type": "string"
@@ -28056,7 +28056,14 @@
             "items": {
               "type": "string"
             },
-            "description": "Catalog IDs that cannot be represented by the Messages transport's model selector."
+            "description": "Catalog IDs that cannot run through the selected Messages or Vigie route."
+          },
+          "no_commands": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Extension models that cannot run through the one-shot Mimic print route."
           },
           "efforts": {
             "type": "object",

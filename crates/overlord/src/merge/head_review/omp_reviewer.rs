@@ -69,7 +69,13 @@ impl HeadReviewer for OmpReviewer {
         Box::pin(async move {
             let auth = repo_auth(&s.db, &self.exec, &s.github, &ask.key, &ask.repo).await?;
             let launch = RoleLaunch::read(&s.db(), &ask.key, Profile::Worker)?;
-            let model = launch.launch(&s.env).await?;
+            let (model, exact) = launch.launch_with_provenance(&s.env).await?;
+            if exact && let Some(choice) = &model {
+                let picker = crate::catalog::load_bare_picker_catalog(&s.env)
+                    .await
+                    .map_err(|why| Error::refused(why.to_string()))?;
+                crate::swarm::models::check_choice_in_picker(&picker, choice)?;
+            }
             let dir = tempfile::Builder::new()
                 .prefix("overlord-review-")
                 .tempdir_in(s.env.tmpdir())

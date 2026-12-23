@@ -13,6 +13,7 @@ use crate::catalog::{self, CatalogEntry, CatalogError, resolve_key};
 use crate::future::BoxFuture;
 use crate::role_models::RoleLaunch;
 use crate::session_files::session::{SessionModel, record_model};
+use crate::store::sessions::RecordedModel;
 
 /// The catalog keyed `provider/id`, each with the names of the thinking levels it serves.
 pub type Catalog = BTreeMap<String, Vec<String>>;
@@ -192,22 +193,37 @@ pub(super) fn resolve_enabled(model: &str, enabled: &Catalog) -> Result<SessionM
     Ok(choice)
 }
 
-/// An explicit role effort can become invalid when the Lead changes models. A temporary move can still return
-/// to the live session's actual choice; without that evidence it must not guess a rollback model or effort.
-pub(crate) async fn inherited_override_back(
-    launch: &RoleLaunch,
+/// A temporary move needs a rollback pair, not a legacy selector that might resolve differently next time.
+pub(crate) async fn override_back(
+    saved: Option<RecordedModel<'_>>,
+    inherited: impl FnOnce() -> Result<RoleLaunch, Error>,
     env: &Env,
     live: impl Future<Output = Result<Option<SessionModel>, Error>>,
 ) -> Result<Option<SessionModel>, Error> {
-    let refusal = match launch.launch(env).await {
+    let configured = match saved {
+        Some(RecordedModel::Exact { model, effort }) if qualified_id(model) => {
+            return Ok(Some(resolved_choice(model, effort)));
+        }
+        Some(RecordedModel::Legacy(model)) if qualified_id(model) => fetch_picker(env)
+            .await
+            .and_then(|picker| resolve_enabled(model, &picker))
+            .map(Some),
+        Some(_) => Ok(None),
+        None => inherited()?
+            .launch_with_provenance(env)
+            .await
+            .map(|(choice, exact)| choice.filter(|choice| exact && qualified_id(&choice.model))),
+    };
+    let refusal = match configured {
         Ok(Some(choice)) => return Ok(Some(choice)),
         Ok(None) => None,
         Err(e @ Error::Refused { .. }) => Some(e),
         Err(e) => return Err(e),
     };
+    // A bare selector or an inherited setting that no longer resolves can be replaced only by live evidence.
     match live.await {
-        Ok(Some(choice)) => Ok(Some(choice)),
-        Ok(None) => refusal.map_or(Ok(None), Err),
+        Ok(Some(choice)) if qualified_id(&choice.model) => Ok(Some(choice)),
+        Ok(_) => refusal.map_or(Ok(None), Err),
         Err(e) => match refusal {
             Some(refusal) => Err(Error::refused(format!(
                 "{}; cannot read the running model: {}",
@@ -217,6 +233,12 @@ pub(crate) async fn inherited_override_back(
             None => Err(e),
         },
     }
+}
+
+fn qualified_id(model: &str) -> bool {
+    model
+        .split_once('/')
+        .is_some_and(|(provider, id)| !provider.is_empty() && !id.is_empty())
 }
 
 fn resolved_choice(key: &str, level: Option<&str>) -> SessionModel {

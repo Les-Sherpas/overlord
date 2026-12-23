@@ -28,6 +28,7 @@ use crate::model::{Omp, OneShot};
 use crate::rpc::fake::FakeHost;
 use crate::session_files::session::SessionModel;
 use crate::session_host::RpcHost;
+use crate::store::overrides::{ModelOverride, move_under_override, override_of};
 use crate::store::sessions::{RecordedModel, move_home, read_session, write_model};
 use crate::swarm::fallback::{
     FallbackEpisodes, FallbackOps, SwarmFallback, fallback_idle, fallback_model,
@@ -249,6 +250,125 @@ async fn the_native_fallback_pass_keeps_effort_without_replacing_the_sessions_ow
 }
 
 #[tokio::test]
+async fn an_unresolved_legacy_fallback_return_requires_a_live_exact_pair() {
+    const OWN: &str = "openrouter/live-model";
+    const LEGACY: &str = "old-bare-selector";
+
+    for (inherited, live) in [(true, true), (true, false), (false, true), (false, false)] {
+        let mut f = Fixture::new();
+        let catalog = f.world.root().join("fallback-picker.json");
+        std::fs::write(
+            &catalog,
+            json!({ "efforts": { (MODEL): ["high"], (OWN): ["low"] } }).to_string(),
+        )
+        .unwrap();
+        f.env = f
+            .env
+            .with(crate::catalog::CATALOG_ENV, catalog.to_string_lossy());
+        let db = f.open_db();
+        move_home(&db, KEY, "Ann", "p1", "p1").unwrap();
+        set_setting(
+            &db,
+            &f.env,
+            KEY,
+            FALLBACK_SETTING,
+            HIGH,
+            T0,
+            &Writer::default(),
+        )
+        .unwrap();
+        if inherited {
+            crate::role_models::write_role_model(
+                &db,
+                KEY,
+                crate::profile::Profile::Lead,
+                &crate::role_models::RoleModel {
+                    model: Some(LEGACY.to_owned()),
+                    effort: None,
+                },
+                T0,
+            )
+            .unwrap();
+        } else {
+            crate::store::sessions::set_model(&db, KEY, "Ann", Some(LEGACY)).unwrap();
+        }
+        let file = f.world.root().join("legacy-fallback.jsonl");
+        let turn = |stop_reason, at| {
+            let entry = json!({
+                "type": "message",
+                "timestamp": iso_millis(at).unwrap(),
+                "message": {
+                    "role": "assistant", "provider": "openrouter", "model": "live-model",
+                    "stopReason": stop_reason, "errorMessage": "service unavailable"
+                }
+            });
+            std::fs::write(&file, format!("{entry}\n")).unwrap();
+        };
+        turn("error", T0);
+        let host = FakeHost::new();
+        {
+            let mut rpc = host.rpc();
+            let child = rpc.child("p1");
+            child.session = Some(file.to_str().unwrap().to_owned());
+            child.model = live.then(|| OWN.to_owned());
+            child.thinking = live.then(|| "low".to_owned());
+        }
+        let mut swarm = f.swarm(T0);
+        swarm.host = Arc::new(RpcHost::new(Arc::new(host.clone()), Arc::clone(&swarm.db)));
+        let fallback = SwarmFallback { swarm: &swarm };
+        let mut episodes = FallbackEpisodes::default();
+
+        let moved = fallback_idle(
+            &swarm.db,
+            &swarm.env,
+            KEY,
+            T0,
+            swarm.notify.as_ref(),
+            &fallback,
+            &mut episodes,
+        )
+        .await
+        .unwrap();
+        if live {
+            assert_eq!(moved.moved, ["Ann"]);
+            let over = override_of(&db, KEY, "Ann").unwrap().unwrap();
+            assert_eq!(over.back, OWN);
+            assert_eq!(over.back_effort.as_deref(), Some("low"));
+            assert!(over.back_exact);
+
+            turn("stop", T0 + 1.0);
+            fallback_idle(
+                &swarm.db,
+                &swarm.env,
+                KEY,
+                T0 + 1.0,
+                swarm.notify.as_ref(),
+                &fallback,
+                &mut episodes,
+            )
+            .await
+            .unwrap();
+            let rpc = host.rpc();
+            assert_eq!(rpc.sessions["p1"].model.as_deref(), Some(OWN));
+            assert_eq!(rpc.sessions["p1"].thinking.as_deref(), Some("low"));
+        } else {
+            assert!(moved.moved.is_empty(), "inherited: {inherited}");
+            assert!(
+                !host
+                    .rpc()
+                    .calls
+                    .iter()
+                    .any(|call| call.starts_with("setModel ")),
+                "inherited: {inherited}"
+            );
+        }
+        assert!(override_of(&db, KEY, "Ann").unwrap().is_none());
+        let row = read_session(&db, KEY, "Ann").unwrap().unwrap();
+        assert_eq!(row.model.as_deref(), (!inherited).then_some(LEGACY));
+    }
+}
+
+#[tokio::test]
 async fn a_saved_fallback_pair_survives_a_literal_selector_collision() {
     let mut f = Fixture::new();
     let catalog = f.world.root().join("fallback-picker.json");
@@ -337,6 +457,62 @@ async fn a_saved_fallback_pair_survives_a_literal_selector_collision() {
     assert_eq!(row.model.as_deref(), Some(HIGH));
     assert_eq!(row.model_effort, None);
     assert!(row.model_exact);
+
+    // The host may apply a move whose reply never reaches the daemon. A fresh pass must roll it back
+    // without waiting for a turn or attempting the same move again.
+    turn("error", T0 + 2.0);
+    let uncertain = move_under_override(
+        &swarm.db,
+        KEY,
+        ModelOverride {
+            session: "Ann".to_owned(),
+            slug: None,
+            configured: Some(HIGH.to_owned()),
+            back: HIGH.to_owned(),
+            back_effort: None,
+            back_exact: true,
+            model: HIGH.to_owned(),
+            reason: "service unavailable".to_owned(),
+            since: T0 + 2.0,
+        },
+        None,
+        async {
+            fallback
+                .move_to(
+                    KEY,
+                    "Ann",
+                    RecordedModel::Exact {
+                        model: MODEL,
+                        effort: Some("high"),
+                    },
+                )
+                .await?;
+            Err(overlord_core::Error::Unanswered(
+                "lost switch reply".to_owned(),
+            ))
+        },
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        uncertain,
+        Err(overlord_core::Error::Unanswered(_))
+    ));
+    episodes.clear();
+    let recovered = fallback_idle(
+        &swarm.db,
+        &swarm.env,
+        KEY,
+        T0 + 3.0,
+        swarm.notify.as_ref(),
+        &fallback,
+        &mut episodes,
+    )
+    .await
+    .unwrap();
+    assert_eq!(recovered.moved, Vec::<String>::new());
+    assert!(override_of(&db, KEY, "Ann").unwrap().is_none());
+    assert_eq!(host.rpc().sessions["p1"].model.as_deref(), Some(HIGH));
 
     // Losing the exact effort must refuse the move, not silently run the literal ID.
     list(json!({ (MODEL): [], (HIGH): [] }));

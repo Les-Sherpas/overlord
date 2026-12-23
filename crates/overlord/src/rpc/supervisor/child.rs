@@ -19,7 +19,7 @@ use super::process::{Exit, Launch, Spawned};
 use super::{
     BRIEF_PROMPT_TIMEOUT, COMMAND_TIMEOUT, CUT_TURN_PROMPT, ChildRef, Entry, LogFn, Mode, Nap,
     QUIET_EVENTS, READY_TIMEOUT, ReassignTerm, ReplyKind, RestartFailure, State, Supervisor,
-    TermAdmission, exited_mid_turn, str_of,
+    TermAdmission, configured_thinking, exited_mid_turn, str_of,
 };
 use crate::daemon::events::DaemonEvent;
 use crate::locks::lock;
@@ -153,16 +153,19 @@ fn response_frame(entry: &mut Entry, session: &str, current: bool, frame: &Map<S
     };
     let command = frame.get("command").and_then(Value::as_str);
     let success = frame.get("success").and_then(Value::as_bool);
-    if reply.kind == ReplyKind::PromptAck
-        && (!current || command != Some("prompt") || success.is_none())
-    {
+    let expected = match reply.kind {
+        ReplyKind::Command => None,
+        ReplyKind::PromptAck => Some("prompt"),
+        ReplyKind::ModelSwitch => Some("set_model"),
+    };
+    if expected.is_some_and(|expected| !current || command != Some(expected) || success.is_none()) {
         entry.pending.insert(request_id, reply);
         return;
     }
     let answer = if success == Some(true) {
         Ok(frame.get("data").cloned().unwrap_or(Value::Null))
     } else {
-        Err(reply.kind.after_enqueue_error(format!(
+        Err(reply.kind.negative_reply_error(format!(
             "rpc {session} {}: {}{}",
             command.unwrap_or("?"),
             frame
@@ -267,7 +270,11 @@ impl Supervisor {
             {
                 return Ok(None);
             }
-            let prepared = match self.saved_choice_error(mode, &spec, preparation).await {
+            let selected = match mode {
+                Mode::Start(requested) => requested,
+                Mode::Resume | Mode::Wake(_) | Mode::Tick(_) => &spec,
+            };
+            let prepared = match self.saved_choice_error(selected, preparation).await {
                 Some(why) => Prepared::SavedChoiceUnavailable(why),
                 None => Prepared::Omp(self.prepare_omp(preparation).await),
             };
@@ -280,11 +287,10 @@ impl Supervisor {
 
     async fn saved_choice_error(
         &self,
-        mode: Mode<'_>,
         spec: &SpawnSpec,
         preparation: &LaunchPreparation,
     ) -> Option<String> {
-        if matches!(mode, Mode::Start(_)) || !spec.model_exact {
+        if !spec.model_exact {
             return None;
         }
         let Some(model) = &spec.model else {
@@ -366,12 +372,13 @@ impl Supervisor {
             Prepared::Omp(omp) => omp,
             Prepared::SavedChoiceUnavailable(why) => {
                 let reason = format!("saved model choice unavailable: {why}");
-                entry.gave_up = Some(RestartFailure::SavedChoice(reason.clone()));
-                entry.next_start_at = f64::INFINITY;
-                entry.settled = None;
-                drop(state);
-                self.changed();
-                return Err(Error::refused(format!("rpc {session}: {reason}")));
+                let error = Error::refused(format!("rpc {session}: {reason}"));
+                if !matches!(mode, Mode::Start(_)) {
+                    entry.block_saved_choice(reason);
+                    drop(state);
+                    self.changed();
+                }
+                return Err(error);
             }
         };
         if let Mode::Start(spec) = mode {
@@ -837,7 +844,7 @@ impl Supervisor {
             ready,
         } = launched;
         let Err(e) = self
-            .handshake_steps(&session, entry_id, ready, resume.as_deref())
+            .handshake_steps(&session, entry_id, child_id, ready, resume.as_deref())
             .await
         else {
             return Ok(());
@@ -848,10 +855,14 @@ impl Supervisor {
             if let Some(entry) = state.entries.get_mut(&session).filter(|e| e.id == entry_id)
                 && let Some(child) = entry.child.as_ref().filter(|c| c.child_id == child_id)
             {
-                let live = (!child.reaped).then_some(child.pid);
-                entry.start_error = Some(why.clone());
-                if let Some(pid) = live {
-                    self.0.opts.processes.signal(pid, Signal::TERM);
+                let signal = if matches!(entry.gave_up, Some(RestartFailure::SavedChoice(_))) {
+                    Signal::KILL
+                } else {
+                    entry.start_error = Some(why.clone());
+                    Signal::TERM
+                };
+                if !child.reaped {
+                    self.0.opts.processes.signal(child.pid, signal);
                 }
             }
         }
@@ -862,6 +873,7 @@ impl Supervisor {
         &self,
         session: &str,
         entry_id: u64,
+        child_id: u64,
         ready: oneshot::Receiver<Result<(), Error>>,
         resume: Option<&str>,
     ) -> Result<(), Error> {
@@ -884,26 +896,38 @@ impl Supervisor {
         self.negotiate(session, entry_id).await;
         let filter = json!({ "type": "set_event_filter", "events": QUIET_EVENTS });
         if let Err(e) = self
-            .request(session, Some(entry_id), filter, COMMAND_TIMEOUT)
+            .request_starting_child(session, entry_id, child_id, filter, COMMAND_TIMEOUT)
             .await
         {
             self.log(&format!("rpc: {session} set_event_filter: {e}"));
         }
         let state = self
-            .request(
+            .request_starting_child(
                 session,
-                Some(entry_id),
+                entry_id,
+                child_id,
                 json!({ "type": "get_state" }),
                 COMMAND_TIMEOUT,
             )
             .await?;
         let session_file = str_of(&state, "sessionFile");
         let settled = state.get("isSettled").and_then(Value::as_bool);
-        if let Some(entry) = lock(&self.0.state)
-            .entries
-            .get_mut(session)
-            .filter(|e| e.id == entry_id)
         {
+            let mut supervisor = self.lock();
+            let Some(entry) = supervisor.entries.get_mut(session).filter(|entry| {
+                entry.id == entry_id
+                    && entry
+                        .child
+                        .as_ref()
+                        .is_some_and(|child| child.child_id == child_id)
+            }) else {
+                return Err(Error::refused("its child changed while starting"));
+            };
+            if let Some(reason) = exact_state_error(&entry.spec, &state) {
+                let error = Error::refused(reason.clone());
+                entry.block_saved_choice(reason);
+                return Err(error);
+            }
             entry.session_file.clone_from(&session_file);
             entry.settled = settled;
         }
@@ -916,19 +940,22 @@ impl Supervisor {
                 .as_deref()
                 .is_some_and(|s| exited_mid_turn(Path::new(s)));
         if resume.is_some() && interrupted {
-            self.continue_cut_turn(session, entry_id).await;
+            self.continue_cut_turn(session, entry_id, child_id).await;
         }
         {
             let mut state = lock(&self.0.state);
-            if let Some(entry) = state
-                .entries
-                .get_mut(session)
-                .filter(|e| e.id == entry_id && e.child.is_some())
-            {
-                entry.ready = true;
-                entry.ready_at = Some(self.0.opts.clock.now());
-                entry.idle_since = self.0.opts.clock.now();
-            }
+            let Some(entry) = state.entries.get_mut(session).filter(|entry| {
+                entry.id == entry_id
+                    && entry
+                        .child
+                        .as_ref()
+                        .is_some_and(|child| child.child_id == child_id)
+            }) else {
+                return Err(Error::refused("its child changed while starting"));
+            };
+            entry.ready = true;
+            entry.ready_at = Some(self.0.opts.clock.now());
+            entry.idle_since = self.0.opts.clock.now();
             self.persist(&state);
         }
         self.changed();
@@ -1068,12 +1095,40 @@ impl Supervisor {
         }
     }
 
+    /// Enqueue on the child this handshake owns, not a replacement still checking its own model.
+    async fn request_starting_child(
+        &self,
+        session: &str,
+        entry_id: u64,
+        child_id: u64,
+        command: Value,
+        timeout: Duration,
+    ) -> Result<Value, Error> {
+        let pending = {
+            let mut state = self.lock();
+            let entry = state
+                .entries
+                .get_mut(session)
+                .filter(|entry| {
+                    entry.id == entry_id
+                        && entry
+                            .child
+                            .as_ref()
+                            .is_some_and(|child| child.child_id == child_id)
+                })
+                .ok_or_else(|| Error::refused("its child changed while starting"))?;
+            self.begin(entry, session, command, ReplyKind::Command)?
+        };
+        self.finish(session, pending, timeout).await
+    }
+
     /// `resume` the turn a restart cut; when the agent has nothing to resume, prompt it on instead. Never fails.
-    async fn continue_cut_turn(&self, session: &str, entry_id: u64) {
+    async fn continue_cut_turn(&self, session: &str, entry_id: u64, child_id: u64) {
         match self
-            .request(
+            .request_starting_child(
                 session,
-                Some(entry_id),
+                entry_id,
+                child_id,
                 json!({ "type": "resume" }),
                 COMMAND_TIMEOUT,
             )
@@ -1091,7 +1146,7 @@ impl Supervisor {
         }
         let prompt = json!({ "type": "prompt", "message": CUT_TURN_PROMPT });
         match self
-            .request(session, Some(entry_id), prompt, BRIEF_PROMPT_TIMEOUT)
+            .request_starting_child(session, entry_id, child_id, prompt, BRIEF_PROMPT_TIMEOUT)
             .await
         {
             Ok(_) => self.log(&format!(
@@ -1410,6 +1465,10 @@ impl Supervisor {
             entry.next_start_at = f64::INFINITY;
             entry.settled = Some(true);
             None
+        } else if matches!(entry.gave_up, Some(RestartFailure::SavedChoice(_))) {
+            // The handshake found a different selection and stopped the child. Keep the requested
+            // spec and the refusal; another automatic launch would do the same thing.
+            None
         } else if let Some(start_error) = entry.start_error.clone() {
             self.fail(entry, session, &format!("start failed: {start_error}"));
             None
@@ -1481,6 +1540,40 @@ async fn collect_stderr(
             held.pop_front();
         }
     }
+}
+
+/// Verify the child resolved the same selection as the host's preflight before letting it continue a turn.
+fn exact_state_error(spec: &SpawnSpec, state: &Value) -> Option<String> {
+    if !spec.model_exact {
+        return None;
+    }
+    let model = spec.model.as_deref().unwrap_or_default();
+    let reported = state
+        .pointer("/model/provider")
+        .and_then(Value::as_str)
+        .zip(state.pointer("/model/id").and_then(Value::as_str));
+    let repr = overlord_core::json::repr;
+    if reported.is_none() || reported != model.split_once('/') {
+        let actual = reported.map_or_else(
+            || "no model".to_owned(),
+            |(provider, id)| repr(&format!("{provider}/{id}")),
+        );
+        return Some(format!(
+            "saved model choice unavailable: OMP started on {actual} instead of {}",
+            repr(model)
+        ));
+    }
+    if let Some(expected) = &spec.thinking
+        && configured_thinking(state) != Some(expected.as_str())
+    {
+        let actual = configured_thinking(state).map_or_else(|| "its default".to_owned(), repr);
+        return Some(format!(
+            "saved model choice unavailable: OMP started on {} with effort {actual} instead of {}",
+            repr(model),
+            repr(expected)
+        ));
+    }
+    None
 }
 
 fn append_model_args(argv: &mut Vec<String>, spec: &SpawnSpec) {

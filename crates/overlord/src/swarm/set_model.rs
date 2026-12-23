@@ -677,6 +677,21 @@ pub async fn restart_session(
     } else {
         Recording::Model
     };
+    let out = restart(s, key, name, model, options, recording).await?;
+    if recording == Recording::Model {
+        drop_override(&s.db(), key, name)?;
+    }
+    Ok(out)
+}
+
+async fn restart(
+    s: &Swarm,
+    key: &str,
+    name: &str,
+    model: Option<&str>,
+    options: &SetModelOptions,
+    recording: Recording,
+) -> Result<Value, Error> {
     let (target, pane_id, program, session, named) =
         match live_target(s, key, name, model.unwrap_or(""), recording, options).await? {
             Live::Back(result) => return Ok(result),

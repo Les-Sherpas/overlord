@@ -1683,6 +1683,12 @@ END;",
     },
     // 151: a picked model retains its exact ID and effort alongside the legacy setting text.
     &|c: &Connection| c.execute_batch("ALTER TABLE settings ADD COLUMN model_choice TEXT;"),
+    // 152: a role's picker choice stays exact even without an explicit effort or a current catalog match.
+    &|c: &Connection| {
+        c.execute_batch(
+            "ALTER TABLE role_models ADD COLUMN model_exact INTEGER NOT NULL DEFAULT 0;",
+        )
+    },
 ];
 
 fn task_link_wakes(c: &Connection) -> rusqlite::Result<()> {

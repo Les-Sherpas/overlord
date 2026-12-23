@@ -502,20 +502,10 @@ impl SessionHost for RpcHost {
     fn live_model<'a>(&'a self, pane: &'a str) -> BoxFuture<'a, Option<SessionModel>> {
         Box::pin(async move {
             let state = self.backend.command(pane, &AgentCommand::GetState).await?;
-            let model = state.get("model");
-            let part = |k: &str| {
-                model
-                    .and_then(|m| m.get(k))
-                    .and_then(|v| v.as_str())
-                    .filter(|text| !text.is_empty())
-            };
-            Ok(part("provider")
-                .zip(part("id"))
-                .map(|(provider, id)| SessionModel {
-                    model: format!("{provider}/{id}"),
-                    thinking: crate::rpc::supervisor::configured_thinking(&state)
-                        .map(str::to_owned),
-                }))
+            if state.get("model").is_none_or(serde_json::Value::is_null) {
+                return Ok(None);
+            }
+            crate::rpc::supervisor::state_selection(pane, &state).map(Some)
         })
     }
 

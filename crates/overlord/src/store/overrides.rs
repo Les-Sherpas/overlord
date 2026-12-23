@@ -4,6 +4,7 @@
 //! and the panel read them, so a temporary move never looks like a permanent setting.
 
 use std::collections::BTreeMap;
+use std::sync::Mutex;
 
 use overlord_core::Error;
 use overlord_core::state::iso;
@@ -11,6 +12,11 @@ use overlord_db::Db;
 use rusqlite::OptionalExtension as _;
 use serde::Serialize;
 use utoipa::ToSchema;
+
+use super::sessions::RecordedModel;
+use crate::locks::lock;
+
+const UNCONFIRMED: &str = "unconfirmed model switch: ";
 
 /// One session running on the fallback: which ticket it covers, the model to go back to, why it moved and when.
 #[derive(Debug, Clone, PartialEq)]
@@ -32,6 +38,23 @@ pub struct ModelOverride {
     pub reason: String,
     /// When the pass moved it, epoch seconds; the same field the boundary reads.
     pub since: f64,
+}
+
+impl ModelOverride {
+    pub(crate) fn rollback(&self) -> RecordedModel<'_> {
+        if self.back_exact || self.back_effort.is_some() {
+            RecordedModel::Exact {
+                model: &self.back,
+                effort: self.back_effort.as_deref(),
+            }
+        } else {
+            RecordedModel::Legacy(&self.back)
+        }
+    }
+
+    pub(crate) fn unconfirmed(&self) -> bool {
+        self.reason.starts_with(UNCONFIRMED)
+    }
 }
 
 /// A [`ModelOverride`] as the session listing and the panel print it: `since` as an ISO string, like every other time.
@@ -128,6 +151,46 @@ pub fn put_override(db: &Db, key: &str, over: &ModelOverride) -> Result<(), Erro
         ],
     )?;
     Ok(())
+}
+
+/// Record the original rollback before sending a switch. A crash or unanswered switch leaves it recoverable;
+/// a confirmed refusal restores the previous override, including its scope and timestamp.
+pub(crate) async fn move_under_override(
+    db: &Mutex<Db>,
+    key: &str,
+    mut next: ModelOverride,
+    previous: Option<&ModelOverride>,
+    switch: impl Future<Output = Result<(), Error>>,
+) -> Result<Result<(), Error>, Error> {
+    let pending = format!("{UNCONFIRMED}{}", next.reason);
+    let reason = std::mem::replace(&mut next.reason, pending);
+    {
+        let db = lock(db);
+        if override_of(&db, key, &next.session)?.as_ref() != previous {
+            return Ok(Err(Error::refused("the session's model override changed")));
+        }
+        put_override(&db, key, &next)?;
+    }
+
+    let result = switch.await;
+    if matches!(&result, Err(Error::Unanswered(_))) {
+        return Ok(result);
+    }
+
+    let db = lock(db);
+    if override_of(&db, key, &next.session)?.as_ref() == Some(&next) {
+        match (&result, previous) {
+            (Ok(()), _) => {
+                next.reason = reason;
+                put_override(&db, key, &next)?;
+            }
+            (Err(_), Some(previous)) => put_override(&db, key, previous)?,
+            (Err(_), None) => {
+                drop_override(&db, key, &next.session)?;
+            }
+        }
+    }
+    Ok(result)
 }
 
 /// Drop the session's override: it runs its own model again. Whether one was there.

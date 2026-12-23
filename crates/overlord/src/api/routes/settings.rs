@@ -24,7 +24,10 @@ use crate::api::http::{Params, param};
 use crate::api::schema::{self, Project};
 use crate::api::setup::{CatalogFn, model_keys, no_tool_choice, read_catalog};
 use crate::api::{ApiError, BODY_MAX, Call, Principal, Reply, Shared, Target, Verbs, ok};
-use crate::catalog::{load_gateway_no_tools, load_native_embedding_models, load_picker_efforts};
+use crate::catalog::{
+    load_bare_picker_catalog, load_gateway_no_tools, load_native_embedding_models,
+    load_picker_efforts,
+};
 use crate::config::layout::arrange;
 use crate::config::row::{AllowlistSource, Section, SettingRow, is_changed, visible_rows};
 use crate::config::settings::plan_set_with_model_choice;
@@ -259,7 +262,10 @@ type Memo<T> = Arc<tokio::sync::Mutex<Option<(f64, T)>>>;
 
 /// The catalog's models, read at most once a [`MODELS_TTL`].
 #[derive(Clone, Default)]
-struct Models(Memo<schema::Models>);
+struct Models {
+    chat: Memo<schema::Models>,
+    bare: Memo<crate::swarm::models::Catalog>,
+}
 
 /// Raw Mimic and provider-qualified native embedding IDs, shared by the picker and its write guard.
 #[derive(Clone, Default)]
@@ -310,7 +316,7 @@ impl EmbeddingModels {
 #[derive(Debug, serde::Deserialize, utoipa::IntoParams)]
 #[into_params(parameter_in = Query)]
 struct ModelsQuery {
-    /// `embedding` lists embedding IDs, `vigie` lists chat models the connected Vigie can execute, else all chat models.
+    /// `embedding`: embedding IDs; `vigie`: the connected Vigie's route; `command`: one-shot inference route.
     #[param(nullable = false)]
     kind: Option<String>,
 }
@@ -461,11 +467,44 @@ async fn models(
                 no_tool_choice: Vec::new(),
                 no_tools: Vec::new(),
                 no_messages: Vec::new(),
+                no_commands: Vec::new(),
                 thinking: BTreeMap::new(),
                 command_efforts: BTreeMap::new(),
                 notice: None,
             })
             .await?;
+        return ok(answer);
+    }
+    if kind.as_deref() == Some("command") {
+        let mut answer = chat_models(&call, &models).await?;
+        if answer
+            .models
+            .iter()
+            .any(|id| id.starts_with(watcher_call::PREFIX))
+        {
+            let at = call.now();
+            let mut memo = models.bare.lock().await;
+            if memo
+                .as_ref()
+                .is_none_or(|(read_at, _)| at - read_at >= MODELS_TTL)
+            {
+                *memo = Some((at, bare_picker(&call).await?));
+            }
+            if let Some((_, picker)) = memo.as_ref() {
+                for id in answer
+                    .models
+                    .iter()
+                    .filter(|id| id.starts_with(watcher_call::PREFIX))
+                {
+                    if let Some(levels) = picker.get(id) {
+                        answer.command_efforts.insert(id.clone(), levels.clone());
+                    } else {
+                        answer.no_commands.push(id.clone());
+                        answer.command_efforts.remove(id);
+                    }
+                }
+            }
+        }
         return ok(answer);
     }
     if kind.as_deref() != Some("vigie") {
@@ -476,28 +515,32 @@ async fn models(
         omp_model_selectors(&call.deps.env)
     );
     let mut answer = answer?;
-    if !native {
-        // A pre-OMP Vigie really cannot execute direct providers. Filter this view only; do not
-        // change its stored settings or limit the catalog for any other consumer.
-        let mimic = |id: &String| id.starts_with(watcher_call::PREFIX);
-        answer.models.retain(mimic);
-        answer.no_tools.retain(mimic);
-        answer.no_tool_choice.retain(mimic);
-        answer.efforts.retain(|id, _| mimic(id));
-        answer.thinking.retain(|id, _| mimic(id));
-        answer.command_efforts.retain(|id, _| mimic(id));
-        answer.notice = Some(
-            "Direct providers are unavailable until the connected Vigie supports OMP model selection."
-                .to_owned(),
-        );
-    }
+    // Keep every literal ID for interpreting saved text. Only the selectable subset is limited:
+    // Vigie's native route persists text, not an exact model/effort pair.
+    answer.no_messages.extend(
+        answer
+            .models
+            .iter()
+            .filter(|id| {
+                !id.starts_with(watcher_call::PREFIX) && (!native || !vigie_native_model(id, None))
+            })
+            .cloned(),
+    );
+    answer
+        .thinking
+        .retain(|id, _| id.starts_with(watcher_call::PREFIX));
+    answer.notice = Some(if native {
+        "The connected Vigie uses the provider default effort for direct models."
+    } else {
+        "Direct providers are unavailable until the connected Vigie supports OMP model selection."
+    }.to_owned());
     ok(answer)
 }
 
 async fn chat_models(call: &Call, models: &Models) -> Result<schema::Models, Error> {
     let at = call.now();
     // Held across the read: a request arriving meanwhile waits for it rather than reading the catalog again.
-    let mut memo = models.0.lock().await;
+    let mut memo = models.chat.lock().await;
     if let Some((read_at, answer)) = memo.as_ref()
         && at - read_at < MODELS_TTL
     {
@@ -507,6 +550,12 @@ async fn chat_models(call: &Call, models: &Models) -> Result<schema::Models, Err
     let answer = read_chat_models(call).await?;
     *memo = Some((at, answer.clone()));
     Ok(answer)
+}
+
+async fn bare_picker(call: &Call) -> Result<crate::swarm::models::Catalog, Error> {
+    load_bare_picker_catalog(&call.deps.env)
+        .await
+        .map_err(|why| Error::refused(why.to_string()))
 }
 
 async fn read_chat_models(call: &Call) -> Result<schema::Models, Error> {
@@ -546,6 +595,7 @@ async fn read_chat_models(call: &Call) -> Result<schema::Models, Error> {
         models,
         no_tool_choice: no_tool_choice(&catalog),
         no_messages,
+        no_commands: Vec::new(),
         no_tools,
         thinking: transport_efforts(true),
         command_efforts: transport_efforts(false),
@@ -575,6 +625,11 @@ async fn allowlist_read(call: Call, Path(name): Path<String>) -> Result<Reply, A
     forward::send_as(&call, Request::get(&path), false)
         .await?
         .reply::<schema::Allowlist>()
+}
+
+/// Vigie can execute native selectors but stores only text: accept IDs that can't be reinterpreted as a suffix.
+fn vigie_native_model(model: &str, effort: Option<&str>) -> bool {
+    effort.is_none() && !model.contains(':')
 }
 
 /// Mimic's Messages routes take an ID and parse `:<effort>`; a literal `:` in an ID cannot go through that encoding.
@@ -620,22 +675,32 @@ async fn check_panel_model(
             .rsplit_once(':')
             .map_or((value, None), |(model, effort)| (model, Some(effort))),
     };
-    let valid_effort = effort.is_none_or(|effort| {
-        levels
+    let allows = |offered: &[String]| {
+        effort.is_none_or(|effort| offered.iter().any(|level| level == effort))
+    };
+    let mimic = model.starts_with(watcher_call::PREFIX);
+    let bare_mimic = mimic && !vigie && id != FALLBACK_SETTING && id != WATCHERS_MODEL;
+    let valid_effort = if bare_mimic {
+        bare_picker(call)
+            .await?
             .get(model)
-            .is_some_and(|levels| levels.iter().any(|level| level == effort))
-    });
+            .map(Vec::as_slice)
+            .is_some_and(allows)
+    } else {
+        effort.is_none() || levels.get(model).map(Vec::as_slice).is_some_and(allows)
+    };
     let same_choice =
         picked.is_none_or(|picked| picked.model == model && picked.thinking.as_deref() == effort);
 
-    let mimic = model.starts_with(watcher_call::PREFIX);
     // Scout's calendar-order route calls tools, including when it follows the default model.
     let needs_tools =
         id == WATCHERS_MODEL || (vigie && matches!(id, "scout.model" | "models.default"));
     let usable = catalog.efforts.contains_key(model)
         && ((id != WATCHERS_MODEL && !vigie) || messages_model(model))
         && (!needs_tools || !catalog.no_tools.iter().any(|key| key == model))
-        && (!vigie || mimic || omp_model_selectors(&call.deps.env).await);
+        && (!vigie
+            || mimic
+            || (vigie_native_model(model, effort) && omp_model_selectors(&call.deps.env).await));
     if usable && valid_effort && same_choice {
         return Ok(());
     }

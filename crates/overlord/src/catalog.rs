@@ -216,10 +216,31 @@ async fn load_picker_catalog_with(
     env: &Env,
     exec: &dyn Exec,
 ) -> Result<BTreeMap<String, Vec<String>>, CatalogError> {
+    load_picker_with(env, exec, PickerScope::Full).await
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PickerScope {
+    Full,
+    Bare,
+}
+
+/// The OMP picker in the extension-free context used by Mimic's print route.
+pub(crate) async fn load_bare_picker_catalog(
+    env: &Env,
+) -> Result<BTreeMap<String, Vec<String>>, CatalogError> {
+    load_picker_with(env, &RealExec::new(env.clone()), PickerScope::Bare).await
+}
+
+async fn load_picker_with(
+    env: &Env,
+    exec: &dyn Exec,
+    scope: PickerScope,
+) -> Result<BTreeMap<String, Vec<String>>, CatalogError> {
     let efforts = if let Some(path) = env.get(CATALOG_ENV) {
-        override_efforts(env, path, exec).await
+        override_efforts(env, path, exec, scope).await
     } else {
-        picker_efforts(env, exec).await
+        picker_efforts(env, exec, scope).await
     };
     efforts.map_err(|why| picker_error(env, why))
 }
@@ -238,27 +259,30 @@ fn picker_error(env: &Env, why: String) -> CatalogError {
 async fn picker_efforts(
     env: &Env,
     exec: &dyn Exec,
+    scope: PickerScope,
 ) -> Result<BTreeMap<String, Vec<String>>, String> {
     let program = omp_program(env);
     // `enabledModels` is a session cycling scope, not a catalog restriction.
     let config = format!("{OVERLAY}\nenabledModels: []\n");
-    // OMP's picker is the authority for control values as well as efforts. Keep extension discovery
-    // because extensions can supply models, but don't open or persist a user's session.
-    let (call, _cwd) = catalog_call(
-        env,
-        &program,
-        &[
-            "--mode",
-            "rpc",
-            "--no-session",
-            "--no-ui",
-            "--no-lsp",
-            "--no-skills",
-            "--no-rules",
-            "--no-context-files",
-        ],
-        Some(&config),
-    )?;
+    // The first two flags match print mode. The full picker keeps extension-provided models.
+    let args = [
+        "--no-tools",
+        "--no-extensions",
+        "--mode",
+        "rpc",
+        "--no-session",
+        "--no-ui",
+        "--no-lsp",
+        "--no-skills",
+        "--no-rules",
+        "--no-context-files",
+    ];
+    let args = if scope == PickerScope::Bare {
+        &args[..]
+    } else {
+        &args[2..]
+    };
+    let (call, _cwd) = catalog_call(env, &program, args, Some(&config))?;
     // OMP's default limit is 100; this limit requests the full picker in one RPC round trip.
     let request = serde_json::json!({"id": PICKER_ID, "type": PICKER_COMMAND, "limit": i32::MAX});
     let stdout = catalog_stdout(exec, &call.stdin(format!("{request}\n")), &program).await?;
@@ -434,27 +458,43 @@ async fn override_efforts(
     env: &Env,
     path: &str,
     exec: &dyn Exec,
+    scope: PickerScope,
 ) -> Result<BTreeMap<String, Vec<String>>, String> {
     #[derive(Deserialize)]
     struct Override {
         efforts: Option<BTreeMap<String, Vec<String>>>,
+        bare_efforts: Option<BTreeMap<String, Vec<String>>>,
     }
 
     let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
-    let Override { efforts } = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let Override {
+        efforts,
+        bare_efforts,
+    } = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    let efforts = if scope == PickerScope::Bare {
+        bare_efforts.or(efforts)
+    } else {
+        efforts
+    };
     if let Some(efforts) = efforts {
         return Ok(efforts);
     }
-    let keys: Vec<_> = parse(&text)?.iter().map(CatalogEntry::key).collect();
+    let keys: BTreeSet<_> = parse(&text)?.iter().map(CatalogEntry::key).collect();
     if keys.is_empty() {
         return Ok(BTreeMap::new());
     }
-    select_efforts(picker_efforts(env, exec).await?, &keys)
+    let mut available = picker_efforts(env, exec, scope).await?;
+    if scope == PickerScope::Bare {
+        available.retain(|key, _| keys.contains(key));
+        Ok(available)
+    } else {
+        select_efforts(available, &keys)
+    }
 }
 
-fn select_efforts(
+fn select_efforts<'a>(
     mut available: BTreeMap<String, Vec<String>>,
-    model_keys: &[String],
+    model_keys: impl IntoIterator<Item = &'a String>,
 ) -> Result<BTreeMap<String, Vec<String>>, String> {
     let mut selected = BTreeMap::new();
     for key in model_keys {

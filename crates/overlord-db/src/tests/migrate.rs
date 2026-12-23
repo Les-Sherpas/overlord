@@ -6367,3 +6367,26 @@ fn step_146_keeps_terminal_task_links_as_history_not_wake_backlog() {
     );
     assert_eq!(count(&new, "SELECT COUNT(*) FROM task_link_wakes"), 0);
 }
+
+#[test]
+fn step_152_keeps_existing_split_role_models_as_legacy() {
+    let c = enforcing();
+    migrate(&c, &MIGRATIONS[..151]).unwrap();
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
+         INSERT INTO role_models (workspace, role, model, effort, set_ts) VALUES
+           ('/w', 'lead', 'm', 'high', 0),
+           ('/w', 'worker', 'p/m:high', NULL, 0);",
+    )
+    .unwrap();
+
+    migrate(&c, &MIGRATIONS[..152]).unwrap();
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT role || ':' || model || ':' || coalesce(effort, '-') || ':' || model_exact
+             FROM role_models ORDER BY role",
+        ),
+        ["lead:m:high:0", "worker:p/m:high:-:0"],
+    );
+}

@@ -563,6 +563,15 @@ async fn setup_only_opens_a_workspace_on_an_exact_supported_provider_and_effort(
             "efforts":{"openrouter/native/model":["high"]}}"#,
     )
     .unwrap();
+    let inherited = crate::role_models::RoleLaunch::read(
+        &f.open_db(),
+        "/test/literal",
+        crate::profile::Profile::Worker,
+    )
+    .unwrap();
+    let refusal = inherited.launch_with_provenance(&f.env).await.unwrap_err();
+    assert!(refusal.message().contains(literal), "{refusal}");
+
     let before = f.rpc.calls();
     let response = post_as(
         &api,

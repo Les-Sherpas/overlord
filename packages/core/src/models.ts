@@ -85,6 +85,11 @@ export function modelName(id: string): string {
   return parts.length === 0 ? id : parts.map(nameWord).join(" ");
 }
 
+/** A model ID already interpreted as a literal must keep any colon suffix in its label. */
+export function catalogModelName(model: string): string {
+  return modelName(model) + levelOf(model);
+}
+
 /** The models under one provider heading; an empty label draws no heading. */
 export type ModelGroup = { readonly label: string; readonly items: readonly string[] };
 

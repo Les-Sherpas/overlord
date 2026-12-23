@@ -1,6 +1,11 @@
 import type { SessionModel } from "@overlord/api/client/types.gen";
 import { messageOf } from "@overlord/api/errors";
-import { embeddingModelsQuery, modelsQuery, vigieModelsQuery } from "@overlord/api/models";
+import {
+  commandModelsQuery,
+  embeddingModelsQuery,
+  modelsQuery,
+  vigieModelsQuery,
+} from "@overlord/api/models";
 import { useQuery } from "@tanstack/react-query";
 import { useContext, useMemo } from "react";
 import {
@@ -17,6 +22,9 @@ const NO_EFFORTS: ModelEfforts = {};
 
 const CATALOG_BY_ROW: Readonly<Record<string, typeof modelsQuery>> = {
   "memory.api-model": embeddingModelsQuery,
+  "navigator.model": commandModelsQuery,
+  "footprint.model": commandModelsQuery,
+  "schedules.model": commandModelsQuery,
   "scout.model": vigieModelsQuery,
   "models.default": vigieModelsQuery,
   "replies.model": vigieModelsQuery,
@@ -48,15 +56,20 @@ export function useModelField({
   const effortKind = EFFORTS_BY_ROW[row.id] ?? "efforts";
   const needsTools = ["watchers.model", "scout.model", "models.default"].includes(row.id);
   const noTools = needsTools ? catalog?.no_tools : undefined;
-  const noMessages = effortKind === "thinking" ? catalog?.no_messages : undefined;
+  const unavailable =
+    effortKind === "thinking"
+      ? catalog?.no_messages
+      : effortKind === "command_efforts"
+        ? catalog?.no_commands
+        : undefined;
   const listed = useMemo(
     () =>
-      noTools?.length || noMessages?.length
+      noTools?.length || unavailable?.length
         ? catalogModels?.filter(
-            (model) => !noTools?.includes(model) && !noMessages?.includes(model),
+            (model) => !noTools?.includes(model) && !unavailable?.includes(model),
           )
         : catalogModels,
-    [catalogModels, noMessages, noTools],
+    [catalogModels, noTools, unavailable],
   );
   const efforts = catalog === undefined ? undefined : (catalog[effortKind] ?? NO_EFFORTS);
   const { main, modelChoices, vocab } = useContext(MainModel);

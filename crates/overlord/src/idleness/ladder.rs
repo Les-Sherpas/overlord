@@ -10,12 +10,11 @@ use crate::config::stored::{RESCUE_MODELS, RESCUE_MODELS_SETTING};
 use crate::future::BoxFuture;
 use crate::notice::{Notice, OVERLORD, tell};
 use crate::store::blockers::{self, BlockerRow};
-use crate::store::overrides::{ModelOverride, drop_override, put_override};
-use crate::store::sessions::ListOptions;
-use crate::store::sessions::{Session, sessions};
+use crate::store::overrides::{ModelOverride, move_under_override, override_of};
+use crate::store::sessions::{ListOptions, RecordedModel, Session, sessions};
 use crate::store::stored::stored_text;
 use crate::swarm::Swarm;
-use crate::swarm::models::inherited_override_back;
+use crate::swarm::models::override_back;
 use crate::swarm::set_model::{CatalogSource, LiveCatalog, SetModelOptions, set_model};
 
 /// The last rung: the user is told.
@@ -358,32 +357,54 @@ async fn rescue(
     let Some(row) = row_of(s, key, session)? else {
         return Ok(Err("its session is gone".to_owned()));
     };
-    let (back, back_effort, back_exact) = if let Some(m) = &row.model {
-        let exact = row.model_exact || row.model_effort.is_some();
-        (m.clone(), row.model_effort, exact)
-    } else {
-        let launch = crate::role_models::RoleLaunch::read(
-            &s.db(),
-            key,
-            row.profile.unwrap_or(crate::profile::Profile::Worker),
-        )?;
-        let live = async {
-            match row.pane.as_deref() {
-                Some(pane) => s.host.live_model(pane).await,
-                None => Ok(None),
+    let previous = override_of(&s.db(), key, session)?;
+    if previous.as_ref().is_some_and(ModelOverride::unconfirmed) {
+        return Ok(Err(
+            "a previous model switch is still unconfirmed".to_owned()
+        ));
+    }
+    let saved = previous.as_ref().map(ModelOverride::rollback).or_else(|| {
+        row.model.as_deref().map(|model| {
+            if row.model_exact || row.model_effort.is_some() {
+                RecordedModel::Exact {
+                    model,
+                    effort: row.model_effort.as_deref(),
+                }
+            } else {
+                RecordedModel::Legacy(model)
             }
-        };
-        match inherited_override_back(&launch, &s.env, live).await {
-            Ok(Some(choice)) => (choice.model, choice.thinking, true),
-            Ok(None) => return Ok(Err("no model to return to".to_owned())),
-            Err(e @ Error::Refused { .. }) => {
-                return Ok(Err(format!("no model to return to: {}", e.message())));
-            }
-            Err(e) => return Err(e),
+        })
+    });
+    let live = async {
+        match (previous.as_ref(), row.pane.as_deref()) {
+            (None, Some(pane)) => s.host.live_model(pane).await,
+            _ => Ok(None), // An override's live choice is not its original rollback pair.
         }
     };
-    let model = if model == back {
-        let Some(other) = rescue_model(&patterns, &catalog, Some(&back)) else {
+    let back = match override_back(
+        saved,
+        || {
+            crate::role_models::RoleLaunch::read(
+                &s.db(),
+                key,
+                row.profile.unwrap_or(crate::profile::Profile::Worker),
+            )
+        },
+        &s.env,
+        live,
+    )
+    .await
+    {
+        Ok(Some(choice)) => choice,
+        Ok(None) => return Ok(Err("no model to return to".to_owned())),
+        Err(e @ Error::Refused { .. }) => {
+            return Ok(Err(format!("no model to return to: {}", e.message())));
+        }
+        Err(e) => return Err(e),
+    };
+    let current = previous.as_ref().map_or(back.model.as_str(), |o| &o.model);
+    let model = if model == current {
+        let Some(other) = rescue_model(&patterns, &catalog, Some(current)) else {
             return Ok(Err(
                 "the only matching rescue model is already running".to_owned()
             ));
@@ -392,26 +413,35 @@ async fn rescue(
     } else {
         model
     };
-    put_override(
-        &s.db(),
+    let moved = move_under_override(
+        &s.db,
         key,
-        &ModelOverride {
+        ModelOverride {
             session: session.to_owned(),
             slug: Some(card.slug.clone()),
-            configured: row.model,
-            back,
-            back_effort,
-            back_exact,
+            configured: previous
+                .as_ref()
+                .map_or(row.model, |o| o.configured.clone()),
+            back: back.model,
+            back_effort: back.thinking,
+            back_exact: true,
             model: model.to_owned(),
             reason: "idleness rescue".to_owned(),
             since: now,
         },
-    )?;
-    if let Err(e) = ops.move_to(key, session, model).await {
-        let why = e.message().to_owned();
-        tracing::info!("idleness: {key} {session}: move to {model} failed: {why}");
-        drop_override(&s.db(), key, session)?;
-        return Ok(Err(format!("move to {model} failed: {why}")));
+        previous.as_ref(),
+        async { ops.move_to(key, session, model).await },
+    )
+    .await?;
+    if let Err(e) = moved {
+        let what = if matches!(e, Error::Unanswered(_)) {
+            "was not confirmed; rollback is still recorded"
+        } else {
+            "failed"
+        };
+        let why = e.message();
+        tracing::info!("idleness: {key} {session}: move to {model} {what}: {why}");
+        return Ok(Err(format!("move to {model} {what}: {why}")));
     }
     Ok(Ok(model.to_owned()))
 }

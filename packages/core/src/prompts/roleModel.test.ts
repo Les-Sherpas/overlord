@@ -18,7 +18,7 @@ describe("roleModelSummary", () => {
     const startsOn = "openrouter/gpt-four:high";
     const role = { ...worker, model: { ...worker.model, startsOn } };
     expect(roleModelSummary(role, [startsOn])).toBe(
-      "A new worker starts on GPT Four; a live one keeps the model it runs.",
+      "A new worker starts on GPT Four:high; a live one keeps the model it runs.",
     );
   });
 
@@ -53,7 +53,7 @@ describe("roleModelSummary", () => {
     const startsOn = "openrouter/gpt-four:high";
     const role = { ...worker, model: { ...worker.model, startsOn, startsOnModel: startsOn } };
     expect(roleModelSummary(role, ["openrouter/gpt-four"])).toBe(
-      "A new worker starts on GPT Four; a live one keeps the model it runs.",
+      "A new worker starts on GPT Four:high; a live one keeps the model it runs.",
     );
   });
 });

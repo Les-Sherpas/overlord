@@ -22,7 +22,6 @@ use super::placement::{node_states, place_ticket_session};
 use super::repo::{clone_of, workspace_cwd};
 use super::spawn::{LaunchOptions, LaunchProfile, Named, NodePlace, name_and_launch, spawnable};
 use crate::profile::Profile;
-use crate::role_models::RoleModel;
 use crate::session_files::session::SessionModel;
 use crate::session_host::Home;
 use crate::store::sessions::{
@@ -277,11 +276,8 @@ pub(super) async fn launch_main(s: &Swarm, key: &str, m: MainLaunch<'_>) -> Resu
         name,
         restore,
     } = m;
-    let setting = if restore.is_none() {
-        model.map(|model| RoleModel {
-            model: Some(model.model.clone()),
-            effort: model.thinking.clone(),
-        })
+    let setting = if restore.is_none() && model_exact {
+        model
     } else {
         None
     };
@@ -303,7 +299,7 @@ pub(super) async fn launch_main(s: &Swarm, key: &str, m: MainLaunch<'_>) -> Resu
             name,
             ..WorkspaceFields::default()
         },
-        setting.as_ref(),
+        setting,
     )?;
     let launch = launch_for(
         s,

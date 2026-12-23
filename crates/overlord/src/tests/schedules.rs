@@ -366,6 +366,43 @@ async fn a_saved_schedules_choice_is_not_sent_after_the_picker_changes_its_meani
 }
 
 #[tokio::test]
+async fn schedule_explanation_never_calls_an_extension_model_through_the_bare_print_route() {
+    const MODEL: &str = "mimic/from-extension";
+    let world = World::new();
+    let catalog = world.root().join("schedules-picker.json");
+    std::fs::write(
+        &catalog,
+        json!({"efforts": {(MODEL): ["auto"]}, "bare_efforts": {}}).to_string(),
+    )
+    .unwrap();
+    let env = world
+        .env
+        .clone()
+        .with(CATALOG_ENV, catalog.to_string_lossy());
+    let db = overlord_db::testdb();
+    init_workspace(&db, KEY, "Lead", T0, &WorkspaceFields::default()).unwrap();
+    let choice = SessionModel {
+        model: MODEL.to_owned(),
+        thinking: Some("auto".to_owned()),
+    };
+    store_value_with_choice(
+        &db,
+        KEY,
+        SCHEDULES_MODEL,
+        &choice.label(),
+        T0,
+        Some(&choice),
+    )
+    .unwrap();
+    let fake = FakeModel::answering(r#"{"cron":"0 9 * * *"}"#);
+    let error = explain(&Mutex::new(db), KEY, "every day at 9am", &fake, &env, T0)
+        .await
+        .unwrap_err();
+    assert!(error.message().contains(MODEL), "{error}");
+    assert_eq!(fake.asked(), Vec::<(String, String)>::new());
+}
+
+#[tokio::test]
 async fn french_words_are_read_as_well() {
     let fx = Fx::new();
     let model = FakeModel::answering("{\"cron\": \"0 8 * * 1\"}");

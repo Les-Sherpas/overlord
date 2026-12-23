@@ -267,6 +267,21 @@ async fn a_legacy_catalog_override_limits_ids_but_gets_efforts_from_omp() {
 }
 
 #[tokio::test]
+async fn the_bare_picker_does_not_load_extensions_or_tools() {
+    let (_dir, env) = omp_world();
+    let exec = FakeExec::new().on("--mode rpc", Ran::ok(picker_listing(3)));
+    let out = load_picker_with(&env, &exec, PickerScope::Bare)
+        .await
+        .unwrap();
+    assert_eq!(
+        out["synthetic/lab/model:batch"],
+        ["off", "hi", "auto", "future-effort"]
+    );
+    let calls = exec.calls();
+    assert_eq!(calls[0].argv[1..3], ["--no-tools", "--no-extensions"]);
+}
+
+#[tokio::test]
 async fn gateway_tool_support_is_distinct_from_tool_choice() {
     let (_dir, env) = omp_world();
     let reply = concat!(

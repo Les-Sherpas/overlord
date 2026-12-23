@@ -1,9 +1,8 @@
 import {
+  catalogModelName,
   groupModels,
-  levelOf,
   type ModelEfforts,
   type ModelGroup,
-  modelName,
   modelSelection,
   type PendingSelection,
   splitModelSelection,
@@ -347,7 +346,7 @@ export function ModelPicker({
     return special.length === 0 ? grouped : [{ items: special, label: "" }, ...grouped];
   }, [listed, fallback, off]);
   const label = (m: string) =>
-    m === FALLBACK ? (fallback ?? "") : m === off ? offLabel : modelName(m) + levelOf(m);
+    m === FALLBACK ? (fallback ?? "") : m === off ? offLabel : catalogModelName(m);
   // Base UI empties the field on a second Escape. Keep the saved choice, not search text.
   const [cleared, setCleared] = useState(0);
   useEffect(() => {

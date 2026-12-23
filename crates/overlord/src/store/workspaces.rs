@@ -11,8 +11,8 @@ use super::sessions::{main_session, write_main};
 use crate::hindsight::bank::bank_id;
 use crate::merge::slots::Slot;
 use crate::merge::train::Train;
-use crate::profile::Profile;
-use crate::role_models::{RoleModel, lead_selector, write_lead_selector, write_role_model};
+use crate::role_models::{lead_selector, write_lead_choice, write_lead_selector};
+use crate::session_files::session::SessionModel;
 
 /// A workspace as the CLI prints it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -169,7 +169,7 @@ pub(crate) fn init_workspace_with_model(
     main: &str,
     now: f64,
     fields: &WorkspaceFields<'_>,
-    model: Option<&RoleModel>,
+    model: Option<&SessionModel>,
 ) -> Result<Vec<(Train, Vec<Slot>)>, Error> {
     check_name(db, key, fields.name)?;
     check_bank(db, key)?;
@@ -183,7 +183,7 @@ pub(crate) fn init_workspace_with_model(
             rusqlite::params![key, fields.cwd, fields.name, now, now],
         )?;
         if let Some(model) = model {
-            write_role_model(db, key, Profile::Lead, model, now)?;
+            write_lead_choice(db, key, model, now)?;
         } else if let Some(model) = fields.model {
             write_lead_selector(db, key, model, now)?;
         }

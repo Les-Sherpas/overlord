@@ -1599,9 +1599,12 @@ pub struct Models {
     /// Models the OMP gateway marks as unable to call tools.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub no_tools: Vec<String>,
-    /// Catalog IDs that cannot be represented by the Messages transport's model selector.
+    /// Catalog IDs that cannot run through the selected Messages or Vigie route.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub no_messages: Vec<String>,
+    /// Extension models that cannot run through the one-shot Mimic print route.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub no_commands: Vec<String>,
     /// OMP picker levels in display order, by exact model ID. An empty list means no adjustable effort.
     pub efforts: BTreeMap<String, Vec<String>>,
     /// OMP picker levels accepted by Watchers and Vigie: direct Messages for Mimic, exact Responses otherwise.

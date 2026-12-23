@@ -1089,7 +1089,7 @@ async fn role_model_set(
     let proposed = {
         let db = call.deps.db();
         assert_workspace(&db, &project)?;
-        RoleLaunch::read(&db, &project, role)?.with_setting(setting)
+        RoleLaunch::read(&db, &project, role)?.with_exact_setting(setting)
     };
     let catalog = RoleCatalog::for_write(&call.deps.env, &proposed).await?;
     let db = call.deps.db();
