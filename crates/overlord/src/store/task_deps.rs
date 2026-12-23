@@ -1,9 +1,10 @@
 //! A task that waits on another task (spec 2b, `docs/specs/2026-12-17-agent-idleness.md`): one `task_deps` row per
 //! (waiter, target) pair, open while `resolved_ts` is null. Open links and exact `ticket-closed` watches between open
-//! tickets share the hard wait graph, not their settlement rules. A link is a Blockers entry like a card: `card_id`
-//! is its `B<n>`, from the cards' own sequence ([`blockers::next_card_id`]), new each time the pair is declared.
+//! tickets share the hard wait graph with queued start gates, not their settlement rules. A link is a Blockers
+//! entry like a card: `card_id` is its `B<n>`, new each time the pair is declared ([`blockers::next_card_id`]).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::hash_map::Entry;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use overlord_core::Error;
 use overlord_core::json::repr;
@@ -54,10 +55,156 @@ fn ticket_open(conn: &Connection, key: &str, slug: &str) -> rusqlite::Result<Opt
         .optional()
 }
 
-/// The path of hard waits from `from` to `to`, both ends included. Read on the connection admitting the edge.
-fn path(conn: &Connection, key: &str, from: &str, to: &str) -> Result<Option<Vec<String>>, Error> {
-    let mut stmt = conn.prepare(
-        "SELECT d.slug AS src, d.on_slug AS dest, 0 AS watch, d.declared_ts AS since
+// `g` prevents `s` from consuming a pending start. Earlier pending tickets must go first; a ticket
+// with no pending brief occupies the session even when it was handed out of order. Every matching
+// sibling must leave before `s` can start, not just the first one (whose closure must not create an edge).
+macro_rules! prevents_start_sql {
+    () => {
+        "g.workspace=s.workspace AND g.session=s.session AND g.closed_ts IS NULL AND g.slug<>s.slug
+         AND ((g.created_ts, g.slug)<(s.created_ts, s.slug) OR g.pending_brief IS NULL)"
+    };
+}
+pub(crate) use prevents_start_sql;
+
+#[derive(Debug)]
+struct StartGate {
+    queued: String,
+    ahead: String,
+}
+
+fn gate_row(row: &Row<'_>) -> rusqlite::Result<StartGate> {
+    Ok(StartGate {
+        queued: row.get(0)?,
+        ahead: row.get(1)?,
+    })
+}
+
+// A pending ticket waits for its previous pending sibling. The first pending ticket waits for
+// all running siblings. These are all real gates in `prevents_start_sql`; their transitive
+// paths cover every omitted gate, without storing a quadratic number of pairs for a long queue.
+fn queue_edges(
+    conn: &Connection,
+    key: &str,
+    session: Option<&str>,
+) -> Result<Vec<StartGate>, Error> {
+    let mut stmt = conn.prepare_cached(
+        "WITH pending AS (
+             SELECT slug, session, lag(slug) OVER (PARTITION BY session ORDER BY created_ts, slug) AS prior
+               FROM subjects
+              WHERE workspace=?1 AND session IS NOT NULL AND closed_ts IS NULL AND pending_brief IS NOT NULL
+                AND (?2 IS NULL OR session=?2)
+         )
+         SELECT slug, prior FROM pending WHERE prior IS NOT NULL
+         UNION ALL
+         SELECT p.slug, g.slug FROM pending p JOIN subjects g ON g.workspace=?1 AND g.session=p.session
+           WHERE p.prior IS NULL AND g.closed_ts IS NULL AND g.pending_brief IS NULL
+         ORDER BY 1, 2",
+    )?;
+    Ok(stmt
+        .query_map(params![key, session], gate_row)?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn incident_gates(conn: &Connection, key: &str, slug: &str) -> Result<Vec<StartGate>, Error> {
+    let mut stmt = conn.prepare_cached(concat!(
+        "SELECT s.slug, g.slug FROM subjects s JOIN subjects g ON ",
+        prevents_start_sql!(),
+        " WHERE s.workspace=?1 AND s.slug=?2 AND s.closed_ts IS NULL AND s.pending_brief IS NOT NULL
+          UNION ALL
+          SELECT s.slug, g.slug FROM subjects g JOIN subjects s ON ",
+        prevents_start_sql!(),
+        " WHERE g.workspace=?1 AND g.slug=?2 AND s.closed_ts IS NULL AND s.pending_brief IS NOT NULL"
+    ))?;
+    Ok(stmt
+        .query_map([key, slug], gate_row)?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+fn queued_cycle(cycle: &[&str]) -> Error {
+    Error::refused(format!(
+        "that queued start closes a cycle, {}: clear one of those waits or use a different session",
+        cycle.join(" → ")
+    ))
+}
+
+/// All incident gates at a new assignment are new. Check them with at most one traversal in each
+/// direction from that ticket, even when it joined a long queue.
+pub(super) fn check_new_assignment(conn: &Connection, key: &str, slug: &str) -> Result<(), Error> {
+    let gates = incident_gates(conn, key, slug)?;
+    if gates.is_empty() {
+        return Ok(());
+    }
+    let graph = HardWaits::read(conn, key)?;
+    let mut ahead = HashSet::new();
+    let mut queued = HashSet::new();
+    for gate in &gates {
+        if gate.queued == slug {
+            ahead.insert(gate.ahead.as_str());
+        } else {
+            queued.insert(gate.queued.as_str());
+        }
+    }
+    if !queued.is_empty()
+        && let Some(mut cycle) = graph.path_to(slug, |at| queued.contains(at))
+    {
+        cycle.push(slug);
+        return Err(queued_cycle(&cycle));
+    }
+    if !ahead.is_empty() {
+        let mut reverse = graph.reverse();
+        // Keep witnesses stable even though the forward map hashes its keys.
+        for sources in reverse.values_mut() {
+            sources.sort_unstable();
+        }
+        if let Some(mut path) = find_path(
+            slug,
+            |at| ahead.contains(at),
+            |at| reverse.get(at).into_iter().flatten().copied(),
+        ) {
+            path.reverse();
+            if let Some(ahead) = path.first().copied() {
+                path.push(ahead);
+                return Err(queued_cycle(&path));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Renaming a session can combine two queues. A cycle that wasn't already present must contain an
+/// edge between those queues. In the compact graph, same-queue edges were already real before the rename.
+pub(super) fn check_combined_queue(
+    conn: &Connection,
+    key: &str,
+    session: &str,
+    moved: &HashSet<String>,
+) -> Result<(), Error> {
+    let edges = queue_edges(conn, key, Some(session))?;
+    let mut cross = edges
+        .iter()
+        .filter(|g| moved.contains(&g.queued) != moved.contains(&g.ahead));
+    let Some(first) = cross.next() else {
+        return Ok(());
+    };
+    let graph = HardWaits::read(conn, key)?;
+    let components = graph.components();
+    if let Some(gate) = std::iter::once(first).chain(cross).find(|gate| {
+        components
+            .get(gate.queued.as_str())
+            .is_some_and(|id| components.get(gate.ahead.as_str()) == Some(id))
+    }) && let Some(cycle) = graph.cycle(&gate.queued, &gate.ahead)
+    {
+        return Err(queued_cycle(&cycle));
+    }
+    Ok(())
+}
+
+struct HardWaits(HashMap<String, Vec<String>>);
+
+impl HardWaits {
+    fn read(conn: &Connection, key: &str) -> Result<Self, Error> {
+        let mut stmt = conn.prepare(
+            "SELECT d.slug AS src, d.on_slug AS dest, 0 AS watch, d.declared_ts AS since
          FROM task_deps d
          JOIN subjects s ON s.workspace=d.workspace AND s.slug=d.slug AND s.closed_ts IS NULL
          JOIN subjects t ON t.workspace=d.workspace AND t.slug=d.on_slug AND t.closed_ts IS NULL
@@ -69,45 +216,121 @@ fn path(conn: &Connection, key: &str, from: &str, to: &str) -> Result<Option<Vec
          WHERE b.workspace=?1 AND b.cleared_ts IS NULL AND b.kind IN ('wait', 'parked')
            AND b.name=?2 AND b.target IS NOT NULL
          ORDER BY since, src, dest",
-    )?;
-    let mut rows = stmt.query([key, TICKET_CLOSED_CARD])?;
-    let mut edges: HashMap<String, Vec<String>> = HashMap::new();
-    while let Some(row) = rows.next()? {
-        let target = row.get::<_, String>(1)?;
-        let target = if row.get::<_, bool>(2)? {
-            let Some(target) = ticket_closed_target(Some(&target)) else {
-                continue;
+        )?;
+        let mut rows = stmt.query([key, TICKET_CLOSED_CARD])?;
+        let mut edges: HashMap<String, Vec<String>> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let target = row.get::<_, String>(1)?;
+            let target = if row.get::<_, bool>(2)? {
+                let Some(target) = ticket_closed_target(Some(&target)) else {
+                    continue;
+                };
+                if ticket_open(conn, key, &target)? != Some(true) {
+                    continue;
+                }
+                target
+            } else {
+                target
             };
-            if ticket_open(conn, key, &target)? != Some(true) {
-                continue;
-            }
-            target
-        } else {
-            target
-        };
-        edges.entry(row.get(0)?).or_default().push(target);
+            edges.entry(row.get(0)?).or_default().push(target);
+        }
+        for StartGate { queued, ahead } in queue_edges(conn, key, None)? {
+            edges.entry(queued).or_default().push(ahead);
+        }
+        Ok(Self(edges))
     }
+
+    fn reverse(&self) -> HashMap<&str, Vec<&str>> {
+        let mut reverse: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (src, targets) in &self.0 {
+            for target in targets {
+                reverse.entry(target).or_default().push(src);
+            }
+        }
+        reverse
+    }
+
+    /// Strongly connected components in two iterative passes: finish the forward DFS,
+    /// then visit the reverse graph in decreasing finish order. No per-gate traversal.
+    fn components(&self) -> HashMap<&str, usize> {
+        let mut seen = HashSet::new();
+        let mut finished = Vec::new();
+        let mut stack = Vec::new();
+        for slug in self.0.keys() {
+            stack.push((slug.as_str(), false));
+            while let Some((at, exit)) = stack.pop() {
+                if exit {
+                    finished.push(at);
+                } else if seen.insert(at) {
+                    stack.push((at, true));
+                    stack.extend(
+                        self.0
+                            .get(at)
+                            .into_iter()
+                            .flatten()
+                            .map(|next| (next.as_str(), false)),
+                    );
+                }
+            }
+        }
+
+        let reverse = self.reverse();
+        let mut components = HashMap::new();
+        let mut pending = Vec::new();
+        for (id, root) in finished.into_iter().rev().enumerate() {
+            pending.push(root);
+            while let Some(at) = pending.pop() {
+                if let Entry::Vacant(slot) = components.entry(at) {
+                    slot.insert(id);
+                    pending.extend(reverse.get(at).into_iter().flatten().copied());
+                }
+            }
+        }
+        components
+    }
+
+    fn path_to<'a>(&'a self, from: &'a str, goal: impl Fn(&str) -> bool) -> Option<Vec<&'a str>> {
+        find_path(from, goal, |at| {
+            self.0.get(at).into_iter().flatten().map(String::as_str)
+        })
+    }
+
+    /// The actual reverse path, followed by the proposed edge from `src` to `dest`.
+    fn cycle<'a>(&'a self, src: &str, dest: &'a str) -> Option<Vec<&'a str>> {
+        let mut path = self.path_to(dest, |at| at == src)?;
+        path.push(dest);
+        Some(path)
+    }
+}
+
+fn find_path<'a, I: Iterator<Item = &'a str>>(
+    from: &'a str,
+    goal: impl Fn(&str) -> bool,
+    neighbors: impl Fn(&'a str) -> I,
+) -> Option<Vec<&'a str>> {
     let mut came: HashMap<&str, &str> = HashMap::new();
-    let mut queue: VecDeque<&str> = VecDeque::from([from]);
+    let mut queue = VecDeque::from([from]);
     while let Some(at) = queue.pop_front() {
-        if at == to {
-            let mut out = vec![at.to_owned()];
+        if goal(at) {
+            let mut out = vec![at];
             let mut cur = at;
             while let Some(prev) = came.get(cur) {
-                out.push((*prev).to_owned());
+                out.push(prev);
                 cur = prev;
             }
             out.reverse();
-            return Ok(Some(out));
+            return Some(out);
         }
-        for next in edges.get(at).into_iter().flatten() {
-            if next != from && !came.contains_key(next.as_str()) {
-                came.insert(next, at);
+        for next in neighbors(at) {
+            if next != from
+                && let Entry::Vacant(slot) = came.entry(next)
+            {
+                slot.insert(at);
                 queue.push_back(next);
             }
         }
     }
-    Ok(None)
+    None
 }
 
 fn reject_self(slug: &str, target: &str, instead: &str) -> Result<(), Error> {
@@ -120,8 +343,7 @@ fn reject_self(slug: &str, target: &str, instead: &str) -> Result<(), Error> {
 }
 
 fn reject_cycle(conn: &Connection, key: &str, slug: &str, target: &str) -> Result<(), Error> {
-    if let Some(mut cycle) = path(conn, key, target, slug)? {
-        cycle.push(target.to_owned());
+    if let Some(cycle) = HardWaits::read(conn, key)?.cycle(slug, target) {
         return Err(Error::refused(format!(
             "that wait closes a cycle, {}: tasks cannot wait on each other. Clear one of those waits, or wait on another task",
             cycle.join(" → ")
@@ -352,6 +574,10 @@ mod tests {
     use super::*;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
     use overlord_db::testdb;
+
+    mod fifo_tests {
+        include!("task_deps/fifo_tests.rs");
+    }
 
     const KEY: &str = "/test/deps";
     const T0: f64 = 1_800_000_000.0;

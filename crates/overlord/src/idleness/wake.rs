@@ -1,4 +1,4 @@
-//! Manual task-link or managed-probe completion and its notice are one SQLite decision. A claim starts **one** invocation,
+//! Wait completion and its notice are one SQLite decision. A claim starts **one** invocation,
 //! not one agent turn: a local fallback can follow a lost IRC receipt, and a remote ACK only means its node queued the
 //! command. An interrupted or uncertain claim is never made pending again. The ticket generation fences admission to
 //! the call, not the call itself: reassignment cannot take back a transport operation that has already started.
@@ -13,6 +13,8 @@ use tokio::task::JoinSet;
 
 use crate::locks::lock;
 use crate::notice::{Notice, Notify};
+use crate::store::blockers::{ORDINARY_SETTLEMENT, WAIT_WAKE_FAILED, WAIT_WAKE_FAILURE};
+use crate::store::sessions::no_record;
 use crate::store::tickets::OPEN_TICKET_SQL;
 use crate::swarm::Swarm;
 
@@ -21,8 +23,8 @@ use crate::swarm::Swarm;
 const PENDING_SECONDS: f64 = 3600.0;
 const CLAIM_SECONDS: f64 = 300.0;
 const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(180);
-/// Release text as soon as the decision ends. Keep the compact receipt for seven days for diagnosis. A terminal link
-/// can never enqueue its B number again: redeclaring the pair allocates a different B number.
+/// Release text immediately. Keep the receipt for seven days for diagnosis, or longer while an open assignment's
+/// failed ordinary wake is unacknowledged. A terminal decision can never enqueue its B number again.
 const RECEIPT_SECONDS: f64 = 7.0 * 24.0 * 3600.0;
 const REAP_LIMIT: i64 = 64;
 const PARALLEL: usize = 8;
@@ -74,8 +76,21 @@ fn live(db: &Db, key: &str, session: &str) -> Result<bool, Error> {
     )?)
 }
 
-/// Automatic close defers only an eligible decision on the observed generation, not terminal history or an expired
-/// claim. The caller must compare the observed assignment to the current assignment in its final write transaction.
+/// Match an actual ordinary settle decision not yet acknowledged by clearing its infrastructure card. Before projection
+/// there is no alert to clear, so absence of the alert does not release the ticket or let the reaper discard the receipt.
+fn unacknowledged_ordinary_wake() -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM blockers b
+                 WHERE b.workspace=w.workspace AND b.slug=w.slug AND b.id=w.card_id AND {ORDINARY_SETTLEMENT})
+           AND NOT EXISTS (SELECT 1 FROM blockers alert
+                 WHERE alert.workspace=w.workspace AND alert.slug=w.slug AND alert.name='{WAIT_WAKE_FAILED}'
+                   AND alert.target=CAST(w.card_id AS TEXT) AND alert.cleared_ts IS NOT NULL)"
+    )
+}
+
+/// Automatic close defers eligible delivery, and for ordinary waits also defers an unsurfaced or unacknowledged
+/// failure on this assignment. Explicit close is not fenced. The caller must compare the observed assignment to the
+/// current assignment in its final write transaction.
 pub(crate) fn held(
     db: &Db,
     key: &str,
@@ -85,17 +100,74 @@ pub(crate) fn held(
 ) -> Result<bool, Error> {
     Ok(db.conn().query_row(
         &format!("SELECT EXISTS(SELECT 1 FROM task_link_wakes w
-                 JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
+                 LEFT JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
                  WHERE w.workspace=?1 AND w.slug=?2 AND w.incarnation=?3 AND w.epoch=?4 AND w.session=?5
-                   AND w.deadline IS NOT NULL AND w.deadline>?6 AND {LIVE})"),
+                   AND ((w.deadline>?6 AND session.name IS NOT NULL AND {LIVE}) OR (
+                       (w.deadline IS NOT NULL OR {WAIT_WAKE_FAILURE})
+                       AND {})))", unacknowledged_ordinary_wake()),
         params![key, slug, recipient.incarnation, recipient.epoch, recipient.session, now],
         |row| row.get(0),
+    )?)
+}
+
+/// Which recorded route an asynchronous pane status read is observing.
+pub(crate) fn sampled_route(
+    db: &Db,
+    key: &str,
+    session: &str,
+    pane: &str,
+    home: Option<&str>,
+) -> Result<Option<i64>, Error> {
+    Ok(db.conn().query_row(
+        "SELECT r.id FROM session_route_generations r
+           JOIN sessions s ON s.workspace=r.workspace AND s.name=r.session
+          WHERE r.workspace=?1 AND r.session=?2 AND s.pane=?3 AND s.home IS ?4 AND s.retired_ts IS NULL",
+        params![key, session, pane, home],
+        |r| r.get(0),
+    ).optional()?)
+}
+
+/// Can a possibly stale idle sample admit a watchdog action? Once a send is admitted, only its addressed
+/// route and original claim cutoff matter here; transfer cannot undo its effect on that route.
+pub(crate) fn idle_sample_superseded(
+    db: &Db,
+    key: &str,
+    session: &str,
+    route: i64,
+    sampled_at: f64,
+    now: f64,
+) -> Result<bool, Error> {
+    Ok(db.conn().query_row(
+        &format!(
+            "SELECT NOT EXISTS(SELECT 1 FROM session_route_generations r
+                               JOIN sessions s ON s.workspace=r.workspace AND s.name=r.session
+                               WHERE r.workspace=?1 AND r.session=?2 AND r.id=?3 AND s.retired_ts IS NULL)
+                 OR EXISTS(SELECT 1 FROM task_link_wakes w
+               WHERE w.workspace=?1 AND w.session=?2 AND (
+                 (w.observe_route=?3 AND w.observe_until>?5 AND (
+                   w.state='claimed' OR (w.state IN ('accepted', 'unconfirmed')
+                     AND w.terminal_ts BETWEEN ?4 AND ?5)))
+                 OR (w.observe_route IS NULL AND w.deadline>?5 AND EXISTS (
+                   SELECT 1 FROM blockers b
+                   JOIN subjects s ON s.workspace=b.workspace AND s.slug=b.slug AND s.session=w.session
+                   JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
+                             AND a.incarnation=w.incarnation AND a.epoch=w.epoch
+                   JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
+                   WHERE b.workspace=w.workspace AND b.slug=w.slug AND b.id=w.card_id
+                     AND {ORDINARY_SETTLEMENT} AND {OPEN_TICKET_SQL} AND {LIVE}
+                 ))
+               ))"
+        ),
+        params![key, session, route, sampled_at, now],
+        |r| r.get(0),
     )?)
 }
 
 #[derive(Clone, Copy)]
 pub(crate) enum Dispatch<'a> {
     Queue,
+    /// Presently unaddressable holders still get an ordinary decision: claim rechecks and can surface non-delivery.
+    OrdinaryWait,
     /// A verb with a host can take the only claim in its clear transaction, before the pass could race its `told`.
     Inline(&'a dyn Clock),
 }
@@ -126,15 +198,19 @@ pub(crate) fn enqueue(
     dispatch: Dispatch<'_>,
     now: f64,
 ) -> Result<Option<Claim>, Error> {
-    let Some(to) = recipient(db, key, slug)?.filter(|to| to.session != by) else {
+    let Some(to) = recipient(db, key, slug)? else {
         return Ok(None);
     };
-    if !live(db, key, &to.session)? {
+    let eligible = match dispatch {
+        Dispatch::OrdinaryWait => no_record(db, key, &to.session)?.is_none(),
+        _ => to.session != by && live(db, key, &to.session)?,
+    };
+    if !eligible {
         return Ok(None);
     }
     let text = notice.text();
     let (state, deadline) = match dispatch {
-        Dispatch::Queue => ("pending", now + PENDING_SECONDS),
+        Dispatch::Queue | Dispatch::OrdinaryWait => ("pending", now + PENDING_SECONDS),
         Dispatch::Inline(clock) => ("claimed", clock.now() + CLAIM_SECONDS),
     };
     db.conn().execute(
@@ -151,8 +227,13 @@ pub(crate) fn enqueue(
     }))
 }
 
-/// Claim just before invoking the transport. Check the generation and liveness under the same writer lock.
+#[cfg(test)]
 pub(crate) fn claim(db: &Db, card_id: i64, clock: &dyn Clock) -> Result<Option<Claim>, Error> {
+    claim_pending(db, card_id, clock).map(|(claim, _)| claim)
+}
+
+/// Claim just before invoking the transport; the flag records an ineligible decision for the next projection pass.
+fn claim_pending(db: &Db, card_id: i64, clock: &dyn Clock) -> Result<(Option<Claim>, bool), Error> {
     db.tx(|conn| {
         let now = clock.now();
         let row = conn.query_row(
@@ -162,18 +243,18 @@ pub(crate) fn claim(db: &Db, card_id: i64, clock: &dyn Clock) -> Result<Option<C
             |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?,
                 Recipient { incarnation: r.get(2)?, epoch: r.get(3)?, session: r.get(4)? }, r.get::<_, String>(5)?)),
         ).optional()?;
-        let Some((key, slug, to, text)) = row else { return Ok(None) };
+        let Some((key, slug, to, text)) = row else { return Ok((None, false)) };
         if recipient(db, &key, &slug)?.as_ref() != Some(&to) || !live(db, &key, &to.session)? {
             conn.execute(
                 "UPDATE task_link_wakes SET state='ineligible', deadline=NULL, text=NULL, terminal_ts=?2
                   WHERE card_id=?1",
                 params![card_id, now],
             )?;
-            return Ok(None);
+            return Ok((None, true));
         }
         let deadline = now + CLAIM_SECONDS;
         conn.execute("UPDATE task_link_wakes SET state='claimed', deadline=?2 WHERE card_id=?1", params![card_id, deadline])?;
-        Ok(Some(Claim { card_id, key, session: to.session, text, deadline }))
+        Ok((Some(Claim { card_id, key, session: to.session, text, deadline }), false))
     })
 }
 
@@ -213,35 +294,52 @@ fn finish(db: &Db, claim: &Claim, clock: &dyn Clock, receipt: Receipt) -> Result
                   AND a.incarnation=?4 AND a.epoch=?5)",
             params![claim.key, claim.card_id, dispatched_at, incarnation, epoch],
         )?;
-        // B numbers are shared by links and blockers. A managed probe receipt only starts the gate's
-        // ordinary grace; it does not prove a turn handled the result or allow autoclose.
+        // Managed probe grace begins at acceptance; ordinary wait activity is measured from dispatch.
+        // Neither receipt proves that a turn consumed the notice.
         conn.execute(
-            "UPDATE blockers AS b SET woken_ts=?3, woken_incarnation=?4, woken_epoch=?5
+            "UPDATE blockers AS b SET woken_ts=CASE WHEN b.tracked_probe_wake THEN ?3 ELSE ?6 END,
+                    woken_incarnation=?4, woken_epoch=?5
                WHERE b.workspace=?1 AND b.id=?2 AND b.cleared_ts IS NOT NULL
                AND EXISTS (SELECT 1 FROM ticket_assignments a WHERE a.workspace=b.workspace AND a.slug=b.slug
                  AND a.incarnation=?4 AND a.epoch=?5)",
-            params![claim.key, claim.card_id, now, incarnation, epoch],
+            params![claim.key, claim.card_id, now, incarnation, epoch, dispatched_at],
         )?;
         Ok(true)
     })
 }
 
-/// The inline route can cross an unrelated CLI/RPC setup boundary after clearing. Recheck authority before either
-/// invocation, in one DB statement (even another connection's reassignment is visible, without holding the writer).
-fn still_eligible(db: &Db, claim: &Claim, now: f64) -> Result<bool, Error> {
-    Ok(db.conn().query_row(
-        &format!(
-            "SELECT EXISTS(SELECT 1 FROM task_link_wakes w
-             JOIN subjects s ON s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
-             JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
-                       AND a.incarnation=w.incarnation AND a.epoch=w.epoch
-             JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
-             WHERE w.card_id=?1 AND w.workspace=?2 AND w.state='claimed'
-               AND w.deadline=?3 AND w.deadline>?4 AND {OPEN_TICKET_SQL} AND {LIVE})"
-        ),
-        params![claim.card_id, claim.key, claim.deadline, now],
-        |r| r.get(0),
-    )?)
+/// Recheck exact authority immediately before transport and record that an ordinary send may start on this route.
+/// Gate admission and this write serialize; neither transport nor watchdog I/O runs with the transaction open.
+fn admit(db: &Db, claim: &Claim, clock: &dyn Clock) -> Result<Option<f64>, Error> {
+    db.tx(|conn| {
+        let now = clock.now();
+        let eligible: Option<(i64, bool)> = conn.query_row(
+            &format!(
+                "SELECT route.id, EXISTS(SELECT 1 FROM blockers b
+                   WHERE b.workspace=w.workspace AND b.slug=w.slug AND b.id=w.card_id AND {ORDINARY_SETTLEMENT})
+                 FROM task_link_wakes w
+                 JOIN subjects s ON s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
+                 JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
+                           AND a.incarnation=w.incarnation AND a.epoch=w.epoch
+                 JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
+                 JOIN session_route_generations route ON route.workspace=w.workspace AND route.session=w.session
+                 WHERE w.card_id=?1 AND w.workspace=?2 AND w.state='claimed'
+                   AND w.deadline=?3 AND w.deadline>?4 AND {OPEN_TICKET_SQL} AND {LIVE}"
+            ),
+            params![claim.card_id, claim.key, claim.deadline, now],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        ).optional()?;
+        let Some((route, ordinary)) = eligible else {
+            return Ok(None);
+        };
+        if ordinary {
+            conn.execute(
+                "UPDATE task_link_wakes SET observe_route=?2, observe_until=deadline WHERE card_id=?1",
+                params![claim.card_id, route],
+            )?;
+        }
+        Ok(Some(now))
+    })
 }
 
 /// Run the CLI's unchanged transport wait for a committed claim; report only an accepted receipt for this B id.
@@ -261,43 +359,67 @@ async fn dispatch(
     claim: Claim,
     background: bool,
 ) -> Result<Option<String>, Error> {
-    {
+    let dispatched_at = {
         let db = lock(db);
-        if !still_eligible(&db, &claim, clock.now())? {
+        let Some(dispatched_at) = admit(&db, &claim, clock)? else {
             finish(&db, &claim, clock, Receipt::Ineligible)?;
+            if background {
+                crate::daemon::events::publish(
+                    &db,
+                    crate::daemon::events::DaemonEvent::BlockerMoved,
+                );
+            }
             return Ok(None);
-        }
-    }
-    let dispatched_at = clock.now();
+        };
+        dispatched_at
+    };
     let send = notify.notify(&claim.session, &claim.text);
     let result = if background {
         tokio::select! {
             result = send => result,
-            () = clock.sleep(BACKGROUND_TIMEOUT) => Err(Error::Unanswered("background task-link notice timed out".to_owned())),
+            () = clock.sleep(BACKGROUND_TIMEOUT) => Err(Error::Unanswered("background wait notice timed out".to_owned())),
         }
     } else {
         send.await
     };
     if let Err(e) = &result {
         tracing::info!(workspace = %claim.key, card_id = claim.card_id, session = %claim.session,
-            "task-link wake unconfirmed: {}", e.message());
+            error = %e.message(), "wait wake delivery unconfirmed");
     }
     let receipt = if result.is_ok() {
         Receipt::Accepted { dispatched_at }
     } else {
         Receipt::Unconfirmed
     };
-    let accepted = finish(&lock(db), &claim, clock, receipt)?;
+    let db = lock(db);
+    let accepted = finish(&db, &claim, clock, receipt)?;
+    if background {
+        crate::daemon::events::publish(&db, crate::daemon::events::DaemonEvent::BlockerMoved);
+    }
     Ok(accepted.then_some(claim.session))
 }
 
 /// Age out claims even if there is no new work. Keep both updates bounded and discard bodies on terminalization.
 fn reap(db: &Db, clock: &dyn Clock) -> Result<(), Error> {
     let now = clock.now();
+    let removable = format!(
+        "SELECT w.card_id FROM task_link_wakes w WHERE w.terminal_ts<=?1 AND NOT (
+            {WAIT_WAKE_FAILURE} AND EXISTS (
+              SELECT 1 FROM subjects s
+              JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
+                       AND a.incarnation=w.incarnation AND a.epoch=w.epoch
+              WHERE s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
+                AND {OPEN_TICKET_SQL} AND {}
+            )
+         )",
+        unacknowledged_ordinary_wake(),
+    );
     let due: bool = db.conn().query_row(
-        "SELECT EXISTS(SELECT 1 FROM task_link_wakes WHERE deadline<=?1)
-             OR EXISTS(SELECT 1 FROM task_link_wakes WHERE terminal_ts<=?2)",
-        params![now, now - RECEIPT_SECONDS],
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM task_link_wakes WHERE deadline<=?2)
+                     OR EXISTS({removable})"
+        ),
+        params![now - RECEIPT_SECONDS, now],
         |r| r.get(0),
     )?;
     if !due {
@@ -313,8 +435,8 @@ fn reap(db: &Db, clock: &dyn Clock) -> Result<(), Error> {
             params![now, REAP_LIMIT],
         )?;
         conn.execute(
-            "DELETE FROM task_link_wakes WHERE card_id IN (SELECT card_id FROM task_link_wakes
-              WHERE terminal_ts<=?1 ORDER BY terminal_ts LIMIT ?2)",
+            &format!("DELETE FROM task_link_wakes WHERE card_id IN (
+                         {removable} ORDER BY w.terminal_ts LIMIT ?2)"),
             params![now - RECEIPT_SECONDS, REAP_LIMIT],
         )?;
         Ok(())
@@ -325,46 +447,99 @@ fn reap(db: &Db, clock: &dyn Clock) -> Result<(), Error> {
 /// B ids go first globally; new notices cannot overtake them. Slow transports cannot keep a slot longer than the
 /// background timeout. Dropping this pool aborts local waiters, not transport effects; the DB reaps their claims.
 #[derive(Debug, Default)]
-pub(crate) struct DispatchPool(JoinSet<Result<(), Error>>);
+pub(crate) struct DispatchPool {
+    deliveries: JoinSet<Result<(), Error>>,
+    pass_signal: JoinSet<()>,
+}
 
 impl DispatchPool {
+    #[cfg(test)]
+    #[allow(
+        clippy::unwrap_used,
+        reason = "a dispatcher failure must fail the test"
+    )]
+    pub(crate) async fn tick_and_join(&mut self, swarm: &Swarm) {
+        self.tick(swarm).unwrap();
+        self.join().await;
+    }
+
+    #[cfg(test)]
+    #[allow(
+        clippy::unwrap_used,
+        reason = "a dispatcher failure must fail the test"
+    )]
+    pub(crate) async fn join(&mut self) {
+        while let Some(done) = self.deliveries.join_next().await {
+            done.unwrap().unwrap();
+        }
+        while let Some(done) = self.pass_signal.join_next().await {
+            done.unwrap();
+        }
+    }
+
     pub(crate) fn tick(&mut self, swarm: &Swarm) -> Result<(), Error> {
-        while let Some(done) = self.0.try_join_next() {
+        reap(&swarm.db(), swarm.clock.as_ref())?;
+        self.schedule(swarm)
+    }
+
+    /// The pass can fill spare slots again after settlement. Claim before spawning so it cannot schedule the same
+    /// decision twice even if the earlier tasks have not started yet.
+    pub(crate) fn schedule(&mut self, swarm: &Swarm) -> Result<(), Error> {
+        while let Some(done) = self.deliveries.try_join_next() {
             match done {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => tracing::warn!("task-link wakes: {}", e.message()),
-                Err(e) => tracing::warn!("task-link wake worker: {e}"),
+                Ok(Err(e)) => tracing::warn!(error = %e.message(), "wait wake dispatch failed"),
+                Err(e) => tracing::warn!(error = %e, "wait wake dispatcher task failed"),
             }
         }
-        let db = swarm.db();
-        let clock = swarm.clock.as_ref();
-        reap(&db, clock)?;
-        let free = PARALLEL.saturating_sub(self.0.len());
+        let free = PARALLEL.saturating_sub(self.deliveries.len());
         if free == 0 {
             return Ok(());
         }
+        let db = swarm.db();
+        let clock = swarm.clock.as_ref();
         let mut stmt = db.conn().prepare(
             "SELECT card_id FROM task_link_wakes WHERE state='pending' AND deadline>?1 ORDER BY card_id LIMIT ?2",
         )?;
-        let limit = i64::try_from(free).map_err(Error::internal)?;
+        // Skipped claims consume the bounded scan, not a worker slot.
         let ids = stmt
-            .query_map(params![clock.now(), limit], |row| row.get(0))?
+            .query_map(params![clock.now(), REAP_LIMIT], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<i64>>>()?;
+        let scan_full = i64::try_from(ids.len()).map_err(Error::internal)? == REAP_LIMIT;
         drop(stmt);
-        drop(db);
+        let mut skipped = false;
         for id in ids {
+            if self.deliveries.len() == PARALLEL {
+                break;
+            }
+            let (item, ineligible) = claim_pending(&db, id, clock)?;
+            skipped |= ineligible;
+            let Some(item) = item else {
+                continue;
+            };
             let (db, clock, notify) = (
                 Arc::clone(&swarm.db),
                 Arc::clone(&swarm.clock),
                 Arc::clone(&swarm.notify),
             );
-            self.0.spawn(async move {
-                let item = claim(&lock(&db), id, clock.as_ref())?;
-                if let Some(item) = item {
-                    dispatch(&db, clock.as_ref(), notify.as_ref(), item, true).await?;
-                }
+            self.deliveries.spawn(async move {
+                dispatch(&db, clock.as_ref(), notify.as_ref(), item, true).await?;
                 Ok(())
             });
+        }
+        if skipped || (scan_full && self.deliveries.len() < PARALLEL) {
+            // Signal outside the round's task-local suppression: if the last scan found a failure, it needs
+            // projection, and a full scan with spare capacity needs another batch. Neither costs a delivery slot.
+            while self.pass_signal.try_join_next().is_some() {}
+            if self.pass_signal.is_empty() {
+                let db = Arc::clone(&swarm.db);
+                self.pass_signal.spawn(async move {
+                    crate::daemon::events::publish(
+                        &lock(&db),
+                        crate::daemon::events::DaemonEvent::BlockerMoved,
+                    );
+                });
+            }
         }
         Ok(())
     }
@@ -641,7 +816,7 @@ mod tests {
         }
         let mut pool = DispatchPool::default();
         pool.tick(&fx.swarm).unwrap();
-        assert_eq!(pool.0.len(), PARALLEL);
+        assert_eq!(pool.deliveries.len(), PARALLEL);
         let mut first = Vec::new();
         for _ in 0..PARALLEL {
             first.push(
@@ -669,8 +844,65 @@ mod tests {
         let mut reboot = DispatchPool::default();
         reboot.tick(&fx.swarm).unwrap();
         assert_eq!(state(&fx.db(), stalled).as_deref(), Some("unconfirmed"));
-        assert!(reboot.0.is_empty());
+        assert!(reboot.deliveries.is_empty());
         assert!(received.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_bounded_scan_of_ineligible_rows_requests_another_pass() {
+        use crate::daemon::events::{DaemonEvent, drain, in_round};
+        use crate::store::sessions::record_pane_read;
+
+        let fx = Fixture::new();
+        for _ in 0..REAP_LIMIT {
+            panel_clear(&fx.db(), KEY);
+        }
+        seed(&fx.db(), "/eligible", "Ira");
+        let eligible = panel_clear(&fx.db(), "/eligible");
+        record_pane_read(&fx.db(), KEY, "Ann", true, T0).unwrap();
+        drain(&fx.db()).unwrap();
+
+        let mut pool = DispatchPool::default();
+        in_round(async { pool.tick_and_join(&fx.swarm).await }).await;
+        assert_eq!(fx.sent(), []);
+        assert_eq!(state(&fx.db(), eligible).as_deref(), Some("pending"));
+        assert_eq!(drain(&fx.db()).unwrap(), [DaemonEvent::BlockerMoved]);
+
+        in_round(async { pool.tick_and_join(&fx.swarm).await }).await;
+        assert_eq!(state(&fx.db(), eligible).as_deref(), Some("accepted"));
+        let sent = fx.sent();
+        let [(recipient, _)] = sent.as_slice() else {
+            panic!("expected one wake: {sent:?}");
+        };
+        assert_eq!(recipient, "Ira");
+    }
+
+    #[tokio::test]
+    async fn a_bounded_refill_signal_does_not_take_a_transport_slot() {
+        use crate::daemon::events::in_round;
+        use crate::store::sessions::record_pane_read;
+
+        let fx = Fixture::new();
+        for _ in 0..REAP_LIMIT - i64::try_from(PARALLEL - 1).unwrap() {
+            panel_clear(&fx.db(), KEY);
+        }
+        seed(&fx.db(), "/eligible", "Ira");
+        for _ in 1..PARALLEL {
+            panel_clear(&fx.db(), "/eligible");
+        }
+        record_pane_read(&fx.db(), KEY, "Ann", true, T0).unwrap();
+        let mut pool = DispatchPool::default();
+
+        in_round(async {
+            pool.tick(&fx.swarm).unwrap();
+            let last = panel_clear(&fx.db(), "/eligible");
+            pool.schedule(&fx.swarm).unwrap();
+            assert_eq!(state(&fx.db(), last).as_deref(), Some("claimed"));
+            pool.join().await;
+            assert_eq!(state(&fx.db(), last).as_deref(), Some("accepted"));
+        })
+        .await;
+        assert_eq!(fx.sent().len(), PARALLEL);
     }
 
     #[tokio::test]
@@ -725,7 +957,7 @@ done
         ))));
         let mut pool = DispatchPool::default();
         pool.tick(&fx.swarm).unwrap();
-        tokio::time::timeout(Duration::from_secs(5), pool.0.join_next())
+        tokio::time::timeout(Duration::from_secs(5), pool.deliveries.join_next())
             .await
             .unwrap()
             .unwrap()
@@ -749,7 +981,7 @@ done
         let mut fresh = DispatchPool::default();
         fresh.tick(&fx.swarm).unwrap();
         assert!(
-            fresh.0.is_empty(),
+            fresh.deliveries.is_empty(),
             "a fresh pass cannot retry an uncertain decision"
         );
         assert_eq!(notices(&fake), wire);

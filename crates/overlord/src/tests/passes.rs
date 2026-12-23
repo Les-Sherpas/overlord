@@ -1752,6 +1752,243 @@ async fn a_card_or_link_that_woke_its_holder_who_took_no_turn_is_a_lost_wake_too
     );
 }
 
+fn queue_check_wake(fx: &Fx, slug: &str) -> i64 {
+    use crate::idleness::records::{WaitSettlement, settle_wait};
+    use crate::notice::{Notice, OVERLORD};
+
+    fx.declare_wait(slug);
+    let card = fx.card(slug, "pr-checks-done").unwrap();
+    let db = fx.db();
+    let evaluated = blockers::wait_generation(&db, KEY, slug).unwrap().unwrap();
+    let note = Notice {
+        tag: slug,
+        subject: "checks passed",
+        from: OVERLORD,
+        body: "",
+    };
+    assert!(matches!(
+        settle_wait(
+            &db,
+            KEY,
+            &card,
+            &evaluated,
+            "passed",
+            &note,
+            &fx.clock,
+            fx.clock.now()
+        )
+        .unwrap(),
+        WaitSettlement::Cleared
+    ));
+    card.id
+}
+
+#[tokio::test]
+async fn a_normal_wait_receipt_still_drives_lost_wake_but_not_for_the_next_holder() {
+    use crate::idleness::wake;
+
+    let fx = Fx::new();
+    fx.session("Ann");
+    fx.session("Bob");
+    fx.ticket("a", "Ann", T0, None);
+    started(&fx, "a");
+    fx.at(T0 + 100.0);
+    let id = queue_check_wake(&fx, "a");
+    let claim = wake::claim(&fx.db(), id, &fx.clock).unwrap().unwrap();
+    assert_eq!(
+        wake::deliver(&fx.swarm.db, &fx.clock, fx.swarm.notify.as_ref(), claim)
+            .await
+            .unwrap()
+            .as_deref(),
+        Some("Ann")
+    );
+
+    assert_eq!(
+        fx.reconcile(T0 + 280.0).await.opened,
+        strings(&["a:lost-wake"])
+    );
+    crate::store::tickets::assign(&fx.db(), KEY, "a", "Bob", T0 + 300.0).unwrap();
+    assert_eq!(
+        fx.reconcile(T0 + 301.0).await.cleared,
+        strings(&["a:lost-wake"])
+    );
+}
+
+#[tokio::test]
+async fn the_gate_defers_a_queued_tickets_ordinary_wait_wake_while_it_can_still_deliver() {
+    use crate::idleness::wake;
+
+    let (fx, _file) = gate_fx(T0 + 100.0);
+    fx.ticket("queued", "Ann", T0 + 1.0, None);
+    fx.at(T0 + 120.0);
+    let id = queue_check_wake(&fx, "queued");
+    fx.gate(T0 + 130.0).await;
+    none(&fx.cards("a"));
+    none(&fx.ladder.log());
+
+    let claim = wake::claim(&fx.db(), id, &fx.clock).unwrap();
+    assert!(claim.is_some());
+    fx.gate(T0 + 140.0).await;
+    none(&fx.ladder.log());
+
+    // A process lost after claiming may have sent; it cannot stop the gate indefinitely or retry the wake.
+    fx.gate(T0 + 430.0).await;
+    assert_eq!(fx.cards("a"), ["broken-agent/undeclared-stop"]);
+    assert_eq!(fx.ladder.log().len(), 3);
+}
+
+#[derive(Debug, Default)]
+struct HeldOrdinaryNotice {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+    lose_receipt: bool,
+}
+
+impl crate::notice::Notify for HeldOrdinaryNotice {
+    fn notify<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.entered.notify_one();
+            self.release.notified().await;
+            if self.lose_receipt {
+                Err(Error::Unanswered(
+                    "synthetic transport lost its receipt".into(),
+                ))
+            } else {
+                Ok(())
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn admitted_ordinary_delivery_fences_the_original_watchdog_sample_after_source_close_or_move()
+{
+    use crate::idleness::wake;
+    for close in [true, false] {
+        for lose_receipt in [false, true] {
+            let (fx, _file) = gate_fx(T0 + 100.0);
+            fx.session("Bob");
+            fx.ticket("queued", "Ann", T0 + 1.0, None);
+            fx.reconcile(T0 + 130.0).await;
+            let id = queue_check_wake(&fx, "queued");
+            let claim = wake::claim(&fx.db(), id, &fx.clock).unwrap().unwrap();
+            let transport = HeldOrdinaryNotice {
+                lose_receipt,
+                ..HeldOrdinaryNotice::default()
+            };
+            let receipt_persisted = tokio::sync::Notify::new();
+            let (accepted, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+                tokio::join!(
+                    async {
+                        let result =
+                            wake::deliver(&fx.swarm.db, &fx.clock, &transport, claim).await;
+                        receipt_persisted.notify_one();
+                        result
+                    },
+                    async {
+                        transport.entered.notified().await;
+                        if close {
+                            tickets::close(
+                                &fx.db(),
+                                KEY,
+                                "queued",
+                                "Lead",
+                                "closed by Lead",
+                                fx.clock.now(),
+                            )
+                            .unwrap();
+                        } else {
+                            tickets::assign(&fx.db(), KEY, "queued", "Bob", fx.clock.now())
+                                .unwrap();
+                        }
+                        // Reconcile missed the pane; this separate gate read still sees Ann idle.
+                        crate::store::sessions::record_pane_read(
+                            &fx.db(),
+                            KEY,
+                            "Ann",
+                            true,
+                            fx.clock.now(),
+                        )
+                        .unwrap();
+                        gate_all(&fx.swarm, &fx.ladder, fx.clock.now()).await;
+                        none(&fx.ladder.log());
+
+                        let (entered, waiting) = oneshot::channel();
+                        let (release, resume) = oneshot::channel();
+                        *fx.host.pause_status.lock().unwrap() =
+                            Some(StatusPause { entered, resume });
+                        tokio::join!(gate_all(&fx.swarm, &fx.ladder, fx.clock.now()), async {
+                            waiting.await.unwrap();
+                            fx.at(T0 + 131.0);
+                            transport.release.notify_one();
+                            receipt_persisted.notified().await;
+                            release.send(()).unwrap();
+                        });
+                        none(&fx.ladder.log());
+                    }
+                )
+            })
+            .await
+            .unwrap();
+            assert_eq!(
+                accepted.unwrap().as_deref(),
+                (!lose_receipt).then_some("Ann")
+            );
+            if !close {
+                assert_eq!(
+                    blockers::get(&fx.db(), KEY, id).unwrap().unwrap().woken_ts,
+                    None
+                );
+            }
+            blockers::sync_wait_wake_failures(&fx.db(), KEY, fx.clock.now()).unwrap();
+            none(&fx.cards("queued"));
+            fx.gate(T0 + 132.0).await;
+            assert_eq!(fx.cards("a"), ["broken-agent/undeclared-stop"]);
+            assert_eq!(fx.ladder.log().len(), 3);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_admitted_wake_does_not_fence_a_replacement_route_or_survive_its_cutoff() {
+    use crate::idleness::wake;
+
+    for replace in [true, false] {
+        let (fx, _file) = gate_fx(T0 + 100.0);
+        fx.ticket("queued", "Ann", T0 + 1.0, None);
+        fx.reconcile(T0 + 130.0).await;
+        let id = queue_check_wake(&fx, "queued");
+        let claim = wake::claim(&fx.db(), id, &fx.clock).unwrap().unwrap();
+        let transport = HeldOrdinaryNotice::default();
+        let (receipt, ()) = tokio::time::timeout(Duration::from_secs(3), async {
+            tokio::join!(
+                wake::deliver(&fx.swarm.db, &fx.clock, &transport, claim),
+                async {
+                    transport.entered.notified().await;
+                    if replace {
+                        fx.sql(&format!(
+                            "UPDATE sessions SET retired_ts={T0} WHERE workspace='{KEY}' AND name='Ann';
+                             UPDATE sessions SET retired_ts=NULL WHERE workspace='{KEY}' AND name='Ann';"
+                        ));
+                        fx.at(T0 + 131.0);
+                    } else {
+                        fx.at(T0 + 430.0);
+                        // Terminalization at the cutoff must not turn a lost claim into a fresh observation fence.
+                        wake::DispatchPool::default().tick_and_join(&fx.swarm).await;
+                    }
+                    gate_all(&fx.swarm, &fx.ladder, fx.clock.now()).await;
+                    assert_eq!(fx.cards("a"), ["broken-agent/undeclared-stop"]);
+                    assert_eq!(fx.ladder.log().len(), 3);
+                    transport.release.notify_one();
+                }
+            )
+        })
+        .await
+        .unwrap();
+        assert_eq!(receipt.unwrap().as_deref(), replace.then_some("Ann"));
+    }
+}
+
 #[tokio::test]
 async fn only_the_head_is_held_and_a_closed_ticket_clears_the_cards_overlord_opened() {
     let fx = Fx::new();

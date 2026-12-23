@@ -9,6 +9,60 @@ use rusqlite::{OptionalExtension as _, Row, params};
 use crate::daemon::events::{DaemonEvent, publish};
 
 const HANDOFF_WAKE_UNCONFIRMED: &str = "handoff-wake-unconfirmed";
+pub(crate) const WAIT_WAKE_FAILED: &str = "wait-wake-failed";
+
+/// `b` is the blocker whose immutable id matches an outbox row, not a task link or a managed handoff.
+pub(crate) const ORDINARY_SETTLEMENT: &str =
+    "b.kind IN ('wait', 'parked') AND NOT b.tracked_probe_wake AND b.cleared_by='overlord'";
+
+/// An ineligible ordinary delivery is quiet once it no longer matches the open assignment it was for.
+pub(crate) const WAIT_WAKE_FAILURE: &str = "w.state IN ('expired', 'unconfirmed', 'ineligible')";
+
+/// Show a failed ordinary settle notification on the assignment it was for, not on its successor.
+/// Only a durable B receipt is evidence: old clears with no stamp did not necessarily owe a notice.
+pub(crate) fn sync_wait_wake_failures(db: &Db, key: &str, now: f64) -> Result<(), Error> {
+    let failures = format!(
+        "WITH failures AS (
+        SELECT w.workspace, w.slug, CAST(w.card_id AS TEXT) AS target, w.state, w.terminal_ts
+          FROM task_link_wakes w
+          JOIN blockers b ON b.workspace=w.workspace AND b.slug=w.slug AND b.id=w.card_id
+          JOIN subjects s ON s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
+          JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
+               AND a.incarnation=w.incarnation AND a.epoch=w.epoch
+         WHERE w.workspace=?1 AND s.closed_ts IS NULL AND {WAIT_WAKE_FAILURE} AND {ORDINARY_SETTLEMENT}
+    )"
+    );
+    let changed = db.tx(|conn| -> rusqlite::Result<usize> {
+        let retired = conn.execute(
+            &format!("{failures}
+            UPDATE blockers AS b SET cleared_ts=?3, cleared_by='overlord',
+                   outcome='ticket assignment ended or wake receipt expired'
+             WHERE b.workspace=?1 AND b.name=?2 AND b.cleared_ts IS NULL AND NOT EXISTS (
+                 SELECT 1 FROM failures f WHERE f.slug=b.slug AND f.target=b.target)"),
+            (key, WAIT_WAKE_FAILED, now),
+        )?;
+        let opened = conn.execute(
+            &format!("{failures}
+            INSERT INTO blockers (workspace, slug, kind, name, target, prose, raised_by, raised_ts)
+            SELECT f.workspace, f.slug, 'broken-infra', ?2, f.target,
+                   CASE f.state WHEN 'expired' THEN
+                     printf('B%s ended, but its wake expired before dispatch', f.target)
+                   WHEN 'ineligible' THEN
+                     printf('B%s ended, but its wake could not be dispatched to this holder', f.target)
+                   ELSE printf('B%s ended, but its wake was not confirmed and will not be resent', f.target) END,
+                   'overlord', f.terminal_ts
+              FROM failures f WHERE NOT EXISTS (
+                   SELECT 1 FROM blockers b WHERE b.workspace=f.workspace AND b.slug=f.slug
+                     AND b.name=?2 AND b.target=f.target)"),
+            (key, WAIT_WAKE_FAILED),
+        )?;
+        Ok(retired + opened)
+    })?;
+    if changed != 0 {
+        publish(db, DaemonEvent::BlockerMoved);
+    }
+    Ok(())
+}
 
 /// One infrastructure alert per failed question dispatch of the current assignment, even if its worker is
 /// busy or no longer reachable. Acknowledging a card cannot acknowledge a different question or assignment.
@@ -271,7 +325,8 @@ pub(crate) fn raise_provider_refusal(
 
 /// Raise a card. Idempotent on an open `(slug, kind, name, target)`: the open card's id comes back with `false`.
 pub fn raise(db: &Db, key: &str, b: &NewBlocker<'_>, now: f64) -> Result<(i64, bool), Error> {
-    let (id, fresh) = db.tx(|conn| -> Result<(i64, bool), Error> {
+    let (id, fresh) = db.atomically(|| -> Result<(i64, bool), Error> {
+        let conn = db.conn();
         let open: Option<i64> = conn
             .query_row(
                 "SELECT id FROM blockers WHERE workspace=?1 AND slug=?2 AND kind=?3 AND name=?4 AND target IS ?5
@@ -357,6 +412,34 @@ pub fn clear(
         publish(db, DaemonEvent::BlockerMoved);
     }
     Ok(n > 0)
+}
+
+/// The exact open assignment an evaluator started from, including a ticket with no holder.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct WaitGeneration {
+    incarnation: i64,
+    epoch: i64,
+}
+
+pub(crate) fn wait_generation(
+    db: &Db,
+    key: &str,
+    slug: &str,
+) -> Result<Option<WaitGeneration>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT a.incarnation, a.epoch FROM subjects s JOIN ticket_assignments a USING (workspace, slug)
+               WHERE s.workspace=?1 AND s.slug=?2 AND s.closed_ts IS NULL",
+            (key, slug),
+            |r| {
+                Ok(WaitGeneration {
+                    incarnation: r.get(0)?,
+                    epoch: r.get(1)?,
+                })
+            },
+        )
+        .optional()?)
 }
 
 /// End a card within the caller's transaction; the caller publishes after committing.

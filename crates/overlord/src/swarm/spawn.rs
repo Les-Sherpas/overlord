@@ -347,8 +347,7 @@ pub async fn spawn_special(
                         model_exact: r.model_exact,
                     },
                     now,
-                )?;
-                Ok::<(), rusqlite::Error>(())
+                )
             })?;
             Ok(())
         },

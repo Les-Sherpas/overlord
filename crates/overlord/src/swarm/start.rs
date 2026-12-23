@@ -11,6 +11,7 @@ use std::path::Path;
 use std::sync::Mutex;
 
 use overlord_core::Error;
+use overlord_core::clock::Clock;
 use overlord_core::physical_path::physical_path;
 use overlord_db::Db;
 use rusqlite::{Connection, OptionalExtension as _, named_params};
@@ -19,6 +20,7 @@ use super::panes::session_dir;
 use crate::locks::lock;
 use crate::session_host::SessionHost;
 use crate::store::sessions::{ListOptions, list_sessions};
+use crate::store::task_deps::prevents_start_sql;
 #[cfg(test)]
 use crate::store::tickets::ticket_session_of;
 
@@ -27,11 +29,24 @@ pub fn start_prompt(slug: &str, title: &str, body: &str) -> String {
     format!("[{slug}] {title}\n\nThis is ticket `{slug}`:\n\n{body}")
 }
 
-/// How long [`starting`] believes a [`mark_starting`] row, in seconds: a longer one is a crash's leftover.
+/// A start marker older than this is a crash's leftover.
 const STARTING_FOR: f64 = 300.0;
 
-/// `session` is starting `slug` (a dispatch or a reassignment is moving it and recording the ticket): the minute pass
-/// leaves it where it is until [`clear_starting`], or `STARTING_FOR` seconds.
+// TEXT slugs and 16-byte dispatch markers protect pre-start host moves. An exact claim marker
+// protects retry instead: consuming the brief already keeps a second start off the session.
+macro_rules! move_marker_sql {
+    () => {
+        "(typeof(slug)='text' OR length(slug)=16)"
+    };
+}
+macro_rules! claim_marker_sql {
+    () => {
+        "CAST(printf('start-claim:%020d:%020d:%020d', a.incarnation, a.epoch, a.start_revision) AS BLOB)"
+    };
+}
+
+/// Seed a legacy pre-start move marker.
+#[cfg(test)]
 pub fn mark_starting(db: &Db, key: &str, session: &str, slug: &str, now: f64) -> Result<(), Error> {
     db.conn().execute(
         "INSERT INTO starting_tickets (project, session, slug, ts) VALUES (?, ?, ?, ?)
@@ -41,7 +56,8 @@ pub fn mark_starting(db: &Db, key: &str, session: &str, slug: &str, now: f64) ->
     Ok(())
 }
 
-/// End [`mark_starting`]: the start prompt was tried, or the ticket waits for the pass, or the start failed.
+/// Remove a legacy move marker seeded by a test.
+#[cfg(test)]
 pub fn clear_starting(db: &Db, key: &str, session: &str, slug: &str) -> Result<(), Error> {
     clear_marker(db.conn(), key, session, slug)
 }
@@ -88,12 +104,18 @@ impl<'a> DispatchMarker<'a> {
     }
 }
 
-/// Store the text that starts `slug` once its session is free (its [`start_prompt`]).
+/// Seed a pending start in tests that do not exercise dispatch or reassignment.
+#[cfg(test)]
 pub fn set_pending(db: &Db, key: &str, slug: &str, prompt: &str) -> Result<(), Error> {
     write_pending(db.conn(), key, slug, prompt)
 }
 
-fn write_pending(conn: &Connection, key: &str, slug: &str, prompt: &str) -> Result<(), Error> {
+pub(super) fn write_pending(
+    conn: &Connection,
+    key: &str,
+    slug: &str,
+    prompt: &str,
+) -> Result<(), Error> {
     conn.execute(
         "UPDATE subjects SET pending_brief=? WHERE workspace=? AND slug=?",
         rusqlite::params![prompt, key, slug],
@@ -197,12 +219,16 @@ pub async fn start_ticket(
     host.prompt(pane, prompt).await.map_err(StartError::Prompt)
 }
 
-/// Whether `session` has a live dispatch or reassign marker. The pass leaves such a session where it is.
+/// Whether `session` has a live pre-start move marker. The pass leaves such a session where it is.
 pub fn starting(db: &Db, key: &str, session: &str, now: f64) -> Result<bool, Error> {
     Ok(db
         .conn()
         .query_row(
-            "SELECT 1 FROM starting_tickets WHERE project=? AND session=? AND ts > ? LIMIT 1",
+            concat!(
+                "SELECT 1 FROM starting_tickets WHERE project=? AND session=? AND ts > ? AND ",
+                move_marker_sql!(),
+                " LIMIT 1"
+            ),
             rusqlite::params![key, session, now - STARTING_FOR],
             |_| Ok(()),
         )
@@ -215,19 +241,16 @@ fn did(session: &str, what: &str) -> String {
     format!("{session} {what}")
 }
 
-/// For each live, idle session of `key`: start its running ticket when that waits (`pending_brief`), else keep it in that
-/// ticket's worktree; a session holding no open ticket goes back to its own directory under `state`. A session holding
-/// another open ticket that does not wait (one handed it out of order, by `subject assign` or a reassignment, may be
-/// the one at work) is left alone until that one closes, and so is one being started by a dispatch or a reassignment. A step that fails
-/// is logged and tried again on the next pass. The steps taken.
+/// For each idle session, start its pending head or keep its running ticket in its worktree. Leave sessions
+/// with running out-of-order work or an in-flight dispatch move alone. Move sessions without tickets home.
 pub async fn settle_sessions(
     host: &dyn SessionHost,
     db: &Mutex<Db>,
     key: &str,
     state: &Path,
-    now: f64,
+    clock: &dyn Clock,
 ) -> Result<Vec<String>, Error> {
-    let sessions = list_sessions(&lock(db), key, now, ListOptions::default())?;
+    let sessions = list_sessions(&lock(db), key, clock.now(), ListOptions::default())?;
     let mut done = Vec::new();
     for session in sessions {
         let Some(pane) = session.pane.as_deref() else {
@@ -247,7 +270,7 @@ pub async fn settle_sessions(
             state,
             name,
             (pane, status.cwd.as_deref(), status.node.is_some()),
-            now,
+            clock,
         )
         .await
         {
@@ -263,7 +286,7 @@ pub async fn settle_sessions(
 }
 
 /// The expected version of a live ticket's start checkpoint. None of the three identities may be reused.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Checkpoint {
     incarnation: i64,
     epoch: i64,
@@ -279,12 +302,24 @@ impl Checkpoint {
         prompt: &str,
     ) -> Result<Self, Error> {
         write_pending(conn, key, slug, prompt)?;
-        Ok(conn.query_row(
-            "SELECT incarnation, epoch, start_revision FROM ticket_assignments
-             WHERE workspace=? AND slug=?",
-            [key, slug],
-            |r| Self::read(r, 0),
-        )?)
+        Self::of(conn, key, slug)?
+            .ok_or_else(|| Error::internal(format!("{slug} has no live start checkpoint")))
+    }
+
+    pub(super) fn of(conn: &Connection, key: &str, slug: &str) -> Result<Option<Self>, Error> {
+        Ok(conn
+            .query_row(
+                "SELECT a.incarnation, a.epoch, a.start_revision
+                 FROM ticket_assignments a JOIN subjects s USING (workspace, slug)
+                 WHERE a.workspace=? AND a.slug=? AND s.closed_ts IS NULL",
+                [key, slug],
+                |r| Self::read(r, 0),
+            )
+            .optional()?)
+    }
+
+    pub(super) fn same_ticket(self, other: Self) -> bool {
+        self.incarnation == other.incarnation
     }
 
     fn read(row: &rusqlite::Row<'_>, offset: usize) -> rusqlite::Result<Self> {
@@ -338,9 +373,71 @@ pub(super) struct PendingStart<'a> {
     checkpoint: Checkpoint,
 }
 
-/// The revision produced by consuming the exact pending start, not the timestamp written with it.
+/// The exact consumed revision, and its temporary right to restore the pending brief if definitely unsent.
+struct Consumed {
+    revision: i64,
+    marker: Vec<u8>,
+}
+
+/// A claimed start had no blocking peer. Do not introduce one while it can still restore its
+/// brief: that restore would add an unchecked hard edge. Only writers introducing a blocking peer
+/// can supersede an expired claim; a late response from it then cannot rearm.
+pub(crate) fn protect_start_retry(
+    conn: &Connection,
+    key: &str,
+    change: QueueChange<'_>,
+    now: f64,
+) -> Result<(), Error> {
+    macro_rules! blocked_claim {
+        ($scope:literal) => {
+            concat!(
+                "SELECT s.session, s.slug, g.slug, m.slug, m.ts
+                 FROM starting_tickets m JOIN subjects s ON s.workspace=m.project AND s.session=m.session
+                 JOIN ticket_assignments a ON a.workspace=s.workspace AND a.slug=s.slug AND m.slug=",
+                claim_marker_sql!(),
+                " JOIN subjects g ON ",
+                prevents_start_sql!(),
+                " WHERE m.project=? AND ",
+                $scope,
+                " AND s.closed_ts IS NULL AND s.pending_brief IS NULL
+                  ORDER BY g.created_ts, g.slug LIMIT 1"
+            )
+        };
+    }
+    let (sql, subject) = match change {
+        QueueChange::NewPeer(slug) => (blocked_claim!("g.slug=?"), slug),
+        QueueChange::Combined(session) => (blocked_claim!("m.session=?"), session),
+    };
+    let claim = conn
+        .prepare_cached(sql)?
+        .query_row([key, subject], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
+                r.get::<_, f64>(4)?,
+            ))
+        })
+        .optional()?;
+    if let Some((session, starting, peer, marker, since)) = claim {
+        if since > now - STARTING_FOR {
+            return Err(Error::refused(format!(
+                "{peer} would block {starting}, whose start on {session} is in flight: retry after its start finishes"
+            )));
+        }
+        clear_marker(conn, key, &session, marker)?;
+    }
+    Ok(())
+}
+
+/// Scope a retry guard to a new peer, or to the whole destination of a bulk queue combination.
+/// A live exact claim in the destination had no blocking peer before the combination.
 #[derive(Clone, Copy)]
-struct Consumed(i64);
+pub(crate) enum QueueChange<'a> {
+    NewPeer(&'a str),
+    Combined(&'a str),
+}
 
 impl<'a> PendingStart<'a> {
     pub(super) fn new(
@@ -370,40 +467,44 @@ impl<'a> PendingStart<'a> {
         let Some(consumed) = self.consume(&lock(db), now)? else {
             return Ok(false);
         };
-        let Err(e) = host.prompt(pane, self.text).await else {
-            return Ok(true);
-        };
-        let retry = undelivered(&e);
-        tracing::info!(
-            "dispatch {} {}: {}: the start {}: {}",
-            self.key,
-            self.slug,
-            self.name,
-            if retry { "waits" } else { "may have taken" },
-            e.message()
-        );
-        if retry {
-            self.rearm(&lock(db), consumed)?;
+        let outcome = host.prompt(pane, self.text).await;
+        self.complete(
+            &lock(db),
+            consumed,
+            outcome.as_ref().is_err_and(undelivered),
+        )?;
+        if let Err(e) = outcome {
+            tracing::info!(
+                "dispatch {} {}: {}: start prompt: {}",
+                self.key,
+                self.slug,
+                self.name,
+                e.message()
+            );
+            return Ok(false);
         }
-        Ok(false)
+        Ok(true)
     }
 
     /// Claim before touching the host. A stale selection neither writes history nor consumes a replacement brief.
     fn consume(&self, db: &Db, now: f64) -> Result<Option<Consumed>, Error> {
         db.tx(|conn| {
             let changed = conn.execute(
-                "UPDATE subjects AS s SET pending_brief=NULL, started_ts=:now
+                concat!(
+                    "UPDATE subjects AS s SET pending_brief=NULL, started_ts=:now
                  WHERE s.workspace=:key AND s.slug=:slug AND s.session=:name
                    AND s.closed_ts IS NULL AND s.pending_brief=:text
                    AND EXISTS (SELECT 1 FROM ticket_assignments a
                        WHERE a.workspace=s.workspace AND a.slug=s.slug AND a.incarnation=:incarnation
                          AND a.epoch=:epoch AND a.start_revision=:revision)
                    AND NOT EXISTS (SELECT 1 FROM starting_tickets
-                       WHERE project=:key AND session=:name AND ts>:starting_since)
-                   AND NOT EXISTS (SELECT 1 FROM subjects x
-                       WHERE x.workspace=s.workspace AND x.session=s.session AND x.closed_ts IS NULL
-                         AND x.slug<>s.slug
-                         AND ((x.created_ts, x.slug)<(s.created_ts, s.slug) OR x.pending_brief IS NULL))",
+                       WHERE project=:key AND session=:name AND ts>:starting_since AND ",
+                   move_marker_sql!(),
+                   ")
+                   AND NOT EXISTS (SELECT 1 FROM subjects g WHERE ",
+                   prevents_start_sql!(),
+                   ")"
+                ),
                 named_params! {
                     ":now": now, ":key": self.key, ":slug": self.slug, ":name": self.name, ":text": self.text,
                     ":incarnation": self.checkpoint.incarnation, ":epoch": self.checkpoint.epoch,
@@ -414,10 +515,18 @@ impl<'a> PendingStart<'a> {
                 return Ok(None);
             }
             // Read after the trigger, in this transaction. SQLite's UPDATE RETURNING would see pre-trigger values.
-            let revision: i64 = conn.query_row(
-                "SELECT start_revision FROM ticket_assignments WHERE incarnation=?",
+            let consumed = conn.query_row(
+                concat!(
+                    "SELECT a.start_revision, ",
+                    claim_marker_sql!(),
+                    " FROM ticket_assignments a WHERE a.incarnation=?"
+                ),
                 [self.checkpoint.incarnation],
-                |r| r.get(0),
+                |r| Ok(Consumed { revision: r.get(0)?, marker: r.get(1)? }),
+            )?;
+            conn.execute(
+                "INSERT INTO starting_tickets (project, session, slug, ts) VALUES (?, ?, ?, ?)",
+                rusqlite::params![self.key, self.name, consumed.marker, now],
             )?;
             started_history(
                 conn,
@@ -425,29 +534,34 @@ impl<'a> PendingStart<'a> {
                 self.slug,
                 Some(self.name),
                 now,
-                format!("started:{}:{revision}", self.checkpoint.incarnation),
+                format!("started:{}:{}", self.checkpoint.incarnation, consumed.revision),
             )?;
-            Ok(Some(Consumed(revision)))
+            Ok(Some(consumed))
         })
     }
 
     /// Restore only the checkpoint this attempt consumed. A later write, even of identical text, supersedes it.
-    fn rearm(&self, db: &Db, consumed: Consumed) -> Result<(), Error> {
+    fn complete(&self, db: &Db, consumed: Consumed, retry: bool) -> Result<(), Error> {
+        if !retry {
+            return clear_marker(db.conn(), self.key, self.name, consumed.marker);
+        }
         db.tx(|conn| {
             conn.execute(
                 "UPDATE subjects AS s SET pending_brief=:text
                  WHERE s.workspace=:key AND s.slug=:slug AND s.session=:name
                    AND s.closed_ts IS NULL AND s.pending_brief IS NULL
+                   AND EXISTS (SELECT 1 FROM starting_tickets
+                       WHERE project=:key AND session=:name AND slug=:marker)
                    AND EXISTS (SELECT 1 FROM ticket_assignments a
                        WHERE a.workspace=s.workspace AND a.slug=s.slug AND a.incarnation=:incarnation
                          AND a.epoch=:epoch AND a.start_revision=:revision)",
                 named_params! {
                     ":text": self.text, ":key": self.key, ":slug": self.slug, ":name": self.name,
                     ":incarnation": self.checkpoint.incarnation, ":epoch": self.checkpoint.epoch,
-                    ":revision": consumed.0,
+                    ":revision": consumed.revision, ":marker": consumed.marker,
                 },
             )?;
-            Ok(())
+            clear_marker(conn, self.key, self.name, consumed.marker)
         })
     }
 }
@@ -474,21 +588,18 @@ fn finish_start(
     consumed: Consumed,
     outcome: Result<(), StartError>,
 ) -> Result<Option<String>, Error> {
+    let retry = match &outcome {
+        Ok(()) => false,
+        Err(StartError::Unsent(_)) => true,
+        Err(StartError::Prompt(e)) => undelivered(e),
+    };
+    pending.complete(&lock(db), consumed, retry)?;
     match outcome {
         Ok(()) => Ok(Some(did(
             pending.name,
             &format!("started {}", pending.slug),
         ))),
-        Err(StartError::Unsent(e)) => {
-            pending.rearm(&lock(db), consumed)?;
-            Err(e)
-        }
-        Err(StartError::Prompt(e)) => {
-            if undelivered(&e) {
-                pending.rearm(&lock(db), consumed)?;
-            }
-            Err(e)
-        }
+        Err(StartError::Unsent(e) | StartError::Prompt(e)) => Err(e),
     }
 }
 
@@ -500,11 +611,11 @@ async fn settle_one(
     state: &Path,
     name: &str,
     (pane, cwd, on_node): (&str, Option<&str>, bool),
-    now: f64,
+    clock: &dyn Clock,
 ) -> Result<Option<String>, Error> {
     let running = {
         let db = lock(db);
-        if starting(&db, key, name, now)? {
+        if starting(&db, key, name, clock.now())? {
             return Ok(None);
         }
         let head = read_head(db.conn(), key, name)?;
@@ -540,7 +651,7 @@ async fn settle_one(
                 pane,
                 (!on_node).then_some(dir.as_str()),
                 &pending,
-                now,
+                clock.now(),
             )
             .await
         }
@@ -556,6 +667,8 @@ async fn settle_one(
 #[allow(clippy::unwrap_used, reason = "a test fails by panicking")]
 mod tests {
     use std::sync::{Arc, Barrier};
+
+    use overlord_core::FixedClock;
 
     use super::*;
     use crate::rpc::fake::FakeHost;
@@ -777,6 +890,113 @@ mod tests {
     }
 
     #[test]
+    fn a_claimed_start_can_rearm_without_a_new_peer_creating_a_cycle() {
+        use crate::store::{task_deps, tickets};
+
+        let (db, _, _) = fixture();
+        let head = snapshot(&db);
+        let start = claim(&head);
+        let db = lock(&db);
+        db.conn()
+            .execute(
+                "INSERT INTO subjects (workspace, slug, session, created_ts) VALUES (?, 'peer', 'Bob', 1)",
+                [KEY],
+            )
+            .unwrap();
+        let consumed = start.consume(&db, NOW).unwrap().unwrap();
+        task_deps::declare(&db, KEY, "peer", "fix", "needs it", "Bob", NOW).unwrap();
+
+        // The later peer already runs. Moving it here would prevent a definite refusal
+        // from restoring fix's brief without creating a cycle.
+        let error = tickets::assign(&db, KEY, "peer", "Ann", NOW + 1.0).unwrap_err();
+        assert!(
+            error
+                .message()
+                .contains("fix, whose start on Ann is in flight")
+        );
+        assert_eq!(
+            ticket_session_of(&db, KEY, "peer").unwrap().as_deref(),
+            Some("Bob")
+        );
+
+        start.complete(&db, consumed, true).unwrap();
+        assert_eq!(pending(&db, KEY, "fix").unwrap().as_deref(), Some(TEXT));
+        let error = tickets::assign(&db, KEY, "peer", "Ann", NOW + 2.0).unwrap_err();
+        assert!(error.message().contains("peer → fix → peer"));
+
+        task_deps::resolve(&db, KEY, "peer", "fix", "user", NOW + 3.0).unwrap();
+        tickets::assign(&db, KEY, "peer", "Ann", NOW + 4.0).unwrap();
+        let error =
+            task_deps::declare(&db, KEY, "peer", "fix", "needs it", "Ann", NOW + 5.0).unwrap_err();
+        assert!(error.message().contains("fix → peer → fix"));
+    }
+
+    #[test]
+    fn a_main_rename_cannot_preempt_the_destination_sessions_start_retry() {
+        use crate::store::{sessions, task_deps};
+
+        let (db, _, _) = fixture();
+        let head = snapshot(&db);
+        let start = claim(&head);
+        let db = lock(&db);
+        db.conn()
+            .execute_batch(
+                "INSERT INTO sessions (workspace, name, profile, main, created_ts)
+                   VALUES ('/test/start', 'Lead', 'lead', 1, 0);
+                 INSERT INTO subjects (workspace, slug, session, created_ts)
+                   VALUES ('/test/start', 'peer', 'Lead', 1);",
+            )
+            .unwrap();
+        let consumed = start.consume(&db, NOW).unwrap().unwrap();
+        task_deps::declare(&db, KEY, "peer", "fix", "needs it", "Lead", NOW).unwrap();
+
+        let error = db
+            .tx(|_| sessions::write_main(&db, KEY, "Ann", None, None, NOW + 1.0))
+            .unwrap_err();
+        assert!(
+            error
+                .message()
+                .contains("fix, whose start on Ann is in flight")
+        );
+        assert_eq!(
+            sessions::recorded_main_name(&db, KEY).unwrap().as_deref(),
+            Some("Lead")
+        );
+        assert_eq!(
+            ticket_session_of(&db, KEY, "peer").unwrap().as_deref(),
+            Some("Lead")
+        );
+        start.complete(&db, consumed, true).unwrap();
+        assert_eq!(pending(&db, KEY, "fix").unwrap().as_deref(), Some(TEXT));
+    }
+
+    #[test]
+    fn a_late_start_refusal_cannot_rearm_after_a_blocking_peer_supersedes_its_claim() {
+        use crate::store::{task_deps, tickets};
+
+        let (db, _, _) = fixture();
+        let head = snapshot(&db);
+        let start = claim(&head);
+        let db = lock(&db);
+        let consumed = start.consume(&db, NOW).unwrap().unwrap();
+        let later = NOW + STARTING_FOR;
+        tickets::add(
+            &db,
+            KEY,
+            &tickets::NewTicket {
+                slug: "peer",
+                session: Some("Ann"),
+                ..tickets::NewTicket::default()
+            },
+            later,
+        )
+        .unwrap();
+        task_deps::declare(&db, KEY, "peer", "fix", "needs it", "Ann", later).unwrap();
+        start.complete(&db, consumed, true).unwrap();
+        assert_eq!(pending(&db, KEY, "fix").unwrap(), None);
+    }
+
+    #[test]
     fn stale_failure_cannot_restore_an_identical_later_consumption() {
         let (db, _, _) = fixture();
         let first = snapshot(&db);
@@ -852,7 +1072,7 @@ mod tests {
                 rpc.lose_prompt_answer = lost;
                 rpc.prompt_error = (!lost).then(|| "never sent".to_owned());
             }
-            let done = settle_sessions(&host, &db, KEY, state.path(), NOW)
+            let done = settle_sessions(&host, &db, KEY, state.path(), &FixedClock::new(NOW))
                 .await
                 .unwrap();
             assert_eq!(done, Vec::<String>::new());
@@ -864,7 +1084,7 @@ mod tests {
                 rpc.lose_prompt_answer = false;
                 rpc.prompt_error = None;
             }
-            let done = settle_sessions(&host, &db, KEY, state.path(), NOW)
+            let done = settle_sessions(&host, &db, KEY, state.path(), &FixedClock::new(NOW))
                 .await
                 .unwrap();
             if lost {
@@ -918,7 +1138,7 @@ mod tests {
         );
         let host = RpcHost::new(Arc::new(backend), Arc::clone(&db));
         let state = fake.root().join("state");
-        let mut first = Box::pin(settle_sessions(&host, &db, KEY, &state, NOW));
+        let mut first = Box::pin(settle_sessions(&host, &db, KEY, &state, &clock));
         let receipt = until_logged(&supervisor, "Ann", &fake, |line| {
             line["type"] == "prompt" && line["message"] == TEXT
         });
@@ -936,17 +1156,8 @@ mod tests {
         assert!(snapshot(&db).brief.is_none());
         assert_eq!(started_count(&db), 1);
 
-        let done = tokio::time::timeout(
-            guard,
-            settle_sessions(
-                &host,
-                &db,
-                KEY,
-                &state,
-                NOW + BRIEF_PROMPT_TIMEOUT.as_secs_f64(),
-            ),
-        )
-        .await;
+        let done =
+            tokio::time::timeout(guard, settle_sessions(&host, &db, KEY, &state, &clock)).await;
         assert!(
             done.is_ok(),
             "the next settle must not await another prompt acknowledgment"
@@ -987,7 +1198,7 @@ mod tests {
             )
             .unwrap();
         backend.rpc().refuse_move = true;
-        let done = settle_sessions(&host, &db, KEY, state.path(), NOW)
+        let done = settle_sessions(&host, &db, KEY, state.path(), &FixedClock::new(NOW))
             .await
             .unwrap();
         assert_eq!(done, Vec::<String>::new());
@@ -996,7 +1207,7 @@ mod tests {
         assert!(!backend.rpc().calls.iter().any(|c| c.starts_with("prompt ")));
 
         backend.rpc().refuse_move = false;
-        let done = settle_sessions(&host, &db, KEY, state.path(), NOW)
+        let done = settle_sessions(&host, &db, KEY, state.path(), &FixedClock::new(NOW))
             .await
             .unwrap();
         assert_eq!(done, ["Ann started fix"]);
