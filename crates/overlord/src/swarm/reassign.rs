@@ -8,14 +8,16 @@
 use std::time::Duration;
 
 use overlord_core::Error;
+use overlord_db::Db;
 use serde_json::{Value, json};
 
 use super::Swarm;
+use super::restore::restore_one;
 use super::set_model::stop_agent::{StopFn, stop_and_wait};
-use super::start::{clear_starting, mark_starting, set_pending, start_prompt};
+use super::start::{Checkpoint, start_prompt, write_pending};
 use crate::merge::slots::{MovedSlot, tell_slots_moved};
 use crate::rpc::backend::ReassignTarget;
-use crate::store::sessions::{is_member, main_session, session_load};
+use crate::store::sessions::{is_member, main_session, read_session, session_load};
 use crate::store::tickets::{self, TicketRecord, record_of};
 use crate::vocab::{Say, TermId, vocabulary, word};
 
@@ -31,15 +33,19 @@ pub struct ReassignTo<'a> {
 /// its pane is not its own), or the agent outlives `timeout`.
 async fn stop_holder(
     s: &Swarm,
-    key: &str,
-    from: &str,
-    pane: Option<&str>,
-    slug: &str,
+    plan: &Transfer<'_>,
     timeout: Duration,
     stop: &StopFn,
 ) -> Result<Option<u32>, Error> {
+    let Transfer {
+        key, slug, from, ..
+    } = plan;
     let main_pane = main_session(&s.db(), key)?.pane;
-    let Some(pane) = pane.filter(|p| !p.is_empty() && Some(*p) != main_pane.as_deref()) else {
+    let Some(pane) = plan
+        .pane
+        .as_deref()
+        .filter(|p| !p.is_empty() && Some(*p) != main_pane.as_deref())
+    else {
         return Ok(None);
     };
     let target = s.host.reassign_target(pane).await?;
@@ -57,18 +63,21 @@ async fn stop_holder(
     if s.host.is_main(&p).await? {
         return Ok(None);
     }
-    let require_member = || {
-        if is_member(&s.db(), key, from)? {
-            Ok(())
-        } else {
-            Err(Error::refused(format!(
-                "{from} is not a session of {key}: its agent is not {from}'s; nothing stopped or moved"
-            )))
-        }
+    let before_signal = || {
+        let db = s.db();
+        db.rolled_back(|| {
+            if !is_member(&db, key, from)? {
+                return Err(Error::refused(format!(
+                    "{from} is not a session of {key}: its agent is not {from}'s; nothing stopped or moved"
+                )));
+            }
+            plan.require_current(&db)?;
+            plan.preview(&db, s.now())
+        })
     };
     match target {
         ReassignTarget::Local(child) => {
-            require_member()?;
+            before_signal()?;
             s.host
                 .term_for_reassign(pane, child, timeout)
                 .await
@@ -82,7 +91,7 @@ async fn stop_holder(
             let Some(pid) = s.host.remote_reassign_pid(pane).await? else {
                 return Ok(None);
             };
-            require_member()?;
+            before_signal()?;
             if !stop_and_wait(s, pane, pid, timeout.as_secs_f64(), stop).await? {
                 return Err(Error::refused(format!(
                     "{from}'s agent pid {pid} in {pane} did not exit within {}s after SIGTERM; {slug} not moved, and it may still be running",
@@ -97,17 +106,21 @@ async fn stop_holder(
 
 /// The new session's start prompt ([`start_prompt`]), stored for the supervisor's pass to type once the session is
 /// idle: where the work is, the merge slots that came with it, and how to take it up.
-fn store_start(
-    s: &Swarm,
-    key: &str,
+fn reassigned_prompt(
+    db: &Db,
+    plan: &Transfer<'_>,
     found: &TicketRecord,
-    to: ReassignTo<'_>,
     moved: &[MovedSlot],
-) -> Result<(), Error> {
-    let slug = found.slug.as_str();
-    let from = found.session.as_deref().unwrap_or_default();
+) -> Result<String, Error> {
+    let Transfer {
+        key,
+        slug,
+        from,
+        to,
+        ..
+    } = plan;
     let title = if found.title.is_empty() {
-        slug
+        *slug
     } else {
         found.title.as_str()
     };
@@ -115,8 +128,7 @@ fn store_start(
         .reason
         .filter(|r| !r.is_empty())
         .map_or_else(String::new, |r| format!(" ({r})"));
-    let db = s.db();
-    let ticket = word(&vocabulary(&db, key)?, TermId::Ticket, Say::ONE);
+    let ticket = word(&vocabulary(db, key)?, TermId::Ticket, Say::ONE);
     let dir = found
         .worktree
         .as_deref()
@@ -137,7 +149,7 @@ fn store_start(
         found.body.clone(),
     ]
     .join("\n");
-    set_pending(&db, key, slug, &start_prompt(slug, title, &body))
+    Ok(start_prompt(slug, title, &body))
 }
 
 /// What the start prompt says of the live merge slots that moved with the ticket: nothing when none did.
@@ -155,28 +167,30 @@ fn slots_note(moved: &[MovedSlot]) -> String {
     )
 }
 
-/// Stop the agent of the session holding `slug`, then give the ticket to `to`, whose start prompt names its worktree.
-/// For a local holder, SIGTERM targets the selected child and only its confirmed exit allows the move. Remote holders
-/// still use the legacy stop adapter. This does not reserve the ticket against other assignment writers.
-/// Refused before any kill when the ticket is closed or unassigned, when `to` already holds it or is retired, or when
-/// its holder is no longer a session of the workspace: killing its pane's agent would stop someone else.
-pub async fn reassign_ticket(
-    s: &Swarm,
-    key: &str,
-    slug: &str,
-    to: ReassignTo<'_>,
-    timeout: Duration,
-    stop: &StopFn,
-) -> Result<Value, Error> {
-    let (found, pane) = {
-        let db = s.db();
-        let found = record_of(&db, key, slug)?;
+struct Transfer<'a> {
+    key: &'a str,
+    slug: &'a str,
+    to: ReassignTo<'a>,
+    from: String,
+    pane: Option<String>,
+    checkpoint: Checkpoint,
+}
+
+impl<'a> Transfer<'a> {
+    fn prepare(
+        db: &Db,
+        key: &'a str,
+        slug: &'a str,
+        to: ReassignTo<'a>,
+        now: f64,
+    ) -> Result<Self, Error> {
+        let found = record_of(db, key, slug)?;
         if !found.is_open() {
             return Err(Error::refused(format!(
                 "{slug} is closed: a closed ticket never reopens; dispatch a new one"
             )));
         }
-        let Some(from) = found.session.as_deref() else {
+        let Some(from) = found.session else {
             return Err(Error::refused(format!(
                 "subject {slug} has no session to take it from: use `overlord subject assign`"
             )));
@@ -188,38 +202,120 @@ pub async fn reassign_ticket(
             )));
         }
         // Validates the new session before anything is stopped: an unknown or retired name must not cost a kill.
-        if session_load(&db, key, to.session, s.now())?
+        if session_load(db, key, to.session, now)?
             .session
             .retired_ts
             .is_some()
         {
             return Err(Error::refused(format!("{} is retired", to.session)));
         }
-        let pane = session_load(&db, key, from, s.now())?.session.pane;
-        (found, pane)
+        let pane = session_load(db, key, &from, now)?.session.pane;
+        let checkpoint = Checkpoint::of(db.conn(), key, slug)?
+            .ok_or_else(|| Error::internal(format!("{slug} has no live start checkpoint")))?;
+        let plan = Self {
+            key,
+            slug,
+            to,
+            from,
+            pane,
+            checkpoint,
+        };
+        plan.preview(db, now)?;
+        Ok(plan)
+    }
+
+    fn preview(&self, db: &Db, now: f64) -> Result<(), Error> {
+        tickets::preview_queued_assignment(db, self.key, self.slug, self.to.session, now)
+    }
+
+    fn require_current(&self, db: &Db) -> Result<TicketRecord, Error> {
+        let changed = || {
+            Error::refused(format!(
+                "{}'s assignment or start checkpoint changed during reassignment; not moved by this attempt",
+                self.slug
+            ))
+        };
+        if Checkpoint::of(db.conn(), self.key, self.slug)? != Some(self.checkpoint) {
+            return Err(changed());
+        }
+        let found = record_of(db, self.key, self.slug)?;
+        if found.session.as_deref() != Some(self.from.as_str())
+            || read_session(db, self.key, &self.from)?.is_none_or(|s| s.pane != self.pane)
+        {
+            return Err(changed());
+        }
+        Ok(found)
+    }
+
+    fn commit(&self, db: &Db, now: f64) -> Result<tickets::Assigned, Error> {
+        db.tx(|conn| {
+            let found = self.require_current(db)?;
+            tickets::assign_with(db, self.key, self.slug, self.to.session, now, |_, moved| {
+                let prompt = reassigned_prompt(db, self, &found, moved)?;
+                write_pending(conn, self.key, self.slug, &prompt)
+            })
+        })
+    }
+
+    /// The failed transaction left the original ticket, start brief and slots together. Restore
+    /// the stopped session only if it still owns this ticket; don't launch for a replacement ticket.
+    async fn recover(&self, s: &Swarm, error: Error) -> Error {
+        let still_held = || -> Result<bool, Error> {
+            let db = s.db();
+            Ok(Checkpoint::of(db.conn(), self.key, self.slug)?
+                .is_some_and(|current| self.checkpoint.same_ticket(current))
+                && tickets::ticket_held_by(&db, self.key, self.slug, &self.from)?)
+        };
+        let recovery = match still_held() {
+            Ok(false) => return error,
+            Ok(true) => restore_one(s, self.key, &self.from).await.map(|_| ()),
+            Err(e) => Err(e),
+        };
+        let detail = match recovery {
+            Ok(()) => format!("{}'s stopped session was restored", self.from),
+            Err(e) => format!(
+                "{}'s session was stopped; its ticket and brief were not moved. Restore the holder before retrying (`overlord restore` for local sessions): {}",
+                self.from,
+                e.message()
+            ),
+        };
+        Error::refused(format!("{}; {detail}", error.message()))
+    }
+}
+
+/// Check the queued transfer before signaling, then commit against the exact old assignment and
+/// current graph after the host call. A stopped holder left with its ticket is recoverable on refusal.
+pub async fn reassign_ticket(
+    s: &Swarm,
+    key: &str,
+    slug: &str,
+    to: ReassignTo<'_>,
+    timeout: Duration,
+    stop: &StopFn,
+) -> Result<Value, Error> {
+    let plan = {
+        let db = s.db();
+        db.rolled_back(|| Transfer::prepare(&db, key, slug, to, s.now()))?
     };
-    let from = found.session.clone().unwrap_or_default();
-    let stopped = stop_holder(s, key, &from, pane.as_deref(), slug, timeout, stop).await?;
-    // The new session starts it (a fresh session in its worktree) once it is idle: the supervisor's pass, which leaves
-    // it where it is until the start prompt is stored.
-    mark_starting(&s.db(), key, to.session, slug, s.now())?;
-    let assigned = tickets::assign(&s.db(), key, slug, to.session, s.now());
-    let moved = assigned
-        .as_ref()
-        .map_or_else(|_| Vec::new(), |a| a.moved_slots.clone());
-    let stored = assigned.and_then(|a| store_start(s, key, &found, to, &a.moved_slots));
-    let cleared = clear_starting(&s.db(), key, to.session, slug);
-    // The slots moved once the assign committed: the orchestrator hears of it whatever the start prompt's fate.
-    tell_slots_moved(&s.db, s.notify.as_ref(), &moved, None).await;
-    stored?;
-    cleared?;
-    let slots: Vec<i64> = moved.iter().map(|m| m.slot.slot_no).collect();
+    let stopped = stop_holder(s, &plan, timeout, stop).await?;
+    let assigned = plan.commit(&s.db(), s.now());
+    let assigned = match assigned {
+        Ok(assigned) => assigned,
+        Err(error) if stopped.is_some() => return Err(plan.recover(s, error).await),
+        Err(error) => return Err(error),
+    };
+    tell_slots_moved(&s.db, s.notify.as_ref(), &assigned.moved_slots, None).await;
+    let slots: Vec<i64> = assigned
+        .moved_slots
+        .iter()
+        .map(|m| m.slot.slot_no)
+        .collect();
     Ok(json!({
         "slug": slug,
-        "from": from,
+        "from": plan.from,
         "to": to.session,
         "stopped": stopped,
-        "worktree": found.worktree,
+        "worktree": assigned.ticket.worktree,
         "slots": slots,
     }))
 }

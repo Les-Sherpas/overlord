@@ -1,7 +1,7 @@
 //! A task that waits on another task (spec 2b, `docs/specs/2026-12-17-agent-idleness.md`): one `task_deps` row per
 //! (waiter, target) pair, open while `resolved_ts` is null. Open links and exact `ticket-closed` watches between open
-//! tickets share the hard wait graph, not their settlement rules. A link is a Blockers entry like a card: `card_id`
-//! is its `B<n>`, from the cards' own sequence ([`blockers::next_card_id`]), new each time the pair is declared.
+//! tickets share the hard wait graph with queued start gates, not their settlement rules. A link is a Blockers
+//! entry like a card: `card_id` is its `B<n>`, new each time the pair is declared ([`blockers::next_card_id`]).
 
 use std::collections::{HashMap, VecDeque};
 
@@ -54,10 +54,80 @@ fn ticket_open(conn: &Connection, key: &str, slug: &str) -> rusqlite::Result<Opt
         .optional()
 }
 
-/// The path of hard waits from `from` to `to`, both ends included. Read on the connection admitting the edge.
-fn path(conn: &Connection, key: &str, from: &str, to: &str) -> Result<Option<Vec<String>>, Error> {
-    let mut stmt = conn.prepare(
-        "SELECT d.slug AS src, d.on_slug AS dest, 0 AS watch, d.declared_ts AS since
+// `g` prevents `s` from consuming a pending start. Earlier pending tickets must go first; a ticket
+// with no pending brief occupies the session even when it was handed out of order. Every matching
+// sibling must leave before `s` can start, not just the first one (whose closure must not create an edge).
+macro_rules! prevents_start_sql {
+    () => {
+        "g.workspace=s.workspace AND g.session=s.session AND g.closed_ts IS NULL AND g.slug<>s.slug
+         AND ((g.created_ts, g.slug)<(s.created_ts, s.slug) OR g.pending_brief IS NULL)"
+    };
+}
+pub(crate) use prevents_start_sql;
+
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct StartGate {
+    queued: String,
+    ahead: String,
+}
+
+fn start_gates(
+    conn: &Connection,
+    key: &str,
+    changed: Option<&str>,
+) -> Result<Vec<StartGate>, Error> {
+    let sql = concat!(
+        "SELECT s.slug, g.slug FROM subjects s JOIN subjects g ON ",
+        prevents_start_sql!(),
+        " WHERE s.workspace=?1 AND s.closed_ts IS NULL AND s.pending_brief IS NOT NULL
+            AND (?2 IS NULL OR s.slug=?2 OR g.slug=?2)
+          ORDER BY s.created_ts, s.slug, g.created_ts, g.slug"
+    );
+    let mut stmt = conn.prepare_cached(sql)?;
+    Ok(stmt
+        .query_map(params![key, changed], |row| {
+            Ok(StartGate {
+                queued: row.get(0)?,
+                ahead: row.get(1)?,
+            })
+        })?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// A change of assignment/brief can only introduce start gates incident to the changed ticket.
+pub(super) fn gates_of(conn: &Connection, key: &str, slug: &str) -> Result<Vec<StartGate>, Error> {
+    start_gates(conn, key, Some(slug))
+}
+
+/// Check only introduced gates, so moving a ticket away from a legacy cycle remains a repair.
+pub(super) fn check_new_gates(
+    conn: &Connection,
+    key: &str,
+    slug: &str,
+    before: &[StartGate],
+) -> Result<(), Error> {
+    let after = gates_of(conn, key, slug)?;
+    let mut added = after.iter().filter(|gate| !before.contains(gate));
+    let Some(first) = added.next() else {
+        return Ok(());
+    };
+    let graph = HardWaits::read(conn, key)?;
+    for gate in std::iter::once(first).chain(added) {
+        if let Some(cycle) = graph.cycle(&gate.queued, &gate.ahead) {
+            return Err(Error::refused(format!(
+                "that queued start closes a cycle, {cycle}: clear one of those waits or use a different session"
+            )));
+        }
+    }
+    Ok(())
+}
+
+struct HardWaits(HashMap<String, Vec<String>>);
+
+impl HardWaits {
+    fn read(conn: &Connection, key: &str) -> Result<Self, Error> {
+        let mut stmt = conn.prepare(
+            "SELECT d.slug AS src, d.on_slug AS dest, 0 AS watch, d.declared_ts AS since
          FROM task_deps d
          JOIN subjects s ON s.workspace=d.workspace AND s.slug=d.slug AND s.closed_ts IS NULL
          JOIN subjects t ON t.workspace=d.workspace AND t.slug=d.on_slug AND t.closed_ts IS NULL
@@ -69,45 +139,55 @@ fn path(conn: &Connection, key: &str, from: &str, to: &str) -> Result<Option<Vec
          WHERE b.workspace=?1 AND b.cleared_ts IS NULL AND b.kind IN ('wait', 'parked')
            AND b.name=?2 AND b.target IS NOT NULL
          ORDER BY since, src, dest",
-    )?;
-    let mut rows = stmt.query([key, TICKET_CLOSED_CARD])?;
-    let mut edges: HashMap<String, Vec<String>> = HashMap::new();
-    while let Some(row) = rows.next()? {
-        let target = row.get::<_, String>(1)?;
-        let target = if row.get::<_, bool>(2)? {
-            let Some(target) = ticket_closed_target(Some(&target)) else {
-                continue;
+        )?;
+        let mut rows = stmt.query([key, TICKET_CLOSED_CARD])?;
+        let mut edges: HashMap<String, Vec<String>> = HashMap::new();
+        while let Some(row) = rows.next()? {
+            let target = row.get::<_, String>(1)?;
+            let target = if row.get::<_, bool>(2)? {
+                let Some(target) = ticket_closed_target(Some(&target)) else {
+                    continue;
+                };
+                if ticket_open(conn, key, &target)? != Some(true) {
+                    continue;
+                }
+                target
+            } else {
+                target
             };
-            if ticket_open(conn, key, &target)? != Some(true) {
-                continue;
-            }
-            target
-        } else {
-            target
-        };
-        edges.entry(row.get(0)?).or_default().push(target);
-    }
-    let mut came: HashMap<&str, &str> = HashMap::new();
-    let mut queue: VecDeque<&str> = VecDeque::from([from]);
-    while let Some(at) = queue.pop_front() {
-        if at == to {
-            let mut out = vec![at.to_owned()];
-            let mut cur = at;
-            while let Some(prev) = came.get(cur) {
-                out.push((*prev).to_owned());
-                cur = prev;
-            }
-            out.reverse();
-            return Ok(Some(out));
+            edges.entry(row.get(0)?).or_default().push(target);
         }
-        for next in edges.get(at).into_iter().flatten() {
-            if next != from && !came.contains_key(next.as_str()) {
-                came.insert(next, at);
-                queue.push_back(next);
+        for StartGate { queued, ahead } in start_gates(conn, key, None)? {
+            edges.entry(queued).or_default().push(ahead);
+        }
+        Ok(Self(edges))
+    }
+
+    /// The actual reverse path, followed by the proposed edge from `src` to `dest`.
+    fn cycle(&self, src: &str, dest: &str) -> Option<String> {
+        let mut came: HashMap<&str, &str> = HashMap::new();
+        let mut queue = VecDeque::from([dest]);
+        while let Some(at) = queue.pop_front() {
+            if at == src {
+                let mut out = vec![at];
+                let mut cur = at;
+                while let Some(prev) = came.get(cur) {
+                    out.push(prev);
+                    cur = prev;
+                }
+                out.reverse();
+                out.push(dest);
+                return Some(out.join(" → "));
+            }
+            for next in self.0.get(at).into_iter().flatten() {
+                if next != dest && !came.contains_key(next.as_str()) {
+                    came.insert(next, at);
+                    queue.push_back(next);
+                }
             }
         }
+        None
     }
-    Ok(None)
 }
 
 fn reject_self(slug: &str, target: &str, instead: &str) -> Result<(), Error> {
@@ -120,11 +200,9 @@ fn reject_self(slug: &str, target: &str, instead: &str) -> Result<(), Error> {
 }
 
 fn reject_cycle(conn: &Connection, key: &str, slug: &str, target: &str) -> Result<(), Error> {
-    if let Some(mut cycle) = path(conn, key, target, slug)? {
-        cycle.push(target.to_owned());
+    if let Some(cycle) = HardWaits::read(conn, key)?.cycle(slug, target) {
         return Err(Error::refused(format!(
-            "that wait closes a cycle, {}: tasks cannot wait on each other. Clear one of those waits, or wait on another task",
-            cycle.join(" → ")
+            "that wait closes a cycle, {cycle}: tasks cannot wait on each other. Clear one of those waits, or wait on another task"
         )));
     }
     Ok(())
@@ -352,6 +430,10 @@ mod tests {
     use super::*;
     use crate::store::workspaces::{WorkspaceFields, init_workspace};
     use overlord_db::testdb;
+
+    mod fifo_tests {
+        include!("task_deps/fifo_tests.rs");
+    }
 
     const KEY: &str = "/test/deps";
     const T0: f64 = 1_800_000_000.0;

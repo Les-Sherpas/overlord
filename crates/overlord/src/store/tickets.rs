@@ -680,6 +680,10 @@ pub fn add_with<T>(
         }
         crate::store::history::append(conn, key, ticket.slug, &made)?;
         let extra = also(conn)?;
+        if session.is_some() {
+            super::task_deps::check_new_gates(conn, key, ticket.slug, &[])?;
+            crate::swarm::start::protect_start_retry(conn, key, ticket.slug, now)?;
+        }
         Ok((get(db, key, ticket.slug)?, extra))
     })
 }
@@ -704,51 +708,100 @@ pub struct Assigned {
 /// it in the same transaction ([`crate::merge::slots::move_live_slots`]), also when it already is that session's (a slot
 /// left on another session is put back); nothing is sent.
 pub fn assign(db: &Db, key: &str, slug: &str, session: &str, now: f64) -> Result<Assigned, Error> {
-    // Checked in the transaction that writes: a session retired meanwhile is seen, or waits for the assignment.
-    let moved_slots = db.atomically(|| -> Result<_, Error> {
-        record_of(db, key, slug)?;
-        require_live(db, key, session)?;
+    assign_with(db, key, slug, session, now, |_, _| Ok(()))
+}
+
+/// Commit reassignment, slot transfer and the new pending brief as one checked queue change.
+pub(crate) fn assign_with(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    session: &str,
+    now: f64,
+    queue_start: impl FnOnce(
+        &rusqlite::Connection,
+        &[crate::merge::slots::MovedSlot],
+    ) -> Result<(), Error>,
+) -> Result<Assigned, Error> {
+    db.atomically(|| {
         let record = open_record(db, key, slug)?;
-        if record.session.as_deref() == Some(session) {
-            return crate::merge::slots::move_live_slots(db, key, slug, session, now);
+        require_live(db, key, session)?;
+        let conn = db.conn();
+        let before = super::task_deps::gates_of(conn, key, slug)?;
+        if record.session.as_deref() != Some(session) {
+            move_assignment(db, key, &record, session, now)?;
         }
-        leave_session(db, key, &record, now)?;
-        db.conn().execute(
-            "UPDATE subjects SET session=?
-              WHERE workspace=? AND slug=? AND closed_ts IS NULL",
-            rusqlite::params![session, key, slug],
-        )?;
-        let (text, kind) = match record.session.as_deref() {
-            Some(from) => (
-                format!("Reassigned from {from} to {session}."),
-                overlord_core::ticket_history::Kind::Reassigned,
-            ),
-            None => (
-                format!("Assigned to {session}."),
-                overlord_core::ticket_history::Kind::Dispatched,
-            ),
-        };
-        crate::store::history::append(
-            db.conn(),
-            key,
-            slug,
-            &overlord_core::ticket_history::NewEntry::new(
-                now,
-                kind,
-                overlord_core::ticket_history::Tier::Milestone,
-                &text,
-                format!("assign:{now}:{session}"),
-            ),
-        )?;
-        if is_head(db, key, slug)? {
-            stamp_head(db, key, session, now)?;
-        }
-        crate::merge::slots::move_live_slots(db, key, slug, session, now)
-    })?;
-    Ok(Assigned {
-        ticket: get(db, key, slug)?,
-        moved_slots,
+        let moved_slots = crate::merge::slots::move_live_slots(db, key, slug, session, now)?;
+        queue_start(conn, &moved_slots)?;
+        super::task_deps::check_new_gates(conn, key, slug, &before)?;
+        crate::swarm::start::protect_start_retry(conn, key, slug, now)?;
+        Ok(Assigned {
+            ticket: get(db, key, slug)?,
+            moved_slots,
+        })
     })
+}
+
+/// Rehearse the final queue facts on a rollback-only transaction, before touching the old holder.
+/// The real assignment checks them again after the host call, in the transaction that commits.
+pub(crate) fn preview_queued_assignment(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    session: &str,
+    now: f64,
+) -> Result<(), Error> {
+    require_live(db, key, session)?;
+    let conn = db.conn();
+    let before = super::task_deps::gates_of(conn, key, slug)?;
+    conn.execute(
+        "UPDATE subjects SET session=?1, pending_brief='' WHERE workspace=?2 AND slug=?3",
+        rusqlite::params![session, key, slug],
+    )?;
+    super::task_deps::check_new_gates(conn, key, slug, &before)?;
+    crate::swarm::start::protect_start_retry(conn, key, slug, now)
+}
+
+fn move_assignment(
+    db: &Db,
+    key: &str,
+    record: &TicketRecord,
+    session: &str,
+    now: f64,
+) -> Result<(), Error> {
+    let slug = record.slug.as_str();
+    leave_session(db, key, record, now)?;
+    db.conn().execute(
+        "UPDATE subjects SET session=?
+              WHERE workspace=? AND slug=? AND closed_ts IS NULL",
+        rusqlite::params![session, key, slug],
+    )?;
+    let (text, kind) = match record.session.as_deref() {
+        Some(from) => (
+            format!("Reassigned from {from} to {session}."),
+            overlord_core::ticket_history::Kind::Reassigned,
+        ),
+        None => (
+            format!("Assigned to {session}."),
+            overlord_core::ticket_history::Kind::Dispatched,
+        ),
+    };
+    crate::store::history::append(
+        db.conn(),
+        key,
+        slug,
+        &overlord_core::ticket_history::NewEntry::new(
+            now,
+            kind,
+            overlord_core::ticket_history::Tier::Milestone,
+            &text,
+            format!("assign:{now}:{session}"),
+        ),
+    )?;
+    if is_head(db, key, slug)? {
+        stamp_head(db, key, session, now)?;
+    }
+    Ok(())
 }
 
 /// Hand an open ticket back: its session cleared, still open (TS `deallocateSubject`).
