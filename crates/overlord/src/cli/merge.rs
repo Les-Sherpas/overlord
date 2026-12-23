@@ -1607,7 +1607,8 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
             Some(&caller),
             &format!(
                 "{caller} dropped slot {} (`{}`) from your train `{}`: {note}\n\nRemove its commits from the train \
-                 branch (revert them), push, and run your gate again.",
+                 branch (revert them), push, and run your gate again. Review the exact new train head with `/review` \
+                 or `ocr delegate` and record it with `merge_review`.",
                 back.label(),
                 back.name(),
                 train.name()

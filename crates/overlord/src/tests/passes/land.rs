@@ -10,6 +10,33 @@ use crate::merge::land::{
 const MERGE_SHA: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 const BASE_TIP: &str = "cccccccccccccccccccccccccccccccccccccccc";
 
+#[test]
+fn an_old_landing_response_cannot_send_back_a_new_call_on_the_same_head() {
+    use crate::merge::slots::{CalledChange, change_called};
+
+    let fx = Fx::new();
+    merge_slot(&fx, "called");
+    let old = merge_slot_now(&fx);
+    fx.sql(&format!(
+        "UPDATE merge_slot SET called_ts={} WHERE slot_no=1",
+        T0 + 1.0,
+    ));
+    assert!(
+        !change_called(
+            &fx.db(),
+            &old,
+            CalledChange::SendBack {
+                note: "old conflict"
+            },
+            T0 + 2.0,
+        )
+        .unwrap()
+    );
+    let current = merge_slot_now(&fx);
+    assert_eq!(current.state, SlotState::Called);
+    assert_eq!(current.called_ts, Some(T0 + 1.0));
+}
+
 /// Ann's slot #1 called on `HEAD_A` until `T0 + 3600`, the orchestrator `Orch` running, a squash repository whose
 /// owner needs no Conventional Commit title, a tree that keeps the repository, and the diff of each head.
 fn called(fx: &Fx) {

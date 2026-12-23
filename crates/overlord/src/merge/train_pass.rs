@@ -195,7 +195,8 @@ async fn leave_behind(s: &Swarm, key: &str, train: &Slot, m: &Member, head: &str
                 train,
                 "left behind",
                 &format!(
-                    "`{train_name}` merged without `{name}`'s head ({head}): `{name}` stays open and ready."
+                    "`{train_name}` merged without `{name}`'s head ({head}): `{name}` stays open and its slot is {}.",
+                    back.state.as_str()
                 ),
             )
             .await;

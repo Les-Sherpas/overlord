@@ -647,6 +647,24 @@ async fn the_label_comes_off_once_its_slot_is_cancelled() {
 }
 
 #[tokio::test]
+async fn a_labelled_pr_leaves_ecluse_when_a_train_takes_its_slot() {
+    let mut fx = Fx::new();
+    let _app = labelled_lane_slot(&mut fx);
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(added_labels(&fx).len(), 1);
+    fx.sql(&format!(
+        "INSERT INTO merge_train (id, workspace, repo, base, driver, state, created_ts, updated_ts)
+           VALUES (1, '{KEY}', '{MERGE_REPO}', 'main', 'Ann', 'assembling', {T0}, {T0});
+         INSERT INTO merge_train_member (workspace, repo, train_id, slot_no, pos, head_sha, added_ts)
+           VALUES ('{KEY}', '{MERGE_REPO}', 1, 1, 1, '{HEAD_A}', {T0});"
+    ));
+    round(&fx, T0 + 2.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+    assert_eq!(added_labels(&fx).len(), 1);
+    assert_eq!(removed_labels(&fx).len(), 1);
+}
+
+#[tokio::test]
 async fn a_labelled_slot_keeps_its_label_when_the_plan_defers_it_behind_an_overlapping_called_slot()
 {
     let mut fx = Fx::new();

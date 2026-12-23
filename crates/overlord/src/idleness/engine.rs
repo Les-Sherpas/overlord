@@ -2487,8 +2487,29 @@ mod tests {
                 params![KEY, slot.slot_no],
             )
             .unwrap();
-        // Another PR is the latest link, but this wait must follow the attached slot's own CI.
+        // The latest link is a different, red PR. The wait still follows the attached slot's own CI.
         link(&fx, 11, "open");
+        let other = crate::store::task_links::link_of_pr(&fx.db(), KEY, "o/r", 11, None)
+            .unwrap()
+            .unwrap();
+        crate::store::task_link_checks::record(
+            &fx.db(),
+            KEY,
+            other,
+            "3333333333333333333333333333333333333333",
+            &[overlord_core::github::CheckRead {
+                check: overlord_core::github::CiCheck {
+                    name: "test".to_owned(),
+                    url: String::new(),
+                },
+                state: overlord_core::github::CheckState::Fail,
+                queued: false,
+                started: None,
+                finished: None,
+            }],
+            T0,
+        )
+        .unwrap();
         let rollup = rollup_of(&[], &["test"]);
         let covered =
             |at| crate::idleness::records::covered(&fx.db(), KEY, "a", Some("Ann"), at).unwrap();

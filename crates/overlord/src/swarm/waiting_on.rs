@@ -376,33 +376,33 @@ fn waiting_fact_of_ticket(
     {
         return Ok(red);
     }
-    let pr = row.pr.map(|n| format!("#{n}"));
-    let checks = row.pr_checks;
-    if let (Some(pr), Some(PrChecks::Fail)) = (&pr, checks) {
-        return Ok(fact(
+    // An ordered slot holds no pull request yet. An exact-head CI wait on an attached slot is not a wait on
+    // the latest task link, which can be a different PR with different checks.
+    let slot_wait = newest
+        .filter(|slot| slot.state != SlotState::Ordered)
+        .map(|slot| merge_fact(db, key, slot, ci.as_ref(), facts, now))
+        .transpose()?;
+    Ok(match (slot_wait, row.pr, row.pr_checks) {
+        (Some(wait), _, _) if wait.ci_target.is_some() => wait,
+        (_, Some(pr), Some(PrChecks::Fail)) => fact(
             WaitingKind::CiFailing,
-            format!("CI failing · {pr}"),
-            format!("Checks fail on {pr}: {session} fixes them."),
-        ));
-    }
-    // An ordered slot holds no pull request yet: the ticket waits on its own session's work, not on the merge.
-    if let Some(m) = newest.filter(|m| m.state != SlotState::Ordered) {
-        return merge_fact(db, key, m, ci.as_ref(), facts, now);
-    }
-    if let (Some(pr), Some(PrChecks::Pending)) = (&pr, checks) {
-        return Ok(fact(
-            WaitingKind::CiRunning,
-            format!("CI running · {pr}"),
-            format!("Checks still run on {pr}."),
-        ));
-    }
-    Ok(fact(
-        WaitingKind::Unknown,
-        "Waiting on: unknown".to_owned(),
-        format!(
-            "Overlord can see no reason it waits: no task ahead of it, no question for you, nothing {session} said it waits for, no checks running and no merge in line. Ask {session} where it stands."
+            format!("CI failing · #{pr}"),
+            format!("Checks fail on #{pr}: {session} fixes them."),
         ),
-    ))
+        (Some(wait), _, _) => wait,
+        (_, Some(pr), Some(PrChecks::Pending)) => fact(
+            WaitingKind::CiRunning,
+            format!("CI running · #{pr}"),
+            format!("Checks still run on #{pr}."),
+        ),
+        _ => fact(
+            WaitingKind::Unknown,
+            "Waiting on: unknown".to_owned(),
+            format!(
+                "Overlord can see no reason it waits: no task ahead of it, no question for you, nothing {session} said it waits for, no checks running and no merge in line. Ask {session} where it stands."
+            ),
+        ),
+    })
 }
 
 struct SessionQueue<'t> {
