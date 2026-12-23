@@ -7,9 +7,7 @@ import {
   MOTION_EASE_MOVE,
   MOTION_FAST_S,
   MOTION_NUDGE_PX,
-  MOTION_PUSH_PX,
   MOTION_RECEDE_PX,
-  MOTION_SLOW_S,
 } from "@overlord/core/tokens/motion";
 import { cn } from "cn";
 import { AnimatePresence, m, useIsPresent } from "motion/react";
@@ -65,11 +63,8 @@ function usePresentRef<T>(ref: RefObject<T | null>): RefObject<T | null> {
 }
 
 /**
- * One surface of the push, on the shared X axis: the reader lives to the right, the list to the left. Opening, the list
- * recedes `MOTION_RECEDE_PX` and fades out (`--motion-fast`) while the reader travels `MOTION_PUSH_PX` in from the right
- * (`--motion-slow`), fading in only once the list has gone (a fade-through: the two never show their text over each
- * other); back plays it in reverse. The reader is drawn over the list either way. The surface leaving is taken out of the
- * flow (over its successor's place), inert and hidden from assistive tech. Reduced motion keeps the fade-through alone.
+ * The list and reader fade through at the same place. Only the surface leaving recedes along X: it is out of the
+ * flow, inert and hidden from assistive tech. Incoming controls already sit at their final hit targets.
  */
 function Surface({
   view,
@@ -80,14 +75,14 @@ function Surface({
 }) {
   const present = useIsPresent();
   const still = useReducedMotion();
-  const away = still ? 0 : view === "reader" ? MOTION_PUSH_PX : -MOTION_RECEDE_PX;
+  const away = still ? 0 : view === "reader" ? MOTION_RECEDE_PX : -MOTION_RECEDE_PX;
   return (
     <m.div
       animate={{
         opacity: 1,
         transition: {
           opacity: { delay: MOTION_FAST_S, duration: MOTION_DURATION_S, ease: MOTION_EASE },
-          x: { duration: MOTION_SLOW_S, ease: MOTION_EASE },
+          x: { duration: 0 },
         },
         x: 0,
       }}
@@ -108,7 +103,7 @@ function Surface({
         x: away,
       }}
       inert={!present}
-      initial={{ opacity: 0, x: away }}
+      initial={{ opacity: 0, x: 0 }}
     >
       {children}
     </m.div>
@@ -231,11 +226,8 @@ function Frame<E extends ReaderEntry>(props: ReaderPushProps<E> & { readonly pla
 type Travel = { readonly direction: 1 | -1; readonly instant: boolean };
 
 /**
- * One entry's region, on the shared Y axis: the next one comes up from below while the one left goes up and out, the
- * previous one the other way (`MOTION_NUDGE_PX`), a fade-through: the one left fades out (`--motion-fast`), then the one
- * coming fades in (`--motion-duration`), so their text never overlaps; a held key swaps at once.
- * The one leaving is out of the flow, under the one coming, inert and hidden from assistive tech. Reduced motion keeps
- * the fade-through alone.
+ * One entry's region. The leaving entry nudges along Y while fading out, then the new one fades in at its final
+ * position. The leaving entry is out of the flow, inert and hidden from assistive tech. A held key swaps at once.
  */
 function ReaderItem({
   travel,
@@ -260,7 +252,7 @@ function ReaderItem({
       inert={!present}
       initial="coming"
       variants={{
-        coming: ({ direction }: Travel) => ({ opacity: 0, y: direction * nudge }),
+        coming: { opacity: 0, y: 0 },
         left: ({ direction, instant }: Travel) => ({
           opacity: 0,
           transition: { duration: instant ? 0 : MOTION_FAST_S, ease: MOTION_EASE_MOVE },
@@ -272,7 +264,7 @@ function ReaderItem({
             ? { duration: 0 }
             : {
                 opacity: { delay: MOTION_FAST_S, duration: MOTION_DURATION_S, ease: MOTION_EASE },
-                y: { duration: MOTION_SLOW_S, ease: MOTION_EASE },
+                y: { duration: 0 },
               },
           y: 0,
         }),

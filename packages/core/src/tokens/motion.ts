@@ -17,12 +17,10 @@ export const MOTION_EASE = [0.16, 1, 0.3, 1] as const;
 export const MOTION_EASE_MOVE = [0.4, 0, 0.2, 1] as const;
 
 /**
- * The distances of the house's shared-axis transitions, in px. A push (the dock reader opening over its list) brings the
- * new surface `MOTION_PUSH_PX` in from the side it lives on while the surface it covers recedes `MOTION_RECEDE_PX` the
- * other way; a swap between siblings (a dock tab, the next item in a reader) nudges both by `MOTION_NUDGE_PX` along the
- * axis of travel. A reader who asked for less motion gets the fades alone.
+ * The distances of the house's shared-axis transitions, in px. A leaving reader surface recedes by
+ * `MOTION_RECEDE_PX`. A swap between siblings (a dock tab, the next item in a reader) nudges by
+ * `MOTION_NUDGE_PX`; incoming reader controls stay in place. Reduced motion keeps the fades alone.
  */
-export const MOTION_PUSH_PX = 40;
 export const MOTION_RECEDE_PX = 16;
 export const MOTION_NUDGE_PX = 8;
 

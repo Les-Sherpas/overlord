@@ -5,9 +5,12 @@ import { askEntryId, userApprovalEntryId } from "@overlord/core/dock/readers";
 import type { Decorator, Meta, StoryObj } from "@storybook/react-vite";
 import { useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
+import { Button } from "@/components/atoms/Button";
+import { DockFrame } from "@/features/dock/Dock";
 import { useDockReaders } from "@/features/dock/DockProvider";
+import { FloatingWork } from "@/features/notify/WorkSlot";
 import { DOCK_API, STORY_PROJECT, withDock } from "../../../.storybook/dock";
-import { BREW, MERGE, manyAsks, TAB_ASKS } from "./fixtures";
+import { BREW, MERGE, manyAsks, questionAsk, TAB_ASKS, VALUE_Q } from "./fixtures";
 import { QuestionsTab } from "./QuestionsTab";
 
 /** The tab opened at `item`'s reader, or at the list: what the head's ? button and a row's link do. */
@@ -39,15 +42,18 @@ const BOXES = {
   small: "h-[768px] w-[576px]",
 } as const;
 
-const withBox: Decorator = (Story, { parameters }) => (
-  <div
-    className={`flex flex-col border bg-sidebar ${BOXES[(parameters.box as keyof typeof BOXES | undefined) ?? "desk"]}`}
-  >
-    <OpenAt item={(parameters.item as string | null | undefined) ?? null} />
-    {typeof parameters.resolve === "number" ? <ResolveElsewhere id={parameters.resolve} /> : null}
+const withBox: Decorator = (Story, { parameters }) =>
+  parameters.host === "dock" ? (
     <Story />
-  </div>
-);
+  ) : (
+    <div
+      className={`flex flex-col border bg-sidebar ${BOXES[(parameters.box as keyof typeof BOXES | undefined) ?? "desk"]}`}
+    >
+      <OpenAt item={(parameters.item as string | null | undefined) ?? null} />
+      {typeof parameters.resolve === "number" ? <ResolveElsewhere id={parameters.resolve} /> : null}
+      <Story />
+    </div>
+  );
 
 const world = (asks: readonly unknown[], approvals: readonly unknown[] = [MERGE, BREW]) => ({
   ...DOCK_API,
@@ -65,6 +71,31 @@ const meta = {
 
 export default meta;
 type Story = StoryObj<typeof meta>;
+
+/** The production dock opening straight to a value question from outside the dock. */
+export const OpenValueReader: Story = {
+  parameters: {
+    api: world([questionAsk(VALUE_Q, 41)], []),
+    dock: { folded: true },
+    host: "dock",
+    layout: "fullscreen",
+  },
+  render: function ValueReaderHost() {
+    const readers = useDockReaders();
+    return (
+      <div className="flex h-screen">
+        <DockFrame>
+          <div className="p-4">
+            <Button onClick={() => readers.open("questions", askEntryId(41))}>
+              Open value question
+            </Button>
+          </div>
+        </DockFrame>
+        <FloatingWork />
+      </div>
+    );
+  },
+};
 
 /** Asks, the main session's first, then approvals: a fresh go or short choice is answered in its row, the rest opens. */
 export const List: Story = {};

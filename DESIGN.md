@@ -335,13 +335,13 @@ overlord is an Operate surface: motion explains where something came from or wen
 | `--ease-out` | `cubic-bezier(0.16, 1, 0.3, 1)` | fades and shifts under 24px that arrive |
 | `--ease-move` | `cubic-bezier(0.4, 0, 0.2, 1)` | anything that travels or resizes, and every exit |
 | spring | `{ type: "spring", visualDuration: 0.24, bounce: 0 }` | Motion `layout` only |
-| push distance | 40px in, 16px recede | a surface pushed over another (the dock's reader over its list) |
-| nudge distance | 8px | a swap between siblings: a dock tab's body, the next item in a reader |
+| recede distance | 16px | the dock reader's departing list or detail |
+| nudge distance | 8px | a swap between siblings: a dock tab's body, the departing item in a reader |
 
 - **Exits run faster than entrances.** No bounce, no elastic, no linear.
 - **A width or height that moves uses `--ease-move`.** `--ease-out` jumps a 250px panel 130px in its first frame.
 - **A column and its neighbour move on one clock**, never one after the other.
-- **Two surfaces in one place fade through, never cross-fade**: the one going fades out on `--motion-fast`, the one coming fades in after it on `--motion-duration` while it travels, so two texts never show over each other. The one going is out of the flow, inert and hidden from assistive tech; focus lands on the one coming at once.
+- **Two surfaces in one place fade through, never cross-fade**: the one going fades out on `--motion-fast`, the one coming fades in after it on `--motion-duration`, so two texts never show over each other. The one going is out of the flow, inert and hidden from assistive tech; focus lands on the one coming at once. Reader controls fade in at their final position so they cannot move out from under a click.
 - **Reduced motion keeps the change and drops the movement**: fades and colour stay, slides and layout go (the rule in `index.css`; Motion's `reducedMotion="user"` does the same).
 - **Stay still where it would hurt**: the streaming reply (no per-token motion), layout animation inside the transcript, a fold that opens a group taller than a screen, whole tables on a refetch, and anything that ticks (ages, "Working for 12s"). Rolling digits are for discrete counts only.
 
@@ -495,7 +495,7 @@ One dock on the right of every page of a workspace, on the `sidebar` surface beh
 
 **Folded.** The page head's outer edge holds the dock's button: the icon alone. A new question moves nothing in the dock: it counts on the Questions button.
 
-**Motion.** Unfolding, the dock slides in over the page's edge (240ms, `--ease-move`; 150ms out) and docks, the page narrowing once at rest. A tab switch fades the body through: the one left fades out 8px away from the tab picked, then the one picked fades in from 8px on its side of the strip; the underline travels to the tab picked (the spring). A tab that opens fades into the strip; one that closes fades out of the flow and the tabs after it close up. Inside a reader tab, list to reader is a push on the X axis: the list recedes 16px and fades out, the reader travels 40px in from the right (240ms) and fades in after it; back is the reverse, and the row just read takes a 1.2s accent tint, the list at its scroll. ↑ or ↓ moves the item on the Y axis (the next rises from below, the previous drops from above, 8px), and the "N of M" digits roll; key repeat swaps at once. A row that resolves fades out and the rows below close up; one that arrives opens its gap and fades in; the last one leaving fades the list out and the empty state in. Dashboard cards that come or go fade, and the others glide to their new cells (`layout="position"`, the spring), only while the Dashboard is the tab shown. Reduced motion keeps the fades, the tint and the rolling count as a fade, and drops every shift and glide.
+**Motion.** Unfolding, the dock slides in over the page's edge (240ms, `--ease-move`; 150ms out) and docks, the page narrowing once at rest. For Questions and Blockers, the dock opens at its final position; their phone sheet fades in place. A tab switch fades the body through: the one left fades out 8px away from the tab picked, then the one picked fades in (from 8px on its side of the strip except for readers); the underline travels to the tab picked (the spring). A tab that opens fades into the strip; one that closes fades out of the flow and the tabs after it close up. Inside a reader tab the departing list or reader recedes 16px on X; on ↑ or ↓ the departing item nudges 8px on Y and the "N of M" digits roll. The incoming list, reader or item fades in at rest; key repeat swaps at once. On back, the row just read takes a 1.2s accent tint, the list at its scroll. A row that resolves fades out and the rows below close up; one that arrives opens its gap and fades in; the last one leaving fades the list out and the empty state in. Dashboard cards that come or go fade, and the others glide to their new cells (`layout="position"`, the spring), only while the Dashboard is the tab shown. Reduced motion keeps the fades, the tint and the rolling count as a fade, and drops every shift and glide.
 
 ### Dashboard
 

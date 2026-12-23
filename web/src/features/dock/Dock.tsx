@@ -1,3 +1,4 @@
+import { isReaderTab } from "@overlord/core/dock/readers";
 import {
   browserIdOf,
   drawnWidth,
@@ -203,8 +204,8 @@ function BodyOf({ tab }: { readonly tab: Tab }) {
 
 /**
  * Fades the dock's bodies through as the shown tab changes: the one going stays drawn over the same place, out of the
- * flow and inert, and fades out away from the tab picked (`--motion-fast`); then the one coming fades in from
- * `MOTION_NUDGE_PX` on the side of its tab in the strip's order (`--motion-duration`), so their text never overlaps.
+ * flow and inert, and fades out away from the tab picked (`--motion-fast`); then the one coming fades in.
+ * Other tabs nudge in from the side; reader tabs fade at rest so a press starts and ends on the same target.
  * Returns the tab going while it fades, else null. A tab
  * that closed goes at once; a reader who asked for less motion gets the fades alone. Bodies are never unmounted: a
  * hidden tab keeps its scroll, its file and its frame.
@@ -234,7 +235,7 @@ function useTabSwitch(
       (still ? 0 : MOTION_NUDGE_PX) * (tabs.indexOf(active) < tabs.indexOf(was) ? -1 : 1);
     into.animate(
       [
-        { opacity: 0, transform: shiftX(nudge) },
+        { opacity: 0, transform: isReaderTab(active) ? "none" : shiftX(nudge) },
         { opacity: 1, transform: "none" },
       ],
       {
@@ -374,6 +375,7 @@ function DockSheet() {
         finalFocus={false}
         showCloseButton={false}
         side="right"
+        slide={!isReaderTab(dock.active)}
       >
         <SheetTitle className="sr-only">Side panel</SheetTitle>
         <DockContent edge="close" />
@@ -411,7 +413,11 @@ export function DockFrame({ children }: { readonly children: ReactNode }) {
           {dock.visible ? (
             // `min-w-0`: in Full screen the slot takes the row's width, never its content's (a wide table or line would
             // widen it past the frame, which clips it).
-            <DockSlot className={full ? "min-w-0 flex-1" : undefined} key="dock">
+            <DockSlot
+              className={full ? "min-w-0 flex-1" : undefined}
+              key="dock"
+              stationary={isReaderTab(dock.active)}
+            >
               <DockColumn />
             </DockSlot>
           ) : null}
