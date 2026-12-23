@@ -751,7 +751,8 @@ static OUTBOX: LazyLock<String> = LazyLock::new(|| {
         d.on_slug,
         COALESCE(b.name=?3, 0) AS ticket_watch,
         CASE WHEN b.name=?3 AND length(CAST(b.target AS BLOB))<=8192 THEN b.target END AS watch_target,
-        b.raised_ts AS watch_raised,
+        b.target IS NOT NULL AS watch_has_target,
+        COALESCE(b.tracked_probe_wake AND b.cleared_by<>'overlord', 0) AS managed_manual_clear,
         COALESCE(({ORDINARY_SETTLEMENT} AND {WAIT_WAKE_FAILURE}), 0) AS requires_alert
       FROM task_link_wakes w
       JOIN subjects s ON s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
@@ -765,8 +766,9 @@ static OUTBOX: LazyLock<String> = LazyLock::new(|| {
            AND d.resolved_ts IS NOT NULL AND EXISTS (SELECT 1 FROM subjects prerequisite
                WHERE prerequisite.workspace=d.workspace AND prerequisite.slug=d.on_slug)
      WHERE w.workspace=?1 AND s.closed_ts IS NULL AND (b.id IS NOT NULL OR d.card_id IS NOT NULL)
-       AND (w.state IN ('pending','claimed') OR w.terminal_ts>=MAX(?2,COALESCE(holder.last_activity_ts,?2))
-            OR ({ORDINARY_SETTLEMENT} AND {WAIT_WAKE_FAILURE}))
+       AND CASE WHEN w.state IN ('pending','claimed') THEN w.deadline>?4
+                ELSE w.terminal_ts>=MAX(?2,COALESCE(holder.last_activity_ts,?2))
+                     OR ({ORDINARY_SETTLEMENT} AND {WAIT_WAKE_FAILURE}) END
      ORDER BY w.card_id"
 )
 });
@@ -811,50 +813,16 @@ fn visible_open_failure(
     Ok(false)
 }
 
-fn watched_target_readable(
-    db: &Db,
-    projection: &Projection<'_>,
-    receipt: &Row<'_>,
-) -> Result<bool, BuildError> {
-    let Some(target) = watch::ticket_closed_target(text(receipt, "watch_target")?) else {
-        return Ok(false);
-    };
-    if !projection.owner_visible(&target) {
-        return Ok(false);
-    }
-    let (ValueRef::Real(raised), ValueRef::Real(cleared)) = (
-        receipt.get_ref("watch_raised")?,
-        receipt.get_ref("settled")?,
-    ) else {
-        return Ok(false);
-    };
-    if !raised.is_finite() || !cleared.is_finite() {
-        return Ok(false);
-    }
-
-    // The card names a slug, not an incarnation. Only a ticket that was already open when
-    // the watch was raised and demonstrably closed before its clear can justify this receipt.
-    let mut statement = db.conn().prepare_cached(
-        "SELECT created_ts, closed_ts FROM subjects WHERE workspace=?1 AND slug=?2",
-    )?;
-    Ok(statement
-        .query_row((projection.workspace(), target), |row| {
-            let (ValueRef::Real(created), ValueRef::Real(closed)) =
-                (row.get_ref(0)?, row.get_ref(1)?)
-            else {
-                return Ok(false);
-            };
-            Ok(created.is_finite() && created < raised && raised < closed && closed < cleared)
-        })
-        .optional()?
-        .unwrap_or(false))
-}
-
 fn read_delivery(db: &Db, projection: &mut Projection<'_>, now: f64) -> Result<(), BuildError> {
     // The writer normally prunes after seven days; don't surface a settled ledger if pruning has not run.
     let since = now - 7.0 * 24.0 * 3600.0;
     let mut statement = db.conn().prepare_cached(&OUTBOX)?;
-    let mut rows = statement.query((projection.workspace(), since, watch::TICKET_CLOSED_CARD))?;
+    let mut rows = statement.query((
+        projection.workspace(),
+        since,
+        watch::TICKET_CLOSED_CARD,
+        now,
+    ))?;
     while let Some(row) = rows.next()? {
         let Some(slug) = text(row, "slug")?.filter(|slug| projection.task(slug).is_some()) else {
             continue;
@@ -862,10 +830,28 @@ fn read_delivery(db: &Db, projection: &mut Projection<'_>, now: f64) -> Result<(
         let id = row.get("card_id")?;
         if !projection.record_visible(RecordKind::Blocker, id)
             || text(row, "on_slug")?.is_some_and(|target| !projection.owner_visible(target))
-            || (row.get::<_, bool>("ticket_watch")?
-                && !watched_target_readable(db, projection, row)?)
-            || (row.get::<_, bool>("requires_alert")?
-                && !visible_open_failure(db, projection, slug, WAIT_WAKE_FAILED, id)?)
+        {
+            continue;
+        }
+        let outcome = text(row, "outcome")?.and_then(outcome);
+        if row.get::<_, bool>("ticket_watch")? {
+            // The watch stores only a slug. Timestamps cannot fence a closure receipt to
+            // the target incarnation. An exact managed manual clear is about its own card.
+            if outcome != Some(AtlasOutcome::Cleared)
+                || !row.get::<_, bool>("managed_manual_clear")?
+            {
+                continue;
+            }
+            let target = text(row, "watch_target")?;
+            if (target.is_none() && row.get::<_, bool>("watch_has_target")?)
+                || watch::ticket_closed_target(target)
+                    .is_some_and(|target| !projection.owner_visible(&target))
+            {
+                continue;
+            }
+        }
+        if row.get::<_, bool>("requires_alert")?
+            && !visible_open_failure(db, projection, slug, WAIT_WAKE_FAILED, id)?
         {
             continue;
         }
@@ -877,13 +863,7 @@ fn read_delivery(db: &Db, projection: &mut Projection<'_>, now: f64) -> Result<(
             Some("ineligible") => AtlasDelivery::Ineligible,
             _ => continue,
         };
-        annotate_delivery(
-            projection,
-            slug,
-            delivery,
-            text(row, "outcome")?.and_then(outcome),
-            row.get("settled")?,
-        )?;
+        annotate_delivery(projection, slug, delivery, outcome, row.get("settled")?)?;
     }
     let mut statement = db.conn().prepare_cached(HANDOFF_RECEIPTS)?;
     let mut rows = statement.query((projection.workspace(), since, HANDOFF_WAKE_UNCONFIRMED))?;

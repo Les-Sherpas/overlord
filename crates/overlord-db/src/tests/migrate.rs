@@ -6443,15 +6443,41 @@ fn step_153_tracks_recorded_route_changes_and_does_not_mark_legacy_wakes_admitte
 fn queue_check_links() -> Connection {
     let c = two_tickets(153);
     c.execute_batch(
-        "INSERT INTO task_links (link_id, workspace, slug, repo, repo_id, pr, base, state, head, how, seen_ts)
-         VALUES (1, '/w', 'a', 'owner/repo', 7, 10, 'main', 'open', 'head-a', 'manual', 0),
-                (2, '/w', 'b', 'owner/repo', 7, 11, 'main', 'open', 'head-b', 'manual', 0);
+        "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha, state, ordered_ts, updated_ts)
+         VALUES ('/w', 1, 'owner/repo', 'main', 'b', 'Ann', 11, 'head-b', 'preparing', 0, 0);
+         INSERT INTO task_links (link_id, workspace, slug, repo, repo_id, pr, slot_no, base, state, checks_head, how, seen_ts)
+         VALUES (1, '/w', 'a', 'owner/repo', 7, 10, NULL, 'main', 'open', 'head-a', 'manual', 0),
+                (2, '/w', 'b', 'owner/repo', 7, 11, 1, 'main', 'open', 'head-b', 'merge-slot', 0);
          INSERT INTO task_link_trunk_checks (workspace, link_id, kind, sha, name, state, since)
          VALUES ('/w', 1, 'queue', 'candidate', 'build', 'fail', 1),
                 ('/w', 2, 'queue', 'candidate', 'lint', 'fail', 1);",
     )
     .unwrap();
     c
+}
+
+fn prove_queue_check(c: &Connection, link_id: i64) {
+    c.execute(
+        "INSERT INTO task_link_queue_observations
+            (workspace, link_id, incarnation, lane_revision, repo, repo_id, pr, slot_no, base, head, candidate)
+         SELECT l.workspace, l.link_id, a.incarnation, r.revision, l.repo, l.repo_id, l.pr, l.slot_no,
+                coalesce(q.base, l.base), coalesce(q.head_sha, l.checks_head), 'candidate'
+           FROM task_links l JOIN ticket_assignments a USING (workspace, slug)
+           JOIN task_link_queue_lane_revisions r USING (link_id)
+           LEFT JOIN merge_slot q USING (workspace, slot_no)
+          WHERE l.link_id = ?1",
+        [link_id],
+    )
+    .unwrap();
+}
+
+fn queue_lane_revision(c: &Connection, link_id: i64) -> i64 {
+    c.query_row(
+        "SELECT revision FROM task_link_queue_lane_revisions WHERE link_id = ?1",
+        [link_id],
+        |r| r.get(0),
+    )
+    .unwrap()
 }
 
 #[test]
@@ -6478,15 +6504,7 @@ fn step_154_invalidates_queue_provenance_on_legacy_writes() {
     let c = queue_check_links();
     migrate(&c, &MIGRATIONS[..154]).unwrap();
 
-    let prove = |link_id: i64| {
-        c.execute(
-            "INSERT INTO task_link_queue_observations (workspace, link_id, incarnation, repo, repo_id, pr, base, head, candidate)
-             SELECT l.workspace, l.link_id, a.incarnation, l.repo, l.repo_id, l.pr, l.base, l.head, 'candidate'
-               FROM task_links l JOIN ticket_assignments a USING (workspace, slug) WHERE l.link_id = ?1",
-            [link_id],
-        )
-        .unwrap();
-    };
+    let prove = |link_id| prove_queue_check(&c, link_id);
     let proven = || {
         rows_of(
             &c,
@@ -6546,6 +6564,115 @@ fn step_154_invalidates_queue_provenance_on_legacy_writes() {
     )
     .unwrap();
     assert!(proven().is_empty(), "both sides of a moved queue check");
+}
+
+#[test]
+fn step_154_an_old_queue_proof_cannot_become_current_after_lane_aba() {
+    let c = queue_check_links();
+    migrate(&c, &MIGRATIONS[..154]).unwrap();
+
+    for (link_id, changes) in [
+        (
+            1,
+            [
+                "UPDATE task_links SET base='release' WHERE link_id=1",
+                "UPDATE task_links SET base='main' WHERE link_id=1",
+                "UPDATE task_links SET checks_head='head-next' WHERE link_id=1",
+                "UPDATE task_links SET checks_head='head-a' WHERE link_id=1",
+                "UPDATE task_links SET state='closed' WHERE link_id=1",
+                "UPDATE task_links SET state='open' WHERE link_id=1",
+            ],
+        ),
+        (
+            2,
+            [
+                "UPDATE merge_slot SET base='release' WHERE workspace='/w' AND slot_no=1",
+                "UPDATE merge_slot SET base='main' WHERE workspace='/w' AND slot_no=1",
+                "UPDATE merge_slot SET head_sha='head-next' WHERE workspace='/w' AND slot_no=1",
+                "UPDATE merge_slot SET head_sha='head-b' WHERE workspace='/w' AND slot_no=1",
+                "UPDATE merge_slot SET state='cancelled' WHERE workspace='/w' AND slot_no=1",
+                "UPDATE merge_slot SET state='preparing' WHERE workspace='/w' AND slot_no=1",
+            ],
+        ),
+    ] {
+        prove_queue_check(&c, link_id);
+        let original = queue_lane_revision(&c, link_id);
+        let mut previous = original;
+        for change in changes {
+            c.execute_batch(change).unwrap();
+            let current = queue_lane_revision(&c, link_id);
+            assert!(
+                current > previous,
+                "{change} must replace the lane revision"
+            );
+            previous = current;
+        }
+        let stored_proof: i64 = c
+            .query_row(
+                "SELECT lane_revision FROM task_link_queue_observations WHERE link_id = ?1",
+                [link_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            stored_proof, original,
+            "the receipt keeps its original revision"
+        );
+        assert_ne!(
+            stored_proof, previous,
+            "restoring the lane cannot revive the receipt"
+        );
+    }
+}
+
+#[test]
+fn step_154_only_replaces_tokens_for_affected_queue_lanes() {
+    let c = queue_check_links();
+    migrate(&c, &MIGRATIONS[..154]).unwrap();
+    let standalone = queue_lane_revision(&c, 1);
+    let slotted = queue_lane_revision(&c, 2);
+
+    c.execute_batch(
+        "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/other', 0, 0);
+         INSERT INTO subjects (workspace, slug, created_ts) VALUES ('/other', 'b', 0);
+         INSERT INTO task_links (link_id, workspace, slug, repo, repo_id, pr, slot_no, state, how, seen_ts)
+         VALUES (3, '/other', 'b', 'owner/repo', 7, 11, 1, 'open', 'merge-slot', 0);",
+    )
+    .unwrap();
+    let other = queue_lane_revision(&c, 3);
+
+    c.execute_batch(
+        "UPDATE task_links SET base=base, checks_head=checks_head, state='merged', seen_ts=1, merge_sha='merge-b';
+         UPDATE merge_slot SET base=base, head_sha=head_sha, state='ready', updated_ts=1;
+         UPDATE merge_slot SET state='called';
+         UPDATE merge_slot SET state='merged';
+         INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, state, ordered_ts, updated_ts)
+         VALUES ('/w', 2, 'owner/repo', 'main', 'b', 'Ann', 'ordered', 0, 0);
+         UPDATE merge_slot SET base='release' WHERE workspace='/w' AND slot_no=2;
+         DELETE FROM merge_slot WHERE workspace='/w' AND slot_no=2;",
+    )
+    .unwrap();
+    assert_eq!(queue_lane_revision(&c, 1), standalone);
+    assert_eq!(queue_lane_revision(&c, 2), slotted);
+    assert_eq!(queue_lane_revision(&c, 3), other);
+
+    c.execute_batch(
+        "INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha, state, ordered_ts, updated_ts)
+         VALUES ('/other', 1, 'owner/repo', 'main', 'b', 'Ann', 11, 'head-b', 'preparing', 0, 0);",
+    )
+    .unwrap();
+    let attached = queue_lane_revision(&c, 3);
+    assert!(attached > other);
+
+    c.execute_batch("DELETE FROM merge_slot WHERE workspace='/other' AND slot_no=1")
+        .unwrap();
+    assert!(queue_lane_revision(&c, 3) > attached);
+    assert_eq!(
+        queue_lane_revision(&c, 2),
+        slotted,
+        "slot numbers are scoped to a workspace"
+    );
+    assert_eq!(queue_lane_revision(&c, 1), standalone);
 }
 
 #[test]

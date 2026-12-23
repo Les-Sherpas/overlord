@@ -824,12 +824,7 @@ fn requeue_removes_only_the_current_lanes_ref_and_keeps_legacy_queue_checks() {
     let before = legacy_queue(&db);
 
     for (base, head) in [("release", HEAD), ("main", OTHER_HEAD)] {
-        observe_queue(
-            &db,
-            &link,
-            base,
-            QueueObservation::Superseded { head, recent: None },
-        );
+        observe_queue(&db, &link, base, QueueObservation::Superseded { head });
         assert_eq!(
             queue_ref(&db),
             QUEUE,
@@ -841,10 +836,7 @@ fn requeue_removes_only_the_current_lanes_ref_and_keeps_legacy_queue_checks() {
         &db,
         &link,
         "main",
-        QueueObservation::Superseded {
-            head: HEAD,
-            recent: Some(candidate(HEAD, QUEUE, &pending)),
-        },
+        QueueObservation::Superseded { head: HEAD },
     );
     assert!(queue_ref(&db).is_null());
     assert_eq!(legacy_queue(&db), before);
@@ -855,10 +847,7 @@ fn requeue_removes_only_the_current_lanes_ref_and_keeps_legacy_queue_checks() {
         &db,
         &link,
         "main",
-        QueueObservation::Superseded {
-            head: HEAD,
-            recent: Some(candidate(HEAD, QUEUE, &finished)),
-        },
+        QueueObservation::LegacyTerminal(candidate(HEAD, QUEUE, &finished)),
     );
     assert!(queue_ref(&db).is_null());
     assert_eq!(legacy_queue(&db).checks[0].state, CheckState::Pass);
@@ -890,14 +879,98 @@ fn requeue_cannot_revive_a_previous_candidate_on_a_push_back_to_its_head() {
         &db,
         &queue_owner(&db),
         "main",
-        QueueObservation::Superseded {
-            head: OTHER_HEAD,
-            recent: None,
-        },
+        QueueObservation::Superseded { head: OTHER_HEAD },
     );
     move_head(HEAD);
     assert!(queue_ref(&db).is_null());
     assert_eq!(legacy_queue(&db).sha, QUEUE);
+}
+
+#[test]
+fn queue_lane_round_trips_do_not_restore_a_receipt_or_authorize_an_in_flight_result() {
+    let db = slotted_queue();
+    let pending = [queue_check(CheckState::Pending)];
+    let before = queue_owner(&db);
+    observe_queue(
+        &db,
+        &before,
+        "main",
+        QueueObservation::Live(candidate(HEAD, QUEUE, &pending)),
+    );
+    assert_eq!(queue_ref(&db), QUEUE);
+
+    for base in ["release", "main"] {
+        db.conn()
+            .execute(
+                "UPDATE merge_slot SET base=?2 WHERE workspace=?1 AND slot_no=1",
+                (KEY, base),
+            )
+            .unwrap();
+    }
+    assert!(queue_ref(&db).is_null());
+    assert!(
+        task_link_checks::legacy_queue_candidate(&db, KEY, &before)
+            .unwrap()
+            .is_none()
+    );
+    observe_queue(
+        &db,
+        &before,
+        "main",
+        QueueObservation::Live(candidate(HEAD, MERGE, &pending)),
+    );
+    assert!(queue_ref(&db).is_null());
+    assert_eq!(legacy_queue(&db).sha, QUEUE);
+    observe_queue(
+        &db,
+        &queue_owner(&db),
+        "main",
+        QueueObservation::Live(candidate(HEAD, MERGE, &pending)),
+    );
+    assert_eq!(queue_ref(&db), MERGE);
+}
+
+#[test]
+fn old_base_terminal_candidate_finishes_legacy_bar_without_proving_the_new_lane() {
+    let db = slotted_queue();
+    let pending = [queue_check(CheckState::Pending)];
+    let passed = [queue_check(CheckState::Pass)];
+    observe_queue(
+        &db,
+        &queue_owner(&db),
+        "main",
+        QueueObservation::Live(candidate(HEAD, QUEUE, &pending)),
+    );
+    db.conn()
+        .execute(
+            "UPDATE merge_slot SET base='release' WHERE workspace=?1 AND slot_no=1",
+            [KEY],
+        )
+        .unwrap();
+    let retargeted = queue_owner(&db);
+    assert_eq!(
+        task_link_checks::legacy_queue_candidate(&db, KEY, &retargeted)
+            .unwrap()
+            .as_deref(),
+        Some(QUEUE)
+    );
+
+    for sha in [MERGE, QUEUE] {
+        observe_queue(
+            &db,
+            &retargeted,
+            "main",
+            QueueObservation::LegacyTerminal(candidate(HEAD, sha, &passed)),
+        );
+        assert_eq!(legacy_queue(&db).sha, QUEUE);
+        assert!(queue_ref(&db).is_null());
+    }
+    assert_eq!(legacy_queue(&db).checks[0].state, CheckState::Pass);
+    assert!(
+        task_link_checks::legacy_queue_candidate(&db, KEY, &retargeted)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]
@@ -1015,8 +1088,9 @@ fn unconfirmed_wake(db: &Db, id: i64, waiter: &str) {
 }
 
 #[test]
-fn failed_wakes_preserve_the_snapshot_without_disclosing_a_hidden_ticket_watch_outcome() {
+fn failed_wakes_preserve_the_snapshot_without_disclosing_an_unfenced_ticket_watch_outcome() {
     const WATCH: i64 = 20;
+    const TIMER: i64 = 21;
     let db = world();
     task(&db, "waiting", Some("Worker"), false, OLDER);
     task(&db, "visible-prerequisite", None, false, OLDER);
@@ -1052,6 +1126,10 @@ fn failed_wakes_preserve_the_snapshot_without_disclosing_a_hidden_ticket_watch_o
     .unwrap();
     assert!(blockers::clear(&db, KEY, WATCH, "overlord", "held", NOW).unwrap());
     unconfirmed_wake(&db, WATCH, "waiting");
+
+    row(&db, TIMER, "waiting", "timeout", "10m");
+    assert!(blockers::clear(&db, KEY, TIMER, "overlord", "elapsed", NOW).unwrap());
+    unconfirmed_wake(&db, TIMER, "waiting");
     blockers::sync_wait_wake_failures(&db, KEY, NOW).unwrap();
 
     let visible = snapshot(&db, Visibility::OWNER);
@@ -1062,23 +1140,16 @@ fn failed_wakes_preserve_the_snapshot_without_disclosing_a_hidden_ticket_watch_o
             .iter()
             .all(|note| note["delivery"] == "unconfirmed" && note["direction"] == "none")
     );
-    assert!(annotations.iter().any(|note| note["outcome"] == "held"));
+    assert!(annotations.iter().any(|note| note["outcome"].is_null()));
+    assert!(annotations.iter().any(|note| note["outcome"] == "elapsed"));
     assert!(pairs(&visible, false).is_empty());
-
-    let hide_target = Visibility {
-        task: &|slug| slug != "watch-target",
-        ..Visibility::OWNER
-    };
-    let hidden = snapshot(&db, hide_target);
-    assert_eq!(hidden["annotations"].as_array().unwrap().len(), 1);
-    assert_eq!(hidden["annotations"][0]["delivery"], "unconfirmed");
-    assert_ne!(hidden["annotations"][0]["outcome"], "held");
 
     let alert: i64 = db
         .conn()
         .query_row(
-            "SELECT id FROM blockers WHERE workspace=?1 AND name='wait-wake-failed'",
-            [KEY],
+            "SELECT id FROM blockers WHERE workspace=?1 AND name='wait-wake-failed'
+               AND target=CAST(?2 AS TEXT)",
+            (KEY, TIMER),
             |row| row.get(0),
         )
         .unwrap();
@@ -1086,9 +1157,11 @@ fn failed_wakes_preserve_the_snapshot_without_disclosing_a_hidden_ticket_watch_o
         record: &|_, id| id != alert,
         ..Visibility::OWNER
     };
-    assert_eq!(
-        snapshot(&db, hide_alert),
-        hidden,
+    let hidden = snapshot(&db, hide_alert);
+    assert_eq!(hidden["annotations"].as_array().unwrap().len(), 1);
+    assert_eq!(hidden["annotations"][0]["delivery"], "unconfirmed");
+    assert!(
+        hidden["annotations"][0]["outcome"].is_null(),
         "a hidden alert cannot expose its failure receipt"
     );
     assert!(blockers::clear(&db, KEY, alert, "user", "cleared", NOW).unwrap());
@@ -1105,6 +1178,65 @@ fn failed_wakes_preserve_the_snapshot_without_disclosing_a_hidden_ticket_watch_o
         )
         .unwrap();
     assert_eq!(snapshot(&db, Visibility::OWNER)["annotations"], json!([]));
+}
+
+#[test]
+fn a_managed_manual_watch_clear_receipt_does_not_require_target_closure() {
+    const WATCH: i64 = 20;
+    let db = world();
+    task(&db, "waiting", Some("Worker"), false, OLDER);
+    task(&db, "watch-target", None, false, OLDER);
+    row(
+        &db,
+        WATCH,
+        "waiting",
+        "probe:ticket-closed",
+        r#"{"ticket":"watch-target"}"#,
+    );
+    db.conn()
+        .execute(
+            "UPDATE blockers SET tracked_probe_wake=1 WHERE id=?1",
+            [WATCH],
+        )
+        .unwrap();
+
+    let open = snapshot(&db, Visibility::OWNER);
+    let known = keys(&open);
+    assert_eq!(
+        pairs(&open, false),
+        BTreeSet::from([(known["watch-target"], known["waiting"])])
+    );
+    assert!(
+        blockers::clear(
+            &db,
+            KEY,
+            WATCH,
+            "user",
+            "cleared: private manual reason",
+            NOW
+        )
+        .unwrap()
+    );
+    unconfirmed_wake(&db, WATCH, "waiting");
+
+    let cleared = snapshot(&db, Visibility::OWNER);
+    assert!(keys(&cleared).contains_key("watch-target"));
+    assert!(pairs(&cleared, false).is_empty());
+    assert_eq!(cleared["annotations"].as_array().unwrap().len(), 1);
+    assert_eq!(cleared["annotations"][0]["task_key"], known["waiting"]);
+    assert_eq!(cleared["annotations"][0]["delivery"], "unconfirmed");
+    assert_eq!(cleared["annotations"][0]["outcome"], "cleared");
+    assert_eq!(
+        cleared["annotations"][0]["settled_at"],
+        json!(overlord_core::time::iso(Some(NOW)))
+    );
+    assert!(!cleared.to_string().contains("private manual reason"));
+
+    let hide_target = Visibility {
+        task: &|slug| slug != "watch-target",
+        ..Visibility::OWNER
+    };
+    assert_eq!(snapshot(&db, hide_target)["annotations"], json!([]));
 }
 
 #[test]

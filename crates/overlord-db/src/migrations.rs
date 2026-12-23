@@ -1691,7 +1691,7 @@ END;",
     },
     // 153: a send that may have started can invalidate a watchdog sample of its destination, not a successor's.
     &wait_wake_observations,
-    // 154: a Queue sample starts unproven until a fenced collector writes it; any other Queue write invalidates it.
+    // 154: fence Queue samples across lane changes and invalidate provenance on legacy Queue writes.
     &|c: &Connection| c.execute_batch(QUEUE_CHECK_OBSERVATIONS),
 ];
 
@@ -2352,12 +2352,60 @@ const TRUNK_CHECKS: &str = "
         PRIMARY KEY (workspace, link_id, kind, name)
     );";
 
-/// Step 154: Queue provenance is independent of the legacy check rows, which are not evidence of a candidate build.
+/// Step 154: a Queue receipt names the lane revision it observed. Replacing the token rather than storing lane
+/// values alone prevents a receipt or in-flight read from becoming current again when a lane returns to old values.
 const QUEUE_CHECK_OBSERVATIONS: &str = "
+    CREATE TABLE task_link_queue_lane_revisions (
+        revision INTEGER PRIMARY KEY AUTOINCREMENT,
+        link_id INTEGER NOT NULL UNIQUE REFERENCES task_links(link_id) ON DELETE CASCADE ON UPDATE CASCADE
+    );
+    INSERT INTO task_link_queue_lane_revisions (link_id) SELECT link_id FROM task_links;
+    CREATE TRIGGER task_link_queue_lane_insert AFTER INSERT ON task_links BEGIN
+        INSERT INTO task_link_queue_lane_revisions (link_id) VALUES (NEW.link_id);
+    END;
+    CREATE TRIGGER task_link_queue_lane_update
+      AFTER UPDATE OF workspace, slug, repo, repo_id, pr, slot_no, base, checks_head, state ON task_links
+      WHEN (OLD.workspace, OLD.slug, OLD.repo, OLD.repo_id, OLD.pr, OLD.slot_no, OLD.base, OLD.checks_head)
+           IS NOT (NEW.workspace, NEW.slug, NEW.repo, NEW.repo_id, NEW.pr, NEW.slot_no, NEW.base, NEW.checks_head)
+        OR (OLD.state IN ('open','merged')) <> (NEW.state IN ('open','merged'))
+      BEGIN
+        DELETE FROM task_link_queue_lane_revisions WHERE link_id = NEW.link_id;
+        INSERT INTO task_link_queue_lane_revisions (link_id) VALUES (NEW.link_id);
+    END;
+    CREATE TRIGGER task_link_queue_lane_slot_insert AFTER INSERT ON merge_slot BEGIN
+        DELETE FROM task_link_queue_lane_revisions WHERE link_id IN (
+            SELECT link_id FROM task_links WHERE workspace = NEW.workspace AND slot_no = NEW.slot_no
+        );
+        INSERT INTO task_link_queue_lane_revisions (link_id)
+          SELECT link_id FROM task_links WHERE workspace = NEW.workspace AND slot_no = NEW.slot_no;
+    END;
+    CREATE TRIGGER task_link_queue_lane_slot_delete AFTER DELETE ON merge_slot BEGIN
+        DELETE FROM task_link_queue_lane_revisions WHERE link_id IN (
+            SELECT link_id FROM task_links WHERE workspace = OLD.workspace AND slot_no = OLD.slot_no
+        );
+        INSERT INTO task_link_queue_lane_revisions (link_id)
+          SELECT link_id FROM task_links WHERE workspace = OLD.workspace AND slot_no = OLD.slot_no;
+    END;
+    CREATE TRIGGER task_link_queue_lane_slot_update
+      AFTER UPDATE OF workspace, slot_no, repo, slug, pr, base, head_sha, state ON merge_slot
+      WHEN (OLD.workspace, OLD.slot_no, OLD.repo, OLD.slug, OLD.pr, OLD.base, OLD.head_sha)
+           IS NOT (NEW.workspace, NEW.slot_no, NEW.repo, NEW.slug, NEW.pr, NEW.base, NEW.head_sha)
+        OR (OLD.state IN ('preparing','ready','called','merged')) <>
+           (NEW.state IN ('preparing','ready','called','merged'))
+      BEGIN
+        DELETE FROM task_link_queue_lane_revisions WHERE link_id IN (
+            SELECT link_id FROM task_links WHERE (workspace = OLD.workspace AND slot_no = OLD.slot_no)
+               OR (workspace = NEW.workspace AND slot_no = NEW.slot_no)
+        );
+        INSERT INTO task_link_queue_lane_revisions (link_id)
+          SELECT link_id FROM task_links WHERE (workspace = OLD.workspace AND slot_no = OLD.slot_no)
+             OR (workspace = NEW.workspace AND slot_no = NEW.slot_no);
+    END;
     CREATE TABLE task_link_queue_observations (
         workspace TEXT NOT NULL,
         link_id INTEGER PRIMARY KEY REFERENCES task_links(link_id) ON DELETE CASCADE,
         incarnation INTEGER NOT NULL REFERENCES ticket_assignments(incarnation) ON DELETE CASCADE,
+        lane_revision INTEGER NOT NULL,
         repo TEXT NOT NULL,
         repo_id INTEGER NOT NULL CHECK (repo_id > 0),
         pr INTEGER NOT NULL,

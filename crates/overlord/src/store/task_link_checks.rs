@@ -345,6 +345,7 @@ pub(crate) struct QueueLink {
     slot_head: Option<String>,
     state: String,
     slot_state: Option<String>,
+    lane_revision: i64,
 }
 
 impl QueueLink {
@@ -387,6 +388,7 @@ impl QueueLink {
             slot_head: r.get(6)?,
             state: r.get(7)?,
             slot_state: r.get(8)?,
+            lane_revision: r.get(9)?,
         })
     }
 }
@@ -394,8 +396,9 @@ impl QueueLink {
 const QUEUE_LINKS_SQL: &str = "SELECT p.link_id,a.incarnation,p.repo_id,p.slot_no,
             CASE WHEN p.slot_no IS NULL THEN NULLIF(p.base,'')
                  ELSE NULLIF(q.base,'') END AS base,
-            p.checks_head,q.head_sha,p.state,q.state,p.repo,p.pr
+            p.checks_head,q.head_sha,p.state,q.state,v.revision,p.repo,p.pr
        FROM task_links p JOIN ticket_assignments a ON a.workspace=p.workspace AND a.slug=p.slug
+       JOIN task_link_queue_lane_revisions v ON v.link_id=p.link_id
        LEFT JOIN merge_slot q ON q.workspace=p.workspace AND q.slot_no=p.slot_no
              AND q.slug=p.slug AND lower(q.repo)=p.repo AND q.pr=p.pr
       WHERE p.workspace=?1 AND p.pr IS NOT NULL AND p.state IN ('open','merged','closed')";
@@ -419,11 +422,30 @@ pub(crate) fn queue_links(
     let mut links = HashMap::<_, HashMap<_, _>>::new();
     while let Some(row) = rows.next()? {
         links
-            .entry(row.get(9)?)
+            .entry(row.get(10)?)
             .or_default()
-            .insert(row.get(10)?, QueueLink::from_row(row)?);
+            .insert(row.get(11)?, QueueLink::from_row(row)?);
     }
     Ok(links)
+}
+
+/// The exact legacy candidate still owing a verdict. The writer will recheck ownership and the SHA after fetching it.
+pub(crate) fn legacy_queue_candidate(
+    db: &Db,
+    workspace: &str,
+    link: &QueueLink,
+) -> Result<Option<String>, Error> {
+    let mut statement = db.conn().prepare_cached(
+        "SELECT min(c.sha) FROM task_link_trunk_checks c JOIN task_link_queue_lane_revisions v
+            ON v.link_id=c.link_id AND v.revision=?3
+          WHERE c.workspace=?1 AND c.link_id=?2 AND c.kind='queue'
+          HAVING min(c.sha)=max(c.sha) AND max(c.state='pending')",
+    )?;
+    Ok(statement
+        .query_row(params![workspace, link.id, link.lane_revision], |r| {
+            r.get(0)
+        })
+        .optional()?)
 }
 
 /// Candidate checks reported for a PR's exact head.
@@ -451,10 +473,11 @@ impl QueueCandidate<'_> {
 pub(crate) enum QueueObservation<'a> {
     Live(QueueCandidate<'a>),
     Recent(QueueCandidate<'a>),
-    /// A newer live attempt has no usable build. A recent build can only settle its existing legacy rows.
+    /// A former base can report a terminal verdict only for the already-stored legacy SHA.
+    LegacyTerminal(QueueCandidate<'a>),
+    /// The newest attempt has no usable build. An older build can only settle its existing legacy rows.
     Superseded {
         head: &'a str,
-        recent: Option<QueueCandidate<'a>>,
     },
 }
 
@@ -473,7 +496,10 @@ pub(crate) fn record_queue(
     observation: QueueObservation<'_>,
     now: f64,
 ) -> Result<(), Error> {
-    if base.is_empty() || link.base().is_some_and(|known| known != base) {
+    if base.is_empty()
+        || (link.base().is_some_and(|known| known != base)
+            && !matches!(observation, QueueObservation::LegacyTerminal(_)))
+    {
         return Ok(());
     }
     db.atomically(|| -> Result<(), Error> {
@@ -487,8 +513,10 @@ pub(crate) fn record_queue(
                 c
             }
             QueueObservation::Live(_) => return Ok(()),
-            QueueObservation::Recent(c) => return settle_queue(db, workspace, link, base, c, now),
-            QueueObservation::Superseded { head, recent } => {
+            QueueObservation::Recent(c) | QueueObservation::LegacyTerminal(c) => {
+                return settle_queue(db, workspace, link, base, c, now);
+            }
+            QueueObservation::Superseded { head } => {
                 if link.has_exact_lane(base, head) {
                     // This lane has no current candidate. Remove even a receipt for its prior head so
                     // a later push back to that head cannot revive it without a fresh provider observation.
@@ -499,10 +527,7 @@ pub(crate) fn record_queue(
                         params![workspace, link.id, link.incarnation, repo, link.repo_id, pr, link.slot_no, base],
                     )?;
                 }
-                return match recent {
-                    Some(c) => settle_queue(db, workspace, link, base, c, now),
-                    None => Ok(()),
-                };
+                return Ok(());
             }
         };
         if !observed.valid_for(link) {
@@ -521,14 +546,15 @@ pub(crate) fn record_queue(
                 && link.has_exact_lane(base, head)
                 && link.atlas_eligible()
         });
-        let params = params![workspace, link.id, link.incarnation, repo, verified_repo, pr, link.slot_no, base, head, candidate];
+        let params = params![workspace, link.id, link.incarnation, repo, verified_repo, pr, link.slot_no, base, head, candidate, link.lane_revision];
         if verified_repo.is_some() {
             db.conn().execute(
                 "DELETE FROM task_link_trunk_checks
                   WHERE workspace=?1 AND link_id=?2 AND kind='queue' AND NOT EXISTS (
                      SELECT 1 FROM task_link_queue_observations
                       WHERE workspace=?1 AND link_id=?2 AND incarnation=?3 AND repo=lower(?4)
-                        AND repo_id=?5 AND pr=?6 AND slot_no IS ?7 AND base=?8 AND head=?9 AND candidate=?10)",
+                        AND repo_id=?5 AND pr=?6 AND slot_no IS ?7 AND base=?8 AND head=?9 AND candidate=?10
+                        AND lane_revision=?11)",
                 params,
             )?;
         }
@@ -536,11 +562,12 @@ pub(crate) fn record_queue(
         if verified_repo.is_some() && !checks.is_empty() {
             db.conn().execute(
                 "INSERT INTO task_link_queue_observations
-                    (workspace,link_id,incarnation,repo,repo_id,pr,slot_no,base,head,candidate)
-                 VALUES (?1,?2,?3,lower(?4),?5,?6,?7,?8,?9,?10)
+                    (workspace,link_id,incarnation,repo,repo_id,pr,slot_no,base,head,candidate,lane_revision)
+                 VALUES (?1,?2,?3,lower(?4),?5,?6,?7,?8,?9,?10,?11)
                  ON CONFLICT (link_id) DO UPDATE SET
                     workspace=excluded.workspace,incarnation=excluded.incarnation,repo=excluded.repo,repo_id=excluded.repo_id,
-                    pr=excluded.pr,slot_no=excluded.slot_no,base=excluded.base,head=excluded.head,candidate=excluded.candidate",
+                    pr=excluded.pr,slot_no=excluded.slot_no,base=excluded.base,head=excluded.head,
+                    candidate=excluded.candidate,lane_revision=excluded.lane_revision",
                 params,
             )?;
         }
@@ -570,7 +597,7 @@ fn settle_queue(
     let stored: bool = db.conn().query_row(
         "SELECT EXISTS (SELECT 1 FROM task_link_trunk_checks
                   WHERE workspace=?1 AND link_id=?2 AND kind='queue'
-                  GROUP BY link_id HAVING min(sha)=?3 AND max(sha)=?3)
+                  GROUP BY link_id HAVING min(sha)=?3 AND max(sha)=?3 AND max(state='pending'))
             AND NOT EXISTS (SELECT 1 FROM task_link_queue_observations
                   WHERE workspace=?1 AND link_id=?2 AND (candidate<>?3 OR base<>?4 OR head<>?5))",
         params![workspace, link.id, observed.candidate, base, observed.head],

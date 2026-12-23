@@ -51,7 +51,8 @@ use crate::github_app::daemon::{DaemonGithub, GhAuth};
 use crate::sha::short;
 use crate::store::stored::stored_text;
 use crate::store::task_link_checks::{
-    QueueCandidate, QueueObservation, TrunkCiKind, queue_links, record_queue,
+    QueueCandidate, QueueObservation, TrunkCiKind, legacy_queue_candidate, queue_links,
+    record_queue,
 };
 use crate::swarm::Swarm;
 
@@ -921,7 +922,7 @@ pub fn queue_builds_watched(db: &Db, key: &str, now: f64) -> Result<bool, Error>
 }
 
 /// Read workspace `key`'s écluse queues once and record candidate checks as each link's `queue` trunk CI.
-/// A live attempt supersedes an earlier build, even before the live attempt has its own candidate.
+/// A newer attempt supersedes an earlier build, even when it leaves the queue without a candidate.
 /// The checks are every check run GitHub shows on the candidate (the `mq/**` build's
 /// jobs, the unit the branch CI counts too), plus each of écluse's required checks GitHub does not show yet
 /// ([`candidate_reads`]). A queue écluse could not be read leaves every row as it was, and is logged.
@@ -958,20 +959,56 @@ pub async fn record_queue_builds(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now
         let Some(link) = links.get(&repo).and_then(|ours| ours.get(&pr)) else {
             continue;
         };
-        // A retarget can leave builds on two bases. Fetch checks only for the recorded base, or for the only build
-        // if the legacy link does not name a base. Atlas itself requires that base to be proven.
-        let selected = if let Some(base) = link.base() {
-            attempts.get_key_value(base)
+        let current = current_attempt(&attempts, link.base());
+        if let Some((base, QueueAttempt::Superseded { head, .. })) = current {
+            let invalidated = record_queue(
+                &s.db(),
+                key,
+                (&repo, pr),
+                link,
+                base,
+                QueueObservation::Superseded { head },
+                now,
+            );
+            if let Err(e) = invalidated {
+                tracing::warn!(
+                    "overlordd: slots {key}: écluse queue build of {repo}#{pr}: {}",
+                    e.message()
+                );
+                continue;
+            }
+        }
+        let (base, build, fresh) = if let Some((
+            base,
+            attempt @ (QueueAttempt::Live(build) | QueueAttempt::Recent(build)),
+        )) = current
+        {
+            (base, build, Some(attempt))
         } else {
-            let mut built = attempts
-                .iter()
-                .filter(|(_, attempt)| attempt.build().is_some());
-            built.next().filter(|_| built.next().is_none())
+            // A retarget can leave a build on another base. Read it only to finish the exact
+            // legacy build we already track, and never in addition to a current candidate.
+            if (link.base().is_none() && current.is_none())
+                || !attempts.values().any(|attempt| attempt.build().is_some())
+            {
+                continue;
+            }
+            let candidate = match legacy_queue_candidate(&s.db(), key, link) {
+                Ok(Some(candidate)) => candidate,
+                Ok(None) => continue,
+                Err(e) => {
+                    tracing::warn!(
+                        "overlordd: slots {key}: écluse queue build of {repo}#{pr}: legacy candidate: {}",
+                        e.message()
+                    );
+                    continue;
+                }
+            };
+            let Some((base, build)) = legacy_attempt(&attempts, current, &candidate) else {
+                continue;
+            };
+            (base, build, None)
         };
-        let Some((&base, &attempt)) = selected else {
-            continue;
-        };
-        let (reads, repo_id) = if let Some(build) = attempt.build() {
+        let (reads, repo_id) = {
             if !auths.contains_key(&repo) {
                 let auth = match repo_auth(&s.db, exec, &s.github, key, &repo).await {
                     Ok(auth) => Some(auth),
@@ -1011,18 +1048,12 @@ pub async fn record_queue_builds(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now
                 None => (Vec::new(), None),
             };
             (candidate_reads(on_github, &build), repo_id)
-        } else {
-            (Vec::new(), None)
         };
-        let recorded = record_queue(
-            &s.db(),
-            key,
-            (&repo, pr),
-            link,
-            base,
-            attempt.observation(repo_id, &reads),
-            now,
-        );
+        let observation = match fresh {
+            Some(attempt) => attempt.observation(repo_id, &reads),
+            None => QueueObservation::LegacyTerminal(build.candidate(repo_id, &reads)),
+        };
+        let recorded = record_queue(&s.db(), key, (&repo, pr), link, base, observation, now);
         if let Err(e) = recorded {
             tracing::warn!(
                 "overlordd: slots {key}: écluse queue build of {repo}#{pr}: {}",
@@ -1064,6 +1095,17 @@ struct QueueBuild<'a> {
     started: Option<f64>,
 }
 
+impl<'a> QueueBuild<'a> {
+    fn candidate(self, repo_id: Option<i64>, checks: &'a [CheckRead]) -> QueueCandidate<'a> {
+        QueueCandidate {
+            head: self.head,
+            candidate: self.candidate,
+            repo_id,
+            checks,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum QueueAttempt<'a> {
     Live(QueueBuild<'a>),
@@ -1083,27 +1125,55 @@ impl<'a> QueueAttempt<'a> {
     }
 
     fn observation(self, repo_id: Option<i64>, checks: &'a [CheckRead]) -> QueueObservation<'a> {
-        let candidate = |build: QueueBuild<'a>| QueueCandidate {
-            head: build.head,
-            candidate: build.candidate,
-            repo_id,
-            checks,
-        };
+        let candidate = |build: QueueBuild<'a>| build.candidate(repo_id, checks);
         match self {
             Self::Live(build) => QueueObservation::Live(candidate(build)),
             Self::Recent(build) => QueueObservation::Recent(candidate(build)),
-            Self::Superseded { head, recent } => QueueObservation::Superseded {
-                head,
-                recent: recent.map(candidate),
-            },
+            Self::Superseded { head, .. } => QueueObservation::Superseded { head },
         }
     }
 }
 
-type QueueAttempts<'a> = BTreeMap<(String, u64), BTreeMap<&'a str, QueueAttempt<'a>>>;
+type AttemptsByBase<'a> = BTreeMap<&'a str, QueueAttempt<'a>>;
+type QueueAttempts<'a> = BTreeMap<(String, u64), AttemptsByBase<'a>>;
 
-/// Each PR's latest attempt per exact queue base. Live takes precedence, even before it has a build.
-/// Keep the latest recent build as a possible legacy settlement when a live attempt has no usable candidate.
+fn current_attempt<'a>(
+    attempts: &AttemptsByBase<'a>,
+    base: Option<&str>,
+) -> Option<(&'a str, QueueAttempt<'a>)> {
+    let (&base, &attempt) = if let Some(base) = base {
+        attempts.get_key_value(base)?
+    } else {
+        // Preserve the legacy read for a link without a recorded base only when unambiguous.
+        let mut built = attempts
+            .iter()
+            .filter(|(_, attempt)| attempt.build().is_some());
+        built.next().filter(|_| built.next().is_none())?
+    };
+    Some((base, attempt))
+}
+
+/// Prefer the current base's superseded build if it matches; otherwise find one exact stored SHA.
+fn legacy_attempt<'a>(
+    attempts: &AttemptsByBase<'a>,
+    current: Option<(&'a str, QueueAttempt<'a>)>,
+    candidate: &str,
+) -> Option<(&'a str, QueueBuild<'a>)> {
+    let matching = |(base, attempt): (&'a str, QueueAttempt<'a>)| {
+        let build = attempt
+            .build()
+            .filter(|build| build.candidate == candidate)?;
+        Some((base, build))
+    };
+    current.and_then(matching).or_else(|| {
+        attempts
+            .iter()
+            .find_map(|(&base, &attempt)| matching((base, attempt)))
+    })
+}
+
+/// Each PR's latest attempt per exact base, including attempts that ended without a usable build.
+/// A live entry supersedes all recent entries. Keep the last usable recent build only for legacy settlement.
 fn queue_attempts(queues: &[EcluseQueue]) -> QueueAttempts<'_> {
     let mut latest = QueueAttempts::new();
     for q in queues {
@@ -1113,25 +1183,25 @@ fn queue_attempts(queues: &[EcluseQueue]) -> QueueAttempts<'_> {
             let build = own_build(e)?;
             Some((b.carries.as_slice(), build))
         });
-        // `recent` is newest first: walk oldest first so the latest finished build overwrites earlier ones.
-        for entry in q.recent.iter().rev() {
-            if let Some(build) = entry_build(q.mode, carrying, entry) {
-                latest
-                    .entry((q.repo.to_lowercase(), entry.pr))
-                    .or_default()
-                    .insert(q.base.as_str(), QueueAttempt::Recent(build));
-            }
-        }
-        for entry in &q.entries {
+        // `recent` is newest first. Process all of it oldest first, then the live entries.
+        let ordered = q
+            .recent
+            .iter()
+            .rev()
+            .map(|entry| (entry, false))
+            .chain(q.entries.iter().map(|entry| (entry, true)));
+        for (entry, live) in ordered {
             let base = q.base.as_str();
             let attempts = latest.entry((q.repo.to_lowercase(), entry.pr)).or_default();
             let attempt = match entry_build(q.mode, carrying, entry) {
-                Some(build) => QueueAttempt::Live(build),
+                Some(build) if live => QueueAttempt::Live(build),
+                Some(build) => QueueAttempt::Recent(build),
                 None => QueueAttempt::Superseded {
                     head: &entry.head_sha,
-                    recent: match attempts.get(base) {
-                        Some(QueueAttempt::Recent(build)) => Some(*build),
-                        _ => None,
+                    recent: match attempts.get(base).copied() {
+                        Some(QueueAttempt::Recent(build)) => Some(build),
+                        Some(QueueAttempt::Superseded { recent, .. }) => recent,
+                        Some(QueueAttempt::Live(_)) | None => None,
                     },
                 },
             };
@@ -1314,6 +1384,70 @@ mod tests {
             .unwrap();
         assert_eq!(one["main"].build().unwrap().candidate, candidate_sha(1));
         assert_eq!(one["release"].build().unwrap().candidate, candidate_sha(2));
+    }
+
+    #[test]
+    fn latest_buildless_recent_supersedes_older_build_until_a_live_attempt() {
+        let mut latest = entry(1, "ejected", "none");
+        latest["head_sha"] = json!("dequeued-head");
+        latest["candidate"] = Value::Null;
+        let mut q: EcluseQueue = serde_json::from_value(queue(
+            json!({}),
+            vec![],
+            vec![latest, entry(1, "ejected", "failure")],
+        ))
+        .unwrap();
+        let pr = ("les-sherpas/overlord".to_owned(), 1);
+        let attempts = queue_attempts(std::slice::from_ref(&q));
+        assert!(matches!(
+            current_attempt(&attempts[&pr], Some("main")),
+            Some(("main", QueueAttempt::Superseded { head: "dequeued-head", recent: Some(build) }))
+                if build.candidate == candidate_sha(1)
+        ));
+
+        let mut live: EcluseEntry =
+            serde_json::from_value(entry(1, "building", "pending")).unwrap();
+        live.candidate = Some(candidate_sha(2));
+        q.entries.push(live);
+        let attempts = queue_attempts(std::slice::from_ref(&q));
+        assert!(matches!(
+            current_attempt(&attempts[&pr], Some("main")),
+            Some(("main", QueueAttempt::Live(build))) if build.candidate == candidate_sha(2)
+        ));
+    }
+
+    #[test]
+    fn retargeted_buildless_attempt_can_only_settle_matching_stored_candidate() {
+        let old: EcluseQueue = serde_json::from_value(queue(
+            json!({}),
+            vec![],
+            vec![entry(1, "ejected", "failure")],
+        ))
+        .unwrap();
+        let mut earlier = entry(1, "ejected", "failure");
+        earlier["candidate"] = json!(candidate_sha(2));
+        let current: EcluseQueue = serde_json::from_value(queue(
+            json!({"base": "release"}),
+            vec![entry(1, "queued", "none")],
+            vec![earlier],
+        ))
+        .unwrap();
+        let queues = [old, current];
+        let attempts = queue_attempts(&queues);
+        let by_base = &attempts[&("les-sherpas/overlord".to_owned(), 1)];
+        let current = current_attempt(by_base, Some("release"));
+        assert!(matches!(
+            current,
+            Some(("release", QueueAttempt::Superseded { .. }))
+        ));
+        let selected_base = |current, candidate: &str| {
+            legacy_attempt(by_base, current, candidate).map(|(base, _)| base)
+        };
+        assert_eq!(selected_base(current, &candidate_sha(1)), Some("main"));
+        assert_eq!(selected_base(current, &candidate_sha(2)), Some("release"));
+        assert_eq!(selected_base(current, &candidate_sha(3)), None);
+        let current = current_attempt(by_base, Some("third-branch"));
+        assert_eq!(selected_base(current, &candidate_sha(1)), Some("main"));
     }
 
     #[test]

@@ -1048,7 +1048,7 @@ async fn delivery_reports_a_long_manual_reason_as_typed_cleared_only() {
 }
 
 #[tokio::test]
-async fn a_ticket_watch_receipt_does_not_follow_its_target_slug_after_deletion() {
+async fn an_unfenced_ticket_watch_receipt_stays_hidden_after_backdated_slug_reuse() {
     let w = World::new();
     w.ticket("waiter", "Invented waiter", Some("Ann"), None);
     w.ticket("target", "Original prerequisite", None, None);
@@ -1072,7 +1072,21 @@ async fn a_ticket_watch_receipt_does_not_follow_its_target_slug_after_deletion()
         raised,
     )
     .unwrap();
+    let open = w.snapshot(KEY).await;
+    let (target, binding) = binding_for(&open, id);
+    assert_eq!(target, key(&open, "target"));
+    assert_eq!(binding["kind"], "ticket_closed_watch");
+    assert_eq!(binding["phase"], "watching");
+
     tickets::close(&w.db, KEY, "target", "user", "invented close", T0 + 4.0).unwrap();
+    let closed = w.snapshot(KEY).await;
+    assert_eq!(closed["relationships"], json!([]));
+    let [unsettled] = list(&closed, "annotations") else {
+        panic!("expected the unresolved watch boundary: {closed}");
+    };
+    assert_eq!(unsettled["reason"], "target_closed_unsettled");
+    assert_eq!(unsettled["read_ref"]["id"], format!("B{id}"));
+
     assert!(blockers::clear(&w.db, KEY, id, "overlord", "held", cleared).unwrap());
     w.db.conn()
         .execute(
@@ -1085,21 +1099,17 @@ async fn a_ticket_watch_receipt_does_not_follow_its_target_slug_after_deletion()
         .unwrap();
     blockers::sync_wait_wake_failures(&w.db, KEY, T0 + 8.0).unwrap();
 
-    let sample = w.snapshot(KEY).await;
-    let [receipt] = list(&sample, "annotations") else {
-        panic!("expected the original target's receipt: {sample}");
-    };
-    assert_eq!(receipt["task_key"], key(&sample, "waiter"));
-    assert_eq!(receipt["delivery"], "unconfirmed");
-    assert_eq!(receipt["outcome"], "held");
+    let settled = w.snapshot(KEY).await;
+    assert_eq!(settled["relationships"], json!([]));
+    assert_eq!(settled["annotations"], json!([]));
 
     seed_ticket(&w.db, OTHER, "target", "Different workspace", None, None);
     tickets::close(&w.db, OTHER, "target", "user", "invented close", T0 + 4.0).unwrap();
     tickets::remove(&w.db, KEY, "target").unwrap();
     assert_eq!(w.snapshot(KEY).await["annotations"], json!([]));
 
-    // The replacement is created after declaration, even if its recorded close falls inside
-    // the old hold's interval. Neither an open nor a closed replacement can revive the receipt.
+    // The replacement is actually created after deletion, but a clock rollback places
+    // both timestamps inside the old reader's apparent proof: created < raised < closed < cleared.
     tickets::add(
         &w.db,
         KEY,
@@ -1108,33 +1118,14 @@ async fn a_ticket_watch_receipt_does_not_follow_its_target_slug_after_deletion()
             title: "Replacement prerequisite",
             ..NewTicket::default()
         },
-        T0 + 3.0,
+        T0 + 1.0,
     )
     .unwrap();
     assert_eq!(w.snapshot(KEY).await["annotations"], json!([]));
-    tickets::close(&w.db, KEY, "target", "user", "invented close", T0 + 4.0).unwrap();
-    assert_eq!(w.snapshot(KEY).await["annotations"], json!([]));
-
-    // A tie or inverted clock record cannot establish the target either.
-    for (created, closed) in [
-        (raised, T0 + 4.0),
-        (T0, raised - 1.0),
-        (T0, raised),
-        (T0, cleared),
-        (T0, cleared + 1.0),
-    ] {
-        w.db.conn()
-            .execute(
-                "UPDATE subjects SET created_ts=?2, closed_ts=?3 WHERE workspace=?1 AND slug='target'",
-                (KEY, created, closed),
-            )
-            .unwrap();
-        assert_eq!(
-            w.snapshot(KEY).await["annotations"],
-            json!([]),
-            "created {created}, closed {closed}"
-        );
-    }
+    tickets::close(&w.db, KEY, "target", "user", "invented close", T0 + 5.0).unwrap();
+    let replaced = w.snapshot(KEY).await;
+    assert_eq!(replaced["annotations"], json!([]));
+    assert_eq!(replaced["relationships"], json!([]));
 }
 
 #[tokio::test]
@@ -1162,6 +1153,53 @@ async fn a_rejected_condition_receipt_exposes_the_typed_outcome_not_the_review_r
     assert_eq!(receipt["delivery"], "pending");
     assert_eq!(receipt["outcome"], "rejected");
     assert!(!reply.text.contains(PROSE_CANARY));
+    w.db.conn()
+        .execute(
+            "UPDATE task_link_wakes SET state='claimed' WHERE card_id=?1",
+            [id],
+        )
+        .unwrap();
+    assert_eq!(
+        w.snapshot(KEY).await["annotations"][0]["delivery"],
+        "pending"
+    );
+
+    for (active, deadline, terminal) in [
+        ("pending", NOW, "expired"),
+        ("claimed", NOW - 1.0, "unconfirmed"),
+    ] {
+        w.db.conn()
+            .execute(
+                "UPDATE task_link_wakes SET state=?2, deadline=?3, terminal_ts=NULL, text=?4
+                   WHERE card_id=?1",
+                (id, active, deadline, PROSE_CANARY),
+            )
+            .unwrap();
+        assert_eq!(
+            w.snapshot(KEY).await["annotations"],
+            json!([]),
+            "{active} past its lease must not report delivery or synthesize a terminal state"
+        );
+
+        w.db.conn()
+            .execute(
+                "UPDATE task_link_wakes SET state=?2, deadline=NULL, terminal_ts=?3, text=NULL
+                   WHERE card_id=?1",
+                (id, terminal, NOW),
+            )
+            .unwrap();
+        blockers::sync_wait_wake_failures(&w.db, KEY, NOW).unwrap();
+        let recorded = w.snapshot(KEY).await;
+        let [receipt] = list(&recorded, "annotations") else {
+            panic!("expected the writer's recorded terminal receipt: {recorded}");
+        };
+        assert_eq!(receipt["delivery"], terminal);
+        assert_eq!(receipt["outcome"], "rejected");
+        assert_eq!(
+            receipt["settled_at"],
+            json!(overlord_core::time::iso(Some(T0 + 1.0)))
+        );
+    }
 }
 
 // Store writers used above are deliberately not called thousands of times. The cap cases need many real, distinct
@@ -1325,8 +1363,9 @@ fn domain_rows(db: &Db) -> String {
             (SELECT json_group_array(json_array(id, kind, ts, data)) FROM ticket_history),
             (SELECT json_group_array(json_array(card_id, state, terminal_ts)) FROM task_link_wakes),
             (SELECT json_group_array(json_array(id, state, answered_ts, handoff_epoch)) FROM asks),
-            (SELECT json_group_array(json_array(link_id, incarnation, repo, repo_id, pr, slot_no, base, head, candidate))
+            (SELECT json_group_array(json_array(link_id, incarnation, repo, repo_id, pr, slot_no, base, head, candidate, lane_revision))
                FROM task_link_queue_observations),
+            (SELECT json_group_array(json_array(link_id, revision)) FROM task_link_queue_lane_revisions),
             (SELECT count(*) FROM unconfirmed_handoff_wakes))", [], |row| row.get(0),
     ).unwrap()
 }

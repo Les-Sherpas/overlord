@@ -72,6 +72,7 @@ fn exact_link(
              CASE WHEN p.state IN ('open','merged')
                   THEN (SELECT o.candidate FROM task_link_queue_observations o
                       JOIN ticket_assignments a ON a.workspace=p.workspace AND a.slug=p.slug
+                      JOIN task_link_queue_lane_revisions v ON v.link_id=p.link_id AND v.revision=o.lane_revision
                      WHERE o.workspace=p.workspace AND o.link_id=p.link_id
                        AND o.incarnation=a.incarnation AND o.repo=p.repo
                        AND o.repo_id=p.repo_id AND o.pr=p.pr AND o.slot_no IS p.slot_no
