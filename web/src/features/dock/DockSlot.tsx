@@ -8,8 +8,8 @@ import { useReducedMotion } from "@/lib/motion";
  * The right dock's place beside any page. Travelling, it floats over the list's
  * right edge and slides (240 ms in, 150 ms out, `--ease-move`), a transform the compositor draws alone; at rest it
  * docks and the list narrows once. Narrowing a 150-row table frame by frame cost 50 to 80 ms a frame, so the list
- * never moves with it. A panel open at the page's first draw starts docked. Readers dock immediately so their
- * live controls never slide out from under a press, even if a reader takes over a dock already sliding in.
+ * never moves with it. A panel open at the page's first draw starts docked. Readers dock immediately and fade in place
+ * so their controls never slide out from under a press, even if a reader takes over a dock already sliding in.
  */
 export function DockSlot({
   children,
@@ -24,6 +24,8 @@ export function DockSlot({
   const present = useIsPresent();
   const firstDraw = useContext(PresenceContext)?.initial === false;
   const [docked, setDocked] = useState(firstDraw || stationary);
+  // A reader can be the column's first draw after an automatic fold; AnimatePresence skips that entry.
+  const [fadeOnMount] = useState(stationary);
   const x = useMotionValue<number | string>(0);
   const reduced = useReducedMotion();
   useLayoutEffect(() => {
@@ -40,6 +42,7 @@ export function DockSlot({
         present && (docked || stationary)
           ? "relative"
           : "absolute inset-y-0 right-0 z-float shadow-lg",
+        fadeOnMount && "animate-in duration-(--motion-duration) ease-out fade-in-0",
         className,
       )}
       exit={{

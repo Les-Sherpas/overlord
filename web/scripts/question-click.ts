@@ -10,12 +10,13 @@ const SEND = '[data-question="export-cap"] button[type="submit"]';
 const DISMISS = '[data-question="export-cap"] button[type="button"]';
 const DONE = '[data-question="unlock-vault"] [data-reader-primary]';
 const SHEET = '[data-slot="sheet-content"]';
+const COLUMN = "div:has(> aside[data-dock])";
 const TAB = '[role="tabpanel"]';
 const READER = '[data-surface="reader"]';
 const ITEM = "div:has(> section[aria-labelledby])";
 
 type Arrival = JSHandle<{
-  read: () => {
+  read: (duringPress?: boolean) => {
     bounds: number[];
     button: Element;
     x: number;
@@ -24,28 +25,29 @@ type Arrival = JSHandle<{
     height: number;
   } | null;
   first: () => number[] | null;
-  pinned: () => { fade: Element | null; animations: Animation[] } | null;
+  pinned: () => { fade: Element; animations: Animation[] } | null;
 }>;
 
 /** Start before the trigger: a locator first seen after the entrance could miss the entire slide. */
-function observeArrival(
-  page: Page,
-  selector: string,
-  fadeSelector: string | null,
-): Promise<Arrival> {
+function observeArrival(page: Page, selector: string, fadeSelector: string): Promise<Arrival> {
   return page.evaluateHandle(
     ({ selector, fadeSelector }) => {
-      const read = () => {
+      const read = (duringPress = false) => {
         const button = document.querySelector(selector);
         if (button === null) {
           return null;
         }
         const { x, y, width, height } = button.getBoundingClientRect();
-        const bounds = [x, y, width, height].map((n) => Math.round(n * 100) / 100);
+        // Event-time capture can see the atom's exact 1px press feedback, even at the release.
+        const nudged =
+          duringPress &&
+          button.classList.contains("active:not-aria-[haspopup]:translate-y-px") &&
+          getComputedStyle(button).translate === "0px 1px";
+        const bounds = [x, nudged ? y - 1 : y, width, height].map((n) => Math.round(n * 100) / 100);
         return { bounds, button, x, y, width, height };
       };
       let first: number[] | null = null;
-      let pinned: { fade: Element | null; animations: Animation[] } | null = null;
+      let pinned: { fade: Element; animations: Animation[] } | null = null;
       const pin = (fade: Element) => {
         const animations = fade.getAnimations().filter((a) => a.playState === "running");
         if (animations.length === 0) {
@@ -70,10 +72,6 @@ function observeArrival(
         }
         first = seen.bounds;
         observer.disconnect();
-        if (fadeSelector === null) {
-          pinned = { fade: null, animations: [] };
-          return;
-        }
         const fade = seen.button.closest(fadeSelector);
         if (fade === null) {
           throw new Error(`expected ${fadeSelector} around the arriving action`);
@@ -87,8 +85,8 @@ function observeArrival(
   );
 }
 
-async function clickIncoming(page: Page, arrival: Arrival) {
-  const sample = await page.waitForFunction(
+function sampleIncoming(page: Page, arrival: Arrival) {
+  return page.waitForFunction(
     ({ read, pinned }) => {
       const target = read();
       const phase = pinned();
@@ -99,38 +97,49 @@ async function clickIncoming(page: Page, arrival: Arrival) {
       const hitX = x + width * 0.83;
       const hitY = y + height * 0.83;
       const inFade = () => {
-        if (phase.fade === null) {
-          return button.closest('[data-slot="sheet-content"]') === null;
-        }
         const opacity = Number(getComputedStyle(phase.fade).opacity);
         return opacity >= 0.28 && opacity < 1;
       };
       if (!inFade() || !button.contains(document.elementFromPoint(hitX, hitY))) {
         return null;
       }
-      let pressed = false;
+      let down: number[] | null = null;
+      let up: number[] | null = null;
       button.addEventListener(
         "pointerdown",
         (event) => {
-          pressed = event.isTrusted && inFade();
+          if (event.isTrusted && inFade()) {
+            down = read(true)?.bounds ?? null;
+          }
         },
         { once: true },
       );
-      return { bounds, hitX, hitY, pressed: () => pressed };
+      button.addEventListener(
+        "pointerup",
+        (event) => {
+          if (event.isTrusted) {
+            up = read(true)?.bounds ?? null;
+          }
+        },
+        { once: true },
+      );
+      return { bounds, hitX, hitY, down: () => down, up: () => up };
     },
     arrival,
     { timeout: TIMEOUT },
   );
+}
+
+async function clickIncoming(page: Page, arrival: Arrival) {
+  const sample = await sampleIncoming(page, arrival);
   const press = await sample.evaluate(
     (seen) => seen && { bounds: seen.bounds, x: seen.hitX, y: seen.hitY },
   );
   assert(press !== null);
   await page.mouse.move(press.x, press.y);
   await page.mouse.down();
-  assert(
-    await sample.evaluate((seen) => seen?.pressed()),
-    "pointerdown must reach the incoming action",
-  );
+  const down = await sample.evaluate((seen) => seen?.down());
+  assert(down != null, "trusted pointerdown must reach the action during its fade");
   await arrival.evaluate(({ pinned }) => {
     for (const animation of pinned()?.animations ?? []) {
       animation.play();
@@ -141,8 +150,12 @@ async function clickIncoming(page: Page, arrival: Arrival) {
   const firstBounds = await arrival.evaluate(({ first }) => first());
   assert(firstBounds !== null, "must have sampled the action as it mounted");
   await page.mouse.up();
+  const up = await sample.evaluate((seen) => seen?.up());
+  assert(up != null, "trusted pointerup must reach the same action");
   assert.deepEqual(firstBounds, settledBounds, "the hit target moved after entering");
-  assert.deepEqual(press.bounds, settledBounds, "the hit target moved between press and release");
+  assert.deepEqual(press.bounds, settledBounds, "the hit target moved before the press");
+  assert.deepEqual(down, settledBounds, "the hit target moved at pointerdown");
+  assert.deepEqual(up, settledBounds, "the hit target moved at pointerup");
 }
 
 async function settledHitBounds(page: Page, arrival: Arrival) {
@@ -152,7 +165,7 @@ async function settledHitBounds(page: Page, arrival: Arrival) {
       if (rail?.getAnimations().some((animation) => animation.playState === "running")) {
         return null;
       }
-      const target = read();
+      const target = read(true);
       if (target === null) {
         return null;
       }
@@ -166,18 +179,10 @@ async function settledHitBounds(page: Page, arrival: Arrival) {
           return null;
         }
       }
-      const { button, bounds } = target;
-      if (button.getAnimations().some((animation) => animation.playState === "running")) {
+      if (target.button.getAnimations().some((animation) => animation.playState === "running")) {
         return null;
       }
-      // Only normalize the Button atom's settled :active offset, never the incoming button's CSS.
-      const nudged =
-        button.matches(":active") &&
-        button.classList.contains("active:not-aria-[haspopup]:translate-y-px") &&
-        getComputedStyle(button).translate === "0px 1px";
-      return nudged
-        ? bounds.map((n, axis) => (axis === 1 ? Math.round((n - 1) * 100) / 100 : n))
-        : bounds;
+      return target.bounds;
     },
     arrival,
     { timeout: TIMEOUT },
@@ -216,7 +221,7 @@ try {
       ["Dismiss…", DISMISS],
     ] as const) {
       await runStory(width, "open-value-reader", async (page) => {
-        const arrival = await observeArrival(page, selector, width === 375 ? SHEET : null);
+        const arrival = await observeArrival(page, selector, width === 375 ? SHEET : COLUMN);
         await page.getByRole("button", { name: "Open value question" }).click();
         await clickIncoming(page, arrival);
         const undo = page.getByRole("button", { exact: true, name: "Undo" });
