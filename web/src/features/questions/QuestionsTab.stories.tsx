@@ -12,7 +12,8 @@ import { useDockReaders } from "@/features/dock/DockProvider";
 import { FloatingWork } from "@/features/notify/WorkSlot";
 import { ShellLayout } from "@/features/shell/ShellLayout";
 import { DOCK_API, STORY_PROJECT, withDock } from "../../../.storybook/dock";
-import { BREW, MERGE, manyAsks, questionAsk, TAB_ASKS, VALUE_Q } from "./fixtures";
+import { BREW, DONE_Q, MERGE, manyAsks, questionAsk, TAB_ASKS, VALUE_Q } from "./fixtures";
+import { QuestionsButton } from "./QuestionsButton";
 import { QuestionsTab } from "./QuestionsTab";
 
 /** The tab opened at `item`'s reader, or at the list: what the head's ? button and a row's link do. */
@@ -74,32 +75,46 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-const VALUE_SNAPSHOT = snapshotOf({ ...fixture, asks: [questionAsk(VALUE_Q, 41)] });
+function readerHost(direct: boolean): Story {
+  const value = questionAsk(VALUE_Q, 41);
+  const asks = direct
+    ? [value]
+    : [value, questionAsk(DONE_Q, 42, { created: new Date().toISOString() })];
+  const snapshot = snapshotOf({ ...fixture, asks });
+  return {
+    parameters: {
+      api: world(asks, []),
+      dock: { folded: direct },
+      host: "dock",
+      layout: "fullscreen",
+      seed: (client: QueryClient) =>
+        client.setQueryData(snapshotQuery(STORY_PROJECT).queryKey, snapshot),
+    },
+    render: function ValueReaderHost() {
+      const readers = useDockReaders();
+      return (
+        <>
+          <ShellLayout rail={<Sidebar collapsible="icon" />}>
+            {direct ? (
+              <Button onClick={() => readers.open("questions", askEntryId(value.id))}>
+                Open value question
+              </Button>
+            ) : (
+              <QuestionsButton />
+            )}
+          </ShellLayout>
+          <FloatingWork />
+        </>
+      );
+    },
+  };
+}
 
-/** The production shell opening straight to a loaded value question from outside the dock. */
-export const OpenValueReader: Story = {
-  parameters: {
-    api: world(VALUE_SNAPSHOT.asks, []),
-    dock: { folded: true },
-    host: "dock",
-    layout: "fullscreen",
-    seed: (client: QueryClient) =>
-      client.setQueryData(snapshotQuery(STORY_PROJECT).queryKey, VALUE_SNAPSHOT),
-  },
-  render: function ValueReaderHost() {
-    const readers = useDockReaders();
-    return (
-      <>
-        <ShellLayout rail={<Sidebar collapsible="icon" />}>
-          <Button onClick={() => readers.open("questions", askEntryId(41))}>
-            Open value question
-          </Button>
-        </ShellLayout>
-        <FloatingWork />
-      </>
-    );
-  },
-};
+/** The production shell opening straight to a loaded value question from outside a folded dock. */
+export const OpenValueReader: Story = readerHost(true);
+
+/** Switches the open Dashboard dock to Questions, then opens and answers two loaded questions in order. */
+export const OpenReaderFromList: Story = readerHost(false);
 
 /** Asks, the main session's first, then approvals: a fresh go or short choice is answered in its row, the rest opens. */
 export const List: Story = {};
