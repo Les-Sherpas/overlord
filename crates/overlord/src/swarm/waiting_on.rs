@@ -83,9 +83,16 @@ pub struct WaitingOn {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub card: Option<Box<BlockerJson>>,
-    /// The exact pull request to watch when this CI wait comes from the slot rather than the newest task link.
+    /// The exact attached head to watch when this wait doesn't come from the newest task link.
     #[serde(skip)]
-    pub(crate) ci_target: Option<String>,
+    pub(crate) attached_ci: Option<AttachedCi>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct AttachedCi {
+    pub url: String,
+    pub slot_no: i64,
+    pub head: String,
 }
 
 fn fact(kind: WaitingKind, text: String, detail: String) -> WaitingOn {
@@ -95,7 +102,7 @@ fn fact(kind: WaitingKind, text: String, detail: String) -> WaitingOn {
         detail,
         ticket: None,
         card: None,
-        ci_target: None,
+        attached_ci: None,
     }
 }
 
@@ -214,7 +221,9 @@ fn open_records(db: &Db, key: &str) -> Result<OpenRecords, Error> {
     }
     let mut cards = HashMap::new();
     for c in open_cards(db, key)? {
-        cards.entry(c.slug.clone()).or_insert(c);
+        if !crate::idleness::records::attached_ci_wait_superseded(db, key, &c)? {
+            cards.entry(c.slug.clone()).or_insert(c);
+        }
     }
     Ok((deps, cards))
 }
@@ -383,7 +392,7 @@ fn waiting_fact_of_ticket(
         .map(|slot| merge_fact(db, key, slot, ci.as_ref(), facts, now))
         .transpose()?;
     Ok(match (slot_wait, row.pr, row.pr_checks) {
-        (Some(wait), _, _) if wait.ci_target.is_some() => wait,
+        (Some(wait), _, _) if wait.attached_ci.is_some() => wait,
         (_, Some(pr), Some(PrChecks::Fail)) => fact(
             WaitingKind::CiFailing,
             format!("CI failing · #{pr}"),
@@ -473,7 +482,7 @@ impl<'t> SessionQueues<'t> {
             ),
             ticket: Some(head.slug.clone()),
             card: None,
-            ci_target: None,
+            attached_ci: None,
         })
     }
 }
@@ -576,7 +585,11 @@ fn merge_fact(
             detail.push('.');
         }
         return Ok(WaitingOn {
-            ci_target: Some(format!("https://github.com/{}/pull/{n}", slot.repo)),
+            attached_ci: Some(AttachedCi {
+                url: format!("https://github.com/{}/pull/{n}", slot.repo),
+                slot_no: slot.slot_no,
+                head: slot.head_sha.clone(),
+            }),
             ..fact(WaitingKind::CiRunning, format!("CI running · {pr}"), detail)
         });
     }
@@ -725,7 +738,7 @@ fn turn_fact(slot: &Slot, pr: &str, facts: &Facts) -> WaitingOn {
             ),
             ticket: Some(o.slug.clone()),
             card: None,
-            ci_target: None,
+            attached_ci: None,
         };
     }
     fact(
@@ -1215,7 +1228,10 @@ mod tests {
         checks(&db, "i", 10, Some(CheckState::Pending));
         let wait = of(&db, "i");
         assert_eq!(
-            (wait.kind, wait.ci_target.as_deref()),
+            (
+                wait.kind,
+                wait.attached_ci.as_ref().map(|ci| ci.url.as_str())
+            ),
             (
                 WaitingKind::CiRunning,
                 Some("https://github.com/acme/app/pull/10")

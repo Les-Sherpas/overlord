@@ -207,14 +207,21 @@ async fn tell_one(
         }
         Lane::Land => {}
     }
-    let Some(told_ts) = notice_since_review_reset(&s.db(), &t, TOLD)? else {
+    let (generation, told_ts) = {
+        let db = s.db();
+        (
+            review_generation(&db, &t)?,
+            notice_since_review_reset(&db, &t, TOLD)?,
+        )
+    };
+    let Some(told_ts) = told_ts else {
         let body = format!(
             "slot {} ({}) is ready to call: {why}. Call it (`merge_call` with `slot`: {slot_no}).",
             t.label(),
             t.name()
         );
         if tell(s, &t, &body, "callable").await {
-            event(&s.db(), key, slot_no, now, TOLD, &t.head_sha)?;
+            record_delivered(&s.db(), &t, generation, TOLD, now)?;
         }
         return Ok(false);
     };
@@ -232,7 +239,7 @@ async fn tell_one(
             minutes(idle)
         );
         if tell(s, &t, &body, "uncalled").await {
-            event(&s.db(), key, slot_no, now, NUDGED, &t.head_sha)?;
+            record_delivered(&s.db(), &t, generation, NUDGED, now)?;
         }
     }
     Ok(false)
@@ -334,6 +341,29 @@ fn approval_already_asked(db: &Db, slot: &Slot) -> Result<bool, Error> {
     Ok(notice_since_review_reset(db, slot, ASKED)?.is_some())
 }
 
+fn review_generation(db: &Db, slot: &Slot) -> Result<Option<i64>, Error> {
+    Ok(db.conn().query_row(
+        "SELECT MAX(id) FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3",
+        params![slot.workspace, slot.slot_no, OWNER_REVIEW_REQUIRED],
+        |r| r.get(0),
+    )?)
+}
+
+fn record_delivered(
+    db: &Db,
+    slot: &Slot,
+    generation: Option<i64>,
+    kind: &str,
+    now: f64,
+) -> Result<(), Error> {
+    db.atomically(|| {
+        if review_generation(db, slot)? == generation {
+            event(db, &slot.workspace, slot.slot_no, now, kind, &slot.head_sha)?;
+        }
+        Ok(())
+    })
+}
+
 fn notice_since_review_reset(db: &Db, slot: &Slot, kind: &str) -> Result<Option<f64>, Error> {
     Ok(db.conn().query_row(
         "SELECT MIN(a.ts) FROM merge_event a
@@ -407,10 +437,11 @@ fn base_freed_ts(db: &Db, key: &str, slot: &Slot) -> Result<Option<f64>, Error> 
     Ok(db.conn().query_row(
         &format!(
             "SELECT MAX(e.ts) FROM merge_event e JOIN merge_slot s ON s.workspace=e.workspace AND s.slot_no=e.slot_no
-             WHERE e.workspace=?1 AND s.repo=lower(?2) AND s.base=?3 AND s.called_ts IS NOT NULL
-             AND e.kind IN ({kinds})"
+             WHERE e.workspace=?1 AND s.repo=lower(?2) AND s.base=?3
+               AND ((s.called_ts IS NOT NULL AND e.kind IN ({kinds}))
+                     OR (e.kind=?4 AND e.detail LIKE 'called:%'))"
         ),
-        params![key, slot.repo, slot.base],
+        params![key, slot.repo, slot.base, OWNER_REVIEW_REQUIRED],
         |r| r.get::<_, Option<f64>>(0),
     )?)
 }

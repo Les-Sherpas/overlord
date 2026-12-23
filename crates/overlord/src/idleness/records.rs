@@ -80,10 +80,14 @@ pub fn covered(
         }
         None => false,
     };
-    let cards = blockers::open_of(db, key, slug)?
-        .iter()
-        .filter(|c| matches!(c.kind, BlockerKind::Wait | BlockerKind::Parked))
-        .count();
+    let mut cards = 0;
+    for card in blockers::open_of(db, key, slug)? {
+        if matches!(card.kind, BlockerKind::Wait | BlockerKind::Parked)
+            && !attached_ci_wait_superseded(db, key, &card)?
+        {
+            cards += 1;
+        }
+    }
     let derived = waiting_on_one(db, key, slug, now)?.is_some_and(|w| {
         matches!(
             w.kind,
@@ -106,6 +110,35 @@ pub fn covered(
         merge_closes: crate::config::stored::auto_close(db, key)?
             && !needs_handoff_close(db, key, slug)?,
     })
+}
+
+/// An automatically derived CI card for an attached head holds only while that same slot/head is current.
+pub(crate) fn attached_ci_wait_superseded(
+    db: &Db,
+    key: &str,
+    card: &BlockerRow,
+) -> Result<bool, Error> {
+    if card.kind != BlockerKind::Wait
+        || card.name != "pr-checks-done"
+        || card.raised_by != crate::notice::OVERLORD
+    {
+        return Ok(false);
+    }
+    let Some((slot_no, head)) = card
+        .detail
+        .as_deref()
+        .and_then(|d| d.split_once(':'))
+        .and_then(|(no, head)| Some((no.parse::<i64>().ok()?, head)))
+    else {
+        return Ok(false);
+    };
+    Ok(db.conn().query_row(
+        "SELECT NOT EXISTS(SELECT 1 FROM merge_slot WHERE workspace=?1 AND slot_no=?2 AND head_sha=?3)
+             OR EXISTS(SELECT 1 FROM task_links WHERE workspace=?1 AND slot_no=?2
+                         AND pr IS NOT NULL AND checks_head<>?3)",
+        (key, slot_no, head),
+        |row| row.get(0),
+    )?)
 }
 
 /// A terminal probe with a tracked wake; only its exact holder assignment can inherit the stop or wake.

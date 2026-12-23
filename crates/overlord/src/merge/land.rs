@@ -735,6 +735,28 @@ async fn land(
     }
 }
 
+async fn dispatch_for_call<T: Send + 'static>(
+    s: &Swarm,
+    slot: &Slot,
+    request: impl FnOnce(&str, &str) -> T + Send + 'static,
+) -> Result<Option<T>, Error> {
+    let (db, repo, head) = (Arc::clone(&s.db), slot.repo.clone(), slot.head_sha.clone());
+    let (workspace, slot_no, called_ts) = (slot.workspace.clone(), slot.slot_no, slot.called_ts);
+    tokio::task::spawn_blocking(move || -> Result<_, Error> {
+        // Check at dispatch, after the blocking pool starts this work. A SHA match at GitHub cannot see
+        // a local review that revoked this call. Do not hold the store lock across the remote request.
+        {
+            let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !is_current_call(&db, &workspace, slot_no, &head, called_ts)? {
+                return Ok(None);
+            }
+        }
+        Ok(Some(request(&repo, &head)))
+    })
+    .await
+    .map_err(Error::internal)?
+}
+
 async fn update(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -743,12 +765,14 @@ async fn update(
     auth: GhAuth,
     now: f64,
 ) -> Result<(), Error> {
-    let (reader, repo, head) = (Arc::clone(exec), slot.repo.clone(), slot.head_sha.clone());
-    let asked = tokio::task::spawn_blocking(move || {
-        update_branch(reader.as_ref(), auth.env(), &repo, pr, &head)
+    let reader = Arc::clone(exec);
+    let Some(asked) = dispatch_for_call(s, slot, move |repo, head| {
+        update_branch(reader.as_ref(), auth.env(), repo, pr, head)
     })
-    .await
-    .map_err(Error::internal)?;
+    .await?
+    else {
+        return Ok(());
+    };
     super::gh_rest::forget_pulls(s.github.ledger(), &slot.repo);
     match asked {
         Asked::Done(_) => {
@@ -859,35 +883,22 @@ async fn merge(
         auth
     };
     let merged_as = auth.who().to_owned();
-    let (reader, db, repo, head) = (
-        Arc::clone(exec),
-        Arc::clone(&s.db),
-        slot.repo.clone(),
-        slot.head_sha.clone(),
-    );
-    let (workspace, slot_no, called_ts) = (slot.workspace.clone(), slot.slot_no, slot.called_ts);
-    let asked = tokio::task::spawn_blocking(move || -> Result<_, Error> {
-        // Check at dispatch, after the blocking pool starts this work. A SHA match at GitHub cannot see
-        // a local review that revoked this call. Do not hold the store lock across the remote request.
-        {
-            let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !is_current_call(&db, &workspace, slot_no, &head, called_ts)? {
-                return Ok(None);
-            }
-        }
-        Ok(Some(merge_pr(
+    let reader = Arc::clone(exec);
+    let Some(asked) = dispatch_for_call(s, slot, move |repo, head| {
+        merge_pr(
             reader.as_ref(),
             auth.env(),
-            &repo,
+            repo,
             pr,
-            &head,
+            head,
             method,
             message.as_ref(),
-        )))
+        )
     })
-    .await
-    .map_err(Error::internal)??;
-    let Some(asked) = asked else { return Ok(()) };
+    .await?
+    else {
+        return Ok(());
+    };
     super::gh_rest::forget_pulls(s.github.ledger(), &slot.repo);
     match asked {
         Asked::Done(sha) => {

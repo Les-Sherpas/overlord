@@ -30,7 +30,9 @@ use crate::idleness::cases::{Case, parse_datetime, parse_window};
 use crate::idleness::local_jobs::{self, JobsVerdict, LocalJobs};
 use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::{self, ChecksVerdict, RunStatus};
-use crate::idleness::records::{WaitSettlement, covered, open_broken, settle_wait};
+use crate::idleness::records::{
+    WaitSettlement, attached_ci_wait_superseded, covered, open_broken, settle_wait,
+};
 use crate::idleness::wake;
 use crate::merge::attach::repo_auth;
 use crate::node::link::Links;
@@ -743,16 +745,19 @@ fn raise_derived(s: &Swarm, key: &str, all: &[Ticket], now: f64) -> Result<(), E
             continue;
         }
         // A merge card is about the one pull request its ticket's newest slot holds.
-        let target = if case == Case::PrMerged {
-            crate::merge::slots::live_slots(&db, key)?
+        let (target, detail) = if case == Case::PrMerged {
+            let target = crate::merge::slots::live_slots(&db, key)?
                 .into_iter()
                 .filter(|m| m.slug == slug && m.pr.is_some())
                 .max_by(|a, b| a.ordered_ts.total_cmp(&b.ordered_ts))
                 .and_then(|m| {
                     m.pr.map(|n| format!("https://github.com/{}/pull/{n}", m.repo))
-                })
+                });
+            (target, None)
+        } else if let Some(ci) = wait.attached_ci {
+            (Some(ci.url), Some(format!("{}:{}", ci.slot_no, ci.head)))
         } else {
-            wait.ci_target
+            (None, None)
         };
         let prose = if wait.detail.is_empty() {
             &wait.text
@@ -768,7 +773,7 @@ fn raise_derived(s: &Swarm, key: &str, all: &[Ticket], now: f64) -> Result<(), E
                 name: &name,
                 target: target.as_deref(),
                 prose,
-                detail: None,
+                detail: detail.as_deref(),
                 owner: None,
                 raised_by: "overlord",
                 next_ts: None,
@@ -1111,6 +1116,19 @@ async fn settle_card(
     let Some(evaluated) = blockers::wait_generation(&s.db(), key, &card.slug)? else {
         return Ok(());
     };
+    if attached_ci_wait_superseded(&s.db(), key, card)? {
+        settle_with_notice(
+            s,
+            key,
+            card,
+            &evaluated,
+            "head-moved",
+            Some("The attached head changed. Check the new head's CI and owner review."),
+            now,
+        )
+        .await?;
+        return Ok(());
+    }
     let (facts, polled_network) = if let Some(pr) = known {
         (
             CaseFacts {
@@ -2586,6 +2604,74 @@ mod tests {
         assert!(
             !covered(T0 + 3.0).declared(),
             "finished CI must not cover a stop"
+        );
+    }
+
+    #[tokio::test]
+    async fn moving_the_attached_head_ends_its_old_ci_wait_before_the_new_review() {
+        use crate::merge::ci::{record_ci, rollup_of};
+        use crate::tests::slot_support::{ReadySlot, ready_slot};
+
+        const SHA: &str = "1111111111111111111111111111111111111111";
+        let fx = Fixture::new();
+        let slot = ready_slot(
+            &fx.db(),
+            KEY,
+            &ReadySlot {
+                repo: "o/r",
+                base: "main",
+                pr: 10,
+                slug: "a",
+                session: "Ann",
+                head: SHA,
+            },
+            T0,
+        );
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE merge_slot SET state='preparing' WHERE workspace=?1 AND slot_no=?2",
+                params![KEY, slot.slot_no],
+            )
+            .unwrap();
+        record_ci(
+            &fx.db(),
+            KEY,
+            slot.slot_no,
+            SHA,
+            &rollup_of(&[], &["test"]),
+            T0,
+        )
+        .unwrap();
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 1.0).await;
+        let open = blockers::open_of(&fx.db(), KEY, "a").unwrap();
+        let [card] = open.as_slice() else {
+            panic!("expected one CI card: {open:?}")
+        };
+        assert_eq!(card.name, "pr-checks-done");
+        let wait_id = card.id;
+
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE merge_slot SET state='preparing', head_sha='2222222222222222222222222222222222222222'
+                  WHERE workspace=?1 AND slot_no=?2",
+                params![KEY, slot.slot_no],
+            )
+            .unwrap();
+        let stop = covered(&fx.db(), KEY, "a", Some("Ann"), T0 + 2.0).unwrap();
+        assert!(!stop.declared(), "{stop:?}");
+        let wait = crate::swarm::waiting_on::waiting_on_one(&fx.db(), KEY, "a", T0 + 2.0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(wait.kind, WaitingKind::MergeNeedsReview);
+        round(&fx, &ops, &mut memory, T0 + 2.0).await;
+        assert_eq!(row(&fx, wait_id).outcome.as_deref(), Some("head-moved"));
+        assert!(
+            fx.sent()
+                .iter()
+                .any(|(_, text)| text.contains("The attached head changed"))
         );
     }
 

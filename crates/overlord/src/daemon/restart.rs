@@ -92,7 +92,7 @@ pub(crate) fn retire_daemon_reviews(db: &Db, now: f64) -> Result<(), Error> {
              VALUES (?1, ?2, ?3, ?4, ?5)",
         )?;
         for (workspace, slot_no, state, head, note) in &slots {
-            let mut reason = format!("{head} {state} → preparing: daemon PR reviews retired");
+            let mut reason = format!("{state}: {head} → preparing: daemon PR reviews retired");
             if let Some(note) = note.as_deref().filter(|note| !note.is_empty()) {
                 reason.push_str("; previous note: ");
                 reason.push_str(note);
@@ -426,11 +426,11 @@ mod tests {
             ),
             [
                 "1:called:a",
-                "1:owner-review-required:a called → preparing: daemon PR reviews retired; previous note: old land note",
+                "1:owner-review-required:called: a → preparing: daemon PR reviews retired; previous note: old land note",
                 "2:approved:b",
                 "2:ecluse-labelled:b queue",
-                "2:owner-review-required:b ready → preparing: daemon PR reviews retired",
-                "3:owner-review-required:c ready → preparing: daemon PR reviews retired",
+                "2:owner-review-required:ready: b → preparing: daemon PR reviews retired",
+                "3:owner-review-required:ready: c → preparing: daemon PR reviews retired",
             ]
         );
         assert_eq!(
