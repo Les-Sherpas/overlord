@@ -482,9 +482,49 @@ async fn a_thirty_minute_pass_lapses_and_a_revoked_one_ends_at_once() {
 }
 
 #[tokio::test]
+async fn private_restore_store_refusals_remain_visible_without_allow_controls() {
+    let t = T::new();
+    let id = t.rule_card("session-host-reach", "session-host.json");
+
+    let snapshot = t.snapshot().await;
+    let card = &snapshot["blockers"][0];
+    assert_eq!(card["id"], format!("B{id}"));
+    assert_eq!(card["kind"], "rule");
+    assert_eq!(card["clears"]["kind"], "moved-on");
+    assert_eq!(card.get("rule"), Some(&Value::Null));
+}
+
+#[tokio::test]
+async fn private_restore_store_refusals_reject_every_allow_scope() {
+    use overlord_core::guard::Rule;
+
+    use crate::guard::rule_grants::{live, switched_on};
+
+    let t = T::new();
+    let id = t.rule_card("session-host-reach", "session-host.json");
+    let path = format!("/blockers/{id}/allow?{P}");
+
+    for scope in ["once", "minutes", "session", "forever"] {
+        let refused = t.as_user(&path, &json!({ "scope": scope })).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::CONFLICT,
+            "{scope}: {}",
+            refused.text
+        );
+        assert!(live(&t.db, KEY, None, NOW).unwrap().is_empty(), "{scope}");
+        assert!(
+            switched_on(&t.db, KEY, Rule::SessionHostReach).unwrap(),
+            "{scope}"
+        );
+    }
+    assert_eq!(t.snapshot().await["blockers"][0]["id"], format!("B{id}"));
+}
+
+#[tokio::test]
 async fn allow_forever_switches_the_rule_off_for_every_session_and_a_non_rule_card_is_refused() {
     let t = T::new();
-    let id = t.rule_card("gh-admin", "gh repo delete o/r");
+    let id = t.rule_card("session-host-reach", "cat /tmp/session-host.json");
     let allowed = t
         .as_user(
             &format!("/blockers/{id}/allow?{P}"),
@@ -495,8 +535,11 @@ async fn allow_forever_switches_the_rule_off_for_every_session_and_a_non_rule_ca
     assert_eq!(allowed.json()["grant"], Value::Null);
     assert_eq!(allowed.json()["rule_on"], false);
     let skipped = crate::guard::rule_grants::skipped_for(&t.db, KEY, Some("Bob"), NOW).unwrap();
-    assert_eq!(skipped.0, vec!["gh-admin".to_owned()]);
-    assert_eq!(t.snapshot().await["blockers"][0]["rule"]["on"], false);
+    assert_eq!(skipped.0, vec!["session-host-reach".to_owned()]);
+    let snapshot = t.snapshot().await;
+    let rule = &snapshot["blockers"][0]["rule"];
+    assert_eq!(rule["setting"], "guard.rule.session-host-reach");
+    assert_eq!(rule["on"], false);
 
     let wait = t.card(BlockerKind::Wait, "pr-checks-done", "Ann");
     let refused = t

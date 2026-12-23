@@ -101,6 +101,19 @@ fn a_merge_is_refused_on_a_node_as_anywhere() {
 }
 
 #[test]
+fn a_remote_diagnostic_does_not_use_the_central_restore_directory() {
+    let db = world();
+    let env = Env::empty().with("OVERLORD_STATE_DIR", "/synthetic-central");
+    let remote_file = "/synthetic-central/session-host.json";
+    for body in [
+        exec(&["jq", "keys", remote_file]),
+        shell(&format!("jq keys < {remote_file}")),
+    ] {
+        assert_eq!(refusal(&db, &env, KEY, LEAD, &body, T0).unwrap(), None);
+    }
+}
+
+#[test]
 fn a_script_on_a_shell_s_stdin_is_judged_as_the_shell_runs_it() {
     let db = world();
     let mut script = exec(&["/bin/sh", "-s"]);

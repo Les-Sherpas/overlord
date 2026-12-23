@@ -722,9 +722,26 @@ fn a_checker_failure_falls_back_to_the_plain_text_and_warns_once() {
         (&json!(true), &Value::Null),
         "{again}"
     );
-    let harmless = check(&request("ls", Value::Null), &env, &exec).unwrap();
-    assert_eq!(harmless["block"], false, "{harmless}");
-    assert!(harmless["notify"].is_string(), "{harmless}");
+    for command in [
+        "jq '.sessions | keys' /nonexistent/state/session-host.json",
+        "jq '.' notes.json",
+    ] {
+        let diagnostic = check(&request(command, Value::Null), &env, &exec).unwrap();
+        assert_eq!(diagnostic["block"], true, "{diagnostic}");
+        assert_eq!(diagnostic["rule"], Value::Null, "{diagnostic}");
+        assert_eq!(diagnostic["call"], Value::Null, "{diagnostic}");
+        assert!(
+            diagnostic["reason"]
+                .as_str()
+                .is_some_and(|reason| reason.contains("checker is unavailable")),
+            "{diagnostic}"
+        );
+    }
+    for command in ["ls", "rg -F /nonexistent/state/session-host.json notes.txt"] {
+        let harmless = check(&request(command, Value::Null), &env, &exec).unwrap();
+        assert_eq!(harmless["block"], false, "{harmless}");
+        assert!(harmless["notify"].is_string(), "{harmless}");
+    }
 }
 
 // ── the vault rules ─────────────────────────────────────────────────────────────────────────────────────────────
@@ -876,6 +893,100 @@ fn a_scan_overlordd_cannot_answer_refuses_a_worker_s_commit_and_lets_the_main_se
                 .is_some_and(|n| n.contains("secret scan unavailable")),
             "{reply}"
         );
+    }
+}
+
+#[test]
+fn diagnostic_paths_treat_an_empty_state_override_as_the_default() {
+    let env = env_with(&[("OVERLORD_SESSION", "Ann"), ("OVERLORD_STATE_DIR", "")]);
+    let exec = FakeExec::new().otherwise(Ran::code(1));
+    let request =
+        |path: &str| json!({"tool": "read", "input": {"path": path}, "cwd": "/w", "state": null});
+    let private = check(
+        &request("/nonexistent/.local/state/overlord/session-host.json"),
+        &env,
+        &exec,
+    )
+    .unwrap();
+    assert_eq!(private["block"], true, "{private}");
+    assert_eq!(private["rule"], Value::Null, "{private}");
+    let source = check(&request("/w/session-host.json"), &env, &exec).unwrap();
+    assert_eq!(source["block"], false, "{source}");
+}
+
+#[test]
+fn session_host_diagnostics_refuse_the_restore_store_even_for_main() {
+    for main in [false, true] {
+        let env = env_with(&[("OVERLORD_SESSION", "Ann")]);
+        let id = identity(&env).unwrap();
+        let defs = RefCell::new(Defs::empty());
+        let memo = RefCell::new(Some(StandingMemo {
+            standing: Some(Standing::new(Some("worker"), main)),
+        }));
+        let exec = FakeExec::new();
+        let guard = Guard::new(&id, &env, &exec, &Fixed, &defs, &memo);
+        // Verdicts only: nothing reads or creates a store.
+        for (tool, input) in [
+            (
+                "bash",
+                json!({"command": "jq -r '.sessions | keys[]' /state/session-host.json"}),
+            ),
+            (
+                "run_process",
+                json!({"command": "jq keys < session-host.json.tmp", "cwd": "/state"}),
+            ),
+            ("read", json!({"path": "/state/session-host.json:raw"})),
+            (
+                "grep",
+                json!({"path": "/state/session-host.json.tmp", "pattern": "pid"}),
+            ),
+            ("glob", json!({"path": "/state/session-host.json"})),
+        ] {
+            let refused = guard.check(tool, &input, "/w").unwrap().unwrap();
+            assert_eq!(refused.rule, Rule::SessionHostReach, "{tool}, main={main}");
+            assert!(
+                reason(&refused, memo.borrow().as_ref().unwrap().standing.as_ref())
+                    .contains("overlord api get")
+            );
+            assert_eq!(refused.matched, "session-host.json");
+            assert_eq!(
+                guard.fallback_launch_store(tool, &input, "/w"),
+                Some(refused)
+            );
+        }
+        for (tool, input) in [
+            (
+                "bash",
+                json!({"command": "overlord api get /sessions/Ann/status"}),
+            ),
+            (
+                "bash",
+                json!({"command": "rg -F /state/session-host.json crates"}),
+            ),
+            ("read", json!({"path": "/w/session-host.json"})),
+            (
+                "grep",
+                json!({"path": "/w", "pattern": "/state/session-host.json"}),
+            ),
+            (
+                "eval",
+                json!({"code": r#"print("open('/state/session-host.json')")"#}),
+            ),
+            (
+                "eval",
+                json!({"code": "# open('/state/session-host.json')\nprint('ready')"}),
+            ),
+            (
+                "bash",
+                json!({"command": "jq '\"/state/session-host.json\"' notes.json"}),
+            ),
+        ] {
+            assert_eq!(
+                guard.check(tool, &input, "/w").unwrap(),
+                None,
+                "{tool}: {input}"
+            );
+        }
     }
 }
 

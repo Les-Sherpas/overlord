@@ -12,7 +12,7 @@ use crate::guard::shell::{Command, ParseLimits, Script, Segment, Word, literal, 
 use crate::guard::{FileKind, Hit, Rule, Run};
 use crate::json::js_integer;
 
-use super::channels::{host_barred, host_files, host_reach, names_host_file};
+use super::channels::{host_barred, host_files, host_reach, launch_store_paths, names_host_file};
 use super::code::code_verdict;
 use super::context::{
     COMMAND_ENV, Check, ChildPositional, Ctx, DefKey, FOUND, IDENTITY, OPAQUE, Reading, Stop,
@@ -244,6 +244,10 @@ fn redirect_reads(cmd: &Command, words: &[String], ctx: &Ctx<'_>) -> Check {
     let read = fields(&cmd.reads, ctx)?;
     if read.is_empty() {
         return Ok(None);
+    }
+    if let Some(refused) = launch_store_paths(read.iter().map(String::as_str), &ctx.cwd, ctx.probe)?
+    {
+        return Ok(Some(refused));
     }
     let files = host_files(ctx.probe)?;
     if ctx.applies(Rule::SessionHostReach)

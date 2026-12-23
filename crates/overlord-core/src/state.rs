@@ -71,8 +71,8 @@ pub fn live_state_dir(env: &Env) -> PathBuf {
 /// The socket the previous release's session host served, in the state dir: kept in [`SECRET_FILES`], so the guard
 /// still bars a session from a stale one.
 pub(crate) const SESSION_HOST_SOCKET: &str = "session-host.sock";
-/// overlordd's kept sessions' children, in the state dir (the name the previous release's session host gave it).
-pub(crate) const SESSION_HOST_STORE: &str = "session-host.json";
+/// Private restore state, including each session's launch environment. The atomic writer adds `.tmp`.
+pub const SESSION_HOST_STORE: &str = "session-host.json";
 /// overlordd's API bearer token, in the state dir.
 pub(crate) const API_TOKEN_FILE: &str = "api-token";
 /// Where a client of overlordd finds it, under the home directory: `{url, token}`, the token the user's
@@ -133,8 +133,16 @@ impl StateDir {
     /// As `env` says: `$OVERLORD_STATE_DIR` (absolute, else refused), else the live dir; `refuse_live` either way.
     /// Refused in a process that [`StateDir::forbid`] made overlordd's client.
     pub fn resolve(env: &Env) -> Result<StateDir, Error> {
-        let dir = env_path("OVERLORD_STATE_DIR", env)?.unwrap_or_else(|| live_state_dir(env));
-        refuse_live(&dir, env).map(StateDir)
+        refuse_live(&Self::configured_path(env)?, env).map(StateDir)
+    }
+
+    /// The configured state path, without opening it or granting access to it.
+    ///
+    /// # Errors
+    ///
+    /// The configured override is not an absolute path.
+    pub fn configured_path(env: &Env) -> Result<PathBuf, Error> {
+        Ok(env_path("OVERLORD_STATE_DIR", env)?.unwrap_or_else(|| live_state_dir(env)))
     }
 
     /// From now on, this process is overlordd's client: [`refuse_live`] refuses every path (`StateDir::resolve`,

@@ -85,6 +85,12 @@ fn main_of(env: &Env, key: &str) -> Option<String> {
     super::facts::fetch(env, key, None).and_then(|facts| facts.main)
 }
 
+/// The supported read for host diagnostics in every workspace role.
+pub(crate) const LAUNCH_STORE_TOLD: &str = "The session host's restore store is private launch state. Use `overlord api get /sessions/<name>/status` for one session, or `overlord_status` for the workspace when your role has it. Neither exposes the launch environment.";
+
+/// A direct `jq` diagnostic remains blocked when its input operands cannot be checked.
+pub(crate) const LAUNCH_STORE_CHECKER_UNAVAILABLE: &str = "overlord guard: refused before it ran (rule `session-host-reach`)\nThe checker is unavailable and cannot verify this jq diagnostic's input paths. Retry once the checker answers. For host metadata, use `overlord api get /sessions/<name>/status`.";
+
 /// The tool input field that holds the text the fallback reads.
 fn fallback_field(tool: &str) -> Option<&'static str> {
     match tool {
@@ -241,6 +247,46 @@ impl<'a> Guard<'a> {
         }
     }
 
+    /// On probe failure, keep structured path denials. Direct `jq` diagnostics wait for verified input operands.
+    pub(crate) fn fallback_launch_store(
+        &self,
+        tool: &str,
+        input: &Value,
+        cwd: &str,
+    ) -> Option<Hit> {
+        if tool.starts_with("mcp__") {
+            return None;
+        }
+        let fields = input.as_object()?;
+        let diagnostic = matches!(tool, "bash" | "run_process");
+        if tool == "eval" {
+            return None;
+        }
+        if diagnostic {
+            let program = fields.get("command")?.as_str()?.split_whitespace().next()?;
+            return (overlord_core::guard::path::basename(program) == "jq").then(|| Hit {
+                rule: Rule::SessionHostReach,
+                matched: overlord_core::state::SESSION_HOST_STORE.to_owned(),
+                in_text: false,
+            });
+        }
+        let text = fields.get("path")?.as_str()?;
+        let dir = fields
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(|d| overlord_core::guard::path::resolve(cwd, d));
+        let paths = text
+            .split(';')
+            .map(|word| word.trim().split(':').next().unwrap_or(word));
+        overlord_core::guard::rules::channels::launch_store_paths(
+            paths,
+            dir.as_deref().unwrap_or(cwd),
+            self.probe,
+        )
+        .ok()
+        .flatten()
+    }
+
     /// The verdict when [`Guard::check`] failed: a raw-text match of the plainest merge forms, one line at a time, for
     /// every session; for any session but the main one (`standing` not main, or unknown), also any call whose text
     /// names a guarded program ([`GUARDED_WORD`]): the checker could not read it, so it does not run.
@@ -286,6 +332,7 @@ pub fn reason(hit: &Hit, standing: Option<&Standing>) -> String {
     let route = !hit.in_text
         && !standing.is_some_and(|s| s.main)
         && own != MERGE_TOLD
+        && own != LAUNCH_STORE_TOLD
         && (matches!(hit.rule, Rule::McpAction | Rule::GhAdmin) || !own.contains("main session"));
     let heading = format!(
         "{guard}: refused before it ran (rule `{}`): {}",
@@ -373,6 +420,10 @@ fn static_text(rule: Rule) -> Option<&'static str> {
 
 /// The text of a refusal of `hit`: `told` is a main-only verb's own refusal ([`main_verb_told`]).
 fn rule_text(hit: &Hit, standing: Option<&Standing>, told: Option<&str>) -> String {
+    if hit.rule == Rule::SessionHostReach && hit.matched == overlord_core::state::SESSION_HOST_STORE
+    {
+        return LAUNCH_STORE_TOLD.to_owned();
+    }
     if let Some(text) = static_text(hit.rule) {
         return text.to_owned();
     }

@@ -18,7 +18,12 @@ afterEach(() => {
   }
 });
 
-/** What the fake overlordd saw, and what it answers: `active` for the GET, each text with `secret` cut for the POST. */
+// Invented bearer-shaped text and a registered value that contains it.
+const BEARER = `ovl_a_${"0123abcd".repeat(4)}synthetic00`;
+const WRAPPED = `vault-prefix/${BEARER}/vault-suffix`;
+const FIXTURE_SECRETS = new RegExp(`${WRAPPED}|${BEARER}|hunter2hunter2`, "gu");
+
+/** What the fake overlordd saw; its POST replaces the test fixture's secrets. */
 type Fake = {
   url: string;
   posts: unknown[];
@@ -29,6 +34,7 @@ type Fake = {
 function overlordd(
   initiallyActive: boolean,
   status: (active: boolean) => Response | Promise<Response> = (active) => Response.json({ active }),
+  clean: (text: string) => string = (text) => text.replace(FIXTURE_SECRETS, "[secret]"),
 ): Fake {
   const fake: Fake = { active: initiallyActive, posts: [], tokens: [], url: "" };
   const server = Bun.serve({
@@ -40,11 +46,7 @@ function overlordd(
       }
       const body = (await req.json()) as { texts: string[] };
       fake.posts.push(body);
-      return Response.json({
-        texts: fake.active
-          ? body.texts.map((t) => t.replaceAll("hunter2hunter2", "[secret]"))
-          : body.texts,
-      });
+      return Response.json({ texts: fake.active ? body.texts.map(clean) : body.texts });
     },
     port: 0,
   });
@@ -126,6 +128,54 @@ describe("overlord-clean", () => {
     expect(fake.posts).toEqual([{ texts: ["token=hunter2hunter2 ok", "nothing here"] }]);
     expect(fake.tokens.every((t) => t === "Bearer ovl_a_tok")).toBe(true);
     expect(said).toEqual([]);
+  });
+
+  it("masks invented session bearers in JSON diagnostics without posting while inactive", async () => {
+    const fake = overlordd(false);
+    const loaded = load(fake.url);
+    const diagnostic = (value: string) =>
+      JSON.stringify({
+        sessions: { "synthetic-session": { pid: 42, spec: { env: { OVERLORD_TOKEN: value } } } },
+      });
+    const patch = await loaded.handler?.(
+      result(diagnostic(BEARER), `authorization: Bearer ${BEARER}ready`),
+      notices().ctx,
+    );
+    expect(patch).toEqual({
+      content: [
+        { text: diagnostic("[secret]"), type: "text" },
+        { text: "authorization: Bearer [secret]ready", type: "text" },
+      ],
+    });
+    expect(fake.posts).toEqual([]);
+    expect(fake.tokens).toEqual(["Bearer ovl_a_tok"]);
+  });
+
+  it("posts the original text so the active cleaner can mask the whole registered value", async () => {
+    const fake = overlordd(true);
+    const loaded = load(fake.url);
+    const metadata = "métadata ".repeat(50);
+    const text = `${metadata}"${WRAPPED}" bearer="${BEARER}"`;
+    const patch = await loaded.handler?.(result(text, "ready"), notices().ctx);
+    expect(patch).toEqual({
+      content: [
+        { text: `${metadata}"[secret]" bearer="[secret]"`, type: "text" },
+        { text: "ready", type: "text" },
+      ],
+    });
+    expect(fake.posts).toEqual([{ texts: [text, "ready"] }]);
+    expect(fake.tokens).toEqual(["Bearer ovl_a_tok", "Bearer ovl_a_tok"]);
+  });
+
+  it("masks session bearers still present in an older cleaner's answer", async () => {
+    const fake = overlordd(true, undefined, (text) => text.replaceAll(WRAPPED, "[secret]"));
+    const loaded = load(fake.url);
+    const text = `vault="${WRAPPED}" bearer="${BEARER}"`;
+    const patch = await loaded.handler?.(result(text), notices().ctx);
+    expect(fake.posts).toEqual([{ texts: [text] }]);
+    expect(patch).toEqual({
+      content: [{ text: 'vault="[secret]" bearer="[secret]"', type: "text" }],
+    });
   });
 
   it("posts nothing for a result without text", async () => {

@@ -301,6 +301,40 @@ describe("overlord-merge-guard when `overlord guard check` cannot answer", () =>
     expect(v.cases.some((c) => c.matched === null)).toBeTrue();
   });
 
+  it("refuses direct access to private launch state when the checker cannot answer", async () => {
+    const { handler } = failing(true, "synthetic checker outage");
+    process.env["OVERLORD_STATE_DIR"] = "/state";
+    const refusal = { block: true, reason: expect.stringContaining("/sessions/<name>/status") };
+    const unavailable = { block: true, reason: expect.stringContaining("checker is unavailable") };
+    expect(
+      await handler("bash", { command: "jq '.sessions | keys' /state/session-host.json" }),
+    ).toEqual(unavailable);
+    expect(await handler("run_process", { command: "jq '.' notes.json" })).toEqual(unavailable);
+    expect(
+      await handler("bash", { command: "rg --glob '*.rs' -F /state/session-host.json crates" }),
+    ).toBeUndefined();
+    expect(
+      await handler("eval", { code: `print("open('/state/session-host.json')")` }),
+    ).toBeUndefined();
+    expect(
+      await handler("grep", { path: "/work", pattern: "/state/session-host.json" }),
+    ).toBeUndefined();
+    expect(await handler("read", { path: "/state/session-host.json.tmp" })).toEqual(refusal);
+    expect(await handler("read", { path: "/work/session_host.rs" })).toBeUndefined();
+    expect(
+      await handler("bash", { command: "git grep -F session-host.json -- crates" }),
+    ).toBeUndefined();
+  });
+
+  it("uses the default restore directory when the state override is empty", async () => {
+    const { handler } = failing(true, "synthetic checker outage");
+    process.env["OVERLORD_STATE_DIR"] = "";
+    expect(
+      await handler("read", { path: "/nonexistent/.local/state/overlord/session-host.json" }),
+    ).toEqual({ block: true, reason: expect.stringContaining("/sessions/<name>/status") });
+    expect(await handler("read", { path: "session-host.json" })).toBeUndefined();
+  });
+
   it("warns once per failure, not once per call, and again after the checker has answered in between", async () => {
     let failure: string | null = "boom";
     const handler = handlerOf(WORKER, () =>
