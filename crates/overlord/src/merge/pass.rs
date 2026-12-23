@@ -423,6 +423,7 @@ impl SlotsPass {
                 .and_then(|(read, auth)| read.prs.get(&pr).map(|view| (view.clone(), auth.clone())))
         });
         let view = read.as_ref().map(|(view, _)| view);
+        reconcile_held_removal(s, &self.exec, &t, now).await?;
         let ci_now = gating_ci_now(s, key, &t, view, &round.ignored)?;
         let pr = view.map(|view| PrNow {
             state: view.state,
@@ -510,6 +511,33 @@ impl SlotsPass {
         .await;
         sequenced
     }
+}
+
+async fn reconcile_held_removal(
+    s: &Swarm,
+    exec: &Arc<dyn Exec>,
+    slot: &Slot,
+    now: f64,
+) -> Result<(), Error> {
+    let Some(pr) = slot.pr else { return Ok(()) };
+    let through = super::train::pending_removal(&s.db(), slot)?;
+    let Some(through) = through else {
+        return Ok(());
+    };
+    let key = &slot.workspace;
+    let read = super::attach::read_now(&s.db, exec, &s.github, key, &slot.repo, pr).await?;
+    if read.state == PrState::Open && crate::sha::is_sha40(&read.head) {
+        let db = s.db();
+        db.tx(|_| {
+            if let Some(current) = slot_of_no(&db, key, slot.slot_no)?
+                .filter(|s| s.repo == slot.repo && s.pr == Some(pr))
+            {
+                super::train::reconcile_removal_in(&db, &current, &read.head, through, now)?;
+            }
+            Ok::<_, Error>(())
+        })?;
+    }
+    Ok(())
 }
 
 /// The gating checks of slot `t`'s pull request as the round read it (`view`), the red ones an override on its head

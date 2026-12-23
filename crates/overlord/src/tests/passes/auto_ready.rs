@@ -167,6 +167,48 @@ async fn a_train_with_a_held_ordered_carriage_only_auto_readies_after_release() 
 }
 
 #[tokio::test]
+async fn cancelling_a_held_carriage_fences_the_first_reconciled_remote_head() {
+    use crate::merge::slots::{HoldEdit, Update, cancel, refresh};
+
+    let fx = Fx::new();
+    merge_slot(&fx, "ready");
+    carry_ordered_slot(&fx);
+    refresh(
+        &fx.db(),
+        KEY,
+        2,
+        &Update {
+            hold: Some(HoldEdit::Hold("wait for approval".to_owned())),
+            ..Update::default()
+        },
+        T0,
+    )
+    .unwrap();
+    cancel(&fx.db(), KEY, 2, None, T0 + 1.0).unwrap();
+    open_for_gate(&fx, HEAD_B, "SUCCESS", "MERGEABLE");
+    self_reviewed(&fx, HEAD_B, 0, T0 + 2.0);
+    round(&fx, T0 + 3.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+    let err = refresh(
+        &fx.db(),
+        KEY,
+        1,
+        &Update {
+            ready: true,
+            ..Update::default()
+        },
+        T0 + 4.0,
+    )
+    .unwrap_err();
+    assert!(err.message().contains("remove its commits"));
+
+    open_for_gate(&fx, HEAD_C, "SUCCESS", "MERGEABLE");
+    self_reviewed(&fx, HEAD_C, 0, T0 + 5.0);
+    round(&fx, T0 + 6.0).await;
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
+}
+
+#[tokio::test]
 async fn a_red_or_running_check_or_a_conflict_never_makes_a_slot_ready() {
     let fx = Fx::new();
     merge_slot(&fx, "preparing");

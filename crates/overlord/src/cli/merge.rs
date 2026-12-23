@@ -1593,12 +1593,15 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
             if member(&db, train.id)? != before_member {
                 return Err(train_changed(&format!("slot #{carried}")));
             }
-            let back = drop_carried(&db, &k.key, &train, carried, &note, ctx.now)?;
-            if back.hold.is_some()
-                && let Some(head) = &observed_head
-            {
-                crate::merge::train::fence_observed_drop_in(&db, &train, head, ctx.now)?;
-            }
+            let back = drop_carried(
+                &db,
+                &k.key,
+                &train,
+                carried,
+                &note,
+                observed_head.as_deref(),
+                ctx.now,
+            )?;
             Ok((train, own, back, orchestrator_name(&db, &k.key)?))
         })?
     };
@@ -1790,13 +1793,14 @@ async fn train_end(mut ctx: Ctx) -> Result<Output, Error> {
         let db = k.db();
         db.tx(|_| {
             let (train, _) = name.reread(&db, &k.key, &caller, &before)?;
-            let (ended, back) = end_train(&db, &k.key, train.id, &note, ctx.now)?;
-            if back.iter().any(|slot| slot.hold.is_some())
-                && let Some(head) = &observed_head
-            {
-                crate::merge::train::fence_observed_drop_in(&db, &ended, head, ctx.now)?;
-            }
-            Ok::<_, Error>((ended, back))
+            end_train(
+                &db,
+                &k.key,
+                train.id,
+                &note,
+                observed_head.as_deref(),
+                ctx.now,
+            )
         })?
     };
     for s in &back {

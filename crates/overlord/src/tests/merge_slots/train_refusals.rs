@@ -106,6 +106,39 @@ fn a_held_carriage_cannot_be_added_to_a_prospective_or_declared_train() {
 }
 
 #[test]
+fn a_carriage_cannot_become_a_train_and_legacy_nesting_cannot_land() {
+    let s = Suite::new();
+    let inner = s.ready("fix-one", 10, SHA, &[]);
+    let leaf = s.ready("fix-one", 11, HEAD2, &[]);
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10\n");
+    let outer = s.order("fix-two", &[]).slot();
+    assert_eq!(s.attach(outer, 20).code, 0);
+    let refused = s.train(
+        Some(ANN),
+        "add",
+        &["--slot", &inner.to_string(), "--carried", &leaf.to_string()],
+    );
+    assert!(refused.error().contains("a train never carries a train"));
+    assert!(train_of_pr(&s.db(), KEY, REPO, 10).unwrap().is_none());
+
+    let inner_slot = s.slot(inner);
+    let db = s.db();
+    db.tx(|_| {
+        let inner = crate::merge::train::ensure_train_of_slot(&db, KEY, &inner_slot, T0)?;
+        db.conn().execute(
+            "INSERT INTO merge_train_member (workspace, repo, train_id, slot_no, pos, head_sha, added_ts)
+             VALUES (?1,lower(?2),?3,?4,1,?5,?6)",
+            rusqlite::params![KEY, REPO, inner.id, leaf, HEAD2, T0],
+        )?;
+        Ok::<_, overlord_core::Error>(())
+    }).unwrap();
+    let refused = s.update(outer, &["--ready"]);
+    assert!(refused.error().contains("carries another train"));
+    let refused = s.update(leaf, &["--hold=true", "--reason", "wait for approval"]);
+    assert!(refused.error().contains("a train never carries a train"));
+}
+
+#[test]
 fn train_add_wrong_repo_preserves_carried_slot() {
     let s = Suite::new();
     let db = s.db();
@@ -157,7 +190,7 @@ fn train_add_rechecks_train_after_read() {
     let db = s.db();
     let train = train_of_pr(&db, KEY, REPO, 20).unwrap().unwrap();
     s.gh.after_pr_read(REPO, 11, move || {
-        end_train(&db, KEY, train.id, "concurrent end", T0 + 1.0).unwrap();
+        end_train(&db, KEY, train.id, "concurrent end", None, T0 + 1.0).unwrap();
     });
 
     let refused = s.train(Some(ANN), "add", &["--slot", "2", "--carried", "3"]);
@@ -177,7 +210,7 @@ fn train_add_refuses_a_declaration_ended_during_pr_read() {
     let slot = s.slot(2);
     let db = s.db();
     s.gh.after_pr_read(REPO, 11, move || {
-        end_train(&db, KEY, id, "concurrent end", T0 + 1.0).unwrap();
+        end_train(&db, KEY, id, "concurrent end", None, T0 + 1.0).unwrap();
     });
 
     let refused = s.train(
@@ -241,7 +274,7 @@ fn train_drop_rechecks_carriage_after_read() {
     let db = s.db();
     let train = train_of_pr(&db, KEY, REPO, 20).unwrap().unwrap();
     s.gh.after_pr_read(REPO, 20, move || {
-        crate::merge::train::drop_carried(&db, KEY, &train, 1, "concurrent drop", T0 + 1.0)
+        crate::merge::train::drop_carried(&db, KEY, &train, 1, "concurrent drop", None, T0 + 1.0)
             .unwrap();
     });
 

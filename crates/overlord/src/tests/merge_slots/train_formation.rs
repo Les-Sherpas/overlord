@@ -491,6 +491,60 @@ fn a_held_drop_during_assembly_fences_the_first_attached_train_head() {
 }
 
 #[test]
+fn a_held_declaration_cannot_adopt_an_already_dispatched_pr() {
+    let s = Suite::new();
+    let own = s.ready("fix-two", 20, HEAD20, &[]);
+    let id = s.declared_from_ordered_slots();
+    for (slot, pr, head) in [(2, 10, SHA), (3, 11, HEAD2)] {
+        s.pr_body(REPO, pr, "OPEN", "main", head, "Ticket: fix-one\n");
+        assert_eq!(s.attach(slot, pr).code, 0);
+    }
+    assert_eq!(
+        s.update(2, &["--hold=true", "--reason", "wait for approval"])
+            .code,
+        0
+    );
+    crate::merge::slots::event(
+        &s.db(),
+        KEY,
+        own,
+        T0,
+        crate::merge::ecluse::LABELLED,
+        &format!("{HEAD20} queue"),
+    )
+    .unwrap();
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10, #11\n");
+    let refused = s.attach(own, 20);
+    assert!(
+        refused
+            .error()
+            .contains("held declaration needs a new pull request")
+    );
+    assert_eq!(
+        train_of_id(&s.db(), KEY, id).unwrap().unwrap().state,
+        TrainState::Assembling
+    );
+}
+
+#[test]
+fn a_member_hold_cannot_be_acknowledged_if_its_own_pr_was_handed_off() {
+    let s = Suite::new();
+    let member = s.ready("fix-one", 10, SHA, &[]);
+    crate::merge::slots::event(&s.db(), KEY, member, T0, crate::merge::land::MERGED, HEAD3)
+        .unwrap();
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10\n");
+    let train = s.order("fix-two", &[]).slot();
+    assert_eq!(s.attach(train, 20).code, 0);
+    let refused = s.update(member, &["--hold=true", "--reason", "wait for approval"]);
+    assert!(
+        refused
+            .error()
+            .contains("already handed this pull request off")
+    );
+    assert_eq!(s.slot(member).hold, None);
+}
+
+#[test]
 fn a_train_never_carries_a_slot_of_another_repository() {
     let s = Suite::new();
     let db = s.db();

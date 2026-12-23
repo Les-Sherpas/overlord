@@ -93,6 +93,9 @@ fn register_carried_in(
     explicit: bool,
     now: f64,
 ) -> Result<Vec<Slot>, Error> {
+    if let Some(slot_no) = train.slot_no {
+        refuse_carried_train(db, key, slot_no)?;
+    }
     let mut taken = Vec::new();
     for s in carried {
         refuse_own_slot(train.slot_no, s)?;
@@ -154,6 +157,16 @@ fn register_carried_in(
         crate::merge::slots::drop_carried_depends(db, key, train_slot, &numbers, now)?;
     }
     Ok(taken)
+}
+
+pub(super) fn refuse_carried_train(db: &Db, key: &str, slot_no: i64) -> Result<(), Error> {
+    if let Some(outer) = carrying_slot(db, key, slot_no)? {
+        return Err(Error::refused(format!(
+            "slot #{slot_no} rides {} and cannot carry other slots: a train never carries a train",
+            outer.name()
+        )));
+    }
+    Ok(())
 }
 
 fn refuse_own_slot(slot_no: Option<i64>, s: &Slot) -> Result<(), Error> {
@@ -286,7 +299,7 @@ fn current_slot(db: &Db, key: &str, train: &Slot) -> Result<Slot, Error> {
 
 /// End a member row with `outcome`. If its held commits have not landed, bar the train's old head as well.
 pub fn end_member(db: &Db, key: &str, m: &Member, outcome: &str, now: f64) -> Result<(), Error> {
-    end_member_in(db, key, m.train_id, m.slot_no, outcome, now)
+    end_member_in(db, key, m.train_id, m.slot_no, outcome, None, now)
 }
 
 fn end_member_in(
@@ -295,6 +308,7 @@ fn end_member_in(
     train_id: i64,
     slot_no: i64,
     outcome: &str,
+    observed_head: Option<&str>,
     now: f64,
 ) -> Result<(), Error> {
     db.atomically(|| {
@@ -304,30 +318,44 @@ fn end_member_in(
             params![now, outcome, key, train_id, slot_no],
         )?;
         if ended != 0 && !matches!(outcome, "merged" | "merged-outside") {
-            member_removed_in(db, key, train_id, slot_no, now)?;
+            member_removed_in(db, key, train_id, slot_no, observed_head, now)?;
         }
         Ok(())
     })
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(super) struct CarriageExit<'a> {
+    pub outcome: &'a str,
+    pub kind: &'a str,
+    pub why: &'a str,
+    pub observed_train_head: Option<&'a str>,
+}
+
 /// A carried slot back in the queue on its own, on the head it had and in the state it was (`ready` once its gate was
 /// green, `ordered` or `preparing` before): the row ended with `outcome`, its log says `kind` and `why`. Public because
 /// [`drop_carried`] is not its only caller.
-pub fn requeue_carried(
+pub(super) fn requeue_carried(
     db: &Db,
     key: &str,
     m: &Member,
-    outcome: &str,
-    kind: &str,
-    why: &str,
+    exit: CarriageExit<'_>,
     now: f64,
 ) -> Result<Option<Slot>, Error> {
-    end_member(db, key, m, outcome, now)?;
+    end_member_in(
+        db,
+        key,
+        m.train_id,
+        m.slot_no,
+        exit.outcome,
+        exit.observed_train_head,
+        now,
+    )?;
     let Some(s) = slot_of_no(db, key, m.slot_no)? else {
         return Ok(None);
     };
-    let back = set_state(db, &s, s.state, Some(why), now)?;
-    event(db, key, s.slot_no, now, kind, why)?;
+    let back = set_state(db, &s, s.state, Some(exit.why), now)?;
+    event(db, key, s.slot_no, now, exit.kind, exit.why)?;
     Ok(Some(back))
 }
 
@@ -335,7 +363,7 @@ pub fn requeue_carried(
 /// carries. Runs inside the caller's transaction.
 pub fn leave_train_in(db: &Db, key: &str, slot_no: i64, now: f64) -> Result<(), Error> {
     if let Some(train) = carrying_slot(db, key, slot_no)? {
-        end_member_in(db, key, train.id, slot_no, "cancelled", now)?;
+        end_member_in(db, key, train.id, slot_no, "cancelled", None, now)?;
     }
     Ok(())
 }
@@ -349,6 +377,7 @@ pub fn drop_carried(
     train: &Train,
     slot_no: i64,
     note: &str,
+    observed_train_head: Option<&str>,
     now: f64,
 ) -> Result<Slot, Error> {
     db.atomically(|| {
@@ -377,7 +406,18 @@ pub fn drop_carried(
                 }
             )));
         }
-        let back = requeue_carried(db, key, m, "dropped", "dropped-from-train", note, now)?;
+        let back = requeue_carried(
+            db,
+            key,
+            m,
+            CarriageExit {
+                outcome: "dropped",
+                kind: "dropped-from-train",
+                why: note,
+                observed_train_head,
+            },
+            now,
+        )?;
         if let Some(train_slot) = train.slot_no.filter(|_| train.train_pr.is_some()) {
             event(
                 db,
@@ -409,9 +449,12 @@ pub fn dissolve_in(db: &Db, key: &str, slot: &Slot, why: &str, now: f64) -> Resu
             db,
             key,
             &m,
-            "dissolved",
-            "train-dissolved",
-            &format!("{}: {why}", slot.label()),
+            CarriageExit {
+                outcome: "dissolved",
+                kind: "train-dissolved",
+                why: &format!("{}: {why}", slot.label()),
+                observed_train_head: None,
+            },
             now,
         )?;
     }
@@ -565,7 +608,18 @@ pub fn carried_left_behind(
     db.tx(|_| {
         let why = format!("{} merged without its commits {head}", m.train_name());
         update_member_slot_head(db, key, m.slot_no, head, now)?;
-        requeue_carried(db, key, m, "head-moved", "left-behind", &why, now)
+        requeue_carried(
+            db,
+            key,
+            m,
+            CarriageExit {
+                outcome: "head-moved",
+                kind: "left-behind",
+                why: &why,
+                observed_train_head: None,
+            },
+            now,
+        )
     })
 }
 

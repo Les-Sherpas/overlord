@@ -6,9 +6,10 @@ use overlord_core::Error;
 use overlord_db::Db;
 use rusqlite::params;
 
+use super::carried::{CarriageExit, requeue_carried};
 use super::{
-    Train, TrainState, assembling_of, members_of_train, register_carried, requeue_carried,
-    train_of_id, train_of_pr, train_of_slot_no,
+    Train, TrainState, assembling_of, members_of_train, register_carried, train_of_id, train_of_pr,
+    train_of_slot_no,
 };
 use crate::merge::slots::{Slot, SlotState, drop_carried_depends, event, event_kind, slot_of_no};
 use crate::store::sessions::{GONE_SECONDS, read_session};
@@ -116,6 +117,14 @@ pub fn attach_in(
             drop_carried_depends(db, key, slot_no, &carried, now)?;
             if let Some(attached) = slot_of_no(db, key, slot_no)? {
                 super::holds::fence_declared_drop_at_attach_in(db, train.id, &attached, now)?;
+                if super::hold_blocker(db, &attached)?.is_some()
+                    && super::holds::land_dispatched(db, &attached)?
+                {
+                    return Err(Error::refused(format!(
+                        "{} already entered a landing lane: the held declaration needs a new pull request",
+                        attached.name()
+                    )));
+                }
             }
         }
         return Ok(true);
@@ -231,7 +240,7 @@ pub fn end_trains_shadowed_in(
         .query_map(params![key, from, to], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     ids.into_iter()
-        .map(|id| end_train(db, key, id, note, now))
+        .map(|id| end_train(db, key, id, note, None, now))
         .collect()
 }
 
@@ -326,6 +335,7 @@ pub fn end_train(
     key: &str,
     id: i64,
     note: &str,
+    observed_train_head: Option<&str>,
     now: f64,
 ) -> Result<(Train, Vec<Slot>), Error> {
     db.atomically(|| {
@@ -342,7 +352,9 @@ pub fn end_train(
         let mut out = Vec::new();
         for m in members_of_train(db, key, row.id)? {
             let why = format!("{}: {note}", row.name());
-            if let Some(back) = requeue_carried(db, key, &m, "dissolved", "train-ended", &why, now)?
+            if let Some(back) = requeue_carried(db, key, &m, CarriageExit {
+                outcome: "dissolved", kind: "train-ended", why: &why, observed_train_head,
+            }, now)?
             {
                 out.push(back);
             }

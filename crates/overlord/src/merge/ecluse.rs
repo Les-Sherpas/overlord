@@ -250,21 +250,24 @@ pub(super) async fn add_label(
     Ok(())
 }
 
-/// Remove `label` from `repo#pr`; a label the pull request no longer carries is removed already.
-pub(super) async fn remove_label(
+/// Remove `label` from `repo#pr`; false if no label was there to remove.
+async fn remove_label(
     exec: &Arc<dyn Exec>,
     auth: &GhAuth,
     repo: &str,
     pr: i64,
     label: &str,
-) -> Result<(), Error> {
+) -> Result<bool, Error> {
     let name = percent_encoding::utf8_percent_encode(label, percent_encoding::NON_ALPHANUMERIC);
     let path = format!("repos/{repo}/issues/{pr}/labels/{name}");
     let ran = gh(exec, auth, &["gh", "api", "-X", "DELETE", &path]).await;
-    if ran.code != 0 && !ran.err.contains("HTTP 404") {
-        return Err(gh_error(&format!("gh api {path} (remove `{label}`)"), &ran));
+    if ran.code == 0 {
+        return Ok(true);
     }
-    Ok(())
+    if ran.err.contains("HTTP 404") {
+        return Ok(false);
+    }
+    Err(gh_error(&format!("gh api {path} (remove `{label}`)"), &ran))
 }
 
 /// Who writes labels on `repo`: overlordd's App.
@@ -560,7 +563,11 @@ async fn withdraw(
     let auth = label_auth(&s.github, &slot.repo)
         .await?
         .map_err(Error::Unavailable)?;
-    remove_label(exec, &auth, &slot.repo, pr, label).await?;
+    let removed = remove_label(exec, &auth, &slot.repo, pr, label).await?;
+    if !removed && !confirmed {
+        // A 404 can precede a timed-out POST taking effect. Keep reconciling and don't submit another POST.
+        return Ok(());
+    }
     event(&s.db(), key, slot_no, now, UNLABELLED, detail)?;
     tracing::info!(
         "overlordd: slots {key}: {} unlabelled `{label}` ({}, head {})",

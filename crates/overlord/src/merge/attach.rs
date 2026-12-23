@@ -418,6 +418,9 @@ fn record_attached(
     };
     db.tx(|_| {
         let attached = super::slots::attach(&db, key, slot_no, &head, now)?;
+        if let Some(reason) = attached.hold.as_deref() {
+            super::train::member_held_in(&db, &attached, reason, now)?;
+        }
         task_links::attach_link(
             &db,
             key,

@@ -843,8 +843,12 @@ async fn a_failed_ecluse_admission_is_withdrawn_before_retrying_the_train() {
 
     fx.exec.on("-X POST", Ran::ok("[]"));
     round(&fx, T0 + 3.0).await;
+    assert_eq!((added_labels(&fx).len(), removed_labels(&fx).len()), (1, 3));
+    fx.exec.on("-X DELETE", Ran::ok(""));
     round(&fx, T0 + 4.0).await;
-    assert_eq!((added_labels(&fx).len(), removed_labels(&fx).len()), (2, 2));
+    assert_eq!((added_labels(&fx).len(), removed_labels(&fx).len()), (1, 4));
+    round(&fx, T0 + 5.0).await;
+    assert_eq!((added_labels(&fx).len(), removed_labels(&fx).len()), (2, 4));
 }
 
 #[tokio::test]
@@ -880,6 +884,9 @@ async fn hold_and_handoff_fence_the_same_train_pr_across_workspaces() {
     .unwrap_err();
     assert!(refused.message().contains("held in another workspace"));
     assert!(!refused.message().contains("wait for approval"));
+    fx.sql(&format!(
+        "UPDATE merge_slot SET state='called', called_ts={T0} WHERE workspace='/other' AND slot_no=1"
+    ));
     refresh(
         &fx.db(),
         KEY,
@@ -891,6 +898,24 @@ async fn hold_and_handoff_fence_the_same_train_pr_across_workspaces() {
         T0,
     )
     .unwrap();
+    refresh(&fx.db(), KEY, 2, &hold, T0).unwrap();
+    let foreign = slot_of_no(&fx.db(), "/other", 1).unwrap().unwrap();
+    assert_eq!(
+        (foreign.state, foreign.called_ts),
+        (SlotState::Preparing, None)
+    );
+    refresh(
+        &fx.db(),
+        KEY,
+        2,
+        &Update {
+            hold: Some(HoldEdit::Release),
+            ..Update::default()
+        },
+        T0,
+    )
+    .unwrap();
+    fx.sql("UPDATE merge_slot SET state='ready' WHERE workspace='/other' AND slot_no=1");
     crate::merge::slots::event(
         &fx.db(),
         "/other",

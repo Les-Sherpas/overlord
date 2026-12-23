@@ -4,11 +4,13 @@ use overlord_core::Error;
 use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 
-use super::{Train, carrying_slot, train_of_id, train_slot};
+use super::{carrying_slot, train_of_id, train_slot};
 use crate::merge::slots::{Slot, SlotState, event, event_kind};
 
 const HELD_MEMBER_REMOVED: &str = "held-member-removed";
 const HELD_MEMBER_REMOVED_BEFORE_ATTACH: &str = "held-member-removed-before-attach";
+const HELD_REMOVAL_UNOBSERVED: &str = "held-removal-unobserved";
+const HELD_REMOVAL_OBSERVED: &str = "held-removal-observed";
 const LAND_DISPATCHED: &str = "land-dispatched";
 const CLEANUP_REQUIRED: &str = "a held carriage was removed: remove its commits from the train branch, then push and review the new head";
 
@@ -22,16 +24,17 @@ pub(crate) fn record_land_dispatch_in(db: &Db, slot: &Slot, now: f64) -> Result<
     Ok(())
 }
 
-fn land_dispatched(db: &Db, slot: &Slot) -> Result<bool, Error> {
+pub(super) fn land_dispatched(db: &Db, slot: &Slot) -> Result<bool, Error> {
     Ok(db.conn().query_row(
         "SELECT EXISTS(SELECT 1 FROM merge_slot s
          JOIN merge_event e ON e.workspace=s.workspace AND e.slot_no=s.slot_no
-         WHERE s.repo=lower(?1) AND s.pr=?2 AND e.kind IN (?3,?4))",
+         WHERE s.repo=lower(?1) AND s.pr=?2 AND e.kind IN (?3,?4,?5))",
         params![
             slot.repo,
             slot.pr,
             LAND_DISPATCHED,
-            crate::merge::ecluse::LABELLED
+            crate::merge::ecluse::LABELLED,
+            crate::merge::land::MERGED
         ],
         |r| r.get(0),
     )?)
@@ -50,8 +53,8 @@ pub(crate) fn hold_blocker(db: &Db, slot: &Slot) -> Result<Option<String>, Error
             "SELECT s.workspace=?1, s.slot_no, s.session, s.hold_reason FROM merge_train t
          JOIN merge_train_member m ON m.workspace=t.workspace AND m.train_id=t.id
          JOIN merge_slot s ON s.workspace=m.workspace AND s.slot_no=m.slot_no
-         WHERE t.repo=lower(?2) AND t.train_pr=?3
-           AND m.ended_ts IS NULL AND s.hold_reason IS NOT NULL
+         WHERE m.ended_ts IS NULL AND s.hold_reason IS NOT NULL
+           AND ((t.repo=lower(?2) AND t.train_pr=?3) OR (s.repo=lower(?2) AND s.pr=?3))
          ORDER BY (s.workspace=?1) DESC, t.id, m.pos LIMIT 1",
             params![slot.workspace, slot.repo, pr],
             |r| {
@@ -68,6 +71,26 @@ pub(crate) fn hold_blocker(db: &Db, slot: &Slot) -> Result<Option<String>, Error
     {
         return Ok(Some(reason));
     }
+    let nested: bool = db.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM merge_train t
+         JOIN merge_train_member m ON m.workspace=t.workspace AND m.train_id=t.id
+         JOIN merge_train child ON child.workspace=m.workspace AND child.slot_no=m.slot_no
+         JOIN merge_train_member c ON c.workspace=child.workspace AND c.train_id=child.id
+         WHERE t.repo=lower(?1) AND t.train_pr=?2 AND m.ended_ts IS NULL AND c.ended_ts IS NULL)",
+        params![slot.repo, pr],
+        |r| r.get(0),
+    )?;
+    if nested {
+        return Ok(Some(
+            "this train carries another train; drop the nested train and remove its commits"
+                .to_owned(),
+        ));
+    }
+    if pending_removal(db, slot)?.is_some() {
+        return Ok(Some(
+            "a held carriage was removed; waiting to reconcile the train head on GitHub".to_owned(),
+        ));
+    }
     let removed = db.conn().query_row(
         "SELECT EXISTS(SELECT 1 FROM merge_slot s
          JOIN merge_event e ON e.workspace=s.workspace AND e.slot_no=s.slot_no
@@ -81,25 +104,30 @@ pub(crate) fn hold_blocker(db: &Db, slot: &Slot) -> Result<Option<String>, Error
 /// In the member's hold transaction, retire the train's readiness and any exact call already made.
 pub(crate) fn member_held_in(db: &Db, member: &Slot, reason: &str, now: f64) -> Result<(), Error> {
     let key = &member.workspace;
-    if let Some(train) = carrying_slot(db, key, member.slot_no)?
-        && let Some(slot) = train_slot(db, key, &train)?
-    {
+    if let Some(train) = carrying_slot(db, key, member.slot_no)? {
+        refuse_dispatched_hold(db, member)?;
+        let reason = member_hold_reason(member.slot_no, &member.session, reason);
+        pause_pr_in(db, member, &reason, now)?;
+        let Some(slot) = train_slot(db, key, &train)? else {
+            return Ok(());
+        };
+        super::carried::refuse_carried_train(db, key, slot.slot_no)?;
         // The native request cannot be recalled, and the admission label can apply to any revision of the PR.
         // Neither a local head change nor even a confirmed DELETE proves Écluse never picked up the new head.
-        if land_dispatched(db, &slot)? {
-            return Err(Error::refused(format!(
-                "train slot {} already handed this pull request off to GitHub or Écluse; a hold cannot stop a merge \
-                 already dispatched. If it has not landed, take the pull request out of the landing lane and rebuild \
-                 the train on a new pull request without the held changes",
-                slot.label()
-            )));
-        }
-        pause_in(
-            db,
-            &slot,
-            &member_hold_reason(member.slot_no, &member.session, reason),
-            now,
-        )?;
+        refuse_dispatched_hold(db, &slot)?;
+        pause_pr_in(db, &slot, &reason, now)?;
+    }
+    Ok(())
+}
+
+fn refuse_dispatched_hold(db: &Db, slot: &Slot) -> Result<(), Error> {
+    if land_dispatched(db, slot)? {
+        return Err(Error::refused(format!(
+            "slot {} already handed this pull request off to GitHub or Écluse; a hold cannot stop a merge \
+             already dispatched. If it has not landed, take the pull request out of the landing lane and rebuild \
+             the train on a new pull request without the held changes",
+            slot.label()
+        )));
     }
     Ok(())
 }
@@ -111,16 +139,24 @@ pub(super) fn member_removed_in(
     key: &str,
     train_id: i64,
     member: i64,
+    observed_head: Option<&str>,
     now: f64,
 ) -> Result<(), Error> {
-    let held = db.conn().query_row(
+    let member_is_held = db.conn().query_row(
         "SELECT EXISTS(SELECT 1 FROM merge_slot WHERE workspace=?1 AND slot_no=?2 AND hold_reason IS NOT NULL)",
         params![key, member],
         |r| r.get::<_, bool>(0),
     )?;
-    if held && let Some(train) = train_of_id(db, key, train_id)? {
+    if (member_is_held || super::rows::carries_any(db, key, member)?)
+        && let Some(train) = train_of_id(db, key, train_id)?
+    {
         if let Some(slot) = train_slot(db, key, &train)?.filter(|s| s.pr.is_some()) {
             fence_removed_head_in(db, &slot, &slot.head_sha, now)?;
+            match observed_head {
+                Some(head) if head != slot.head_sha => fence_removed_head_in(db, &slot, head, now)?,
+                Some(_) => {}
+                None => event(db, key, slot.slot_no, now, HELD_REMOVAL_UNOBSERVED, "")?,
+            }
         } else {
             event(
                 db,
@@ -144,20 +180,47 @@ fn fence_removed_head_in(db: &Db, slot: &Slot, head: &str, now: f64) -> Result<(
         HELD_MEMBER_REMOVED,
         head,
     )?;
-    pause_in(db, slot, CLEANUP_REQUIRED, now)
+    pause_pr_in(db, slot, CLEANUP_REQUIRED, now)
 }
 
-/// The observed GitHub head may be newer than the train slot's cached head. Fence it in the removal transaction.
-pub(crate) fn fence_observed_drop_in(
+/// The newest unresolved removal of a held member. The daemon captures its id *before* reading GitHub.
+pub(crate) fn pending_removal(db: &Db, slot: &Slot) -> Result<Option<i64>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT MAX(CASE WHEN e.kind=?3 THEN e.id END) FROM merge_slot s
+         JOIN merge_event e ON e.workspace=s.workspace AND e.slot_no=s.slot_no
+         WHERE s.repo=lower(?1) AND s.pr=?2 AND e.kind IN (?3,?4)
+         HAVING MAX(CASE WHEN e.kind=?3 THEN e.id END) >
+           COALESCE(MAX(CASE WHEN e.kind=?4 THEN CAST(e.detail AS INTEGER) END),0)",
+            params![
+                slot.repo,
+                slot.pr,
+                HELD_REMOVAL_UNOBSERVED,
+                HELD_REMOVAL_OBSERVED
+            ],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Finish only removals known before the remote read; a later removal still blocks dispatch.
+pub(crate) fn reconcile_removal_in(
     db: &Db,
-    train: &Train,
+    slot: &Slot,
     head: &str,
+    through: i64,
     now: f64,
 ) -> Result<(), Error> {
-    if let Some(slot) = train_slot(db, &train.workspace, train)?.filter(|s| s.head_sha != head) {
-        fence_removed_head_in(db, &slot, head, now)?;
-    }
-    Ok(())
+    fence_removed_head_in(db, slot, head, now)?;
+    event(
+        db,
+        &slot.workspace,
+        slot.slot_no,
+        now,
+        HELD_REMOVAL_OBSERVED,
+        &through.to_string(),
+    )
 }
 
 /// If a carriage was removed before the train had a PR, its first attached head is not evidence of cleanup.
@@ -176,6 +239,32 @@ pub(super) fn fence_declared_drop_at_attach_in(
     )?;
     if pending {
         fence_removed_head_in(db, attached, &attached.head_sha, now)?;
+    }
+    Ok(())
+}
+
+fn pause_pr_in(db: &Db, slot: &Slot, reason: &str, now: f64) -> Result<(), Error> {
+    let Some(pr) = slot.pr else {
+        return pause_in(db, slot, reason, now);
+    };
+    let mut stmt = db.conn().prepare(
+        "SELECT workspace, slot_no FROM merge_slot WHERE repo=lower(?1) AND pr=?2
+           AND state IN ('ready','called')",
+    )?;
+    let slots = stmt
+        .query_map(params![slot.repo, pr], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (workspace, no) in slots {
+        if let Some(current) = crate::merge::slots::slot_of_no(db, &workspace, no)? {
+            let reason = if workspace == slot.workspace {
+                reason
+            } else {
+                "a carriage of this pull request is held or was removed in another workspace"
+            };
+            pause_in(db, &current, reason, now)?;
+        }
     }
     Ok(())
 }

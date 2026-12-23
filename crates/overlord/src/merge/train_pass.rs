@@ -479,7 +479,7 @@ async fn end_abandoned(s: &Swarm, key: &str, now: f64) {
             "its driver {} retired before it attached the train's pull request",
             train.driver
         );
-        let (ended, back) = match end_train(&s.db(), key, train.id, &note, now) {
+        let (ended, back) = match end_train(&s.db(), key, train.id, &note, None, now) {
             Ok(done) => done,
             Err(e) => {
                 tracing::warn!("overlordd: trains {key}: {}: {}", train.name(), e.message());
