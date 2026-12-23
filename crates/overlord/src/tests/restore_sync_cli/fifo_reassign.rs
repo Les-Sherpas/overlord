@@ -1,7 +1,7 @@
 use super::*;
 
 use crate::merge::slots::slot_of_no;
-use crate::store::task_deps::{declare, open_of};
+use crate::store::task_deps::{declare, open_of, resolve};
 use crate::store::tickets::assign;
 use crate::swarm::start::set_pending;
 use crate::tests::slot_support::{ReadySlot, ready_slot};
@@ -163,12 +163,29 @@ async fn reassign_rechecks_fifo_after_term_without_committing_over_a_new_wait() 
     let waits = open_of(&f.swarm.db(), KEY, "ahead").unwrap();
     assert_eq!(waits.first().unwrap().on_slug, "s1");
 
-    // The refusal itself gives the recoverable handoff and does not launch a replacement.
-    assert!(e.message().contains("overlord node stop Ann"), "{e}");
-    assert!(e.message().contains("overlord node spawn node Ann"), "{e}");
-    let rpc = f.rpc.lock().unwrap();
-    assert_eq!(rpc.calls, ["kill Ann"]);
-    assert!(!rpc.sessions.contains_key("Ann"));
+    // No generic remote spawn: it could lose the holder's profile or worktree. The
+    // refusal leaves enough durable state to retry the actual handoff after clearing the wait.
+    assert!(
+        e.message()
+            .contains("overlord subject reassign s1 --to Bob"),
+        "{e}"
+    );
+    {
+        let rpc = f.rpc.lock().unwrap();
+        assert_eq!(rpc.calls, ["kill Ann"]);
+        assert!(!rpc.sessions.contains_key("Ann"));
+    }
+    resolve(&f.swarm.db(), KEY, "ahead", "s1", "user", T0).unwrap();
+    let no_signal = |_| panic!("a stopped holder has no child to signal again");
+    let out = reassign_ticket(&f.swarm, KEY, "s1", TO_BOB, Duration::ZERO, &no_signal)
+        .await
+        .unwrap();
+    assert_eq!(out["stopped"], Value::Null);
+    assert_eq!(holder(&f).as_deref(), Some("Bob"));
+    let db = f.swarm.db();
+    assert_eq!(slot_of_no(&db, KEY, slot).unwrap().unwrap().session, "Bob");
+    let prompt = pending(&db, KEY, "s1").unwrap().unwrap();
+    assert!(prompt.contains("Reassigned to you: `s1`"), "{prompt}");
 }
 
 #[tokio::test]

@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use super::sessions::require_live;
 use super::workspaces::assert_workspace;
+use crate::swarm::start::{QueueChange, protect_start_retry};
 
 /// The columns [`TicketRecord`] reads, in its field order.
 const COLUMNS: &str = "slug, id, title, body, session, level, repo, worktree, branch, opened_by, created_ts, closed_ts, started_ts, placement, project, follows";
@@ -456,9 +457,7 @@ pub fn ticket_rename_session(
     )?;
     if !moved.is_empty() {
         super::task_deps::check_combined_queue(conn, key, to, &moved)?;
-        for slug in &moved {
-            crate::swarm::start::protect_start_retry(conn, key, slug, now)?;
-        }
+        protect_start_retry(conn, key, QueueChange::Combined(to), now)?;
     }
     Ok(())
 }
@@ -699,7 +698,7 @@ pub fn add_with<T>(
         let extra = also(conn)?;
         if session.is_some() {
             super::task_deps::check_new_assignment(conn, key, ticket.slug)?;
-            crate::swarm::start::protect_start_retry(conn, key, ticket.slug, now)?;
+            protect_start_retry(conn, key, QueueChange::NewPeer(ticket.slug), now)?;
         }
         Ok((get(db, key, ticket.slug)?, extra))
     })
@@ -752,7 +751,7 @@ pub(crate) fn assign_with(
             let conn = db.conn();
             queue_start(conn, &moved_slots)?;
             super::task_deps::check_new_assignment(conn, key, slug)?;
-            crate::swarm::start::protect_start_retry(conn, key, slug, now)?;
+            protect_start_retry(conn, key, QueueChange::NewPeer(slug), now)?;
         }
         Ok(Assigned {
             ticket: get(db, key, slug)?,
@@ -777,7 +776,7 @@ pub(crate) fn preview_queued_assignment(
         rusqlite::params![session, key, slug],
     )?;
     super::task_deps::check_new_assignment(conn, key, slug)?;
-    crate::swarm::start::protect_start_retry(conn, key, slug, now)
+    protect_start_retry(conn, key, QueueChange::NewPeer(slug), now)
 }
 
 fn move_assignment(

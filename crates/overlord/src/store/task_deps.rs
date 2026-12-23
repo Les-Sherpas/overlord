@@ -3,6 +3,7 @@
 //! tickets share the hard wait graph with queued start gates, not their settlement rules. A link is a Blockers
 //! entry like a card: `card_id` is its `B<n>`, new each time the pair is declared ([`blockers::next_card_id`]).
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use overlord_core::Error;
@@ -150,12 +151,7 @@ pub(super) fn check_new_assignment(conn: &Connection, key: &str, slug: &str) -> 
         return Err(queued_cycle(&cycle));
     }
     if !ahead.is_empty() {
-        let mut reverse: HashMap<&str, Vec<&str>> = HashMap::new();
-        for (src, targets) in &graph.0 {
-            for target in targets {
-                reverse.entry(target).or_default().push(src);
-            }
-        }
+        let mut reverse = graph.reverse();
         // Keep witnesses stable even though the forward map hashes its keys.
         for sources in reverse.values_mut() {
             sources.sort_unstable();
@@ -191,10 +187,14 @@ pub(super) fn check_combined_queue(
         return Ok(());
     };
     let graph = HardWaits::read(conn, key)?;
-    for gate in std::iter::once(first).chain(cross) {
-        if let Some(cycle) = graph.cycle(&gate.queued, &gate.ahead) {
-            return Err(queued_cycle(&cycle));
-        }
+    let components = graph.components();
+    if let Some(gate) = std::iter::once(first).chain(cross).find(|gate| {
+        components
+            .get(gate.queued.as_str())
+            .is_some_and(|id| components.get(gate.ahead.as_str()) == Some(id))
+    }) && let Some(cycle) = graph.cycle(&gate.queued, &gate.ahead)
+    {
+        return Err(queued_cycle(&cycle));
     }
     Ok(())
 }
@@ -240,6 +240,55 @@ impl HardWaits {
         Ok(Self(edges))
     }
 
+    fn reverse(&self) -> HashMap<&str, Vec<&str>> {
+        let mut reverse: HashMap<&str, Vec<&str>> = HashMap::new();
+        for (src, targets) in &self.0 {
+            for target in targets {
+                reverse.entry(target).or_default().push(src);
+            }
+        }
+        reverse
+    }
+
+    /// Strongly connected components in two iterative passes: finish the forward DFS,
+    /// then visit the reverse graph in decreasing finish order. No per-gate traversal.
+    fn components(&self) -> HashMap<&str, usize> {
+        let mut seen = HashSet::new();
+        let mut finished = Vec::new();
+        let mut stack = Vec::new();
+        for slug in self.0.keys() {
+            stack.push((slug.as_str(), false));
+            while let Some((at, exit)) = stack.pop() {
+                if exit {
+                    finished.push(at);
+                } else if seen.insert(at) {
+                    stack.push((at, true));
+                    stack.extend(
+                        self.0
+                            .get(at)
+                            .into_iter()
+                            .flatten()
+                            .map(|next| (next.as_str(), false)),
+                    );
+                }
+            }
+        }
+
+        let reverse = self.reverse();
+        let mut components = HashMap::new();
+        let mut pending = Vec::new();
+        for (id, root) in finished.into_iter().rev().enumerate() {
+            pending.push(root);
+            while let Some(at) = pending.pop() {
+                if let Entry::Vacant(slot) = components.entry(at) {
+                    slot.insert(id);
+                    pending.extend(reverse.get(at).into_iter().flatten().copied());
+                }
+            }
+        }
+        components
+    }
+
     fn path_to<'a>(&'a self, from: &'a str, goal: impl Fn(&str) -> bool) -> Option<Vec<&'a str>> {
         find_path(from, goal, |at| {
             self.0.get(at).into_iter().flatten().map(String::as_str)
@@ -274,7 +323,7 @@ fn find_path<'a, I: Iterator<Item = &'a str>>(
         }
         for next in neighbors(at) {
             if next != from
-                && let std::collections::hash_map::Entry::Vacant(slot) = came.entry(next)
+                && let Entry::Vacant(slot) = came.entry(next)
             {
                 slot.insert(at);
                 queue.push_back(next);

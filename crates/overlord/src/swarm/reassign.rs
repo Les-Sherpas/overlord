@@ -16,7 +16,7 @@ use super::set_model::stop_agent::{StopFn, stop_and_wait};
 use super::start::{Checkpoint, start_prompt, write_pending};
 use crate::merge::slots::{MovedSlot, tell_slots_moved};
 use crate::rpc::backend::ReassignTarget;
-use crate::store::sessions::{is_member, main_session, node_sessions, read_session, session_load};
+use crate::store::sessions::{is_member, main_session, read_session, session_load};
 use crate::store::tickets::{self, TicketRecord, record_of};
 use crate::vocab::{Say, TermId, vocabulary, word};
 
@@ -265,16 +265,10 @@ impl<'a> Transfer<'a> {
                 && tickets::ticket_held_by(db, self.key, self.slug, &self.from)?)
         };
         let recovery = match held() {
-            Ok(true) => match node_sessions(db, self.key) {
-                Ok(nodes) => match nodes.get(&self.from) {
-                    Some(node) => format!(
-                        "restart the holder with `overlord node stop {}` then `overlord node spawn {node} {}`",
-                        self.from, self.from
-                    ),
-                    None => "resume the holder with `overlord restore`".to_owned(),
-                },
-                Err(e) => format!("could not read the holder's node: {}", e.message()),
-            },
+            Ok(true) => format!(
+                "the original holder keeps the ticket and its brief; resolve the refusal, then retry `overlord subject reassign {} --to {}` or choose another live destination",
+                self.slug, self.to.session
+            ),
             Ok(false) => "inspect the current assignment before retrying".to_owned(),
             Err(e) => format!("could not read the current assignment: {}", e.message()),
         };

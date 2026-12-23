@@ -385,25 +385,42 @@ struct Consumed {
 pub(crate) fn protect_start_retry(
     conn: &Connection,
     key: &str,
-    peer: &str,
+    change: QueueChange<'_>,
     now: f64,
 ) -> Result<(), Error> {
-    let claim = conn
-        .query_row(
+    macro_rules! blocked_claim {
+        ($scope:literal) => {
             concat!(
-                "SELECT s.session, s.slug, m.slug, m.ts
-                 FROM subjects g JOIN subjects s ON ",
-                prevents_start_sql!(),
-                " JOIN ticket_assignments a ON a.workspace=s.workspace AND a.slug=s.slug
-                  JOIN starting_tickets m ON m.project=s.workspace AND m.session=s.session AND m.slug=",
+                "SELECT s.session, s.slug, g.slug, m.slug, m.ts
+                 FROM starting_tickets m JOIN subjects s ON s.workspace=m.project AND s.session=m.session
+                 JOIN ticket_assignments a ON a.workspace=s.workspace AND a.slug=s.slug AND m.slug=",
                 claim_marker_sql!(),
-                " WHERE g.workspace=? AND g.slug=? AND s.closed_ts IS NULL AND s.pending_brief IS NULL"
-            ),
-            [key, peer],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, f64>(3)?)),
-        )
+                " JOIN subjects g ON ",
+                prevents_start_sql!(),
+                " WHERE m.project=? AND ",
+                $scope,
+                " AND s.closed_ts IS NULL AND s.pending_brief IS NULL
+                  ORDER BY g.created_ts, g.slug LIMIT 1"
+            )
+        };
+    }
+    let (sql, subject) = match change {
+        QueueChange::NewPeer(slug) => (blocked_claim!("g.slug=?"), slug),
+        QueueChange::Combined(session) => (blocked_claim!("m.session=?"), session),
+    };
+    let claim = conn
+        .prepare_cached(sql)?
+        .query_row([key, subject], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
+                r.get::<_, f64>(4)?,
+            ))
+        })
         .optional()?;
-    if let Some((session, starting, marker, since)) = claim {
+    if let Some((session, starting, peer, marker, since)) = claim {
         if since > now - STARTING_FOR {
             return Err(Error::refused(format!(
                 "{peer} would block {starting}, whose start on {session} is in flight: retry after its start finishes"
@@ -412,6 +429,14 @@ pub(crate) fn protect_start_retry(
         clear_marker(conn, key, &session, marker)?;
     }
     Ok(())
+}
+
+/// Scope a retry guard to a new peer, or to the whole destination of a bulk queue combination.
+/// A live exact claim in the destination had no blocking peer before the combination.
+#[derive(Clone, Copy)]
+pub(crate) enum QueueChange<'a> {
+    NewPeer(&'a str),
+    Combined(&'a str),
 }
 
 impl<'a> PendingStart<'a> {

@@ -208,7 +208,7 @@ fn renaming_main_cannot_combine_queues_into_a_fifo_cycle() {
         workspaces::{WorkspaceFields, init_workspace},
     };
 
-    let db = world(&[]);
+    let db = world(&["legacy-left", "legacy-right"]);
     session(&db, KEY, WORKER);
     db.conn()
         .execute(
@@ -235,6 +235,17 @@ fn renaming_main_cannot_combine_queues_into_a_fifo_cycle() {
     );
 
     super::super::resolve(&db, KEY, "head", "queued", "user", NOW).unwrap();
+    Edge::Dep
+        .add(&db, KEY, "legacy-left", "legacy-right")
+        .unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO blockers (workspace, slug, kind, name, target, prose, raised_by, raised_ts)
+             VALUES (?, 'legacy-right', 'parked', 'probe:ticket-closed', ?, 'legacy', 'Lead', ?)",
+            params![KEY, r#"{"ticket":"legacy-left"}"#, T0],
+        )
+        .unwrap();
+    // An unrelated legacy cycle must not veto an otherwise acyclic queue combination.
     rename().unwrap();
     assert_eq!(
         recorded_main_name(&db, KEY).unwrap().as_deref(),
