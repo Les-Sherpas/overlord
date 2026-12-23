@@ -112,24 +112,24 @@ pub fn covered(
     })
 }
 
+pub(crate) fn attached_ci_scope(card: &BlockerRow) -> Option<(i64, &str)> {
+    if card.kind != BlockerKind::Wait
+        || card.name != "pr-checks-done"
+        || card.raised_by != crate::notice::OVERLORD
+    {
+        return None;
+    }
+    let (slot, head) = card.detail.as_deref()?.split_once(':')?;
+    Some((slot.parse().ok()?, head))
+}
+
 /// An automatically derived CI card for an attached head holds only while that same slot/head is current.
 pub(crate) fn attached_ci_wait_superseded(
     db: &Db,
     key: &str,
     card: &BlockerRow,
 ) -> Result<bool, Error> {
-    if card.kind != BlockerKind::Wait
-        || card.name != "pr-checks-done"
-        || card.raised_by != crate::notice::OVERLORD
-    {
-        return Ok(false);
-    }
-    let Some((slot_no, head)) = card
-        .detail
-        .as_deref()
-        .and_then(|d| d.split_once(':'))
-        .and_then(|(no, head)| Some((no.parse::<i64>().ok()?, head)))
-    else {
+    let Some((slot_no, head)) = attached_ci_scope(card) else {
         return Ok(false);
     };
     Ok(db.conn().query_row(
@@ -391,10 +391,7 @@ pub(crate) fn settle_wait(
     now: f64,
 ) -> Result<WaitSettlement, Error> {
     let settled = db.tx(|conn| -> Result<_, Error> {
-        if row.name == "pr-checks-done"
-            && row.raised_by == crate::notice::OVERLORD
-            && row.detail.is_some()
-        {
+        if attached_ci_scope(row).is_some() {
             let same_scope = blockers::get(db, key, row.id)?.is_some_and(|current| {
                 current.raised_by == row.raised_by && current.detail == row.detail
             });

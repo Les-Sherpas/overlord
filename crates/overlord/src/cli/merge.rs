@@ -628,21 +628,31 @@ async fn review(mut ctx: Ctx) -> Result<Output, Error> {
     let attached = slot.pr.map(|pr| (slot.repo.clone(), pr));
     let head = full_head(&k.db, &ctx.exec, &github, &k.key, attached, &given).await?;
     let db = k.db();
-    record_self_review(
-        &db,
-        &k.key,
-        &slot,
-        &NewSelfReview {
-            sha: &head,
-            tool,
-            findings,
-            summary: &summary,
-            session: &caller,
-        },
-        ctx.clock.now(),
-    )?;
-    let slot = live_slot(&db, &k.key, slot_no)?;
-    let mut out = slot_json(&db, &slot, ctx.now)?;
+    let (slot, recorded_at) = db.atomically(|| -> Result<_, Error> {
+        let current = live_slot(&db, &k.key, slot_no)?;
+        own_slot(&db, &k.key, &caller, &current)?;
+        if current.pr != slot.pr || current.repo != slot.repo {
+            return Err(Error::refused(
+                "the slot's pull request changed; read merge_status before recording a review",
+            ));
+        }
+        let now = ctx.clock.now();
+        record_self_review(
+            &db,
+            &k.key,
+            &current,
+            &NewSelfReview {
+                sha: &head,
+                tool,
+                findings,
+                summary: &summary,
+                session: &caller,
+            },
+            now,
+        )?;
+        Ok((live_slot(&db, &k.key, slot_no)?, now))
+    })?;
+    let mut out = slot_json(&db, &slot, recorded_at)?;
     if findings == 0
         && slot.state == SlotState::Preparing
         && slot.hold.is_none()

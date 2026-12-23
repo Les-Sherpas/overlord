@@ -31,7 +31,8 @@ use crate::idleness::local_jobs::{self, JobsVerdict, LocalJobs};
 use crate::idleness::probes::ProbeRun;
 use crate::idleness::readers::{self, ChecksVerdict, RunStatus};
 use crate::idleness::records::{
-    WaitSettlement, attached_ci_wait_superseded, covered, open_broken, settle_wait,
+    WaitSettlement, attached_ci_scope, attached_ci_wait_superseded, covered, open_broken,
+    settle_wait,
 };
 use crate::idleness::wake;
 use crate::merge::attach::repo_auth;
@@ -613,8 +614,6 @@ async fn settle_workspace(
     close_records_of_closed(s, key, &closed, now)?;
     close_cards_of_retired(s, key, &by_slug, now)?;
     blockers::sync_wait_wake_failures(&s.db(), key, now)?;
-    raise_derived(s, key, &all, now)?;
-
     settle_reviews(s, key, now).await?;
     let open = blockers::open_all(&s.db(), key)?;
     for card in open.iter().filter(|c| c.kind == BlockerKind::Wait) {
@@ -628,6 +627,8 @@ async fn settle_workspace(
             tracing::info!("blockers: {key} B{}: {}", card.id, e.message());
         }
     }
+    // Reconcile obsolete cards first so a new attached head's CI wait replaces its old card this round.
+    raise_derived(s, key, &all, now)?;
     run_probes(s, ops, key, &open, now).await?;
     clear_local_jobs_alerts(s, key, now)?;
     wake_migration_clears(s, key, now).await?;
@@ -822,19 +823,30 @@ async fn read_facts(
         Case::PrChecksDone => {
             let (stored_link, stored_verdict, fallback_url) = {
                 let db = s.db();
-                let pr = match target.and_then(pr_ref) {
-                    Some(pr) => Some(pr),
-                    None => primary_pr(&db, key, &card.slug)?,
-                };
-                let link = match &pr {
-                    Some((repo, n)) => links_of(&db, key, &card.slug)?
+                let (link, url) = if let Some((slot, _)) = attached_ci_scope(card) {
+                    let link = links_of(&db, key, &card.slug)?
                         .into_iter()
-                        .find(|l| l.pr == Some(*n) && l.repo.eq_ignore_ascii_case(repo)),
-                    None => None,
+                        .find(|l| l.slot_no == Some(slot) && l.pr.is_some());
+                    let url = link.as_ref().and_then(|l| {
+                        l.pr.map(|pr| format!("https://github.com/{}/pull/{pr}", l.repo))
+                    });
+                    (link, url)
+                } else {
+                    let pr = match target.and_then(pr_ref) {
+                        Some(pr) => Some(pr),
+                        None => primary_pr(&db, key, &card.slug)?,
+                    };
+                    let link = match &pr {
+                        Some((repo, n)) => links_of(&db, key, &card.slug)?
+                            .into_iter()
+                            .find(|l| l.pr == Some(*n) && l.repo.eq_ignore_ascii_case(repo)),
+                        None => None,
+                    };
+                    let url = target.map(str::to_owned).or_else(|| {
+                        pr.map(|(repo, n)| format!("https://github.com/{repo}/pull/{n}"))
+                    });
+                    (link, url)
                 };
-                let url = target
-                    .map(str::to_owned)
-                    .or_else(|| pr.map(|(repo, n)| format!("https://github.com/{repo}/pull/{n}")));
                 if let Some(link) = link {
                     let link_id = link.link_id;
                     let link_verdict = crate::merge::ci::link_verdict(&db, key, link_id)?;
@@ -2666,8 +2678,26 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(wait.kind, WaitingKind::MergeNeedsReview);
+        record_ci(
+            &fx.db(),
+            KEY,
+            slot.slot_no,
+            "2222222222222222222222222222222222222222",
+            &rollup_of(&[], &["test"]),
+            T0 + 2.0,
+        )
+        .unwrap();
         round(&fx, &ops, &mut memory, T0 + 2.0).await;
         assert_eq!(row(&fx, wait_id).outcome.as_deref(), Some("head-moved"));
+        let open = blockers::open_of(&fx.db(), KEY, "a").unwrap();
+        let [replacement] = open.as_slice() else {
+            panic!("expected replacement CI card: {open:?}")
+        };
+        assert_ne!(replacement.id, wait_id);
+        assert_eq!(
+            replacement.target.as_deref(),
+            Some("https://github.com/o/r/pull/10")
+        );
         assert!(
             fx.sent()
                 .iter()
