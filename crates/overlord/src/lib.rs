@@ -74,6 +74,7 @@ pub mod sha;
 pub mod shell;
 pub mod skill_source_entries;
 pub mod skill_sources;
+pub(crate) mod slack_reply;
 pub mod spinoff;
 pub mod store;
 pub mod supervisor;

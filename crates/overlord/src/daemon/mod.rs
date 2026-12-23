@@ -80,6 +80,11 @@ impl Stop {
     pub fn is_set(&self) -> bool {
         *self.0.borrow()
     }
+
+    /// Resolves when shutdown starts, for a loop that spends its pass listening.
+    pub(crate) async fn stopped(&self) {
+        stopped(&mut self.0.clone()).await;
+    }
 }
 
 /// One background loop of the daemon: a pass at boot, then one every `interval`, or sooner when woken. `interval` is

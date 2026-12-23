@@ -836,6 +836,10 @@ fn unchecked_reason(db: &Db, key: &str, c: &BlockerRow, now: f64) -> Result<Opti
         },
         _ => return Ok(None),
     };
+    // Event-backed waits report source availability on their card; a quiet source is not an unrun probe.
+    if case.family() == crate::idleness::cases::Family::Event {
+        return Ok(None);
+    }
     if let Case::Probe(probe_name) = &case {
         let Some(condition) = crate::conditions::watch::lookup(db, key, probe_name)? else {
             return Ok(Some(format!(

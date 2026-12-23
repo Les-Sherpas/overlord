@@ -91,6 +91,8 @@ const fn per_call(name: &'static str, consumers: &'static [&'static str]) -> Sec
 #[derive(Debug, Clone, Copy)]
 pub struct OverlordSecrets {
     pub slack_user_token: SecretRef,
+    pub slack_reply_app_token: SecretRef,
+    pub slack_reply_read_token: SecretRef,
     pub ntfy_token: SecretRef,
     pub otel_headers: SecretRef,
     pub posthog_token: SecretRef,
@@ -99,13 +101,15 @@ pub struct OverlordSecrets {
 
 impl OverlordSecrets {
     /// Every handle, in the registry's order.
-    pub const fn all(&self) -> [&SecretRef; 5] {
+    pub const fn all(&self) -> [&SecretRef; 7] {
         [
             &self.slack_user_token,
             &self.ntfy_token,
             &self.otel_headers,
             &self.posthog_token,
             &self.google_client_secret,
+            &self.slack_reply_app_token,
+            &self.slack_reply_read_token,
         ]
     }
 }
@@ -129,6 +133,20 @@ pub const OVERLORD_SECRETS: OverlordSecrets = OverlordSecrets {
                read once at overlordd's start: restart overlordd. Unset: nothing is sent",
     },
     google_client_secret: per_call("GOOGLE_CLIENT_SECRET", &["Google sign-in"]),
+    slack_reply_app_token: SecretRef {
+        scope: Scope::Perso,
+        name: "SLACK_REPLY_APP_TOKEN",
+        consumers: &["overlordd Slack reply waits"],
+        applies: Applies::Restart,
+        note: "app-level token of a dedicated, already authorized Slack Socket Mode app; restart overlordd",
+    },
+    slack_reply_read_token: SecretRef {
+        scope: Scope::Perso,
+        name: "SLACK_REPLY_READ_TOKEN",
+        consumers: &["overlordd Slack reply waits"],
+        applies: Applies::Restart,
+        note: "already authorized workspace user or bot credential for Slack reply-wait access and catch-up; restart overlordd",
+    },
 };
 
 /// The scout sources, whose `SCOUT_<SOURCE>_…` secrets a scout of

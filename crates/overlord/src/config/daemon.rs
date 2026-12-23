@@ -20,7 +20,7 @@ use crate::secrets::age;
 use crate::telemetry::config as otel;
 
 /// The environment variables the file may set.
-pub const DAEMON_SETTINGS: [&str; 53] = [
+pub const DAEMON_SETTINGS: [&str; 56] = [
     crate::github_broker::TOKEN_SOURCE_SETTING,
     "OVERLORD_JOB_CONSUMERS",
     "OVERLORD_BACKUP_TARGET",
@@ -53,6 +53,9 @@ pub const DAEMON_SETTINGS: [&str; 53] = [
     "OVERLORD_VIGIE_ENABLED",
     "OVERLORD_VIGIE_URL",
     "OVERLORD_VIGIE_HOME",
+    crate::slack_reply::WORKSPACE_SETTING,
+    crate::slack_reply::APP_SETTING,
+    crate::slack_reply::EVENTS_SETTING,
     "OVERLORD_PLUGIN_DEV_DIRS",
     "OVERLORD_PLUGIN_MARKETPLACE",
     crate::plugins::screenshot::CHROME_ENV,

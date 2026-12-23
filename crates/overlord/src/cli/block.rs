@@ -373,6 +373,7 @@ fn prose_of(case: &Case, target: Option<&str>) -> String {
         Case::WindowOpened => format!("Waits for the window {t} to open"),
         Case::Timeout => format!("Waits {t}, then its session looks again"),
         Case::LocalJobsDone => "Waits for its sub-agents and background jobs to settle".to_owned(),
+        Case::SlackReply => "Waits for a Slack reply".to_owned(),
         Case::Probe(name) => format!("Waits for {name}"),
     }
 }
@@ -941,6 +942,35 @@ fn local_jobs_raise(
     Ok(card(id, fresh))
 }
 
+async fn slack_reply_raise(ctx: Ctx, who: Actor) -> Result<Output, Error> {
+    let (key, slug) = (ctx.key()?, ctx.required("slug")?);
+    let generation = {
+        let db = ctx.db()?;
+        let generation = blockers::wait_generation(db, key, slug)?
+            .ok_or_else(|| Error::refused("Slack reply waits require an open ticket assignment"))?;
+        require_declarer(db, key, slug, &who)?;
+        generation
+    };
+    let target = ctx.args.str("target").map_or_default(str::trim);
+    let admission = crate::slack_reply::preflight(&ctx.env, key, target, ctx.now).await?;
+    let (id, fresh) = admission.raise(ctx.db()?, slug, &who.name, &generation, ctx.clock.now())?;
+    if fresh {
+        let result = admission
+            .history(ctx.clock.now())
+            .await
+            .and_then(|history| {
+                admission.apply_history(ctx.db()?, id, &generation, history, ctx.clock.as_ref())
+            });
+        if result.is_err() {
+            tracing::warn!(
+                card_id = id,
+                "Slack reply wait declaration catch-up was not recorded"
+            );
+        }
+    }
+    Ok(card(id, fresh))
+}
+
 /// `subject block`.
 async fn block(mut ctx: Ctx) -> Result<Output, Error> {
     // Before the db is borrowed for the turn: the sha check awaits the app's token.
@@ -997,6 +1027,7 @@ async fn block(mut ctx: Ctx) -> Result<Output, Error> {
             let jobs = local_jobs::read(rpc.as_ref(), &pane).await?;
             local_jobs_raise(&ctx, &who, slug, &holder, &jobs)
         }
+        crate::slack_reply::CASE => slack_reply_raise(ctx, who).await,
         name => {
             let sha_known = |sha: &str| sha_in_overlord(ctx.exec.as_ref(), app.as_ref(), sha);
             named(&ctx, &who, slug, name, &sha_known)

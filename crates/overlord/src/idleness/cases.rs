@@ -29,6 +29,8 @@ pub enum Case {
     /// The holder's own omp work settles: no sub-agent (omp `task` child) of its session runs and omp reports no
     /// background job pending (`get_state.hasPendingAsyncWork`).
     LocalJobsDone,
+    /// An exact, authorized Slack message observation, not a scheduled read.
+    SlackReply,
     Probe(String),
 }
 
@@ -41,6 +43,7 @@ pub enum Family {
     Time,
     /// The holder session's own omp state.
     Session,
+    Event,
     Probe,
 }
 
@@ -57,7 +60,7 @@ const PROBE_PREFIX: &str = "probe:";
 
 impl Case {
     /// The built-in names without `wait-`, in the spec's table order.
-    pub const BUILT_IN: [&'static str; 11] = [
+    pub const BUILT_IN: [&'static str; 12] = [
         "pr-checks-done",
         "trunk-checks-done",
         "run-done",
@@ -69,6 +72,7 @@ impl Case {
         "window-opened",
         "timeout",
         "local-jobs-done",
+        crate::slack_reply::CASE,
     ];
 
     /// `pr-checks-done` is [`Case::PrChecksDone`]; `probe:<name>` is [`Case::Probe`]. Anything else is refused,
@@ -95,6 +99,7 @@ impl Case {
             "window-opened" => Case::WindowOpened,
             "timeout" => Case::Timeout,
             "local-jobs-done" => Case::LocalJobsDone,
+            crate::slack_reply::CASE => Case::SlackReply,
             other => {
                 return Err(Error::refused(format!(
                     "no wait case `{other}`: the cases are {}, or `probe:<name>` for your own check",
@@ -118,6 +123,7 @@ impl Case {
             Case::WindowOpened => "window-opened".to_owned(),
             Case::Timeout => "timeout".to_owned(),
             Case::LocalJobsDone => "local-jobs-done".to_owned(),
+            Case::SlackReply => crate::slack_reply::CASE.to_owned(),
             Case::Probe(name) => format!("{PROBE_PREFIX}{name}"),
         }
     }
@@ -137,6 +143,7 @@ impl Case {
             Case::NodeOnline | Case::OverlordLive => Family::Infra,
             Case::DatetimeReached | Case::WindowOpened | Case::Timeout => Family::Time,
             Case::LocalJobsDone => Family::Session,
+            Case::SlackReply => Family::Event,
             Case::Probe(_) => Family::Probe,
         }
     }
@@ -170,6 +177,7 @@ impl Case {
             | Case::OverlordLive
             | Case::DatetimeReached
             | Case::WindowOpened
+            | Case::SlackReply
             | Case::Timeout => TargetRule::Required,
             // The verb fills the target itself: the pid of the omp child the jobs run in.
             Case::PrMerged | Case::LocalJobsDone | Case::Probe(_) => TargetRule::None,
@@ -189,6 +197,7 @@ impl Case {
             Case::OverlordLive => "an Overlord commit sha (7 to 40 hex digits)",
             Case::DatetimeReached => "an ISO 8601 time with an offset, e.g. 2026-12-22T09:00+01:00",
             Case::Timeout => "a delay from 10m to 60m (or 1h), like 30m",
+            Case::SlackReply => crate::slack_reply::TARGET_HELP,
             Case::WindowOpened => {
                 "a window: 2026-12-20T02:00+01:00/2026-12-20T04:00+01:00, or Mon-Thu 09:00-17:00 Europe/Paris"
             }
@@ -266,6 +275,7 @@ pub fn check_target(case: &Case, target: Option<&str>, now: f64) -> Result<Optio
             target.to_owned()
         }
         Case::Timeout => format!("{}m", parse_timeout(target)? / 60),
+        Case::SlackReply => crate::slack_reply::check_target(target, now)?.to_owned(),
         Case::PrMerged | Case::LocalJobsDone | Case::Probe(_) => {
             return Ok(None);
         }
