@@ -14,6 +14,7 @@ use tokio::task::JoinSet;
 use crate::locks::lock;
 use crate::notice::{Notice, Notify};
 use crate::store::blockers::{ORDINARY_SETTLEMENT, WAIT_WAKE_FAILED, WAIT_WAKE_FAILURE};
+use crate::store::sessions::no_record;
 use crate::store::tickets::OPEN_TICKET_SQL;
 use crate::swarm::Swarm;
 
@@ -22,8 +23,8 @@ use crate::swarm::Swarm;
 const PENDING_SECONDS: f64 = 3600.0;
 const CLAIM_SECONDS: f64 = 300.0;
 const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(180);
-/// Release text as soon as the decision ends. Keep the compact receipt for seven days for diagnosis, or until a live
-/// assignment's failed ordinary wake is acknowledged. A terminal decision can never enqueue its B number again.
+/// Release text immediately. Keep the receipt for seven days for diagnosis, or longer while an open assignment's
+/// failed ordinary wake is unacknowledged. A terminal decision can never enqueue its B number again.
 const RECEIPT_SECONDS: f64 = 7.0 * 24.0 * 3600.0;
 const REAP_LIMIT: i64 = 64;
 const PARALLEL: usize = 8;
@@ -99,10 +100,10 @@ pub(crate) fn held(
 ) -> Result<bool, Error> {
     Ok(db.conn().query_row(
         &format!("SELECT EXISTS(SELECT 1 FROM task_link_wakes w
-                 JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
+                 LEFT JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
                  WHERE w.workspace=?1 AND w.slug=?2 AND w.incarnation=?3 AND w.epoch=?4 AND w.session=?5
-                   AND ((w.deadline>?6 AND {LIVE}) OR (
-                       session.retired_ts IS NULL AND (w.deadline IS NOT NULL OR {WAIT_WAKE_FAILURE})
+                   AND ((w.deadline>?6 AND session.name IS NOT NULL AND {LIVE}) OR (
+                       (w.deadline IS NOT NULL OR {WAIT_WAKE_FAILURE})
                        AND {})))", unacknowledged_ordinary_wake()),
         params![key, slug, recipient.incarnation, recipient.epoch, recipient.session, now],
         |row| row.get(0),
@@ -125,10 +126,12 @@ pub(crate) fn ordinary_wake_crosses_status_sample(
              JOIN subjects s ON s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
              JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
                        AND a.incarnation=w.incarnation AND a.epoch=w.epoch
-             JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
+             LEFT JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
              WHERE w.workspace=?1 AND w.session=?2 AND {ORDINARY_SETTLEMENT} AND {OPEN_TICKET_SQL}
-               AND ((w.deadline>?4 AND {LIVE}) OR (
-                   w.terminal_ts>=?3 AND w.state IN ('accepted', 'unconfirmed'))))"
+               AND (
+                 (w.deadline>?4 AND (w.state='claimed' OR (session.name IS NOT NULL AND {LIVE})))
+                 OR (w.terminal_ts>=?3 AND w.state IN ('accepted', 'unconfirmed'))
+               ))"
         ),
         params![key, session, sampled_at, now],
         |r| r.get(0),
@@ -170,10 +173,14 @@ pub(crate) fn enqueue(
     dispatch: Dispatch<'_>,
     now: f64,
 ) -> Result<Option<Claim>, Error> {
-    let Some(to) = recipient(db, key, slug)?.filter(|to| to.session != by) else {
+    let Some(to) = recipient(db, key, slug)? else {
         return Ok(None);
     };
-    if !matches!(dispatch, Dispatch::OrdinaryWait) && !live(db, key, &to.session)? {
+    let eligible = match dispatch {
+        Dispatch::OrdinaryWait => no_record(db, key, &to.session)?.is_none(),
+        _ => to.session != by && live(db, key, &to.session)?,
+    };
+    if !eligible {
         return Ok(None);
     }
     let text = notice.text();
@@ -359,9 +366,8 @@ fn reap(db: &Db, clock: &dyn Clock) -> Result<(), Error> {
               SELECT 1 FROM subjects s
               JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
                        AND a.incarnation=w.incarnation AND a.epoch=w.epoch
-              JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
               WHERE s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
-                AND {OPEN_TICKET_SQL} AND session.retired_ts IS NULL AND {}
+                AND {OPEN_TICKET_SQL} AND {}
             )
          )",
         unacknowledged_ordinary_wake(),
@@ -424,13 +430,6 @@ impl DispatchPool {
     }
 
     pub(crate) fn tick(&mut self, swarm: &Swarm) -> Result<(), Error> {
-        while let Some(done) = self.0.try_join_next() {
-            match done {
-                Ok(Ok(())) => {}
-                Ok(Err(e)) => tracing::warn!(error = %e.message(), "wait wake dispatch failed"),
-                Err(e) => tracing::warn!(error = %e, "wait wake dispatcher task failed"),
-            }
-        }
         reap(&swarm.db(), swarm.clock.as_ref())?;
         self.schedule(swarm)
     }
@@ -438,6 +437,13 @@ impl DispatchPool {
     /// The pass can fill spare slots again after settlement. Claim before spawning so it cannot schedule the same
     /// decision twice even if the earlier tasks have not started yet.
     pub(crate) fn schedule(&mut self, swarm: &Swarm) -> Result<(), Error> {
+        while let Some(done) = self.0.try_join_next() {
+            match done {
+                Ok(Ok(())) => {}
+                Ok(Err(e)) => tracing::warn!(error = %e.message(), "wait wake dispatch failed"),
+                Err(e) => tracing::warn!(error = %e, "wait wake dispatcher task failed"),
+            }
+        }
         let free = PARALLEL.saturating_sub(self.0.len());
         if free == 0 {
             return Ok(());
@@ -447,12 +453,15 @@ impl DispatchPool {
         let mut stmt = db.conn().prepare(
             "SELECT card_id FROM task_link_wakes WHERE state='pending' AND deadline>?1 ORDER BY card_id LIMIT ?2",
         )?;
-        let limit = i64::try_from(free).map_err(Error::internal)?;
+        // Skipped claims consume the bounded scan, not a worker slot.
         let ids = stmt
-            .query_map(params![clock.now(), limit], |row| row.get(0))?
+            .query_map(params![clock.now(), REAP_LIMIT], |row| row.get(0))?
             .collect::<rusqlite::Result<Vec<i64>>>()?;
         drop(stmt);
         for id in ids {
+            if self.0.len() == PARALLEL {
+                break;
+            }
             let Some(item) = claim(&db, id, clock)? else {
                 continue;
             };

@@ -15,7 +15,7 @@ pub(crate) const WAIT_WAKE_FAILED: &str = "wait-wake-failed";
 pub(crate) const ORDINARY_SETTLEMENT: &str =
     "b.kind IN ('wait', 'parked') AND NOT b.tracked_probe_wake AND b.cleared_by='overlord'";
 
-/// An ineligible delivery is quiet only once it no longer matches an open assignment of a nonretired holder.
+/// An ineligible ordinary delivery is quiet once it no longer matches the open assignment it was for.
 pub(crate) const WAIT_WAKE_FAILURE: &str = "w.state IN ('expired', 'unconfirmed', 'ineligible')";
 
 /// Show a failed ordinary settle notification on the assignment it was for, not on its successor.
@@ -29,9 +29,7 @@ pub(crate) fn sync_wait_wake_failures(db: &Db, key: &str, now: f64) -> Result<()
           JOIN subjects s ON s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
           JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
                AND a.incarnation=w.incarnation AND a.epoch=w.epoch
-          JOIN sessions recipient ON recipient.workspace=w.workspace AND recipient.name=w.session
-         WHERE w.workspace=?1 AND s.closed_ts IS NULL AND {WAIT_WAKE_FAILURE}
-           AND recipient.retired_ts IS NULL AND {ORDINARY_SETTLEMENT}
+         WHERE w.workspace=?1 AND s.closed_ts IS NULL AND {WAIT_WAKE_FAILURE} AND {ORDINARY_SETTLEMENT}
     )"
     );
     let changed = db.tx(|conn| -> rusqlite::Result<usize> {

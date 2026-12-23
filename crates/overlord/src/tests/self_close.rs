@@ -679,11 +679,13 @@ async fn a_failed_ordinary_wake_is_visible_before_the_ticket_can_autoclose() {
         "expiry precedes alert projection"
     );
     clock.advance(Duration::from_hours(8 * 24));
-    {
-        let db = fx.swarm.db();
-        // This pane observation does not end Ann's assignment or release its wake failure.
-        crate::store::sessions::record_pane_read(&db, KEY, "Ann", true, clock.now()).unwrap();
-    }
+    // Neither a transient missing pane nor retirement ends the exact assignment or releases its wake failure.
+    crate::store::sessions::record_pane_read(&fx.swarm.db(), KEY, "Ann", true, clock.now())
+        .unwrap();
+    fx.sql(
+        "UPDATE sessions SET retired_ts=?2 WHERE workspace=?1 AND name='Ann'",
+        (KEY, clock.now()),
+    );
     pool.tick_and_join(&fx.swarm).await;
     let alert = {
         let db = fx.swarm.db();
@@ -699,6 +701,10 @@ async fn a_failed_ordinary_wake_is_visible_before_the_ticket_can_autoclose() {
         alert.id
     };
     assert_eq!(fx.close(clock.now()).await, NONE);
+    fx.sql(
+        "UPDATE sessions SET retired_ts=NULL WHERE workspace=?1 AND name='Ann'",
+        [KEY],
+    );
     clear_entry(
         &fx.swarm.db(),
         KEY,

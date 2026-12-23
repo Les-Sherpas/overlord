@@ -682,6 +682,11 @@ fn close_cards_of_retired(
     };
     let mut ended = Vec::new();
     for card in blockers::open_all(&db, key)? {
+        // A retired session can return to the same assignment. Only acknowledgment or assignment end clears its
+        // delivery failure, not the current process's retirement.
+        if card.name == blockers::WAIT_WAKE_FAILED {
+            continue;
+        }
         let holder = by_slug
             .get(card.slug.as_str())
             .and_then(|t| t.session.as_deref());
@@ -2662,6 +2667,14 @@ mod tests {
     #[tokio::test]
     async fn native_and_ordinary_probe_settlements_survive_restart_before_dispatch() {
         let fx = Fixture::persistent();
+        fx.db()
+            .conn()
+            .execute(
+                "INSERT INTO sessions (workspace, name, profile, created_ts) VALUES (?1, 'overlord', 'worker', ?2)",
+                (KEY, T0),
+            )
+            .unwrap();
+        tickets::assign(&fx.db(), KEY, "b", "overlord", T0).unwrap();
         let native = card(&fx, "b", "node-online", Some("laptop"));
         store_probe(&fx, "skill-published");
         let probe = probe_card(&fx, "skill-published");
@@ -2688,7 +2701,7 @@ mod tests {
         let sent = fx.sent();
         assert_eq!(sent.len(), 2, "{sent:?}");
         assert!(sent.iter().any(|(holder, text)| {
-            holder == "Bob"
+            holder == "overlord"
                 && text.starts_with(&format!("[b] B{native} wait-node-online ended: online"))
         }));
         assert!(sent.iter().any(|(holder, text)| {
@@ -2745,8 +2758,24 @@ mod tests {
             assert!(alert.prose.contains(&format!(
                 "B{id} ended, but its wake could not be dispatched"
             )));
-            crate::store::sessions::record_pane_read(&fx.db(), KEY, "Ann", false, T0).unwrap();
+            fx.db()
+                .conn()
+                .execute(
+                    "UPDATE sessions SET retired_ts=?2 WHERE workspace=?1 AND name='Ann'",
+                    (KEY, T0),
+                )
+                .unwrap();
             round(&fx, &ops, &mut memory, T0 + 1.0).await;
+            assert!(row(&fx, alert.id).cleared_ts.is_none());
+            fx.db()
+                .conn()
+                .execute(
+                    "UPDATE sessions SET retired_ts=NULL WHERE workspace=?1 AND name='Ann'",
+                    [KEY],
+                )
+                .unwrap();
+            crate::store::sessions::record_pane_read(&fx.db(), KEY, "Ann", false, T0).unwrap();
+            round(&fx, &ops, &mut memory, T0 + 2.0).await;
             assert!(row(&fx, alert.id).cleared_ts.is_none());
             assert!(fx.sent().is_empty());
         }

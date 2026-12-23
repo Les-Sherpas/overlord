@@ -1841,14 +1841,31 @@ async fn the_gate_defers_a_queued_tickets_ordinary_wait_wake_while_it_can_still_
     assert_eq!(fx.ladder.log().len(), 3);
 }
 
+#[derive(Debug, Default)]
+struct HeldOrdinaryNotice {
+    entered: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+impl crate::notice::Notify for HeldOrdinaryNotice {
+    fn notify<'a>(&'a self, _: &'a str, _: &'a str) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.entered.notify_one();
+            self.release.notified().await;
+            Ok(())
+        })
+    }
+}
+
 #[tokio::test]
-async fn ordinary_delivery_invalidates_an_older_idle_sample_but_not_the_next_stop() {
+async fn ordinary_delivery_defers_the_gate_during_a_pane_miss_but_not_the_next_stop() {
     use crate::idleness::records::{WaitSettlement, settle_wait};
     use crate::idleness::wake;
     use crate::notice::{Notice, OVERLORD};
 
     let (fx, _file) = gate_fx(T0 + 100.0);
     fx.declare_wait("a");
+    fx.gate(T0 + 120.0).await;
     fx.at(T0 + 130.0);
     let card = fx.card("a", "pr-checks-done").unwrap();
     {
@@ -1876,12 +1893,30 @@ async fn ordinary_delivery_invalidates_an_older_idle_sample_but_not_the_next_sto
         ));
     }
     let claim = wake::claim(&fx.db(), card.id, &fx.clock).unwrap().unwrap();
-    assert!(
-        wake::deliver(&fx.swarm.db, &fx.clock, fx.swarm.notify.as_ref(), claim)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    let transport = HeldOrdinaryNotice::default();
+    let (accepted, ()) = tokio::time::timeout(Duration::from_secs(2), async {
+        tokio::join!(
+            wake::deliver(&fx.swarm.db, &fx.clock, &transport, claim),
+            async {
+                transport.entered.notified().await;
+                // Reconcile missed the pane after dispatch started. The gate's separate status read still sees it.
+                crate::store::sessions::record_pane_read(
+                    &fx.db(),
+                    KEY,
+                    "Ann",
+                    true,
+                    fx.clock.now(),
+                )
+                .unwrap();
+                gate_all(&fx.swarm, &fx.ladder, fx.clock.now()).await;
+                none(&fx.ladder.log());
+                transport.release.notify_one();
+            }
+        )
+    })
+    .await
+    .unwrap();
+    assert_eq!(accepted.unwrap().as_deref(), Some("Ann"));
     fx.gate(T0 + 130.0).await;
     none(&fx.ladder.log());
     fx.gate(T0 + 131.0).await;

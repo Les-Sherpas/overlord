@@ -203,9 +203,6 @@ async fn gate_session(
         let db = s.db();
         let cov = covered(&db, key, &slug, Some(&h.name), now)?;
         let (end, watch) = if idle && !cov.ask && cov.cards == 0 {
-            if wake::ordinary_wake_crosses_status_sample(&db, key, &h.name, sampled_at, s.now())? {
-                return Ok(());
-            }
             (
                 Some(handoff_end_since(&db, key, &slug, last)?),
                 main_watch_clear_since(&db, key, &slug, last, now)?,
@@ -258,6 +255,15 @@ async fn gate_session(
                 if blockers::handoff_wake_explains_stop(&db, key, &slug, last)? {
                     clear_broken(&db, key, &slug, UNDECLARED_STOP, now)?;
                     forget_carried_rung(&db, key, &slug)?;
+                    return Ok(());
+                }
+                if wake::ordinary_wake_crosses_status_sample(
+                    &db,
+                    key,
+                    &h.name,
+                    sampled_at,
+                    s.now(),
+                )? {
                     return Ok(());
                 }
             }
