@@ -35,7 +35,7 @@
 use std::sync::Arc;
 
 use overlord_core::Error;
-use overlord_core::conventional::{MergedPr, squash_message};
+use overlord_core::conventional::{MergedPr, SquashMessage, squash_message};
 use overlord_core::exec::Exec;
 use overlord_core::github::{Ci, CiCheck, PrState};
 use overlord_db::Db;
@@ -52,6 +52,7 @@ use super::gh::LandView;
 use super::gh::{
     Asked, behind_by, merge_pr, parents, read_land_view, required_checks, update_branch,
 };
+use super::policy::MergeMethod;
 use super::ready_gate::{Checkless, own_checks};
 use super::renumber::{RENUMBERED, ask_renumber, renumber_asked_on};
 use super::sequenced::{Collision, Sequenced};
@@ -729,27 +730,32 @@ async fn land(
         }
         LandStep::SendBack(why) => send_back(s, &t, &why, now).await,
         LandStep::Blocked => blocked(s, &t, now).await,
-        LandStep::Update => update(s, exec, &t, pr, &view, auth, now).await,
+        LandStep::Update => update(s, exec, &t, &view, auth, now).await,
         LandStep::Renumber(c) => ask_renumber(s, &t, &view.branch, &c, now).await,
         LandStep::Merge => merge(s, exec, &t, pr, &view, auth, now).await,
     }
 }
 
-#[derive(Clone, Copy)]
 enum LandWrite {
     UpdateBranch,
-    Merge,
+    Merge {
+        method: MergeMethod,
+        message: Option<SquashMessage>,
+    },
 }
 
-async fn dispatch_for_call<T: Send + 'static>(
+async fn dispatch_for_call(
     s: &Swarm,
+    exec: &Arc<dyn Exec>,
     slot: &Slot,
     now: f64,
     write: LandWrite,
     view: &LandView,
-    request: impl FnOnce(&str, &str) -> T + Send + 'static,
-) -> Result<Option<T>, Error> {
+    auth: GhAuth,
+) -> Result<Option<Asked>, Error> {
+    let Some(pr) = slot.pr else { return Ok(None) };
     let db = Arc::clone(&s.db);
+    let exec = Arc::clone(exec);
     let (workspace, slot_no, head, called_ts) = (
         slot.workspace.clone(),
         slot.slot_no,
@@ -766,11 +772,14 @@ async fn dispatch_for_call<T: Send + 'static>(
     tokio::task::spawn_blocking(move || -> Result<_, Error> {
         // Authorize at dispatch, after the blocking pool starts. A SHA match at GitHub cannot see a revoked
         // call or a carriage hold. No store lock crosses the remote request, which cannot be recalled.
-        let current = {
+        let dispatch = {
             let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             db.tx(|_| {
                 let Some(current) = slot_of_no(&db, &workspace, slot_no)?.filter(|s| {
-                    s.state == SlotState::Called && s.head_sha == head && s.called_ts == called_ts
+                    s.state == SlotState::Called
+                        && s.head_sha == head
+                        && s.called_ts == called_ts
+                        && s.pr == Some(pr)
                 }) else {
                     return Ok::<_, Error>(None);
                 };
@@ -789,13 +798,47 @@ async fn dispatch_for_call<T: Send + 'static>(
                     super::train::pause_in(&db, &current, &reason, now)?;
                     return Ok(None);
                 }
-                if matches!(write, LandWrite::Merge) {
-                    super::train::record_land_dispatch_in(&db, &current, now)?;
-                }
-                Ok(Some(current))
+                let attempt = match write {
+                    LandWrite::UpdateBranch => None,
+                    LandWrite::Merge { .. } => {
+                        super::train::record_land_dispatch_in(&db, &current, now)?
+                    }
+                };
+                Ok(Some((current, attempt)))
             })?
         };
-        Ok(current.map(|slot| request(&slot.repo, &slot.head_sha)))
+        let Some((current, attempt)) = dispatch else {
+            return Ok(None);
+        };
+        let asked = match write {
+            LandWrite::UpdateBranch => update_branch(
+                exec.as_ref(),
+                auth.env(),
+                &current.repo,
+                pr,
+                &current.head_sha,
+            ),
+            LandWrite::Merge { method, message } => {
+                let answer = merge_pr(
+                    exec.as_ref(),
+                    auth.env(),
+                    &current.repo,
+                    pr,
+                    &current.head_sha,
+                    method,
+                    message.as_ref(),
+                );
+                if answer.definitely_rejected
+                    && let Some(attempt) = attempt
+                {
+                    // This answers one request, even if its call has since ended or been replaced.
+                    let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    db.tx(|_| super::train::record_land_rejection_in(&db, &current, attempt, now))?;
+                }
+                answer.asked
+            }
+        };
+        Ok(Some(asked))
     })
     .await
     .map_err(Error::internal)?
@@ -805,21 +848,12 @@ async fn update(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
     slot: &Slot,
-    pr: i64,
     view: &LandView,
     auth: GhAuth,
     now: f64,
 ) -> Result<(), Error> {
-    let reader = Arc::clone(exec);
-    let Some(asked) = dispatch_for_call(
-        s,
-        slot,
-        now,
-        LandWrite::UpdateBranch,
-        view,
-        move |repo, head| update_branch(reader.as_ref(), auth.env(), repo, pr, head),
-    )
-    .await?
+    let Some(asked) =
+        dispatch_for_call(s, exec, slot, now, LandWrite::UpdateBranch, view, auth).await?
     else {
         return Ok(());
     };
@@ -933,18 +967,15 @@ async fn merge(
         auth
     };
     let merged_as = auth.who().to_owned();
-    let reader = Arc::clone(exec);
-    let Some(asked) = dispatch_for_call(s, slot, now, LandWrite::Merge, view, move |repo, head| {
-        merge_pr(
-            reader.as_ref(),
-            auth.env(),
-            repo,
-            pr,
-            head,
-            method,
-            message.as_ref(),
-        )
-    })
+    let Some(asked) = dispatch_for_call(
+        s,
+        exec,
+        slot,
+        now,
+        LandWrite::Merge { method, message },
+        view,
+        auth,
+    )
     .await?
     else {
         return Ok(());

@@ -1316,6 +1316,7 @@ mod tests {
             KEY,
             &NewOrder {
                 repo: REPO,
+                repo_id: None,
                 base: "main",
                 default_base: "main",
                 slug: "o",

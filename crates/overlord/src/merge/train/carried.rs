@@ -216,6 +216,12 @@ pub(crate) fn refuse_held_carriage(db: &Db, slot: &Slot) -> Result<(), Error> {
     if retired_slot(db, slot)? {
         return Err(Error::refused(RETIRED));
     }
+    if super::holds::train_output(db, slot)? {
+        return Err(Error::refused(format!(
+            "slot {} is a train itself: a train never carries a train",
+            slot.label(),
+        )));
+    }
     Ok(())
 }
 
@@ -332,12 +338,12 @@ fn end_member_in(
 }
 
 pub(super) fn departure_requires_end(db: &Db, key: &str, slot_no: i64) -> Result<bool, Error> {
-    if let Some(slot) = slot_of_no(db, key, slot_no)? {
-        return Ok(carriage_hold(db, &slot)?.is_some()
-            || retired_slot(db, &slot)?
-            || super::holds::train_output(db, &slot)?);
-    }
-    Ok(false)
+    let Some(slot) = slot_of_no(db, key, slot_no)? else {
+        return Ok(true); // Missing historical membership is not proof its commits were cleared.
+    };
+    Ok(carriage_hold(db, &slot)?.is_some()
+        || retired_slot(db, &slot)?
+        || super::holds::train_output(db, &slot)?)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -534,19 +540,25 @@ fn update_member_slot_head(
     }
 }
 
-/// The train merged and `m`'s commits went with it: its slot is `merged` (`merged-in-train`, naming the train and the
-/// commit it merged as), and its row remembers what landed it (`landed_sha`). Nothing for a slot that is no longer
-/// riding it (an earlier pass did it); the landed mapping is written all the same, so a carriage closed later still
-/// says which commit carried its patch.
-pub fn carried_merged(db: &Db, key: &str, m: &Member, sha: &str, now: f64) -> Result<(), Error> {
+/// Record what landed `m`, settle its slot and task link, and end its membership in one transaction.
+/// False if the carriage changed or its landing was already recorded.
+pub fn carried_merged(db: &Db, key: &str, m: &Member, sha: &str, now: f64) -> Result<bool, Error> {
     db.tx(|_| {
-        db.conn().execute(
-            "UPDATE merge_train_member SET landed_sha=?1, landed_ts=?2 WHERE workspace=?3 AND train_id=?4 AND slot_no=?5",
+        if !super::rows::member_matches(db, key, m)? {
+            return Ok(false);
+        }
+        let Some(s) = slot_of_no(db, key, m.slot_no)? else {
+            return Ok(false);
+        };
+        let landed = db.conn().execute(
+            "UPDATE merge_train_member SET landed_sha=?1, landed_ts=?2
+             WHERE workspace=?3 AND train_id=?4 AND slot_no=?5 AND landed_sha IS NULL",
             params![sha, now, key, m.train_id, m.slot_no],
         )?;
-        let Some(s) = slot_of_no(db, key, m.slot_no)? else {
-            return Ok(());
-        };
+        end_member(db, key, m, "merged", now)?;
+        if landed == 0 {
+            return Ok(false);
+        }
         if s.state != SlotState::Merged {
             set_state(
                 db,
@@ -572,7 +584,8 @@ pub fn carried_merged(db: &Db, key: &str, m: &Member, sha: &str, now: f64) -> Re
             now,
             event_kind::MERGED_IN_TRAIN,
             &format!("{} {sha}", m.train_name()),
-        )
+        )?;
+        Ok(true)
     })
 }
 
@@ -608,7 +621,7 @@ pub fn carried_settled_outside(
     })
 }
 
-/// A carried slot that gained commits the train does not contain: end the carriage and return it on its own head.
+/// End a carriage on a head the train did not carry, unless the membership or attachment changed since it was read.
 pub fn carried_left_behind(
     db: &Db,
     key: &str,
@@ -617,6 +630,9 @@ pub fn carried_left_behind(
     now: f64,
 ) -> Result<Option<Slot>, Error> {
     db.tx(|_| {
+        if !super::rows::member_matches(db, key, m)? {
+            return Ok(None);
+        }
         let why = format!("{} merged without its commits {head}", m.train_name());
         update_member_slot_head(db, key, m.slot_no, head, now)?;
         requeue_carried(

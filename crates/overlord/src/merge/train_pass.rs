@@ -21,13 +21,14 @@ use overlord_core::exec::Exec;
 use overlord_core::github::PrState;
 
 use super::gh::{PrView, close_pr_with_comment, holds_changes, holds_commit};
+use super::gh_rest::pull;
 use super::pass::pr_now;
 use super::slots::{
     Slot, SlotState, count_events, event, event_logged, slot_of_no, tell_orchestrator, tell_worker,
 };
 use super::train::{
     Member, TrainState, active_members, carried_left_behind, carried_merged,
-    carried_settled_outside, dissolve_in, driver_retired, end_member, end_train, merged_in,
+    carried_settled_outside, dissolve_in, driver_retired, end_train, member_matches, merged_in,
     open_trains_of, pr_list, refresh_head,
 };
 use crate::github_app::daemon::GhAuth;
@@ -95,77 +96,10 @@ async fn train_holds(
     }
 }
 
-/// Close the carried pull request `m` names with "Merged in #<train>". True once GitHub shows it closed or merged; a
-/// failure is recorded on its log and told to the orchestrator the third time, then tried again next round.
-async fn close_carried(
-    s: &Swarm,
-    exec: &Arc<dyn Exec>,
-    key: &str,
-    m: &Member,
-    train: &Slot,
-    view: &PrView,
-    auth: &GhAuth,
-) -> bool {
-    if view.state != PrState::Open {
-        return true;
-    }
-    let (Some(_), Ok(number)) = (m.pr, u64::try_from(m.pr.unwrap_or(0))) else {
-        tracing::warn!("overlordd: trains: {}: no pull request to close", m.name());
-        return false;
-    };
-    // Closing is a write: it never runs as whichever account happens to be active.
-    if auth.is_active() {
-        tracing::warn!(
-            "overlordd: trains: {}: no gh account to close it with: install overlordd's GitHub App or set github.accounts",
-            m.name()
-        );
-        return false;
-    }
-    let (reader, repo, auth) = (Arc::clone(exec), m.repo.clone(), auth.clone());
-    let comment = format!("Merged in #{}", m.train_pr.unwrap_or_default());
-    let closed = tokio::task::spawn_blocking(move || {
-        close_pr_with_comment(reader.as_ref(), &repo, number, &comment, &auth)
-    })
-    .await
-    .map_err(Error::internal)
-    .and_then(|r| r);
-    let Err(e) = closed else {
-        return true;
-    };
-    tracing::warn!(
-        "overlordd: trains: {}: not closed, tried again next round: {}",
-        m.name(),
-        e.message()
-    );
-    let failures = {
-        let db = s.db();
-        event(
-            &db,
-            key,
-            m.slot_no,
-            s.now(),
-            "carried-close-failed",
-            e.message(),
-        )
-        .and_then(|()| count_events(&db, key, m.slot_no, "carried-close-failed"))
-    };
-    if failures.is_ok_and(|n| n == CLOSE_FAILURES_TOLD) {
-        told_orchestrator(
-            s,
-            train,
-            "close failed",
-            &format!(
-                "`{}` merged without GitHub letting overlord close `{}` ({}): close it by hand with the comment \
-                 \"Merged in #{}\"; overlord keeps trying.",
-                m.train_name(),
-                m.name(),
-                e.message(),
-                m.train_pr.unwrap_or_default()
-            ),
-        )
-        .await;
-    }
-    false
+enum ComparedCarriage {
+    Changed,
+    Confirmed,
+    CloseFailed(Error),
 }
 
 /// How many failed closes of one carried pull request are told to the orchestrator.
@@ -253,13 +187,16 @@ async fn settle_member(
     train_view: Option<&PrView>,
     now: f64,
 ) {
-    let Ok(Some(carried)) = slot_of_no(&s.db(), key, m.slot_no) else {
-        tracing::warn!("overlordd: trains {key}: {} has no slot", m.name());
-        return;
-    };
-    // A slot that left the train (dropped, dissolved, cancelled) has nothing to settle here.
-    let Ok(Some(_)) = super::train::carrying_slot(&s.db(), key, m.slot_no) else {
-        return;
+    let carried = {
+        let db = s.db();
+        let Ok(Some(carried)) = slot_of_no(&db, key, m.slot_no) else {
+            tracing::warn!("overlordd: trains {key}: {} has no slot", m.name());
+            return;
+        };
+        if !m.matches_attachment(&carried) || !matches!(member_matches(&db, key, m), Ok(true)) {
+            return;
+        }
+        carried
     };
     let Some(pr) = m.pr else {
         // Ordered before its pull request exists: nothing to read until the session attaches it.
@@ -268,6 +205,9 @@ async fn settle_member(
     let Some((view, auth)) = pr_now(s, exec, &carried).await else {
         return;
     };
+    if view.number != Some(pr) {
+        return;
+    }
     let carriage = Carriage {
         s,
         exec,
@@ -321,29 +261,143 @@ impl Carriage<'_> {
         // Whatever the slot's state and however many rounds the close took: a carried pull request is closed or counted
         // merged only while the merged train's commit holds its changes.
         if view.state != PrState::Merged {
-            match train_holds(self.exec, self.m, sha, &view.head, train_head, auth, pr).await {
-                Some(true) => {}
-                Some(false) if view.state == PrState::Open => {
+            let Some(holds) =
+                train_holds(self.exec, self.m, sha, &view.head, train_head, auth, pr).await
+            else {
+                return;
+            };
+            if !self.confirm_comparison(view, auth, pr, holds).await {
+                return;
+            }
+            if !holds {
+                if view.state == PrState::Open {
                     leave_behind(self.s, self.key, self.train, self.m, &view.head, self.now).await;
-                    return;
-                }
-                Some(false) => {
+                } else {
                     settle_outside(self.s, self.key, self.train, self.m, false, self.now).await;
-                    return;
                 }
-                None => return,
+                return;
             }
         }
-        if !close_carried(self.s, self.exec, self.key, self.m, self.train, view, auth).await {
-            return;
+        match carried_merged(&self.s.db(), self.key, self.m, sha, self.now) {
+            Ok(true) => tracing::info!("overlordd: trains {key}: {name} merged in {train_name}"),
+            Ok(false) => {}
+            Err(e) => tracing::warn!("overlordd: trains {key}: {name}: {}", e.message()),
         }
-        if let Err(e) = carried_merged(&self.s.db(), self.key, self.m, sha, self.now) {
-            tracing::warn!("overlordd: trains {key}: {name}: {}", e.message());
-            return;
+    }
+
+    /// The comparison (including a patch read by PR number) is usable only if GitHub still shows the same head and
+    /// state. Close a still-open, carried PR only after authorizing against the original local attachment at dispatch.
+    async fn confirm_comparison(&self, view: &PrView, auth: &GhAuth, pr: i64, holds: bool) -> bool {
+        let close = holds && view.state == PrState::Open;
+        if close && auth.is_active() {
+            tracing::warn!(
+                "overlordd: trains: {}: no gh account to close it with: install overlordd's GitHub App or set github.accounts",
+                self.m.name()
+            );
+            return false;
         }
-        tracing::info!("overlordd: trains {key}: {name} merged in {train_name}");
-        if let Err(e) = end_member(&self.s.db(), self.key, self.m, "merged", self.now) {
-            tracing::warn!("overlordd: trains {key}: {name}: {}", e.message());
+        let reader = Arc::clone(self.exec);
+        let auth = auth.clone();
+        let db = Arc::clone(&self.s.db);
+        let key = self.key.to_owned();
+        let m = self.m.clone();
+        let (head, state) = (view.head.clone(), view.state);
+        let checked = tokio::task::spawn_blocking(move || -> Result<_, Error> {
+            let latest = pull(
+                reader.as_ref(),
+                &auth,
+                &m.repo,
+                pr,
+                crate::github_quota::wall_now(),
+            )?;
+            if !latest.is_some_and(|p| {
+                p.number == Some(pr) && p.head.sha == head && p.pr_state() == state
+            }) {
+                return Ok(ComparedCarriage::Changed);
+            }
+            if !close {
+                return Ok(ComparedCarriage::Confirmed);
+            }
+            let number = u64::try_from(pr).map_err(Error::internal)?;
+            let comment = format!("Merged in #{}", m.train_pr.unwrap_or_default());
+            // Serialize authorization with local writers, but never hold the writer lock over GitHub.
+            // GitHub's close API has no expected-head precondition; a push after the re-read can still race it.
+            let authorized = {
+                let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                db.tx(|_| member_matches(&db, &key, &m))?
+            };
+            if !authorized {
+                return Ok(ComparedCarriage::Changed);
+            }
+            Ok(
+                match close_pr_with_comment(reader.as_ref(), &m.repo, number, &comment, &auth) {
+                    Ok(()) => ComparedCarriage::Confirmed,
+                    Err(e) => ComparedCarriage::CloseFailed(e),
+                },
+            )
+        })
+        .await
+        .map_err(Error::internal)
+        .and_then(|r| r);
+        match checked {
+            Ok(ComparedCarriage::Confirmed) => true,
+            Ok(ComparedCarriage::Changed) => false,
+            Ok(ComparedCarriage::CloseFailed(e)) => {
+                self.record_close_failure(&e).await;
+                false
+            }
+            Err(e) => {
+                tracing::warn!(
+                    "overlordd: trains {}: {}: rechecked next round: {}",
+                    self.key,
+                    self.m.name(),
+                    e.message()
+                );
+                false
+            }
+        }
+    }
+
+    /// Count a failed close only while the matching carriage still rides the train; tell the orchestrator once.
+    async fn record_close_failure(&self, error: &Error) {
+        let m = self.m;
+        tracing::warn!(
+            "overlordd: trains: {}: not closed, tried again next round: {}",
+            m.name(),
+            error.message()
+        );
+        let failures = {
+            let db = self.s.db();
+            db.tx(|_| {
+                if !member_matches(&db, self.key, m)? {
+                    return Ok::<_, Error>(0);
+                }
+                event(
+                    &db,
+                    self.key,
+                    m.slot_no,
+                    self.s.now(),
+                    "carried-close-failed",
+                    error.message(),
+                )?;
+                count_events(&db, self.key, m.slot_no, "carried-close-failed")
+            })
+        };
+        if failures.is_ok_and(|n| n == CLOSE_FAILURES_TOLD) {
+            told_orchestrator(
+                self.s,
+                self.train,
+                "close failed",
+                &format!(
+                    "`{}` merged without GitHub letting overlord close `{}` ({}): close it by hand with the comment \
+                     \"Merged in #{}\"; overlord keeps trying.",
+                    m.train_name(),
+                    m.name(),
+                    error.message(),
+                    m.train_pr.unwrap_or_default()
+                ),
+            )
+            .await;
         }
     }
 

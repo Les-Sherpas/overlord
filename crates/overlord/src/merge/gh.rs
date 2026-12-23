@@ -739,7 +739,7 @@ pub(crate) fn update_branch(exec: &dyn Exec, env: &Env, repo: &str, pr: i64, hea
         ],
         env,
     ));
-    match written(&ran) {
+    match written(&ran, http_reply(&ran.out).as_ref()) {
         Ok(_) => Asked::Done(String::new()),
         Err(not) => not,
     }
@@ -792,11 +792,11 @@ pub(crate) fn http_reply(out: &str) -> Option<HttpReply<'_>> {
 /// when gh read them (gh then names the status, `… (HTTP 405)`); else the status and body gh could not read: for a
 /// JSON-typed error reply whose body is empty or no JSON, gh's only words are its parser's (`unexpected end of JSON
 /// input`), which name neither.
-fn written(ran: &Ran) -> Result<&str, Asked> {
-    match http_reply(&ran.out) {
+fn written<'a>(ran: &Ran, reply: Option<&HttpReply<'a>>) -> Result<&'a str, Asked> {
+    match reply {
         Some(reply) if ran.code == 0 && (200..300).contains(&reply.status) => Ok(reply.body),
         Some(reply) if !js_trim(&ran.err).contains(&format!("HTTP {}", reply.status)) => {
-            Err(Asked::Refused(unread_refusal(&reply, &ran.err)))
+            Err(Asked::Refused(unread_refusal(reply, &ran.err)))
         }
         _ => Err(not_done(&ran.err)),
     }
@@ -834,6 +834,35 @@ struct MergeReply {
     sha: String,
 }
 
+#[derive(Deserialize)]
+struct MergeRejection<'a> {
+    #[serde(borrow)]
+    message: std::borrow::Cow<'a, str>,
+}
+
+/// A native merge answer and whether it proves this request did not merge.
+pub(crate) struct MergeAnswer {
+    pub asked: Asked,
+    pub definitely_rejected: bool,
+}
+
+fn definite_merge_rejection(ran: &Ran, reply: Option<&HttpReply<'_>>) -> bool {
+    // These are the merge endpoint's documented non-merge statuses. gh prints headers before the body:
+    // require GitHub's request ID and a complete error response, not a proxy status or a transport diagnostic.
+    ran.code == 1
+        && !ran.timed_out
+        && !ran.aborted
+        && !ran.output_exceeded
+        && reply.is_some_and(|reply| {
+            matches!(reply.status, 403 | 404 | 405 | 409 | 422)
+                && reply
+                    .header("x-github-request-id")
+                    .is_some_and(|id| !id.is_empty())
+                && serde_json::from_str::<MergeRejection<'_>>(reply.body)
+                    .is_ok_and(|error| !error.message.trim().is_empty())
+        })
+}
+
 /// `PUT /repos/<repo>/pulls/<pr>/merge` by `method`, pinned to `head`, with `message` for a squash.
 pub(crate) fn merge_pr(
     exec: &dyn Exec,
@@ -843,7 +872,7 @@ pub(crate) fn merge_pr(
     head: &str,
     method: MergeMethod,
     message: Option<&SquashMessage>,
-) -> Asked {
+) -> MergeAnswer {
     let path = format!("repos/{repo}/pulls/{pr}/merge");
     let mut fields = vec![
         format!("merge_method={}", method.as_str()),
@@ -861,13 +890,23 @@ pub(crate) fn merge_pr(
         argv.push(f);
     }
     let ran = exec.run(&call_with(&argv, env));
-    let body = match written(&ran) {
+    let reply = http_reply(&ran.out);
+    let body = match written(&ran, reply.as_ref()) {
         Ok(body) => body,
-        Err(not) => return not,
+        Err(asked) => {
+            return MergeAnswer {
+                asked,
+                definitely_rejected: definite_merge_rejection(&ran, reply.as_ref()),
+            };
+        }
     };
-    match serde_json::from_str::<MergeReply>(body) {
+    let asked = match serde_json::from_str::<MergeReply>(body) {
         Ok(reply) => Asked::Done(reply.sha),
         Err(e) => Asked::Refused(format!("merged, but its reply is malformed: {e}")),
+    };
+    MergeAnswer {
+        asked,
+        definitely_rejected: false,
     }
 }
 
@@ -1208,8 +1247,8 @@ mod tests {
 
     fn merge(ran: Ran) -> (Asked, FakeExec) {
         let exec = FakeExec::new().on("pulls/7/merge", ran);
-        let asked = merge_pr(&exec, &[], "o/r", 7, "h1", MergeMethod::Squash, None);
-        (asked, exec)
+        let answer = merge_pr(&exec, &[], "o/r", 7, "h1", MergeMethod::Squash, None);
+        (answer.asked, exec)
     }
 
     #[test]

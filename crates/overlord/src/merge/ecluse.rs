@@ -25,6 +25,7 @@
 //! [`queues`] reads écluse's queues back (`GET /v1/queues`) for plugins (`ecluse.queues`, `api::routes::plugin_v1`): the
 //! browser never talks to écluse, which sits behind an IP allowlist and this token.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -34,6 +35,7 @@ use overlord_core::github::{CheckRead, CheckState, CiCheck};
 use overlord_core::http::HttpClient;
 use overlord_core::{Env, Error, Exec};
 use overlord_db::Db;
+use rusqlite::OptionalExtension as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
@@ -358,6 +360,51 @@ const LABEL_REQUESTED: &str = "ecluse-label-requested";
 const ADMISSION_ATTEMPT: &str = "ecluse-admission-attempt";
 const ADMISSION_REJECTED: &str = "ecluse-admission-rejected";
 const AMBIGUOUS_WITHDRAWN: &str = "ecluse-ambiguous-admission-withdrawn";
+// The identity of a deleted slot's PR: `<repo-fence-key>#<pr> <last-known-repo-name>`.
+const DETACHED_LABEL_PR: &str = "ecluse-detached-label-pr";
+const DETACHED_PR_KEY: &str = "substr(p.detail,1,instr(p.detail,' ')-1)";
+
+/// Preserve both historical admissions and labels that still need withdrawal when deleting a ticket. The label
+/// events retain their sequence on the old slot number; the PR they address must no longer depend on its rows.
+/// A surviving slot can also lose repository identity if one of the ticket's links supplied it.
+pub(crate) fn preserve_label_prs_before_delete_in(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    now: f64,
+) -> Result<(), Error> {
+    let repo = super::repo_moves::fence_repo_expr("s.workspace", "s.repo", "s.slot_no");
+    db.conn().execute(
+        &format!(
+            "WITH affected AS (
+                 SELECT workspace,slot_no FROM merge_slot WHERE workspace=?1 AND slug=?2
+                 UNION SELECT s.workspace,s.slot_no
+                 FROM (SELECT DISTINCT repo FROM task_links WHERE workspace=?1 AND slug=?2
+                       AND repo_id IS NOT NULL) l JOIN merge_slot s USING (repo)
+             )
+             INSERT INTO merge_event (workspace,slot_no,ts,kind,detail)
+             SELECT s.workspace,s.slot_no,?3,?4,{repo} || '#' || s.pr || ' ' || s.repo
+             FROM affected a JOIN merge_slot s USING (workspace,slot_no) WHERE s.pr IS NOT NULL
+               AND EXISTS(SELECT 1 FROM merge_event e WHERE e.workspace=s.workspace
+                          AND e.slot_no=s.slot_no AND e.kind IN (?5,?6))
+               AND NOT EXISTS(SELECT 1 FROM merge_event p WHERE p.workspace=s.workspace
+                              AND p.slot_no=s.slot_no AND p.kind=?4)"
+        ),
+        rusqlite::params![key, slug, now, DETACHED_LABEL_PR, LABELLED, LABEL_REQUESTED],
+    )?;
+    Ok(())
+}
+
+fn detached_pr(db: &Db, key: &str, slot_no: i64) -> Result<Option<String>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT detail FROM merge_event WHERE workspace=?1 AND slot_no=?2 AND kind=?3",
+            rusqlite::params![key, slot_no, DETACHED_LABEL_PR],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
 
 /// Admission may be in flight or have happened already. Label withdrawal is neither proof of rejection nor
 /// cancellation, and a definite rejection closes only the corresponding attempt.
@@ -367,8 +414,10 @@ pub(super) fn admission_dispatched(db: &Db, repo: &str, pr: i64) -> Result<bool,
         &format!("SELECT EXISTS(SELECT 1 FROM merge_event e WHERE kind=?3 AND detail=?1 || '#' || ?2
           AND NOT EXISTS(SELECT 1 FROM merge_event r WHERE r.kind=?4 AND r.detail=CAST(e.id AS TEXT))
           UNION ALL SELECT 1 FROM merge_slot s JOIN merge_event e ON e.workspace=s.workspace AND e.slot_no=s.slot_no
-          WHERE s.pr=?2 AND {slot_repo}=?1 AND e.kind=?5)"),
-        rusqlite::params![repo, pr, ADMISSION_ATTEMPT, ADMISSION_REJECTED, LABELLED],
+          WHERE s.pr=?2 AND {slot_repo}=?1 AND e.kind=?5
+          UNION ALL SELECT 1 FROM merge_event p JOIN merge_event e USING (workspace,slot_no)
+          WHERE p.kind=?6 AND {DETACHED_PR_KEY}=?1 || '#' || ?2 AND e.kind=?5)"),
+        rusqlite::params![repo, pr, ADMISSION_ATTEMPT, ADMISSION_REJECTED, LABELLED, DETACHED_LABEL_PR],
         |r| r.get(0),
     )?)
 }
@@ -387,13 +436,17 @@ fn label_on_pr(db: &Db, slot: &Slot) -> Result<bool, Error> {
     let Some(pr) = slot.pr else { return Ok(false) };
     let repo = super::repo_moves::fence_repo(db, &slot.workspace, &slot.repo, Some(slot.slot_no))?;
     let slot_repo = super::repo_moves::fence_repo_expr("s.workspace", "s.repo", "s.slot_no");
-    let previous = format!("{repo}#{pr} {}", slot.head_sha);
+    let pr_key = format!("{repo}#{pr}");
+    let previous = format!("{pr_key} {}", slot.head_sha);
     Ok(db.conn().query_row(
         &format!(
             "SELECT EXISTS(SELECT 1 FROM merge_event WHERE kind=:ambiguous AND detail=:identity
           UNION ALL SELECT 1 FROM merge_slot s
           JOIN merge_event e ON e.workspace=s.workspace AND e.slot_no=s.slot_no
           WHERE s.pr=:pr AND {slot_repo}=:repo
+            AND e.kind IN (:labelled,:requested) AND {LATEST_LABEL_EVENT}
+          UNION ALL SELECT 1 FROM merge_event p JOIN merge_event e USING (workspace,slot_no)
+          WHERE p.kind=:detached AND {DETACHED_PR_KEY}=:pr_key
             AND e.kind IN (:labelled,:requested) AND {LATEST_LABEL_EVENT})"
         ),
         rusqlite::named_params! {
@@ -404,6 +457,8 @@ fn label_on_pr(db: &Db, slot: &Slot) -> Result<bool, Error> {
             ":pr": slot.pr,
             ":ambiguous": AMBIGUOUS_WITHDRAWN,
             ":identity": previous,
+            ":detached": DETACHED_LABEL_PR,
+            ":pr_key": pr_key,
         },
         |r| r.get(0),
     )?)
@@ -622,25 +677,49 @@ async fn withdraw(
     let Some((head, label)) = detail.split_once(' ') else {
         return Ok(());
     };
-    let slot = {
+    let (slot, detached) = {
         let db = s.db();
-        let Some(slot) = slot_of_no(&db, key, slot_no)? else {
-            return Ok(());
-        };
-        if slot.state == SlotState::Merged {
-            return event(&db, key, slot_no, now, UNLABELLED, detail);
+        let slot = slot_of_no(&db, key, slot_no)?;
+        if let Some(slot) = &slot {
+            if slot.state == SlotState::Merged {
+                return event(&db, key, slot_no, now, UNLABELLED, detail);
+            }
+            if confirmed && slot.head_sha == head && independently_ready(&db, slot)? {
+                return Ok(());
+            }
         }
-        if confirmed && slot.head_sha == head && independently_ready(&db, &slot)? {
-            return Ok(());
-        }
-        slot
+        let detached = detached_pr(&db, key, slot_no)?;
+        (slot, detached)
     };
-    let Some(pr) = slot.pr else { return Ok(()) };
-    lanes.of(&s.db, exec, &s.github, key, &slot).await?;
-    let auth = label_auth(&s.github, &slot.repo)
+    let (repo, pr) = if let Some(detached) = detached.as_deref() {
+        let (repo_key, recorded_name, pr) = parse_detached_pr(detached)?;
+        // A repository can move or its old name can be reused after deletion. Resolve known IDs before writing.
+        let repo = if let Some(id) = repo_key.strip_prefix("id:") {
+            let id = id.parse().map_err(Error::internal)?;
+            let auth = repo_auth(&s.db, exec, &s.github, key, recorded_name).await?;
+            let exec = Arc::clone(exec);
+            let name = tokio::task::spawn_blocking(move || {
+                super::gh::repo_name_of_id(exec.as_ref(), id, &auth)
+            })
+            .await
+            .map_err(Error::internal)??;
+            let Some(name) = name else { return Ok(()) };
+            Cow::Owned(name)
+        } else {
+            Cow::Borrowed(recorded_name)
+        };
+        (repo, pr)
+    } else if let Some(slot) = &slot {
+        let Some(pr) = slot.pr else { return Ok(()) };
+        lanes.of(&s.db, exec, &s.github, key, slot).await?;
+        (Cow::Borrowed(slot.repo.as_str()), pr)
+    } else {
+        return Ok(());
+    };
+    let auth = label_auth(&s.github, &repo)
         .await?
         .map_err(Error::Unavailable)?;
-    let removed = remove_label(exec, &auth, &slot.repo, pr, label).await?;
+    let removed = remove_label(exec, &auth, &repo, pr, label).await?;
     if !removed && !confirmed {
         // A 404 can precede a timed-out POST taking effect. Keep reconciling and don't submit another POST.
         return Ok(());
@@ -650,25 +729,43 @@ async fn withdraw(
         db.tx(|_| {
             if !confirmed {
                 // A positive DELETE removes the label, but cannot settle the possibly accepted queue attempt.
+                let identity = if let Some(detached) = detached_pr(&db, key, slot_no)? {
+                    let (identity, _) = detached
+                        .split_once(' ')
+                        .ok_or_else(|| Error::internal("invalid detached Écluse pull request"))?;
+                    identity.to_owned()
+                } else if let Some(slot) = &slot {
+                    admission_identity(&db, slot, pr)?
+                } else {
+                    return Err(Error::internal("missing detached Écluse pull request"));
+                };
                 event(
                     &db,
                     key,
                     slot_no,
                     now,
                     AMBIGUOUS_WITHDRAWN,
-                    &format!("{} {head}", admission_identity(&db, &slot, pr)?),
+                    &format!("{identity} {head}"),
                 )?;
             }
             event(&db, key, slot_no, now, UNLABELLED, detail)
         })?;
     }
     tracing::info!(
-        "overlordd: slots {key}: {} unlabelled `{label}` ({}, head {})",
-        slot.label(),
-        slot.state.as_str(),
-        short(&slot.head_sha)
+        "overlordd: slots {key}: #{slot_no} unlabelled `{label}` from {repo}#{pr} (head {})",
+        short(head)
     );
     Ok(())
+}
+
+fn parse_detached_pr(detail: &str) -> Result<(&str, &str, i64), Error> {
+    let (identity, name) = detail
+        .split_once(' ')
+        .ok_or_else(|| Error::internal("invalid detached Écluse pull request"))?;
+    let (repo, pr) = identity
+        .rsplit_once('#')
+        .ok_or_else(|| Error::internal("invalid detached Écluse pull request identity"))?;
+    Ok((repo, name, pr.parse().map_err(Error::internal)?))
 }
 
 /// Ready `slot`'s head fails the ready gate ([`not_ready`]) as écluse would get it: the slot goes back to `preparing`

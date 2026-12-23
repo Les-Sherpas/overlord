@@ -572,6 +572,12 @@ fn a_legacy_declaration_retires_its_unique_proven_pending_output_before_reattach
             rusqlite::params![repo_id, KEY, output],
         )
         .unwrap();
+    let observed = Slot {
+        pr: Some(20),
+        ..s.slot(output)
+    };
+    crate::merge::train::record_source_in(&db, &observed, Some(repo_id), "train/fix-two", T0)
+        .unwrap();
     assert_eq!(s.update(1, &["--hold=true", "--reason", "wait"]).code, 0);
     let response = s.train(
         Some(ANN),
@@ -593,6 +599,88 @@ fn a_legacy_declaration_retires_its_unique_proven_pending_output_before_reattach
         s.attach(output, 20)
             .error()
             .contains("train ended after a held carriage left")
+    );
+}
+
+#[test]
+fn ambiguous_old_candidates_cannot_consume_a_pending_output() {
+    let s = Suite::new();
+    let id = s.declared_from_ordered_slots();
+    let output = s.order("fix-two", &["--branch", "train/fix-two"]).slot();
+    let other = s.order("fix-one", &["--branch", "train/fix-one"]).slot();
+    let repo_id = s.gh.repo(REPO).unwrap()["id"].as_i64().unwrap();
+    let db = s.db();
+    db.conn()
+        .execute(
+            "DELETE FROM merge_event WHERE workspace=?1 AND slot_no=-?2",
+            rusqlite::params![KEY, id],
+        )
+        .unwrap();
+    db.conn()
+        .execute(
+            "UPDATE task_links SET repo_id=?1 WHERE workspace=?2 AND slot_no IN (?3,?4)",
+            rusqlite::params![repo_id, KEY, output, other],
+        )
+        .unwrap();
+    assert_eq!(
+        s.update(1, &["--hold=true", "--reason", "keep it out"])
+            .code,
+        0
+    );
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Ticket: fix-two\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
+    assert!(
+        s.attach(output, 20)
+            .error()
+            .contains("ambiguous old train declaration")
+    );
+    assert!(
+        crate::store::task_links::pending_of_slot(&db, KEY, output)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(
+        train_of_id(&db, KEY, id).unwrap().unwrap().state,
+        TrainState::Assembling
+    );
+}
+
+#[test]
+fn pending_train_outputs_and_carriage_memberships_cannot_claim_each_other() {
+    let s = Suite::new();
+    let slot = s
+        .order("fix-one", &["--branch", "train/prospective"])
+        .slot();
+    let id = s.declared_from_ordered_slots();
+    let declared = id.to_string();
+    let add = ["--id", &declared, "--carried", &slot.to_string()];
+    assert_eq!(s.train(Some(ANN), "add", &add).code, 0);
+    let response = s.train(
+        Some(ANN),
+        "declare",
+        &[
+            "--repo",
+            REPO,
+            "--base",
+            "release",
+            "--branch",
+            "train/prospective",
+        ],
+    );
+    assert!(response.error().contains("rides another train"));
+
+    let reserved = s.order("fix-one", &["--branch", "train/fix-two"]).slot();
+    let response = s.train(
+        Some(ANN),
+        "add",
+        &["--id", &declared, "--carried", &reserved.to_string()],
+    );
+    assert!(response.error().contains("a train never carries a train"));
+    assert!(
+        crate::merge::train::carrying_slot(&s.db(), KEY, reserved)
+            .unwrap()
+            .is_none()
     );
 }
 
@@ -978,6 +1066,7 @@ fn a_train_never_carries_a_slot_of_another_repository() {
         KEY,
         &crate::merge::slots::NewOrder {
             repo: "Other/repo",
+            repo_id: None,
             base: "main",
             default_base: "main",
             slug: "fix-one",

@@ -307,6 +307,7 @@ async fn order(mut ctx: Ctx) -> Result<Output, Error> {
             &k.key,
             &NewOrder {
                 repo: &repo,
+                repo_id: Some(facts.id),
                 base: &base,
                 default_base: &facts.default_branch,
                 slug: &slug,
@@ -1382,6 +1383,14 @@ impl AddTrain {
         }
     }
 
+    fn own_slot_no(&self) -> Option<i64> {
+        match self {
+            Self::Recorded(t) => t.slot_no,
+            Self::First(s) => Some(s.slot_no),
+            Self::Repoint(_, n) => Some(*n),
+        }
+    }
+
     fn carriage_target(&self) -> CarriageTarget<'_> {
         match self {
             Self::Recorded(t) => CarriageTarget::Recorded(t, None),
@@ -1401,7 +1410,17 @@ impl AddTrain {
 
     fn ensure(self, db: &Db, key: &str, now: f64) -> Result<Train, Error> {
         match self {
-            Self::Recorded(t) => Ok(t),
+            Self::Recorded(t) => {
+                if let Some(no) = t.slot_no {
+                    crate::merge::train::bind_train_source_in(
+                        db,
+                        &t,
+                        &train_slot_named(db, key, no)?,
+                        now,
+                    )?;
+                }
+                Ok(t)
+            }
             Self::First(s) => ensure_train_of_slot(db, key, &s, now),
             Self::Repoint(_, slot_no) => {
                 ensure_train_of_slot(db, key, &train_slot_named(db, key, slot_no)?, now)
@@ -1420,9 +1439,9 @@ async fn refuse_merged_train(
     key: &str,
     repo: &str,
     pr: Option<i64>,
-) -> Result<(), Error> {
+) -> Result<Option<crate::merge::gh::PrView>, Error> {
     let Some(pr) = pr else {
-        return Ok(());
+        return Ok(None);
     };
     let read = read_now(db, exec, github, key, repo, pr).await?;
     if read.state == PrState::Merged {
@@ -1430,7 +1449,7 @@ async fn refuse_merged_train(
             "{repo}#{pr} is already merged on GitHub: what it carried settles on overlord's next pass"
         )));
     }
-    Ok(())
+    Ok(Some(read))
 }
 
 async fn train_add(mut ctx: Ctx) -> Result<Output, Error> {
@@ -1446,18 +1465,22 @@ async fn train_add(mut ctx: Ctx) -> Result<Output, Error> {
     };
     let caller = require_session(&k.db, &k.key, &gate, &k.caller)?;
     let name = TrainName::of(&ctx)?;
-    let (before_train, before_slot) = {
+    let (before_train, before_slot, before_own) = {
         let db = k.db();
         let (train, _) = name.for_add(&db, &k.key, &caller)?;
         let slot = train_slot_named(&db, &k.key, carried)?;
         train.carriage_target().check_add(&db, &k.key, &slot)?;
-        (train, slot)
+        let own = train
+            .own_slot_no()
+            .map(|no| train_slot_named(&db, &k.key, no))
+            .transpose()?;
+        (train, slot, own)
     };
     let github = DaemonGithub::shared(&ctx.env);
     let (repo, pr) = before_train.pull_request();
-    refuse_merged_train(&k.db, &ctx.exec, &github, &k.key, repo, pr).await?;
+    let train_read = refuse_merged_train(&k.db, &ctx.exec, &github, &k.key, repo, pr).await?;
     // The train takes the head of the carriage's own open pull request, not the same number in another repository.
-    let head = match before_slot.pr {
+    let carried_read = match before_slot.pr {
         Some(pr) => {
             let read = read_now(&k.db, &ctx.exec, &github, &k.key, &before_slot.repo, pr).await?;
             if read.state != PrState::Open {
@@ -1467,7 +1490,7 @@ async fn train_add(mut ctx: Ctx) -> Result<Output, Error> {
                     read.state.as_str().to_lowercase()
                 )));
             }
-            Some(read.head)
+            Some(read)
         }
         None => None,
     };
@@ -1483,10 +1506,26 @@ async fn train_add(mut ctx: Ctx) -> Result<Output, Error> {
             if !same_slot_revision(&before_slot, &slot) {
                 return Err(train_changed(&format!("slot {}", slot.label())));
             }
+            if let Some(view) = &train_read {
+                let current = train
+                    .own_slot_no()
+                    .map(|no| train_slot_named(&db, &k.key, no))
+                    .transpose()?;
+                if current != before_own {
+                    return Err(train_changed(&crate::merge::train::train_name(repo, pr)));
+                }
+                let current = current.ok_or_else(|| {
+                    Error::refused("the train's pull request needs its own live attached slot")
+                })?;
+                crate::merge::train::observe_train_input_in(&db, &current, view, ctx.now)?;
+            }
+            if let Some(view) = &carried_read {
+                crate::merge::train::observe_train_input_in(&db, &slot, view, ctx.now)?;
+            }
             train.carriage_target().check_add(&db, &k.key, &slot)?;
             let train = train.ensure(&db, &k.key, ctx.now)?;
-            let read_head = head.is_some();
-            if let Some(head) = head.filter(|h| *h != slot.head_sha) {
+            let read_head = carried_read.is_some();
+            if let Some(head) = carried_read.map(|v| v.head).filter(|h| *h != slot.head_sha) {
                 slot = crate::merge::slots::refresh(
                     &db,
                     &k.key,
@@ -1577,7 +1616,7 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
         (train, member)
     };
     let github = DaemonGithub::shared(&ctx.env);
-    refuse_merged_train(
+    let _ = refuse_merged_train(
         &k.db,
         &ctx.exec,
         &github,
@@ -1813,7 +1852,7 @@ async fn train_end(mut ctx: Ctx) -> Result<Output, Error> {
     let name = TrainName::of(&ctx)?;
     let (before, _) = name.recorded(&k.db(), &k.key, &caller)?;
     let github = DaemonGithub::shared(&ctx.env);
-    refuse_merged_train(
+    let _ = refuse_merged_train(
         &k.db,
         &ctx.exec,
         &github,

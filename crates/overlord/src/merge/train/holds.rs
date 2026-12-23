@@ -17,6 +17,9 @@ const PR_SOURCE: &str = "merge-pr-source";
 const RETIRED_PR: &str = "held-train-retired-pr";
 const RETIRED_BRANCH: &str = "held-train-retired-branch";
 const LAND_DISPATCHED: &str = "land-dispatched";
+
+const LAND_REJECTED: &str = "land-dispatch-rejected";
+const PR_DESTINATION: &str = "merge-pr-destination";
 pub(super) const RETIRED: &str = "train ended after a held carriage left; use the original pull requests, not this combined output";
 
 fn slot_repo(db: &Db, slot: &Slot) -> Result<String, Error> {
@@ -124,11 +127,13 @@ pub(super) fn record_declared_branch_in(
         &format!(
             "{} SELECT EXISTS(SELECT 1 FROM merge_train_member m
           JOIN merge_slot s ON s.workspace=m.workspace AND s.slot_no=m.slot_no
-          JOIN sources h ON h.pr_key={alias} || '#' || s.pr
-          WHERE m.ended_ts IS NULL AND h.head_key=?1)",
+          LEFT JOIN sources h ON h.pr_key={alias} || '#' || s.pr
+          LEFT JOIN task_links l ON l.workspace=s.workspace AND l.slot_no=s.slot_no AND l.state='pending'
+          WHERE m.ended_ts IS NULL AND (h.head_key=?1 OR (s.pr IS NULL AND l.branch=?2
+             AND ({alias}=?3 OR (l.repo_id IS NULL AND {alias}=s.repo AND s.repo=?4)))))",
             outputs_sql()
         ),
-        params![head],
+        params![head, branch, repo, train.repo],
         |r| r.get(0),
     )?;
     if carried {
@@ -138,7 +143,8 @@ pub(super) fn record_declared_branch_in(
     }
     let in_use: bool = db.conn().query_row(
         &format!(
-            "{} SELECT EXISTS(SELECT 1 FROM outputs WHERE id<>?1 AND head_key=?2)",
+            "{} SELECT EXISTS(SELECT 1 FROM outputs WHERE id<>?1 AND head_key=?2
+                UNION ALL SELECT 1 FROM legacy_candidates WHERE id<>?1 AND head_key=?2)",
             outputs_sql()
         ),
         params![train.id, head],
@@ -172,6 +178,11 @@ pub(crate) fn bind_attached_output_in(
     let head = head_repo.map(|id| branch_key(id, branch));
     if let Some(head) = &head {
         refuse_branch_retired(db, head)?;
+        if unresolved_legacy(db, head)? {
+            return Err(Error::refused(
+                "this branch may be an unbound old train output; resolve its declaration before attaching",
+            ));
+        }
     }
     if retired_slot(db, slot)? {
         return Err(Error::refused(format!("{}: {RETIRED}", slot.name())));
@@ -196,6 +207,7 @@ pub(crate) fn bind_attached_output_in(
     let owned = super::train_of_id(db, workspace, *id)?
         .ok_or_else(|| Error::internal(format!("missing train {id} for its output")))?;
     if owned.workspace != slot.workspace
+        || train_repository(db, &owned)? != slot_repo(db, slot)?
         || owned.base != slot.base
         || owned.train_pr.is_some_and(|pr| Some(pr) != slot.pr)
         || (owned.state == super::TrainState::Assembling && owned.driver != slot.session)
@@ -222,24 +234,11 @@ pub(crate) fn dispatch_blocker(
     branch: &str,
     now: f64,
 ) -> Result<Option<String>, Error> {
-    let repo = slot_repo(db, slot)?;
-    let expected = repo
-        .strip_prefix("id:")
-        .and_then(|id| id.parse::<i64>().ok());
-    if number.is_some_and(|number| Some(number) != slot.pr)
-        || (expected.is_some() && base_repo.is_some() && base_repo != expected)
-    {
-        return Ok(Some(
-            "GitHub's pull request identity changed; attach the pull request again".to_owned(),
-        ));
-    }
-    let source = if number == slot.pr
-        && base_repo.is_some()
-        && expected.is_none_or(|id| Some(id) == base_repo)
-    {
-        head_repo
-    } else {
-        None
+    let source = match observe_destination_in(db, slot, number, base_repo, now) {
+        Ok(true) => head_repo,
+        Ok(false) => None,
+        Err(Error::Refused { message, .. }) => return Ok(Some(message)),
+        Err(error) => return Err(error),
     };
     if source.is_none()
         && !slot_source(db, slot)?.as_deref().is_some_and(|known| {
@@ -265,12 +264,69 @@ pub(crate) fn dispatch_blocker(
     Ok(None)
 }
 
+/// Store fresh identity read for explicit membership edits before resolving either slot's reservation.
+pub(crate) fn observe_train_input_in(
+    db: &Db,
+    slot: &Slot,
+    view: &super::super::gh::PrView,
+    now: f64,
+) -> Result<(), Error> {
+    if slot.base != view.base
+        || !observe_destination_in(db, slot, view.number, view.base_repo_id, now)?
+        || view.head_repo_id.is_none()
+    {
+        return Err(Error::refused(
+            "GitHub did not prove this pull request's current lane and source; attach it again",
+        ));
+    }
+    record_source_in(db, slot, view.head_repo_id, &view.branch, now)
+}
+
+/// Store a destination ID captured from this payload before dispatch or resolving an older attached slot.
+pub(crate) fn observe_destination_in(
+    db: &Db,
+    slot: &Slot,
+    number: Option<i64>,
+    base_repo: Option<i64>,
+    now: f64,
+) -> Result<bool, Error> {
+    let repo = slot_repo(db, slot)?;
+    let expected = repo
+        .strip_prefix("id:")
+        .and_then(|id| id.parse::<i64>().ok());
+    if number.is_some_and(|number| Some(number) != slot.pr)
+        || (expected.is_some() && base_repo.is_some() && base_repo != expected)
+    {
+        return Err(Error::refused(
+            "GitHub's pull request identity changed; attach the pull request again",
+        ));
+    }
+    let (Some(number), Some(base)) = (number, base_repo) else {
+        return Ok(false);
+    };
+    if Some(number) != slot.pr {
+        return Ok(false);
+    }
+    if expected.is_none() {
+        event(
+            db,
+            &slot.workspace,
+            slot.slot_no,
+            now,
+            PR_DESTINATION,
+            &format!("id:{base}"),
+        )?;
+    }
+    Ok(true)
+}
+
 fn needs_head_proof(db: &Db, slot: &Slot, branch: &str) -> Result<bool, Error> {
     let repo = slot_repo(db, slot)?;
     Ok(db.conn().query_row(
         &format!(
             "{} SELECT EXISTS(
            SELECT 1 FROM outputs WHERE head_key=?1 || ' ' || ?2
+           UNION ALL SELECT 1 FROM legacy_candidates WHERE head_key=?1 || ' ' || ?2
            UNION ALL SELECT 1 FROM merge_event WHERE kind=?3 AND detail=?1 || ' ' || ?2)",
             outputs_sql()
         ),
@@ -307,7 +363,9 @@ pub(super) fn legacy_branch(db: &Db, train: &Train) -> Result<Option<String>, Er
 
 pub(super) fn bind_legacy_in(db: &Db, train: &Train, now: f64) -> Result<(), Error> {
     let branch = legacy_branch(db, train)?.ok_or_else(|| {
-        Error::refused("the old declaration has no uniquely identifiable pending train branch")
+        Error::refused(
+            "the old declaration has no uniquely identifiable, verified pending train branch",
+        )
     })?;
     let (repo, head): (String, String) = db.conn().query_row(
         &format!(
@@ -317,28 +375,33 @@ pub(super) fn bind_legacy_in(db: &Db, train: &Train, now: f64) -> Result<(), Err
         params![train.id],
         |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    refuse_branch_retired(db, &head)?;
+    claim_legacy_in(db, &train.workspace, train.id, &repo, &branch, &head, now)
+}
+
+fn claim_legacy_in(
+    db: &Db,
+    workspace: &str,
+    id: i64,
+    repo: &str,
+    branch: &str,
+    head: &str,
+    now: f64,
+) -> Result<(), Error> {
+    refuse_branch_retired(db, head)?;
     if db.conn().query_row(
         &format!(
             "{} SELECT EXISTS(SELECT 1 FROM outputs WHERE id<>?1 AND head_key=?2)",
             outputs_sql()
         ),
-        params![train.id, head],
+        params![id, head],
         |r| r.get::<_, bool>(0),
     )? {
         return Err(Error::refused(
             "the old train's pending branch is reserved by another train",
         ));
     }
-    event(db, &train.workspace, -train.id, now, DECLARED_REPO, &repo)?;
-    event(
-        db,
-        &train.workspace,
-        -train.id,
-        now,
-        DECLARED_BRANCH,
-        &branch,
-    )
+    event(db, workspace, -id, now, DECLARED_REPO, repo)?;
+    event(db, workspace, -id, now, DECLARED_BRANCH, branch)
 }
 
 /// Replacing a pending slot's link cannot consume a different train's reservation.
@@ -355,7 +418,9 @@ pub(crate) fn refuse_replacing_reserved_pending(
     let head = branch_key(repo_id, pending);
     if db.conn().query_row(
         &format!(
-            "{} SELECT EXISTS(SELECT 1 FROM outputs WHERE head_key=?1)",
+            "{} SELECT EXISTS(
+                SELECT 1 FROM outputs WHERE head_key=?1
+                UNION ALL SELECT 1 FROM legacy_candidates WHERE head_key=?1)",
             outputs_sql()
         ),
         params![head],
@@ -378,26 +443,50 @@ pub(crate) fn preserve_legacy_output_in(
     let Some(head_repo) = head_repo else {
         return Ok(());
     };
+    let head = branch_key(head_repo, branch);
     let mut stmt = db.conn().prepare(&format!(
-        "{} SELECT workspace,id FROM legacy WHERE head_key=?1",
+        "{} SELECT c.workspace,c.id,
+             (SELECT count(*) FROM legacy_candidates all_c WHERE all_c.id=c.id)
+            FROM legacy_candidates c WHERE c.head_key=?1",
         outputs_sql(),
     ))?;
     let owners = stmt
-        .query_map([branch_key(head_repo, branch)], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        .query_map([&head], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    if owners.len() > 1 {
+    if owners.len() > 1 || owners.iter().any(|(_, _, count)| *count != 1) {
         return Err(Error::refused(
-            "more than one old train claims this pending output; resolve the declarations first",
+            "this branch could be the output of an ambiguous old train declaration",
         ));
     }
-    if let Some((workspace, id)) = owners.first()
-        && let Some(train) = super::train_of_id(db, workspace, *id)?
-    {
-        bind_legacy_in(db, &train, now)?;
+    if let Some((workspace, id, _)) = owners.first() {
+        claim_legacy_in(
+            db,
+            workspace,
+            *id,
+            &format!("id:{head_repo}"),
+            branch,
+            &head,
+            now,
+        )?;
     }
     Ok(())
+}
+
+pub(super) fn refuse_unresolved_move(db: &Db, train: &Train, slot: &Slot) -> Result<bool, Error> {
+    if db.conn().query_row(
+        &format!("{} SELECT EXISTS(SELECT 1 FROM legacy_candidates WHERE id=?1 AND workspace=?2 AND slot_no=?3)",
+                 outputs_sql()),
+        params![train.id, slot.workspace, slot.slot_no], |r| r.get::<_, bool>(0),
+    )? {
+        return Err(Error::refused("the old train has an unresolved pending output; resolve it before transferring this slot"));
+    }
+    Ok(false)
 }
 
 pub(crate) fn preserve_legacy_before_cancel_in(
@@ -413,9 +502,12 @@ pub(crate) fn preserve_legacy_before_cancel_in(
     else {
         return Ok(());
     };
-    if let Some(branch) = legacy_branch(db, &train)?
-        && crate::store::task_links::pending_of_slot(db, &slot.workspace, slot.slot_no)?
-            .is_some_and(|pending| pending.branch == branch)
+    let Some(branch) = legacy_branch(db, &train)? else {
+        refuse_unresolved_move(db, &train, slot)?;
+        return Ok(());
+    };
+    if crate::store::task_links::pending_of_slot(db, &slot.workspace, slot.slot_no)?
+        .is_some_and(|pending| pending.branch == branch)
     {
         bind_legacy_in(db, &train, now)?;
     }
@@ -427,6 +519,13 @@ pub(super) fn refuse_foreign_output(
     train: Option<&Train>,
     slot: &Slot,
 ) -> Result<(), Error> {
+    if let Some(head) = slot_source(db, slot)?
+        && unresolved_legacy(db, &head)?
+    {
+        return Err(Error::refused(
+            "this source may belong to an unresolved old train",
+        ));
+    }
     if output_trains(db, slot)?
         .iter()
         .any(|(workspace, id)| train.is_none_or(|t| &t.workspace != workspace || t.id != *id))
@@ -438,7 +537,7 @@ pub(super) fn refuse_foreign_output(
     Ok(())
 }
 
-pub(super) fn bind_train_source_in(
+pub(crate) fn bind_train_source_in(
     db: &Db,
     train: &Train,
     slot: &Slot,
@@ -520,27 +619,34 @@ pub(super) fn retired_slot(db: &Db, slot: &Slot) -> Result<bool, Error> {
 }
 
 /// Record the native dispatch before the request, even for an ordinary slot that might acquire carriages later.
-pub(crate) fn record_land_dispatch_in(db: &Db, slot: &Slot, now: f64) -> Result<(), Error> {
-    if let Some(pr) = slot.pr {
-        let identity = format!("{}#{pr}", slot_repo(db, slot)?);
-        if !crate::merge::slots::event_logged(
-            db,
-            &slot.workspace,
-            slot.slot_no,
-            LAND_DISPATCHED,
-            &identity,
-        )? {
-            event(
-                db,
-                &slot.workspace,
-                slot.slot_no,
-                now,
-                LAND_DISPATCHED,
-                &identity,
-            )?;
-        }
-    }
-    Ok(())
+pub(crate) fn record_land_dispatch_in(
+    db: &Db,
+    slot: &Slot,
+    now: f64,
+) -> Result<Option<i64>, Error> {
+    let Some(identity) = slot_pr_key(db, slot)? else {
+        return Ok(None);
+    };
+    Ok(Some(db.conn().query_row(
+        "INSERT INTO merge_event (workspace,slot_no,ts,kind,detail) VALUES (?1,?2,?3,?4,?5) RETURNING id",
+        params![slot.workspace, slot.slot_no, now, LAND_DISPATCHED, identity], |r| r.get(0),
+    )?))
+}
+
+pub(crate) fn record_land_rejection_in(
+    db: &Db,
+    slot: &Slot,
+    attempt: i64,
+    now: f64,
+) -> Result<(), Error> {
+    event(
+        db,
+        &slot.workspace,
+        slot.slot_no,
+        now,
+        LAND_REJECTED,
+        &attempt.to_string(),
+    )
 }
 
 pub(super) fn land_dispatched(db: &Db, slot: &Slot) -> Result<bool, Error> {
@@ -554,10 +660,11 @@ fn dispatched(db: &Db, repo: &str, pr: i64) -> Result<bool, Error> {
     }
     let slot_repo = fence_repo_expr("s.workspace", "s.repo", "s.slot_no");
     Ok(db.conn().query_row(
-        &format!("SELECT EXISTS(SELECT 1 FROM merge_event WHERE kind=?1 AND detail=?2 || '#' || ?3
+        &format!("SELECT EXISTS(SELECT 1 FROM merge_event e WHERE e.kind=?1 AND e.detail=?2 || '#' || ?3
+           AND NOT EXISTS(SELECT 1 FROM merge_event r WHERE r.kind=?5 AND r.detail=cast(e.id AS TEXT))
          UNION ALL SELECT 1 FROM merge_slot s JOIN merge_event e ON e.workspace=s.workspace AND e.slot_no=s.slot_no
          WHERE s.pr=?3 AND {slot_repo}=?2 AND e.kind=?4)"),
-        params![LAND_DISPATCHED, repo, pr, crate::merge::land::MERGED],
+        params![LAND_DISPATCHED, repo, pr, crate::merge::land::MERGED, LAND_REJECTED],
         |r| r.get(0),
     )?)
 }
@@ -595,6 +702,17 @@ pub(super) fn carriage_hold(db: &Db, slot: &Slot) -> Result<Option<String>, Erro
         .optional()?)
 }
 
+pub(super) fn train_repository(db: &Db, train: &Train) -> Result<String, Error> {
+    Ok(db.conn().query_row(
+        &format!(
+            "SELECT {} FROM merge_train t WHERE t.id=?1",
+            train_repo_expr()
+        ),
+        params![train.id],
+        |r| r.get(0),
+    )?)
+}
+
 fn train_repo_expr() -> String {
     format!(
         "coalesce((SELECT detail FROM merge_event WHERE workspace=t.workspace AND slot_no=-t.id AND kind='{DECLARED_REPO}' LIMIT 1), {})",
@@ -608,12 +726,13 @@ fn outputs_sql() -> String {
     format!("WITH trains AS (
         SELECT t.id,t.workspace,t.driver,t.slot_no,t.train_pr,t.repo,t.base,t.state,{} AS repo_key
         FROM merge_train t WHERE t.state IN ('assembling','live')
-      ), legacy AS (
-        SELECT t.id,t.workspace,min(t.repo_key) AS repo_key,min('id:' || l.repo_id || ' ' || l.branch) AS head_key
+      ), legacy_candidates AS (
+        SELECT DISTINCT t.id,t.workspace,t.repo_key,l.branch,
+          t.repo_key || ' ' || l.branch AS head_key,l.slot_no
         FROM trains t JOIN merge_slot s ON s.workspace=t.workspace AND s.repo=t.repo AND s.base=t.base
         JOIN task_links l ON l.workspace=s.workspace AND l.slot_no=s.slot_no AND l.repo=s.repo
-        WHERE t.state='assembling' AND s.state='ordered' AND l.state='pending' AND l.repo_id IS NOT NULL
-          AND t.repo_key='id:' || l.repo_id AND l.branch='train/' || s.slug
+        WHERE t.state='assembling' AND s.state='ordered' AND l.state='pending'
+          AND (l.repo_id IS NULL OR t.repo_key='id:' || l.repo_id) AND l.branch='train/' || s.slug
           AND (s.session=t.driver OR EXISTS (
              SELECT 1 FROM merge_event e WHERE e.workspace=s.workspace AND e.slot_no=s.slot_no
                AND e.kind='holder-moved' AND e.detail='from ' || t.driver || ' to ' || s.session
@@ -623,12 +742,16 @@ fn outputs_sql() -> String {
                             AND e.kind='{DECLARED_BRANCH}')
           AND NOT EXISTS (SELECT 1 FROM merge_train_member m WHERE m.workspace=s.workspace
                             AND m.slot_no=s.slot_no AND m.ended_ts IS NULL)
-        GROUP BY t.id,t.workspace HAVING count(*)=1
       ), sourced AS (
         SELECT id,substr(detail,1,instr(detail,' ')-1) AS pr_key,
           substr(detail,instr(detail,' ')+1) AS head_key FROM merge_event WHERE kind='{PR_SOURCE}'
       ), sources AS (
         SELECT p.pr_key,p.head_key FROM sourced p WHERE p.id=(SELECT max(q.id) FROM sourced q WHERE q.pr_key=p.pr_key)
+      ), legacy AS (
+        SELECT c.id,c.workspace,c.repo_key,c.head_key FROM legacy_candidates c
+         WHERE (SELECT count(*) FROM legacy_candidates p WHERE p.id=c.id)=1
+           AND EXISTS (SELECT 1 FROM sources h WHERE h.head_key=c.head_key
+                         AND h.pr_key LIKE c.repo_key || '#%')
       ), outputs AS (
         SELECT id,workspace,repo_key,train_pr AS pr,NULL AS head_key FROM trains WHERE train_pr IS NOT NULL
         UNION ALL SELECT t.id,t.workspace,t.repo_key,NULL,t.repo_key || ' ' || e.detail FROM trains t
@@ -637,6 +760,15 @@ fn outputs_sql() -> String {
           JOIN merge_event e ON e.workspace=t.workspace AND e.slot_no=-t.id AND e.kind='{ATTACHED_BRANCH}'
         UNION ALL SELECT id,workspace,repo_key,NULL,head_key FROM legacy
       )", train_repo_expr())
+}
+
+fn unresolved_legacy(db: &Db, head: &str) -> Result<bool, Error> {
+    Ok(db.conn().query_row(
+        &format!("{} SELECT EXISTS(SELECT 1 FROM legacy_candidates c WHERE c.head_key=?1
+                    AND NOT EXISTS(SELECT 1 FROM legacy l WHERE l.id=c.id AND l.head_key=c.head_key))",
+                 outputs_sql()),
+        params![head], |r| r.get(0),
+    )?)
 }
 
 fn output_trains_for(
@@ -660,7 +792,31 @@ fn output_trains(db: &Db, slot: &Slot) -> Result<Vec<(String, i64)>, Error> {
 }
 
 pub(super) fn train_output(db: &Db, slot: &Slot) -> Result<bool, Error> {
-    Ok(!output_trains(db, slot)?.is_empty())
+    if !output_trains(db, slot)?.is_empty() {
+        return Ok(true);
+    }
+    if slot.pr.is_some() {
+        return match slot_source(db, slot)? {
+            Some(head) => unresolved_legacy(db, &head),
+            None => Ok(false),
+        };
+    }
+    let repo = slot_repo(db, slot)?;
+    Ok(db.conn().query_row(
+        &format!(
+            "{} SELECT EXISTS(
+           SELECT 1 FROM legacy_candidates WHERE workspace=?1 AND slot_no=?2
+           UNION ALL SELECT 1 FROM task_links l JOIN outputs o
+             JOIN trains t ON t.id=o.id
+             WHERE l.workspace=?1 AND l.slot_no=?2 AND l.state='pending'
+               AND (o.head_key=?3 || ' ' || l.branch OR
+                    (l.repo_id IS NULL AND ?3=l.repo AND t.repo=l.repo
+                      AND o.head_key=o.repo_key || ' ' || l.branch)))",
+            outputs_sql()
+        ),
+        params![slot.workspace, slot.slot_no, repo],
+        |r| r.get(0),
+    )?)
 }
 
 fn parents_of_slot(db: &Db, slot: &Slot) -> Result<Vec<i64>, Error> {
@@ -691,6 +847,11 @@ pub(crate) fn hold_blocker(db: &Db, slot: &Slot) -> Result<Option<String>, Error
     if retired_slot(db, slot)? {
         return Ok(Some(RETIRED.to_owned()));
     }
+    if let Some(head) = slot_source(db, slot)?
+        && unresolved_legacy(db, &head)?
+    {
+        return Ok(Some("this branch may be an unbound old train output; resolve its declaration before landing".to_owned()));
+    }
     if let Some(reason) = carriage_hold(db, slot)? {
         return Ok(Some(reason));
     }
@@ -702,7 +863,10 @@ pub(crate) fn hold_blocker(db: &Db, slot: &Slot) -> Result<Option<String>, Error
         }
         for member in super::members_of_train(db, &workspace, id)? {
             let Some(carriage) = slot_of_no(db, &workspace, member.slot_no)? else {
-                continue;
+                return Ok(Some(
+                    "this train has an unresolved missing carriage; end the affected train"
+                        .to_owned(),
+                ));
             };
             if let Some(reason) = carriage_hold(db, &carriage)? {
                 return Ok(Some(if slot.workspace == workspace {

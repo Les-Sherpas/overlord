@@ -61,6 +61,7 @@ fn api(exec: FakeExec) -> Api {
         KEY,
         &NewOrder {
             repo: "o/r",
+            repo_id: None,
             base: "main",
             default_base: "main",
             slug: "t-open",

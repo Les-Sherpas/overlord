@@ -2369,6 +2369,7 @@ mod tests {
             KEY,
             &NewOrder {
                 repo: "o/r",
+                repo_id: None,
                 base: "main",
                 default_base: "main",
                 slug: "a",

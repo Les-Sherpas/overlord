@@ -40,6 +40,7 @@ pub(crate) fn minutes_to_seconds(minutes: i64) -> Result<f64, Error> {
 #[derive(Debug, Clone, Copy)]
 pub struct NewOrder<'a> {
     pub repo: &'a str,
+    pub repo_id: Option<i64>,
     pub base: &'a str,
     /// The repository's default branch, read at the order.
     pub default_base: &'a str,
@@ -122,7 +123,7 @@ pub fn order(db: &Db, key: &str, o: &NewOrder<'_>, now: f64) -> Result<Slot, Err
             ],
         )?;
         event(db, key, next, now, event_kind::ORDERED, &o.head_detail())?;
-        crate::store::task_links::insert_pending(db, key, o.slug, o.repo, o.base, o.branch, next, now)?;
+        crate::store::task_links::insert_pending(db, key, o.slug, o.repo, o.repo_id, o.base, o.branch, next, now)?;
         slot_of_no(db, key, next)?.ok_or_else(|| {
             Error::internal(format!("slot #{next}: the row just written is gone"))
         })

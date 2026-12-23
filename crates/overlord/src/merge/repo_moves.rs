@@ -29,6 +29,8 @@ const CARRIED: &str = "workspace=?1 AND repo=lower(?2)
 /// workspace. An unobserved repository uses its name until `adopt_repo` stamps the first known ID.
 pub(super) fn fence_repo_expr(workspace: &str, repo: &str, slot: &str) -> String {
     format!("coalesce(
+        (SELECT e.detail FROM merge_event e WHERE e.workspace={workspace} AND e.slot_no={slot}
+         AND e.kind='merge-pr-destination' ORDER BY e.id DESC LIMIT 1),
         (SELECT 'id:' || repo_id FROM task_links
          WHERE workspace={workspace} AND repo=lower({repo}) AND slot_no={slot} AND repo_id IS NOT NULL LIMIT 1),
         (SELECT 'id:' || min(repo_id) FROM task_links
@@ -96,7 +98,8 @@ fn stamp_fences_in(db: &Db, key: &str, repo: &str, id: i64) -> Result<(), Error>
              WHERE (workspace=?1 OR NOT EXISTS (
                  SELECT 1 FROM task_links l WHERE l.workspace=merge_event.workspace AND l.repo=lower(?2)
                    AND l.repo_id IS NOT NULL AND l.repo_id<>?3)) AND (
-                 (kind IN ('held-train-retired-pr','land-dispatched','ecluse-admission-attempt','ecluse-ambiguous-admission-withdrawn')
+                 (kind IN ('held-train-retired-pr','land-dispatched','ecluse-admission-attempt','ecluse-ambiguous-admission-withdrawn',
+                           'ecluse-detached-label-pr','merge-pr-source')
                     AND substr(detail,1,length(?2)+1)=lower(?2) || '#')
                  OR (kind='held-train-retired-branch' AND substr(detail,1,length(?2)+1)=lower(?2) || ' '))",
         params![key, repo, id],
@@ -154,6 +157,13 @@ fn move_carried_slots_in(
             });
         }
     }
+    c.execute(
+        "UPDATE OR IGNORE merge_train SET repo=lower(?3)
+         WHERE workspace=?1 AND repo=lower(?2) AND slot_no IS NULL
+           AND EXISTS(SELECT 1 FROM merge_event e WHERE e.workspace=merge_train.workspace AND e.slot_no=-merge_train.id
+                        AND e.kind='train-output-repository' AND e.detail='id:' || ?4)",
+        params![key, repo, m.to, m.repo_id],
+    )?;
     for table in ["merge_train", "merge_train_member"] {
         c.execute(
             &format!(

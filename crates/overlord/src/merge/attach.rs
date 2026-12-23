@@ -433,6 +433,12 @@ fn record_attached(
                 "the slot or its pending branch changed while attaching; try again",
             ));
         }
+        let ordered_repo = super::repo_moves::fence_repo(&db, key, repo, Some(slot_no))?;
+        if ordered_repo.starts_with("id:") && ordered_repo != format!("id:{repo_id}") {
+            return Err(Error::refused(
+                "this slot was ordered for a different GitHub repository",
+            ));
+        }
         let source = if read.number == Some(pr) && read.base_repo_id == Some(repo_id) {
             read.head_repo_id
         } else {

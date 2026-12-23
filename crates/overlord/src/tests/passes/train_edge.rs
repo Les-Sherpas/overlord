@@ -194,6 +194,214 @@ async fn a_close_that_keeps_failing_is_told_to_the_orchestrator_on_its_third_fai
     );
 }
 
+/// Interleave another writer at the response boundary, without sleeps or a real GitHub request.
+struct DuringCall<F> {
+    script: Arc<Script>,
+    command: String,
+    change: Mutex<Option<F>>,
+}
+
+impl<F> std::fmt::Debug for DuringCall<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DuringCall").finish_non_exhaustive()
+    }
+}
+
+impl<F: FnOnce() + Send> Exec for DuringCall<F> {
+    fn run(&self, call: &Call) -> Ran {
+        let reply = self.script.run(call);
+        if call.argv.join(" ").contains(&self.command)
+            && let Some(change) = self.change.lock().unwrap().take()
+        {
+            change();
+        }
+        reply
+    }
+
+    fn run_async<'a>(
+        &'a self,
+        call: &'a Call,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Ran> + Send + 'a>> {
+        Box::pin(std::future::ready(self.run(call)))
+    }
+}
+
+async fn settle_with_interleaving(
+    fx: &Fx,
+    command: String,
+    change: impl FnOnce() + Send + 'static,
+) {
+    let exec = Arc::new(DuringCall {
+        script: Arc::clone(&fx.exec),
+        command,
+        change: Mutex::new(Some(change)),
+    });
+    SlotsPass::new(exec).run(&fx.swarm).await.unwrap();
+}
+
+fn merging_train(fx: &Fx, carried_head: &str) {
+    train_of_two(fx, "called");
+    on_pr(fx, 30, "MERGED", HEAD_A, Some("m30"));
+    on_pr(fx, 5, "OPEN", carried_head, None);
+    on_pr(fx, 6, "CLOSED", HEAD_B, None);
+    fx.exec.on("compare/", Ran::ok("ahead"));
+    fx.exec.on("gh pr close", Ran::ok(""));
+}
+
+fn reattach_carriage(s: &Swarm, head: &str) {
+    crate::merge::slots::attach(
+        &s.db(),
+        KEY,
+        2,
+        &crate::merge::facts::HeadOf {
+            repo: MERGE_REPO,
+            pr: 5,
+            base: "main",
+            sha: head,
+        },
+        T0 + 1.0,
+    )
+    .unwrap();
+}
+
+fn assert_carriage_not_settled(fx: &Fx) {
+    assert_eq!(member_heads(fx), vec![(5, HEAD_A.to_owned())]);
+    assert_eq!(
+        crate::merge::train::landed_of_slot(&fx.db(), KEY, 2).unwrap(),
+        None
+    );
+    assert!(
+        events_of(fx, 5)
+            .iter()
+            .all(|(kind, _)| kind != "merged-in-train" && kind != "left-behind")
+    );
+}
+
+#[tokio::test]
+async fn reattachment_during_comparison_blocks_both_close_and_left_behind() {
+    for (compared_head, new_head, answer) in
+        [(HEAD_A, HEAD_C, "ahead"), (HEAD_C, HEAD_B, "diverged")]
+    {
+        let fx = Fx::new();
+        merging_train(&fx, compared_head);
+        let compare = format!("compare/{compared_head}...");
+        fx.exec.on(&compare, Ran::ok(answer));
+        patches_differ(&fx);
+        let s = fx.swarm.clone();
+        settle_with_interleaving(&fx, compare, move || reattach_carriage(&s, new_head)).await;
+
+        let slot = slot_with_pr(&fx, 5);
+        assert_eq!(
+            (slot.state, slot.head_sha.as_str()),
+            (SlotState::Preparing, new_head)
+        );
+        none(&fx.exec.calls("gh pr close 5 "));
+        assert_carriage_not_settled(&fx);
+    }
+}
+
+#[tokio::test]
+async fn a_comparison_cannot_close_a_reincarnated_carriage_of_the_same_pr_and_head() {
+    let fx = Fx::new();
+    merging_train(&fx, HEAD_A);
+    let s = fx.swarm.clone();
+    settle_with_interleaving(&fx, format!("compare/{HEAD_A}..."), move || {
+        // The replacement has the same train, slot, PR, position and head.
+        s.db()
+            .conn()
+            .execute(
+                "UPDATE merge_train_member SET added_ts=added_ts+1 WHERE workspace=?1 AND slot_no=2",
+                [KEY],
+            )
+            .unwrap();
+    })
+    .await;
+
+    assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Ready);
+    none(&fx.exec.calls("gh pr close 5 "));
+    assert_carriage_not_settled(&fx);
+}
+
+#[tokio::test]
+async fn a_remote_only_push_during_comparison_is_reconsidered_next_round() {
+    let fx = Fx::new();
+    merging_train(&fx, HEAD_A);
+    let remote = Arc::clone(&fx.exec);
+    settle_with_interleaving(&fx, format!("compare/{HEAD_A}..."), move || {
+        remote.on(
+            "gh pr view 5 --repo",
+            Ran::ok(
+                json!({
+                    "state": "OPEN", "headRefOid": HEAD_C, "baseRefName": "main",
+                    "headRefName": "pr-5", "title": "fix: pull request 5",
+                })
+                .to_string(),
+            ),
+        );
+    })
+    .await;
+
+    none(&fx.exec.calls("gh pr close 5 "));
+    assert_carriage_not_settled(&fx);
+
+    fx.exec
+        .on(&format!("compare/{HEAD_C}..."), Ran::ok("diverged"));
+    patches_differ(&fx);
+    SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
+    let slot = slot_with_pr(&fx, 5);
+    assert_eq!(
+        (slot.state, slot.head_sha.as_str()),
+        (SlotState::Preparing, HEAD_C)
+    );
+    none(&fx.exec.calls("gh pr close 5 "));
+    none(&member_heads(&fx));
+}
+
+#[tokio::test]
+async fn a_close_response_cannot_settle_a_locally_reattached_revision() {
+    let fx = Fx::new();
+    merging_train(&fx, HEAD_A);
+    let s = fx.swarm.clone();
+    settle_with_interleaving(&fx, "gh pr close 5 ".to_owned(), move || {
+        reattach_carriage(&s, HEAD_C);
+    })
+    .await;
+
+    assert_eq!(fx.exec.calls("gh pr close 5 ").len(), 1);
+    let slot = slot_with_pr(&fx, 5);
+    assert_eq!(
+        (slot.state, slot.head_sha.as_str()),
+        (SlotState::Preparing, HEAD_C)
+    );
+    assert_carriage_not_settled(&fx);
+}
+
+#[test]
+fn replaying_a_completed_carriage_settlement_cannot_rewrite_its_landing() {
+    let fx = Fx::new();
+    train_of_two(&fx, "merged");
+    let db = fx.db();
+    let m = crate::merge::train::active_members(&db, KEY)
+        .unwrap()
+        .into_iter()
+        .find(|m| m.slot_no == 2)
+        .unwrap();
+    assert!(crate::merge::train::carried_merged(&db, KEY, &m, "landed", T0).unwrap());
+    assert!(!crate::merge::train::carried_merged(&db, KEY, &m, "stale", T0 + 1.0).unwrap());
+    assert_eq!(
+        crate::merge::train::landed_of_slot(&db, KEY, 2).unwrap(),
+        Some((Some(30), "landed".to_owned(), T0))
+    );
+    drop(db);
+    assert_eq!(
+        events_of(&fx, 5)
+            .iter()
+            .filter(|(kind, _)| kind == "merged-in-train")
+            .count(),
+        1
+    );
+}
+
 #[tokio::test]
 async fn a_carried_slot_cancelled_leaves_its_train_and_a_member_with_no_slot_waits() {
     let fx = Fx::new();

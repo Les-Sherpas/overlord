@@ -673,6 +673,134 @@ async fn the_label_comes_off_once_its_slot_is_cancelled() {
     );
 }
 
+#[test]
+fn deleting_a_held_carriage_ticket_retires_its_combined_pull_request() {
+    use crate::merge::slots::{HoldEdit, Update, refresh};
+    use crate::merge::train::{TrainState, members_of_train, train_of_id};
+
+    let fx = Fx::new();
+    train_of_two(&fx, "ready");
+    let db = fx.db();
+    refresh(
+        &db,
+        KEY,
+        2,
+        &Update {
+            hold: Some(HoldEdit::Hold("wait for approval".to_owned())),
+            ..Update::default()
+        },
+        T0 + 1.0,
+    )
+    .unwrap();
+
+    crate::store::tickets::remove_deallocating(&db, KEY, "one", T0 + 2.0).unwrap();
+    assert!(slot_of_no(&db, KEY, 2).unwrap().is_none());
+    assert_eq!(
+        train_of_id(&db, KEY, 1).unwrap().unwrap().state,
+        TrainState::Ended
+    );
+    assert_eq!(members_of_train(&db, KEY, 1).unwrap(), []);
+    assert_eq!(
+        slot_of_no(&db, KEY, 3).unwrap().unwrap().state,
+        SlotState::Ready,
+        "the other original pull request returns to the queue"
+    );
+    let error = refresh(
+        &db,
+        KEY,
+        1,
+        &Update {
+            ready: true,
+            ..Update::default()
+        },
+        T0 + 3.0,
+    )
+    .unwrap_err();
+    assert!(
+        error.message().contains("use the original pull requests"),
+        "{error}"
+    );
+}
+
+#[test]
+fn deleting_a_merged_train_ticket_waits_for_carriage_settlement() {
+    let fx = Fx::new();
+    train_of_two(&fx, "merged");
+    let db = fx.db();
+    let error = crate::store::tickets::remove_deallocating(&db, KEY, "fix", T0 + 1.0).unwrap_err();
+    assert!(error.message().contains("wait for settlement"), "{error}");
+    assert_eq!(
+        slot_of_no(&db, KEY, 1).unwrap().unwrap().state,
+        SlotState::Merged
+    );
+    assert_eq!(
+        crate::store::tickets::record_of(&db, KEY, "fix")
+            .unwrap()
+            .session
+            .as_deref(),
+        Some("Ann"),
+        "the failed deletion rolls back deallocation"
+    );
+}
+
+#[tokio::test]
+async fn deleting_a_legacy_labelled_ticket_withdraws_its_label_but_keeps_the_handoff_fence() {
+    use crate::merge::ecluse::{LABELLED, Lanes, withdraw_labels};
+    use crate::merge::slots::{HoldEdit, Update, event, refresh};
+
+    let mut fx = Fx::new();
+    let _app = app_installed(&mut fx);
+    train_of_two(&fx, "ready");
+    let old_name = "alice-dev/old-minutier";
+    fx.sql(&format!(
+        "INSERT INTO subjects (workspace, slug, title, created_ts)
+         VALUES ('{KEY}', 'old-ticket', '', {T0});
+         INSERT INTO merge_slot (workspace, slot_no, repo, pr, base, slug, session, head_sha, state,
+                                 ordered_ts, phase_ts, updated_ts)
+         VALUES ('{KEY}', 4, '{old_name}', 30, 'main', 'old-ticket', 'Ann', '{HEAD_A}', 'cancelled',
+                 {T0}, {T0}, {T0});
+         INSERT INTO task_links (workspace, slug, repo, pr, branch, how, state, slot_no, seen_ts, repo_id)
+         VALUES ('{KEY}', 'old-ticket', '{old_name}', 30, 'old', 'merge-slot', 'open', 4, {T0}, 42),
+                ('{KEY}', 'fix', '{MERGE_REPO}', 30, 'new', 'merge-slot', 'open', 1, {T0}, 42)"
+    ));
+    fx.exec.on(
+        "gh api repositories/42",
+        Ran::ok(json!({"full_name": MERGE_REPO}).to_string()),
+    );
+    fx.exec.on("-X DELETE", Ran::ok(""));
+    event(&fx.db(), KEY, 4, T0, LABELLED, &format!("{HEAD_A} queue")).unwrap();
+
+    crate::store::tickets::remove_at(&fx.db(), KEY, "old-ticket", T0 + 1.0).unwrap();
+    assert!(slot_of_no(&fx.db(), KEY, 4).unwrap().is_none());
+    let mut lanes = Lanes::default();
+    withdraw_labels(&fx.swarm, &fx.exec(), &mut lanes, KEY, T0 + 2.0).await;
+    withdraw_labels(&fx.swarm, &fx.exec(), &mut lanes, KEY, T0 + 3.0).await;
+    let removed = removed_labels(&fx);
+    assert_eq!(removed.len(), 1, "{removed:?}");
+    assert!(
+        removed[0].contains(&format!("repos/{MERGE_REPO}/issues/30/labels/queue")),
+        "{removed:?}"
+    );
+
+    let error = refresh(
+        &fx.db(),
+        KEY,
+        2,
+        &Update {
+            hold: Some(HoldEdit::Hold("wait for approval".to_owned())),
+            ..Update::default()
+        },
+        T0 + 4.0,
+    )
+    .unwrap_err();
+    assert!(
+        error
+            .message()
+            .contains("already handed this pull request off"),
+        "{error}"
+    );
+}
+
 #[tokio::test]
 async fn a_labelled_pr_leaves_ecluse_when_a_train_takes_its_slot() {
     let mut fx = Fx::new();

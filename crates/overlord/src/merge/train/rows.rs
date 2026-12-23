@@ -26,6 +26,8 @@ pub struct Member {
     pub pos: i64,
     /// The carried pull request's head when the train took it: what the train branch contains of it.
     pub head_sha: String,
+    /// The slot's own head, which may have changed without changing what the train contains.
+    attached_head: Option<String>,
     /// Row incarnation: a drop and re-add may restore every other field.
     added_ts_bits: u64,
 }
@@ -44,6 +46,12 @@ impl Member {
     /// The train ([`train_name`]).
     pub fn train_name(&self) -> String {
         train_name(&self.repo, self.train_pr)
+    }
+
+    pub(in crate::merge) fn matches_attachment(&self, slot: &Slot) -> bool {
+        self.repo.eq_ignore_ascii_case(&slot.repo)
+            && self.pr == slot.pr
+            && self.attached_head.as_deref() == Some(slot.head_sha.as_str())
     }
 }
 
@@ -73,12 +81,13 @@ fn member_of(row: &rusqlite::Row<'_>) -> rusqlite::Result<Member> {
         pos: row.get(5)?,
         head_sha: row.get(6)?,
         added_ts_bits: row.get::<_, f64>(7)?.to_bits(),
+        attached_head: row.get(8)?,
     })
 }
 
 /// A member row with its train's pull request resolved, whatever the train is.
 const MEMBER_COLUMNS: &str =
-    "m.repo, t.train_pr, m.train_id, m.slot_no, s.pr, m.pos, m.head_sha, m.added_ts";
+    "m.repo, t.train_pr, m.train_id, m.slot_no, s.pr, m.pos, m.head_sha, m.added_ts, s.head_sha";
 const MEMBER_FROM: &str = "merge_train_member m
     JOIN merge_train t ON t.workspace = m.workspace AND t.id = m.train_id
     LEFT JOIN merge_slot s ON s.workspace = m.workspace AND s.slot_no = m.slot_no";
@@ -117,7 +126,8 @@ fn active_members_where(
     Ok(rows)
 }
 
-pub(super) fn member_matches(db: &Db, key: &str, member: &Member) -> Result<bool, Error> {
+/// Whether this exact carriage still rides the train on its original local attachment.
+pub(in crate::merge) fn member_matches(db: &Db, key: &str, member: &Member) -> Result<bool, Error> {
     Ok(db
         .conn()
         .query_row(

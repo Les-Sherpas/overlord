@@ -40,6 +40,7 @@ pub(super) fn ordered(db: &Db, want: Want<'_>, at: f64) -> i64 {
         KEY,
         &NewOrder {
             repo: want.repo,
+            repo_id: None,
             base: "main",
             default_base: "main",
             slug: want.slug,
@@ -1161,6 +1162,10 @@ fn a_slot_riding_a_train_is_out_of_the_order_and_the_train_s_own_slot_is_in_it()
             rusqlite::params![ANN, KEY, train_slot],
         )
         .unwrap();
+    db.conn().execute(
+        "INSERT INTO merge_event (workspace,slot_no,ts,kind,detail) VALUES (?1,?2,?3,'merge-pr-destination','id:42')",
+        rusqlite::params![KEY, train_slot, T0],
+    ).unwrap();
     crate::merge::train::bind_attached_output_in(
         &db,
         &train,
