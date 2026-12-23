@@ -647,7 +647,7 @@ async fn dispatch_not_ready_leaves_the_complete_brief_for_a_reopened_scheduler()
         .unwrap()
         .settled = Some(true);
     let state = fx.world.state_dir();
-    let settle = || settle_sessions(fx.sessions.as_ref(), &reopened, KEY, &state, T);
+    let settle = || settle_sessions(fx.sessions.as_ref(), &reopened, KEY, &state, &Frozen);
     assert_eq!(settle().await.unwrap(), [format!("{agent} started {SLUG}")]);
     assert!(settle().await.unwrap().is_empty());
     assert_eq!(pending(&reopened.lock().unwrap(), KEY, SLUG).unwrap(), None);
@@ -696,7 +696,7 @@ async fn dispatch_definite_refusal_rearms_only_the_assignment_that_sent_it() {
         };
         assert_eq!(pending(&fx.db(), KEY, SLUG).unwrap(), None, "claimed before sending");
         let state = fx.world.state_dir();
-        let settle = || settle_sessions(fx.sessions.as_ref(), &fx.swarm.db, KEY, &state, T);
+        let settle = || settle_sessions(fx.sessions.as_ref(), &fx.swarm.db, KEY, &state, &Frozen);
         assert!(settle().await.unwrap().is_empty(), "scheduler cannot claim in flight");
         fx.db().conn().execute_batch(change).unwrap();
         finish.send(Err(Error::refused("fixture host did not send"))).unwrap();
@@ -723,6 +723,82 @@ async fn dispatch_definite_refusal_rearms_only_the_assignment_that_sent_it() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn dispatch_settle_claim_is_fresh_after_a_long_session_scan() {
+    use crate::store::tickets::{NewTicket, add};
+    use crate::swarm::start::{pending, set_pending, settle_sessions};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Debug, Default)]
+    struct SlowScan(AtomicBool);
+
+    impl Clock for SlowScan {
+        fn now(&self) -> f64 {
+            if self.0.swap(true, Ordering::Relaxed) {
+                T + 600.0
+            } else {
+                T
+            }
+        }
+
+        fn monotonic(&self) -> Duration {
+            Frozen.monotonic()
+        }
+
+        fn sleep(&self, duration: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + 'static>> {
+            Frozen.sleep(duration)
+        }
+    }
+
+    const SLUG: &str = "audit-guard";
+    const BRIEF: &str = "Retry this brief";
+    let fx = Fx::new();
+    let exec = overlord_core::exec::FakeExec::new();
+    let result = dispatch(&fx.swarm, &exec, KEY, &documentalist_dispatch(SLUG, None))
+        .await
+        .unwrap();
+    let agent = result["session"].as_str().unwrap();
+    set_pending(&fx.db(), KEY, SLUG, BRIEF).unwrap();
+
+    let (entered, at_prompt) = oneshot::channel();
+    let (finish, result) = oneshot::channel();
+    *fx.sessions.next_prompt.lock().unwrap() = Some(PromptGate { entered, result });
+    let state = fx.world.state_dir();
+    let clock = SlowScan::default();
+    let mut settle = std::pin::pin!(settle_sessions(
+        fx.sessions.as_ref(),
+        &fx.swarm.db,
+        KEY,
+        &state,
+        &clock,
+    ));
+    tokio::select! {
+        out = &mut settle => panic!("settled without a start attempt: {out:?}"),
+        text = at_prompt => assert_eq!(text.unwrap(), BRIEF),
+    }
+    let error = add(
+        &fx.db(),
+        KEY,
+        &NewTicket {
+            slug: "peer",
+            session: Some(agent),
+            ..NewTicket::default()
+        },
+        T + 600.0,
+    )
+    .unwrap_err();
+    assert!(error.message().contains("whose start"), "{error}");
+
+    finish
+        .send(Err(Error::refused("fixture host did not send")))
+        .unwrap();
+    assert_eq!(settle.await.unwrap(), Vec::<String>::new());
+    assert_eq!(
+        pending(&fx.db(), KEY, SLUG).unwrap().as_deref(),
+        Some(BRIEF)
+    );
 }
 
 #[tokio::test]

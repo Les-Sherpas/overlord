@@ -1060,6 +1060,8 @@ async fn steer_goes_into_the_session_as_a_steer_and_refuses_no_session_or_no_tex
 
 // ---- reassign ----
 
+mod fifo_reassign;
+
 fn no_stop(_: u32) -> Result<(), Error> {
     Ok(())
 }

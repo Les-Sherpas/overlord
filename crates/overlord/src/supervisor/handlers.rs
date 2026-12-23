@@ -70,7 +70,7 @@ pub async fn supervisor_pass(
     let host = RpcHost::new(Arc::clone(&rpc), Arc::clone(&deps.db));
     // After the pass's own work: a settle that fails is logged, never the pass's failure.
     let settled = match state {
-        Ok(state) => settle_sessions(&host, &deps.db, &key, state.path(), deps.clock.now())
+        Ok(state) => settle_sessions(&host, &deps.db, &key, state.path(), deps.clock.as_ref())
             .await
             .unwrap_or_else(|e| {
                 tracing::info!("settle {key}: {}", e.message());

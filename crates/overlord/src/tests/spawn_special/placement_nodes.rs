@@ -96,7 +96,7 @@ async fn a_ticket_needing_a_tool_only_a_node_reports_runs_on_that_node_in_its_re
         &fx.swarm.db,
         KEY,
         &fx.world.state_dir(),
-        T,
+        &Frozen,
     )
     .await
     .unwrap();
@@ -201,7 +201,7 @@ async fn after_overlordd_restarts_a_node_s_session_is_left_on_its_node_and_never
         &fx.swarm.db,
         KEY,
         &fx.world.state_dir(),
-        T,
+        &Frozen,
     )
     .await
     .unwrap();
