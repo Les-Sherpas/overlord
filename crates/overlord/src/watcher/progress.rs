@@ -213,20 +213,21 @@ mod tests {
     }
 
     #[test]
-    fn a_self_review_on_another_head_does_not_count_as_reviewed() {
+    fn neither_a_stale_owner_review_nor_an_exact_daemon_review_counts_as_reviewed() {
         let db = world();
         slot(&db, Some(7), "new-head", "ready");
         db.conn()
             .execute(
                 "INSERT INTO merge_self_reviews (workspace, repo, pr, sha, tool, findings, summary, session, ts)
-                 VALUES (?, 'o/r', 7, 'old-head', 'omp-review', 0, 'clean', 'Ann', 30)",
+                 VALUES (?1, 'o/r', 7, 'old-head', 'omp-review', 0, 'clean', 'Ann', 30),
+                        (?1, 'o/r', 7, 'new-head', 'omp-review', 0, 'clean', 'overlord', 31)",
                 [KEY],
             )
             .unwrap();
         assert_eq!(
             stage(&db, KEY, SLUG).unwrap(),
             Stage::PullRequest,
-            "the self-reviewed sha is not the slot's"
+            "neither record is an owner verdict on this head"
         );
     }
 

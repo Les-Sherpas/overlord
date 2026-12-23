@@ -624,7 +624,7 @@ fn refresh_in(db: &Db, key: &str, slot_no: i64, u: &Update, now: f64) -> Result<
             s.state,
             SlotState::Preparing | SlotState::Expired | SlotState::Ordered
         ) {
-            if let Some(refusal) = super::self_review_refusal(db, key, &s, now)? {
+            if let Some(refusal) = super::self_review_refusal(db, key, &s)? {
                 return Err(refusal);
             }
             let s = set_state(db, &s, SlotState::Ready, None, now)?;

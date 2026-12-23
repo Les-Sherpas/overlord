@@ -2,5 +2,7 @@
 id = "slot-roles"
 text = '''
 Your pull request merges only through its slot, and only overlord merges it: `merge_order` once you know you will open
-one, then do what overlord's notices say; the `overlord-pull-request` skill, when you have it, details each step.
+one, then do what overlord's notices say. Run `/review` or `ocr delegate` on each exact pushed head and record the
+verdict with `merge_review`. Overlord does not run the review. The `overlord-pull-request` skill, when you have it,
+details each step.
 '''

@@ -31,7 +31,7 @@ impl Role {
                 "These tools are your overlord verbs, the main session's: dispatch tickets, run the sessions, read the board, file documents for the user (`artifact_publish`). Call them; never run `overlord` in a shell. A decision you take is never a question to the user; what only they can decide or do is a `question`. A refusal's text says why and what to do instead."
             }
             Role::Builder => {
-                "These tools are your overlord verbs: your ticket's notes, title, waits and close, your merge slot (`merge_order` as soon as you know you will open a pull request, `merge_attach`, `merge_review` to dismiss findings of overlord's review of your head or when it was skipped or failed, `merge_update`, `merge_cancel`). Call them; never run `overlord` in a shell. A refusal's text says why and what to do instead."
+                "These tools are your overlord verbs: your ticket's notes, title, waits and close, your merge slot (`merge_order` as soon as you know you will open a pull request, `merge_attach`, `merge_review` to record your `/review` or `ocr delegate` result for the exact pushed head, `merge_update`, `merge_cancel`). Call them; never run `overlord` in a shell. A refusal's text says why and what to do instead."
             }
             Role::Documentalist => {
                 "These tools are your overlord verbs: your ticket's notes, title, waits and close, and the workspace's memory. You have no merge slot and no delivery tools: your ticket has no pull request. Call them; never run `overlord` in a shell. A refusal's text says why and what to do instead."

@@ -1,6 +1,6 @@
 //! Merge slots: a session orders one as soon as it knows it will open a pull request ([`order`]), attaches the pull
-//! request when it exists ([`attach`]) and refreshes or holds it ([`refresh`]); overlordd reviews each head itself
-//! (`merge::head_review`) and marks it ready once its newest review left no finding open and it is green
+//! request when it exists ([`attach`]) and refreshes or holds it ([`refresh`]); overlordd marks it ready after its
+//! owner records a clean review on the current head and the ready gate passes
 //! ([`auto_ready`], `merge::auto_ready`), its session only to requeue or override CI, and the
 //! orchestrator alone calls it ([`call`]) for a while ([`extend`] renews it, [`revoke`] takes it back). A call starts
 //! overlord's land of the slot ([`super::land`]): overlordd brings its branch up to date, waits for its checks and merges
@@ -14,9 +14,9 @@
 //! read, else the declared areas; a slot with no pull request never defers one), `merge.auto-merge` being `no` and a
 //! dependency that is not merged keeping a slot out of the order.
 //!
-//! The reviews of a head live here too ([`self_review`], `merge_self_reviews`): overlord's own (session `overlord`) or
-//! one the holder records with `merge_review`; `ready` needs one on the current head. `merge_event` is
-//! the slots' log ([`rows`]). Each concern is its own submodule; every public name is re-exported here, so callers name
+//! Owner-recorded reviews live here too ([`self_review`], `merge_self_reviews`); `ready` needs one on the current head.
+//! The slots' log is `merge_event` ([`rows`]).
+//! Each concern is its own submodule; every public name is re-exported here, so callers name
 //! `merge::slots::…` whichever file holds it.
 
 mod called;
@@ -43,10 +43,10 @@ pub(crate) use queries::{
 };
 pub(crate) use rows::merged_kinds_sql;
 pub use rows::*;
-pub(crate) use self_review::self_review_refusal;
 pub use self_review::{
     NewSelfReview, ReviewTool, SelfReview, record_self_review, self_review_label, self_review_on,
 };
+pub(crate) use self_review::{review_missing, self_review_refusal};
 pub use settle::*;
 pub use stalled::*;
 pub use transitions::*;

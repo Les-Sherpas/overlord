@@ -36,7 +36,6 @@ use self::loops::{Consumer, CronListener, CronTick, EventsLoop, consumer_name, h
 use crate::api::{VerbAdmission, VerbIntake};
 use crate::config::daemon::JOB_CONSUMERS_DEFAULT;
 use crate::cron::scheduler::{CronScheduler, FireDeps, reconcile};
-use crate::jobs::queue::ClaimFilter;
 use crate::jobs::{JobDeps, JobTables};
 use crate::memory::hooks::MemoryHooks;
 use crate::notice::RpcNotify;
@@ -447,34 +446,15 @@ fn compose_loops(
     }
     let tables = Arc::new(tables);
     let host = hostname();
-    let general = consumer_count(&rt.env);
-    let review = vec![crate::merge::head_review::REVIEW_ACTION.to_owned()];
-    for n in 0..general {
+    let consumers = consumer_count(&rt.env);
+    for n in 0..consumers {
         daemon.add_loop(Box::new(Consumer::new(
             consumer_name(&host, n),
             job_deps(rt)?,
             Arc::clone(&tables),
-            ClaimFilter {
-                except: Some(review.clone()),
-                ..ClaimFilter::default()
-            },
         )));
     }
-    // Head reviews run on consumers of their own, one job per claim: a review is minutes of omp that would hold every
-    // other job behind it, and their number caps how many run at once.
-    for n in general..general + crate::merge::head_review::CONSUMERS {
-        daemon.add_loop(Box::new(Consumer::new(
-            consumer_name(&host, n),
-            job_deps(rt)?,
-            Arc::clone(&tables),
-            ClaimFilter {
-                only: Some(review.clone()),
-                batch: Some(1),
-                ..ClaimFilter::default()
-            },
-        )));
-    }
-    Ok((daemon, general))
+    Ok((daemon, consumers))
 }
 
 /// `overlord daemon`: hold the sessions' store through boot, serving, and runtime shutdown.
@@ -564,6 +544,7 @@ async fn serve(
 ) -> Result<(), Error> {
     remove_leftover_bind(&StateDir::resolve(&env)?.path().join("bind"));
     migrate_skill_sources(&env, clock.as_ref(), &open_db);
+    restart::retire_daemon_reviews(&open_db()?, clock.now())?;
     // Built before the children are loaded, so a failure leaves nothing to stop.
     let hooks: Arc<dyn Hooks> = Arc::new(MemoryHooks::of(&env)?);
     // The daemon's event bus, one per process: the supervisor's children publish into it as their frames land, and

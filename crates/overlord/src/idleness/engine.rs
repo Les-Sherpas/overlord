@@ -56,9 +56,7 @@ use rusqlite::params;
 pub enum MergeFact {
     /// Not merged yet: preparing, called, busy, or waiting for the call.
     Pending,
-    /// Its slot is green but has no clean review on its head and none of overlord's in flight
-    /// ([`crate::merge::head_review::review_missing`], the reason): it waits on its holder alone, so no card of
-    /// overlord's holds it.
+    /// Its slot needs an owner review of its attached head, not a wait on Overlord.
     ReviewMissing(String),
     /// Every pull request of the ticket merged.
     Merged,
@@ -199,7 +197,7 @@ pub fn decide(case: &Case, facts: &CaseFacts, now: f64) -> Settled {
             ),
             Some(MergeFact::ReviewMissing(reason)) => ended_with(
                 "cant-hold",
-                format!("its slot is green but {reason}: it waits on its holder, not on overlord"),
+                format!("its slot needs review: {reason}; it waits on its holder, not on overlord"),
             ),
             Some(MergeFact::Pending) | None => Settled::Holds,
         },
@@ -715,7 +713,7 @@ fn derived_case(kind: WaitingKind) -> Option<Case> {
         WaitingKind::MergePreparing | WaitingKind::MergeCalled | WaitingKind::BaseBusy => {
             Some(Case::PrMerged)
         }
-        // `MergeNeedsReview` among them: green and unreviewed, its holder acts on it, nothing of overlord's to wait for.
+        // `MergeNeedsReview` among them: its holder must act, not Overlord.
         _ => None,
     }
 }
@@ -931,12 +929,10 @@ async fn read_facts(
                     Some(slot) if slot.state == crate::merge::slots::SlotState::Expired => {
                         MergeFact::Expired
                     }
-                    Some(slot) => {
-                        match crate::merge::head_review::review_missing(&db, key, &slot)? {
-                            Some(reason) => MergeFact::ReviewMissing(reason),
-                            None => MergeFact::Pending,
-                        }
-                    }
+                    Some(slot) => match crate::merge::slots::review_missing(&db, key, &slot)? {
+                        Some(reason) => MergeFact::ReviewMissing(reason),
+                        None => MergeFact::Pending,
+                    },
                     None => MergeFact::Pending,
                 }
             });
@@ -1836,16 +1832,15 @@ mod tests {
             decide(
                 &merge,
                 &with(MergeFact::ReviewMissing(
-                    "overlord's review of abc1234 failed (omp died): record one by hand with `merge_review`"
-                        .to_owned()
+                    "no owner review on abc1234: record it with `merge_review`".to_owned()
                 )),
                 T0
             ),
             end(
                 "cant-hold",
                 Some(
-                    "its slot is green but overlord's review of abc1234 failed (omp died): record one by hand with \
-                     `merge_review`: it waits on its holder, not on overlord"
+                    "its slot needs review: no owner review on abc1234: record it with `merge_review`; \
+                     it waits on its holder, not on overlord"
                 )
             )
         );
@@ -2362,12 +2357,9 @@ mod tests {
         assert_eq!(fx.sent().len(), 1);
     }
 
-    /// Slot #1122's regression: a green `preparing` slot whose holder is down kept overlord's derived `pr-merged` card
-    /// open forever, so the holder's stop read as a declared wait. While overlord reviews the head the card holds; once
-    /// that review failed, only the holder can move the slot: the card ends `cant-hold`, is not raised again, and the
-    /// stop is no longer covered.
+    /// A derived merge wait stops covering the ticket when a new head needs the owner's review.
     #[tokio::test]
-    async fn a_green_slot_whose_review_failed_ends_its_merge_card_and_no_longer_covers_the_stop() {
+    async fn a_new_head_without_owner_review_ends_its_merge_wait() {
         use crate::tests::slot_support::{ReadySlot, ready_slot};
         const SHA: &str = "1111111111111111111111111111111111111111";
         let fx = Fixture::new();
@@ -2391,14 +2383,20 @@ mod tests {
                 params![KEY, slot.slot_no],
             )
             .unwrap();
-        fx.db()
-            .conn()
-            .execute(
-                "INSERT INTO merge_head_reviews (workspace, repo, pr, sha, slot_no, state, due_ts, queued_ts)
-                 VALUES (?1, 'o/r', 10, ?2, ?3, 'running', ?4, ?4)",
-                params![KEY, SHA, slot.slot_no, T0],
-            )
-            .unwrap();
+        crate::merge::slots::record_self_review(
+            &fx.db(),
+            KEY,
+            &slot,
+            &crate::merge::slots::NewSelfReview {
+                sha: SHA,
+                tool: crate::merge::slots::ReviewTool::OmpReview,
+                findings: 0,
+                summary: "reviewed original head",
+                session: "Ann",
+            },
+            T0,
+        )
+        .unwrap();
         let (ops, mut memory) = (FakeOps::default(), Memory::default());
         round(&fx, &ops, &mut memory, T0 + 10.0).await;
         let open = blockers::open_of(&fx.db(), KEY, "a").unwrap();
@@ -2412,14 +2410,18 @@ mod tests {
             crate::idleness::records::covered(&fx.db(), KEY, "a", Some("Ann"), T0 + 10.0)
                 .unwrap()
                 .declared(),
-            "overlord reviews the head: the stop waits on overlord"
+            "the reviewed head can move without the holder"
         );
 
         fx.db()
             .conn()
             .execute(
-                "UPDATE merge_head_reviews SET state='failed', error='omp died', ended_ts=?1 WHERE workspace=?2",
-                params![T0 + 15.0, KEY],
+                "UPDATE merge_slot SET head_sha=?1 WHERE workspace=?2 AND slot_no=?3",
+                params![
+                    "2222222222222222222222222222222222222222",
+                    KEY,
+                    slot.slot_no
+                ],
             )
             .unwrap();
         round(&fx, &ops, &mut memory, T0 + 20.0).await;
@@ -2429,9 +2431,7 @@ mod tests {
         let sent = fx.sent();
         assert_eq!(sent.len(), 1, "its holder is told once: {sent:?}");
         assert!(
-            sent[0]
-                .1
-                .contains("overlord's review of 1111111 failed (omp died)"),
+            sent[0].1.contains("no owner review on 2222222"),
             "{}",
             sent[0].1
         );

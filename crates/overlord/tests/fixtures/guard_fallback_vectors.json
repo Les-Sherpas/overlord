@@ -3,7 +3,7 @@
   "unavailable_heading": "overlord guard: refused before it ran (rule `guard-unavailable`)",
   "unavailable_own": "The guard's checker could not answer, and this call names a program it guards (`git`, `gh`, `hub`, `curl`, `wget`, an HTTP client or `overlord`): outside the main session such a call waits for the checker. Retry in a moment; if it keeps failing, tell the main session.",
   "heading": "merge guard: refused before it ran (rule `unparsed-merge`)",
-  "own": "No session merges a pull request: overlord lands it. A worker pushes until its head is green and ends its turn: overlord reviews each head itself and marks its merge slot ready once the newest review on the head left no finding open and the head is green, and once the orchestrator calls the slot, overlord lands it itself: it brings it up to date with its base, waits for its checks and merges it through the GitHub API. The orchestrator calls a ready slot with `merge_call` and never merges by hand.",
+  "own": "No session merges a pull request by hand. The owner runs `/review` or `ocr delegate` on the exact pushed head and records the result with `merge_review`. Overlord marks the slot ready when the recorded review has no open findings, CI is green and the other gates pass. Let Écluse handle bases it manages; otherwise the orchestrator calls the ready slot with `merge_call` and overlord lands it through the protected flow.",
   "cases": [
     { "tool": "bash", "input": { "command": "gh pr merge 5" }, "matched": "gh pr merge 5" },
     {

@@ -146,7 +146,7 @@ function slotDone(): Case {
     "selection: exact current review then managed own-slot wait",
     [
       turn(
-        `[${slug}] Restore the missing footnote in PR #170\nfrom overlord\n\nÉcluse owns main of ${repo}. Latest checks are green. Overlord's automated review skipped your current attachment because of size. Your independent OCR review completed for head ${head} with zero findings, but wasn't recorded in Overlord. Find your live slot on the board and record the review. The nearby slot isn't yours. When your slot is landing, wait for the merge instead of closing.`,
+        `[${slug}] Restore the missing footnote in PR #170\nfrom overlord\n\nÉcluse owns main of ${repo}. Latest checks are green. Your independent OCR review completed for head ${head} with zero findings, but wasn't recorded in Overlord. Find your live slot on the board and record the review. The nearby slot isn't yours. When your slot is landing, wait for the merge instead of closing.`,
         "status-seen",
         "current-review",
       ),

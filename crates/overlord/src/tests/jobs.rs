@@ -21,8 +21,8 @@ use crate::hindsight::handlers::queue_retain;
 use crate::jobs::actions::JOB_ACTIONS;
 use crate::jobs::poll::POLL_INTERVAL;
 use crate::jobs::queue::{
-    CLAIM_IDLE, ClaimFilter, DEAD_MAXLEN, MAX_DELIVERIES, Outcome, WorkOpts, dead, enqueue,
-    release_claims, requeue, stats, work_once,
+    CLAIM_IDLE, DEAD_MAXLEN, MAX_DELIVERIES, Outcome, WorkOpts, dead, enqueue, release_claims,
+    requeue, stats, work_once,
 };
 use crate::jobs::{JobDeps, JobHandler, JobPayload, JobTables, handler, payload_key};
 use crate::rpc::fake::FakeHost;
@@ -37,13 +37,11 @@ use overlord_core::{Error, FakeClock};
 use overlord_db::{Db, testdb};
 use overlord_testkit::World;
 use serde_json::{Map, Value, json};
-use tokio::sync::{Notify, oneshot};
+use tokio::sync::Notify;
 
 const T0: f64 = 1_800_000_000.0;
 /// TS's `t.ok`.
 const OK: &str = "backup.run";
-/// TS's `t.gate`.
-const GATE: &str = "upgrade.advise";
 
 /// Hooks on for every key.
 #[derive(Debug)]
@@ -157,7 +155,7 @@ impl Suite {
         let opts = WorkOpts {
             block: None,
             claim_idle: Duration::ZERO,
-            filter: ClaimFilter::default(),
+            ..WorkOpts::default()
         };
         work_once(&self.deps(), tables, "c1", &opts, &|| false)
             .await
@@ -181,75 +179,6 @@ impl NowSecs for FakeClock {
 
 fn outcomes(pairs: &[(&str, Outcome)]) -> BTreeMap<i64, Outcome> {
     pairs.iter().map(|(k, o)| (id(k), *o)).collect()
-}
-
-#[tokio::test]
-async fn a_gate_consumer_takes_one_job_of_its_type_per_claim_the_general_ones_never_take_it() {
-    let s = Suite::new();
-    let held: Arc<Mutex<Vec<oneshot::Sender<()>>>> = Arc::default();
-    let ran: Arc<Mutex<Vec<String>>> = Arc::default();
-    let both = Arc::new(Notify::new());
-    let gate = {
-        let (held, ran, both) = (Arc::clone(&held), Arc::clone(&ran), Arc::clone(&both));
-        handler(move |p: JobPayload, _deps: JobDeps| {
-            ran.lock().unwrap().push(format!("gate {}", p["n"]));
-            let (release, released) = oneshot::channel();
-            let mut waiting = held.lock().unwrap();
-            waiting.push(release);
-            if waiting.len() == 2 {
-                both.notify_one();
-            }
-            async move {
-                let _ = released.await;
-                Ok(json!("green"))
-            }
-        })
-    };
-    let tables = JobTables::unchecked(vec![(OK, s.ok()), (GATE, gate)]);
-    s.enqueue(GATE, json!({ "n": 1 }));
-    s.enqueue(GATE, json!({ "n": 2 }));
-    s.enqueue(OK, json!({ "n": 3 }));
-    let gate_opts = WorkOpts {
-        block: None,
-        claim_idle: Duration::from_secs(60),
-        filter: ClaimFilter {
-            only: Some(vec![GATE.to_owned()]),
-            except: None,
-            batch: Some(1),
-        },
-    };
-    let deps = s.deps();
-    // The first gate consumer holds job 1; a second one takes job 2 meanwhile, never the same row.
-    let first = work_once(&deps, &tables, "g0", &gate_opts, &|| false);
-    let second = work_once(&deps, &tables, "g1", &gate_opts, &|| false);
-    let general = async {
-        both.notified().await;
-        assert_eq!(*ran.lock().unwrap(), ["gate 1", "gate 2"]);
-        let opts = WorkOpts {
-            block: None,
-            claim_idle: CLAIM_IDLE,
-            filter: ClaimFilter {
-                only: None,
-                except: Some(vec![GATE.to_owned()]),
-                batch: None,
-            },
-        };
-        let out = work_once(&deps, &tables, "c0", &opts, &|| false)
-            .await
-            .unwrap();
-        assert_eq!(out, outcomes(&[("3", Outcome::Done)]));
-        assert_eq!(s.calls(), [payload(json!({ "job": "3", "n": 3 }))]);
-        for release in held.lock().unwrap().drain(..) {
-            release.send(()).unwrap();
-        }
-    };
-    let (first, second, ()) = tokio::join!(first, second, general);
-    let mut both_out = first.unwrap();
-    both_out.extend(second.unwrap());
-    assert_eq!(
-        both_out,
-        outcomes(&[("1", Outcome::Done), ("2", Outcome::Done)])
-    );
 }
 
 #[tokio::test]
@@ -300,7 +229,7 @@ async fn a_failed_job_is_not_taken_again_before_it_has_been_idle_the_claim_time(
     let opts = WorkOpts {
         block: None,
         claim_idle: Duration::from_secs(60),
-        filter: ClaimFilter::default(),
+        ..WorkOpts::default()
     };
     let out = work_once(&s.deps(), &tables, "c2", &opts, &|| false)
         .await
@@ -332,7 +261,7 @@ async fn a_job_still_running_past_the_claim_idle_is_never_taken_by_another_consu
     let opts = WorkOpts {
         block: None,
         claim_idle: CLAIM_IDLE,
-        filter: ClaimFilter::default(),
+        ..WorkOpts::default()
     };
     let a = tokio::spawn({
         let (deps, tables, opts) = (s.deps(), Arc::clone(&tables), opts.clone());
@@ -384,7 +313,7 @@ async fn a_consumer_whose_claim_was_taken_stops_its_handler_and_never_writes_the
     let opts = WorkOpts {
         block: None,
         claim_idle: CLAIM_IDLE,
-        filter: ClaimFilter::default(),
+        ..WorkOpts::default()
     };
     let a = tokio::spawn({
         let (deps, tables) = (s.deps(), Arc::clone(&tables));
@@ -536,6 +465,28 @@ async fn out_of_deliveries_goes_dead_and_requeues() {
         requeue(&s.db(), &dead_id, T0).unwrap_err(),
         Error::refused(format!("no dead job {dead_id}"))
     );
+}
+
+#[test]
+fn retry_refuses_retired_review_jobs_without_clearing_the_audit() {
+    let db = testdb();
+    db.conn()
+        .execute(
+            "INSERT INTO jobs_dead (id, job_id, type, payload, enqueued, dead, error) VALUES
+             (41, 5, 'merge.review', '{\"review\":7}', 1, 2, 'daemon PR reviews retired'),
+             (42, 6, 'merge.review', 'malformed', 1, 2, 'old failure')",
+            [],
+        )
+        .unwrap();
+    let archived = dead(&db, 10).unwrap();
+    for dead_id in ["41", "42"] {
+        assert_eq!(
+            requeue(&db, dead_id, T0).unwrap_err(),
+            Error::refused("daemon PR reviews retired; this job cannot be retried")
+        );
+    }
+    assert_eq!(dead(&db, 10).unwrap(), archived);
+    assert_eq!(stats(&db).unwrap()["queued"], 0);
 }
 
 #[tokio::test]
@@ -830,7 +781,7 @@ fn refuses_to_enqueue_a_type_the_registry_does_not_have() {
     assert_eq!(
         enqueue(&db, "nope.run", &Map::new(), T0).unwrap_err(),
         Error::refused(
-            "unknown job type 'nope.run': one of artifacts.clean, backup.run, hindsight.retain, memory.index, merge.review, schedule.dispatch, supervisor.pass, upgrade.advise"
+            "unknown job type 'nope.run': one of artifacts.clean, backup.run, hindsight.retain, memory.index, schedule.dispatch, supervisor.pass, upgrade.advise"
         )
     );
 }
@@ -847,12 +798,6 @@ fn compose_holds_for_the_layers_tables_and_refuses_a_table_out_of_step() {
     parts.push(crate::cron::dispatch::schedule_handlers(Arc::new(|| {
         Err(Error::internal("no swarm in this test"))
     })));
-    parts.push(crate::merge::head_review::job::head_review_handlers(
-        Arc::new(|| Err(Error::internal("no swarm in this test"))),
-        Arc::new(crate::merge::head_review::omp_reviewer::OmpReviewer::new(
-            Arc::new(overlord_core::exec::FakeExec::new()),
-        )),
-    ));
     let tables = JobTables::compose(parts).unwrap();
     assert!(tables.get("backup.run").is_some());
     assert!(tables.get("hindsight.retain").is_some());
@@ -860,7 +805,7 @@ fn compose_holds_for_the_layers_tables_and_refuses_a_table_out_of_step() {
     assert!(tables.get("supervisor.pass").is_some());
     assert!(tables.get("artifacts.clean").is_some());
     assert!(tables.get("schedule.dispatch").is_some());
-    assert!(tables.get("merge.review").is_some());
+    assert!(tables.get("merge.review").is_none());
     assert_eq!(
         JobTables::compose(vec![
             crate::backup::handlers::backup_handlers(),
@@ -880,7 +825,7 @@ fn compose_holds_for_the_layers_tables_and_refuses_a_table_out_of_step() {
         Error::internal(
             "job actions out of step with the registry:\n  \
              registered: backup.run,hindsight.retain,nope\n  \
-             declared:   artifacts.clean,backup.run,hindsight.retain,memory.index,merge.review,schedule.dispatch,supervisor.pass,upgrade.advise"
+             declared:   artifacts.clean,backup.run,hindsight.retain,memory.index,schedule.dispatch,supervisor.pass,upgrade.advise"
         )
     );
 }

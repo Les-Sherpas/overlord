@@ -1,7 +1,6 @@
 //! `overlord merge order|attach|update|review|cancel|status|plan|call|approve|allow-mass-deletion|extend|revoke|waive|train …`:
-//! the merge slots a session orders as soon as it knows it will open a pull request and attaches to it; overlordd
-//! reviews each head itself (`merge::head_review`), the session may record a review (`review`: dismissing findings, or
-//! the fallback when overlord's was skipped or failed) and marks ready; the
+//! the merge slots a session orders as soon as it knows it will open a pull request. The owner reviews the exact
+//! pushed head and records the result; overlordd marks the slot ready once the review, CI, and other gates pass. The
 //! orchestrator alone calls them, extends a call and revokes one. A session cancels its own slot (or the main session
 //! any); the orchestrator, the main session and the user revoke a call and waive a dependency. Nothing here merges: a
 //! call starts overlord's land of the slot (`merge::land`, run by the slots pass), and no session ever merges. A head
@@ -602,12 +601,9 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
     Ok(Output::Json(out))
 }
 
-/// `merge review`: the slot's holder (or the main session) records a review of the slot's attached head (optional:
-/// overlordd reviews each head itself; this dismisses its findings or stands in when it was skipped or failed):
-/// `tool` (`omp-review` or `ocr`), `head` as GitHub shows it now (it must be the slot's head), the `findings` still
-/// open on it and a `summary` of what was found and fixed or dismissed. A slot is marked ready (by overlordd's
-/// `merge::auto_ready` once its checks are green, or `merge update --ready`) only when the newest review on its head
-/// left 0 findings.
+/// Records the owner's `/review` or `ocr delegate` result for the slot's exact pushed head.
+/// The slot's holder or the main session supplies the tool, the attached head as GitHub shows it now, the number
+/// of findings still open on that head, and a summary. Readiness requires zero open findings on the current head.
 async fn review(mut ctx: Ctx) -> Result<Output, Error> {
     let k = Keyed::of(&mut ctx)?;
     let slot_no = named_slot(&ctx)?;
@@ -916,9 +912,10 @@ fn require_orchestrator_caller(
 ) -> Result<String, Error> {
     let gate = Gate {
         does,
-        instead: "the orchestrator decides every merge: order your slot with `merge order`, open your pull request \
-                  and push until its checks are green, then end your turn: overlord reviews each head itself, marks the \
-                  slot ready once that review left no finding open and it is green, and lands it once called",
+        instead: "order your slot with `merge order`, open your pull request, run `/review` or `ocr delegate` on \
+                  its exact pushed head, and record the result with `merge_review`. Overlord marks the slot ready \
+                  once the review has no open findings, CI is green and the other gates pass. Leave landing to \
+                  the protected merge flow",
     };
     let session = require_session(db, key, &gate, caller)?;
     require_orchestrator(&lock(db), key, &session, does)?;
@@ -1574,8 +1571,9 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
     };
     let body = format!(
         "slot {} (`{}`) was dropped from the merge train `{}` by {caller}: {note}\n\nIt is ready again on its own \
-         head. Fix what the train found and push: overlord reviews the new head and marks it ready again once that \
-         review left no finding open and the head is green; `merge_status` says where it stands.",
+         head. Fix what the train found and push, then run `/review` or `ocr delegate` on the exact pushed head \
+         and record it with `merge_review`. Overlord marks it ready again once the review, CI, and other gates pass; \
+         `merge_status` says where it stands.",
         back.label(),
         back.name(),
         train.name()

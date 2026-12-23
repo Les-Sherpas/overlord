@@ -12,9 +12,9 @@ use serde::{Deserialize, Serialize};
 pub enum SlotState {
     /// The session knows it will open a pull request: no pull request attached yet.
     Ordered,
-    /// The pull request is attached; CI and overlord's review of its head run.
+    /// The pull request is attached; its owner review or ready gate is still outstanding.
     Preparing,
-    /// Gate and CI green and a self-review recorded on the attached head: callable.
+    /// Gate and CI green and a clean owner review recorded on the attached head: callable.
     Ready,
     /// The orchestrator called it: overlord lands it ([`crate::merge::land`]) until its deadline.
     Called,

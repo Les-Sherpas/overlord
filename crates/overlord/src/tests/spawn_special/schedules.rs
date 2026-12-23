@@ -9,7 +9,7 @@ use crate::cron::scheduler::FireDeps;
 use crate::cron::user::{
     self, Author, RepoLookup, SCHEDULE_ACTION, ScheduleDraft, ScheduleRunStatus,
 };
-use crate::jobs::queue::{ClaimFilter, WorkOpts, requeue, work_once};
+use crate::jobs::queue::{WorkOpts, requeue, work_once};
 use crate::jobs::{JobDeps, JobPayload, JobTables, handler};
 use crate::swarm::worktree::{WORKTREE_COMMAND, WORKTREES_ROOT};
 use crate::tests::schedules::{OnExec, clone_at};
@@ -514,10 +514,7 @@ async fn an_admitted_run_finishing_after_recreation_does_not_update_the_successo
     let opts = WorkOpts {
         block: None,
         claim_idle: Duration::ZERO,
-        filter: ClaimFilter {
-            only: Some(vec![SCHEDULE_ACTION.to_owned()]),
-            ..ClaimFilter::default()
-        },
+        ..WorkOpts::default()
     };
     work_once(&deps, &tables, "test", &opts, &|| false)
         .await

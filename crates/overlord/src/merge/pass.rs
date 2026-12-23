@@ -22,7 +22,6 @@ use super::ecluse::Lanes;
 use super::facts::{HeadOf, ensure_head_facts};
 use super::gh::{PrView, call_checks, ignored_checks, read_pr};
 use super::gh_batch::{RepoAsk, RepoRead, read_repo_prs};
-use super::head_review::{Ensured, MAX_LINES, ensure_head_review, sweep_orphans};
 use super::report_artifacts::{Merged, ReportDeps, file_reports};
 use super::sequenced::{Sequenced, SequencedReads, check_slot};
 use super::slots::{
@@ -240,57 +239,14 @@ async fn tell_expired(s: &Swarm, slot: &Slot) {
 /// The orchestrator's notice of a head that moved from `from` to `to`.
 fn head_moved_body(slot: &Slot, from: &str, to: &str) -> String {
     format!(
-        "slot {} (`{}`)'s head moved from {} to {}: it is preparing again; overlord reviews the new head itself and \
-         marks it ready once the newest review on it left no finding open and every check on it is green.",
+        "slot {} (`{}`)'s head moved from {} to {}: it is preparing again. Its owner must review the new head \
+         (`/review` or an open-code-review delegate) and record the result with `merge_review`. A clean review of \
+         this head and CI passing the ready gate let it become ready again.",
         slot.label(),
         slot.name(),
         short(from),
         short(to)
     )
-}
-
-/// overlord's review of the slot's current head, this round's step of it ([`ensure_head_review`]); a review skipped
-/// or failed is told to its holder and to the orchestrator, once, as it happens. Failures are logged.
-async fn review_head(s: &Swarm, key: &str, slot_no: i64, now: f64) {
-    let ensured = {
-        let db = s.db();
-        match slot_of_no(&db, key, slot_no) {
-            Ok(Some(t)) => ensure_head_review(&db, key, &t, now).map(|e| Some((t, e))),
-            Ok(None) => Ok(None),
-            Err(e) => Err(e),
-        }
-    };
-    let (t, why) = match ensured {
-        Ok(Some((t, Ensured::Skipped { lines }))) => (
-            t,
-            format!("it changes {lines} lines, over the {MAX_LINES} overlord reviews"),
-        ),
-        Ok(Some((t, Ensured::Failed { error }))) => (t, format!("its review failed: {error}")),
-        Ok(_) => return,
-        Err(e) => {
-            tracing::info!(
-                "overlordd: slots {key}: #{slot_no}: head review: {}",
-                e.message()
-            );
-            return;
-        }
-    };
-    let body = format!(
-        "overlord did not review slot {} (`{}`)'s head {}: {why}. Review it yourself (omp's reviewer or \
-         open-code-review), fix what it finds and record it with `merge_review`, or push a new head, which overlord \
-         reviews: the slot is marked ready once a review on its head left no finding open and every check is green.",
-        t.label(),
-        t.name(),
-        short(&t.head_sha)
-    );
-    if let Err(e) = tell_worker(&s.db, s.notify.as_ref(), &t, None, &body).await {
-        tracing::info!(
-            "overlordd: slots {key}: {}: head review: its session not told: {}",
-            t.label(),
-            e.message()
-        );
-    }
-    tell_orchestrator_logged(s, &t, &body, "head review").await;
 }
 
 /// Read what the slot's current head changes, once; logged when GitHub cannot say (the next round tries again).
@@ -539,7 +495,6 @@ impl SlotsPass {
     /// and take its land one step. What the sequenced check found, for the round's callable check.
     async fn check_and_land(&mut self, s: &Swarm, key: &str, t: &Slot, now: f64) -> Sequenced {
         read_facts(s, &self.exec, key, t.slot_no, now).await;
-        review_head(s, key, t.slot_no, now).await;
         let sequenced = check_slot(s, &self.exec, &mut self.sequenced, key, t.slot_no, now).await;
         super::land::land_slot(
             s,
@@ -731,9 +686,6 @@ impl Pass for SlotsPass {
                 self.lanes = Lanes::default();
                 for t in slots {
                     self.run_slot(s, &key, t, &round, &mut heads, now).await?;
-                }
-                if let Err(e) = sweep_orphans(&s.db(), &key, now) {
-                    tracing::info!("overlordd: slots {key}: head reviews: {}", e.message());
                 }
                 settle_trains(s, &self.exec, &key, now).await;
                 if queue_builds {

@@ -23,7 +23,6 @@ use crate::daemon::events::DaemonEvents;
 use crate::daemon::events::{DaemonEvent, EVENTS_POLL_SECONDS, drain, in_round, publish};
 use crate::daemon::loops::{Consumer, CronListener, CronTick, EventsLoop, consumer_name};
 use crate::daemon::{Daemon, Loop};
-use crate::jobs::queue::ClaimFilter;
 use crate::jobs::{JobDeps, JobTables, handler};
 use crate::rpc::BoxFuture;
 use crate::rpc::fake::FakeHost;
@@ -162,7 +161,6 @@ async fn a_cron_row_fires_each_minute_its_job_runs_and_its_result_is_recorded() 
         "host-0".to_owned(),
         job_deps(&db, &world.env, &clock),
         Arc::new(tables),
-        ClaimFilter::default(),
     );
     let (shutdown, running) = run(
         &clock,
@@ -674,7 +672,6 @@ async fn a_consumer_ends_its_pass_when_the_daemon_stops_not_after_its_whole_bloc
         "host-0".to_owned(),
         job_deps(&db, &world.env, &clock),
         Arc::new(JobTables::unchecked(Vec::new())),
-        ClaimFilter::default(),
     );
     assert_eq!(consumer.name(), "host-0");
     let (shutdown, running) = run(&clock, vec![Box::new(consumer)]);
@@ -702,7 +699,6 @@ async fn a_consumer_names_itself_for_its_host_and_waits_the_block_after_an_error
         "host-0".to_owned(),
         job_deps(&db, &world.env, &clock),
         Arc::new(JobTables::unchecked(Vec::new())),
-        ClaimFilter::default(),
     );
     consumer.pass().await;
     assert_eq!(consumer.interval(), crate::jobs::queue::BLOCK);
@@ -1074,7 +1070,6 @@ async fn an_event_fires_the_supervisor_job_now_instead_of_at_its_next_minute() {
                 "host-0".to_owned(),
                 job_deps(&db, &world.env, &clock),
                 Arc::new(tables),
-                ClaimFilter::default(),
             )),
         ],
     );

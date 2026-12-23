@@ -66,8 +66,7 @@ impl Covered {
 
 /// What records `slug`'s stop. `session` is the holder whose own open ask counts. `derived` is true
 /// when `waiting_on` gives `CiRunning`, `MergePreparing`, `MergeCall`, `MergeCalled` or `BaseBusy`; never on
-/// `MergeNeedsReview`: a green slot with no clean review on its head and none of overlord's in flight waits on its
-/// holder alone.
+/// `MergeNeedsReview`: the slot needs a clean owner review of its current head, not a wait on Overlord.
 pub fn covered(
     db: &Db,
     key: &str,
@@ -779,8 +778,7 @@ mod tests {
     }
 
     #[test]
-    fn a_green_preparing_slot_is_covered_while_overlord_reviews_it_and_not_once_its_review_failed()
-    {
+    fn a_green_preparing_slot_without_owner_review_is_not_covered_by_a_legacy_job() {
         use crate::tests::slot_support::{ReadySlot, ready_slot};
         const SHA: &str = "1111111111111111111111111111111111111111";
         let db = world();
@@ -810,23 +808,8 @@ mod tests {
                 params![KEY, SHA, slot.slot_no, T0],
             )
             .unwrap();
-        let reviewing = covered(&db, KEY, "a", Some("Ann"), T0 + 1.0).unwrap();
-        assert!(
-            reviewing.derived && reviewing.declared(),
-            "overlord's review runs on the head: the slot waits on overlord, {reviewing:?}"
-        );
-
-        db.conn()
-            .execute(
-                "UPDATE merge_head_reviews SET state='failed', error='omp died', ended_ts=?1 WHERE sha=?2",
-                params![T0 + 1.0, SHA],
-            )
-            .unwrap();
-        let failed = covered(&db, KEY, "a", Some("Ann"), T0 + 2.0).unwrap();
-        assert!(
-            !failed.derived && !failed.declared(),
-            "green with overlord's review failed: only its holder can move it, {failed:?}"
-        );
+        let stop = covered(&db, KEY, "a", Some("Ann"), T0 + 1.0).unwrap();
+        assert!(!stop.derived && !stop.declared(), "{stop:?}");
     }
 
     #[test]

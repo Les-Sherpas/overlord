@@ -161,13 +161,11 @@ impl SendBack {
             SendBack::Conflict(why) => format!(
                 "it conflicts with {base} ({why}). `git fetch origin` and `git rebase origin/{base}`, resolve every \
                  conflict, rerun your gate, `git push --force-with-lease`, give the slot its new `head` \
-                 (`merge_update`): overlord reviews that head and marks it ready again once its review left no finding \
-                 open and it is green.",
+                 (`merge_update`), then run and record a review of that exact head with `merge_review`.",
                 base = slot.base
             ),
             SendBack::MassDeletion(refusal) => format!(
-                "{refusal} Then push the fix: overlord reviews the new head and marks it ready once its review left \
-                 no finding open and it is green; or, once \
+                "{refusal} Then push the fix, review the new head and record the verdict with `merge_review`; or, once \
                  the deletion is allowed, mark it ready again (`merge_update` with `ready: true`)."
             ),
             SendBack::NotConventional(why) => {
@@ -177,8 +175,8 @@ impl SendBack {
                 "the checks {base} requires never reported on its head {head} in {minutes} minutes ({names}): its CI \
                  never built that commit, so GitHub blocks the merge. Start the CI with a new commit on that head: \
                  `git pull --ff-only` on your branch (it fetches {head}), `git commit --allow-empty -m \"ci: run the \
-                 required checks\"`, `git push` and give the slot its new `head` (`merge_update`): overlord reviews \
-                 it and marks it ready again once its review left no finding open and every check on it is green.",
+                 required checks\"`, `git push`, give the slot its new `head` (`merge_update`), then review that \
+                 head and record the verdict with `merge_review`.",
                 base = slot.base,
                 head = short(&slot.head_sha),
                 minutes = REQUIRED_CHECKS_MISSING_SECONDS / 60.0,
@@ -188,8 +186,7 @@ impl SendBack {
                 "no check reported on its head {head} in {minutes} minutes: nothing shows it builds, and overlord never \
                  lands such a head. Start the CI with a new commit on that head: `git pull --ff-only` on your branch (it \
                  fetches {head}), `git commit --allow-empty -m \"ci: run the checks\"`, `git push`, give the slot its \
-                 new `head` (`merge_update`): overlord reviews it and marks it ready again once its review left no \
-                 finding open and every check on it is green.",
+                 new `head` (`merge_update`), then review it and record the verdict with `merge_review`.",
                 head = short(&slot.head_sha),
                 minutes = REQUIRED_CHECKS_MISSING_SECONDS / 60.0,
             ),
