@@ -9,24 +9,31 @@ use rusqlite::{OptionalExtension as _, Row, params};
 use crate::daemon::events::{DaemonEvent, publish};
 
 const HANDOFF_WAKE_UNCONFIRMED: &str = "handoff-wake-unconfirmed";
-const WAIT_WAKE_FAILED: &str = "wait-wake-failed";
+pub(crate) const WAIT_WAKE_FAILED: &str = "wait-wake-failed";
+
+/// `b` is the blocker whose immutable id matches an outbox row, not a task link or a managed handoff.
+pub(crate) const ORDINARY_SETTLEMENT: &str =
+    "b.kind IN ('wait', 'parked') AND NOT b.tracked_probe_wake AND b.cleared_by='overlord'";
 
 /// Show a failed ordinary settle notification on the assignment it was for, not on its successor.
 /// Only a durable B receipt is evidence: old clears with no stamp did not necessarily owe a notice.
 pub(crate) fn sync_wait_wake_failures(db: &Db, key: &str, now: f64) -> Result<(), Error> {
-    const FAILURES: &str = "WITH failures AS (
+    let failures = format!(
+        "WITH failures AS (
         SELECT w.workspace, w.slug, CAST(w.card_id AS TEXT) AS target, w.state, w.terminal_ts
           FROM task_link_wakes w
           JOIN blockers b ON b.workspace=w.workspace AND b.slug=w.slug AND b.id=w.card_id
           JOIN subjects s ON s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
           JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
                AND a.incarnation=w.incarnation AND a.epoch=w.epoch
+          JOIN sessions recipient ON recipient.workspace=w.workspace AND recipient.name=w.session
          WHERE w.workspace=?1 AND s.closed_ts IS NULL AND w.state IN ('expired', 'unconfirmed')
-           AND b.kind IN ('wait', 'parked') AND NOT b.tracked_probe_wake AND b.cleared_by='overlord'
-    )";
+           AND recipient.retired_ts IS NULL AND recipient.gone_ts IS NULL AND {ORDINARY_SETTLEMENT}
+    )"
+    );
     let changed = db.tx(|conn| -> rusqlite::Result<usize> {
         let retired = conn.execute(
-            &format!("{FAILURES}
+            &format!("{failures}
             UPDATE blockers AS b SET cleared_ts=?3, cleared_by='overlord',
                    outcome='ticket assignment ended or wake receipt expired'
              WHERE b.workspace=?1 AND b.name=?2 AND b.cleared_ts IS NULL AND NOT EXISTS (
@@ -34,7 +41,7 @@ pub(crate) fn sync_wait_wake_failures(db: &Db, key: &str, now: f64) -> Result<()
             (key, WAIT_WAKE_FAILED, now),
         )?;
         let opened = conn.execute(
-            &format!("{FAILURES}
+            &format!("{failures}
             INSERT INTO blockers (workspace, slug, kind, name, target, prose, raised_by, raised_ts)
             SELECT f.workspace, f.slug, 'broken-infra', ?2, f.target,
                    CASE f.state WHEN 'expired' THEN

@@ -1789,6 +1789,56 @@ async fn a_normal_wait_receipt_still_drives_lost_wake_but_not_for_the_next_holde
 }
 
 #[tokio::test]
+async fn the_gate_defers_an_ordinary_wait_wake_only_while_it_can_still_deliver() {
+    use crate::idleness::records::{WaitSettlement, settle_wait};
+    use crate::idleness::wake;
+    use crate::notice::{Notice, OVERLORD};
+
+    let (fx, _file) = gate_fx(T0 + 100.0);
+    fx.declare_wait("a");
+    fx.at(T0 + 120.0);
+    {
+        let card = fx.card("a", "pr-checks-done").unwrap();
+        let db = fx.db();
+        let evaluated = blockers::wait_generation(&db, KEY, "a").unwrap().unwrap();
+        let note = Notice {
+            tag: "a",
+            subject: "checks passed",
+            from: OVERLORD,
+            body: "",
+        };
+        assert!(matches!(
+            settle_wait(
+                &db,
+                KEY,
+                &card,
+                &evaluated,
+                "passed",
+                &note,
+                &fx.clock,
+                fx.clock.now()
+            )
+            .unwrap(),
+            WaitSettlement::Cleared
+        ));
+    }
+    fx.gate(T0 + 130.0).await;
+    none(&fx.cards("a"));
+    none(&fx.ladder.log());
+
+    let id = fx.card("a", "pr-checks-done").unwrap().id;
+    let claim = wake::claim(&fx.db(), id, &fx.clock).unwrap();
+    assert!(claim.is_some());
+    fx.gate(T0 + 140.0).await;
+    none(&fx.ladder.log());
+
+    // A process lost after claiming may have sent; it cannot stop the gate indefinitely or retry the wake.
+    fx.gate(T0 + 431.0).await;
+    assert_eq!(fx.cards("a"), ["broken-agent/undeclared-stop"]);
+    assert_eq!(fx.ladder.log().len(), 3);
+}
+
+#[tokio::test]
 async fn only_the_head_is_held_and_a_closed_ticket_clears_the_cards_overlord_opened() {
     let fx = Fx::new();
     fx.session("Ann");

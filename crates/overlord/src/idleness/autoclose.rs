@@ -127,8 +127,8 @@ pub(crate) fn candidates(db: &Db, key: &str, now: f64) -> Result<Vec<(String, Re
 
 /// Close `slug` by "overlord", why "every PR merged", when it is done: [`nothing_holds`] it and its session `holder`
 /// settled. An idle holder must also have taken a turn since the latest ordinary manual clear
-/// ([`hold_end_unseen`]); a gone holder never takes one. Do not close while a durable wake is pending or in flight
-/// for this assignment.
+/// ([`hold_end_unseen`]); a gone holder never takes one. Defer a pending or in-flight wake, or an unacknowledged
+/// ordinary wake failure, on this assignment. Transport acceptance itself is not evidence of a turn.
 /// `None` when it stays open. The close hooks are the caller's to run on what comes back.
 pub(crate) fn autoclose(
     db: &Db,

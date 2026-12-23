@@ -13,6 +13,7 @@ use tokio::task::JoinSet;
 
 use crate::locks::lock;
 use crate::notice::{Notice, Notify};
+use crate::store::blockers::{ORDINARY_SETTLEMENT, WAIT_WAKE_FAILED};
 use crate::store::tickets::OPEN_TICKET_SQL;
 use crate::swarm::Swarm;
 
@@ -21,8 +22,8 @@ use crate::swarm::Swarm;
 const PENDING_SECONDS: f64 = 3600.0;
 const CLAIM_SECONDS: f64 = 300.0;
 const BACKGROUND_TIMEOUT: Duration = Duration::from_secs(180);
-/// Release text as soon as the decision ends. Keep the compact receipt for seven days for diagnosis. A terminal link
-/// can never enqueue its B number again: redeclaring the pair allocates a different B number.
+/// Release text as soon as the decision ends. Keep the compact receipt for seven days for diagnosis, or until a live
+/// assignment's failed ordinary wake is acknowledged. A terminal decision can never enqueue its B number again.
 const RECEIPT_SECONDS: f64 = 7.0 * 24.0 * 3600.0;
 const REAP_LIMIT: i64 = 64;
 const PARALLEL: usize = 8;
@@ -74,8 +75,21 @@ fn live(db: &Db, key: &str, session: &str) -> Result<bool, Error> {
     )?)
 }
 
-/// Automatic close defers only an eligible decision on the observed generation, not terminal history or an expired
-/// claim. The caller must compare the observed assignment to the current assignment in its final write transaction.
+/// Match an actual ordinary settle decision not yet acknowledged by clearing its infrastructure card. Before projection
+/// there is no alert to clear, so absence of the alert does not release the ticket or let the reaper discard the receipt.
+fn unacknowledged_ordinary_wake() -> String {
+    format!(
+        "EXISTS (SELECT 1 FROM blockers b
+                 WHERE b.workspace=w.workspace AND b.slug=w.slug AND b.id=w.card_id AND {ORDINARY_SETTLEMENT})
+           AND NOT EXISTS (SELECT 1 FROM blockers alert
+                 WHERE alert.workspace=w.workspace AND alert.slug=w.slug AND alert.name='{WAIT_WAKE_FAILED}'
+                   AND alert.target=CAST(w.card_id AS TEXT) AND alert.cleared_ts IS NOT NULL)"
+    )
+}
+
+/// Automatic close defers eligible delivery, and for ordinary waits also defers an unsurfaced or unacknowledged
+/// failure on this assignment. Explicit close is not fenced. The caller must compare the observed assignment to the
+/// current assignment in its final write transaction.
 pub(crate) fn held(
     db: &Db,
     key: &str,
@@ -87,9 +101,37 @@ pub(crate) fn held(
         &format!("SELECT EXISTS(SELECT 1 FROM task_link_wakes w
                  JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
                  WHERE w.workspace=?1 AND w.slug=?2 AND w.incarnation=?3 AND w.epoch=?4 AND w.session=?5
-                   AND w.deadline IS NOT NULL AND w.deadline>?6 AND {LIVE})"),
+                   AND {LIVE} AND (w.deadline>?6 OR (
+                       (w.deadline IS NOT NULL OR w.state IN ('unconfirmed', 'expired'))
+                       AND {})))", unacknowledged_ordinary_wake()),
         params![key, slug, recipient.incarnation, recipient.epoch, recipient.session, now],
         |row| row.get(0),
+    )?)
+}
+
+/// Before durable dispatch, the blockers pass awaited the ordinary notice before reconciliation could classify
+/// the stop. Preserve that boundary while an exact assignment's ordinary notification is pending or in flight.
+pub(crate) fn ordinary_wait_in_flight(
+    db: &Db,
+    key: &str,
+    slug: &str,
+    session: &str,
+    now: f64,
+) -> Result<bool, Error> {
+    Ok(db.conn().query_row(
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM task_link_wakes w
+             JOIN blockers b ON b.workspace=w.workspace AND b.slug=w.slug AND b.id=w.card_id
+             JOIN subjects s ON s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
+             JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
+                       AND a.incarnation=w.incarnation AND a.epoch=w.epoch
+             JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
+             WHERE w.workspace=?1 AND w.slug=?2 AND w.session=?3 AND w.deadline>?4
+               AND {ORDINARY_SETTLEMENT}
+               AND {OPEN_TICKET_SQL} AND {LIVE})"
+        ),
+        params![key, slug, session, now],
+        |r| r.get(0),
     )?)
 }
 
@@ -299,10 +341,25 @@ async fn dispatch(
 /// Age out claims even if there is no new work. Keep both updates bounded and discard bodies on terminalization.
 fn reap(db: &Db, clock: &dyn Clock) -> Result<(), Error> {
     let now = clock.now();
+    let removable = format!(
+        "SELECT w.card_id FROM task_link_wakes w WHERE w.terminal_ts<=?1 AND NOT (
+            w.state IN ('unconfirmed', 'expired') AND EXISTS (
+              SELECT 1 FROM subjects s
+              JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
+                       AND a.incarnation=w.incarnation AND a.epoch=w.epoch
+              JOIN sessions session ON session.workspace=w.workspace AND session.name=w.session
+              WHERE s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
+                AND {OPEN_TICKET_SQL} AND {LIVE} AND {}
+            )
+         )",
+        unacknowledged_ordinary_wake(),
+    );
     let due: bool = db.conn().query_row(
-        "SELECT EXISTS(SELECT 1 FROM task_link_wakes WHERE deadline<=?1)
-             OR EXISTS(SELECT 1 FROM task_link_wakes WHERE terminal_ts<=?2)",
-        params![now, now - RECEIPT_SECONDS],
+        &format!(
+            "SELECT EXISTS(SELECT 1 FROM task_link_wakes WHERE deadline<=?2)
+                     OR EXISTS({removable})"
+        ),
+        params![now - RECEIPT_SECONDS, now],
         |r| r.get(0),
     )?;
     if !due {
@@ -318,8 +375,8 @@ fn reap(db: &Db, clock: &dyn Clock) -> Result<(), Error> {
             params![now, REAP_LIMIT],
         )?;
         conn.execute(
-            "DELETE FROM task_link_wakes WHERE card_id IN (SELECT card_id FROM task_link_wakes
-              WHERE terminal_ts<=?1 ORDER BY terminal_ts LIMIT ?2)",
+            &format!("DELETE FROM task_link_wakes WHERE card_id IN (
+                         {removable} ORDER BY w.terminal_ts LIMIT ?2)"),
             params![now - RECEIPT_SECONDS, REAP_LIMIT],
         )?;
         Ok(())

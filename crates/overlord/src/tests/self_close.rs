@@ -611,6 +611,102 @@ async fn a_merged_ticket_whose_card_overlord_ended_closes_without_waiting_for_a_
     assert_eq!(fx.close(T0 + 130.0).await, ["held"]);
 }
 
+#[tokio::test]
+async fn a_failed_ordinary_wake_is_visible_before_the_ticket_can_autoclose() {
+    use crate::idleness::records::{WaitSettlement, settle_wait};
+    use crate::notice::{Notice, OVERLORD};
+    use crate::store::blockers::{self, BlockerKind, NewBlocker, WAIT_WAKE_FAILED};
+
+    let mut fx = Fx::new();
+    let clock = Arc::new(FakeClock::new(T0));
+    fx.swarm.clock = Arc::<FakeClock>::clone(&clock);
+    fx.merged("done", "Les-Sherpas/app", 9);
+    let id = {
+        let db = fx.swarm.db();
+        let (id, _) = blockers::raise(
+            &db,
+            KEY,
+            &NewBlocker {
+                slug: "done",
+                kind: BlockerKind::Wait,
+                name: "pr-merged",
+                prose: "Waits for the pull request to merge",
+                target: None,
+                detail: None,
+                owner: None,
+                raised_by: "Ann",
+                next_ts: None,
+                every_s: None,
+            },
+            T0,
+        )
+        .unwrap();
+        let card = blockers::get(&db, KEY, id).unwrap().unwrap();
+        let evaluated = blockers::wait_generation(&db, KEY, "done")
+            .unwrap()
+            .unwrap();
+        let subject = format!("B{id} wait-pr-merged ended: merged");
+        let note = Notice {
+            tag: "done",
+            subject: &subject,
+            from: OVERLORD,
+            body: "",
+        };
+        assert!(matches!(
+            settle_wait(
+                &db,
+                KEY,
+                &card,
+                &evaluated,
+                "merged",
+                &note,
+                clock.as_ref(),
+                T0
+            )
+            .unwrap(),
+            WaitSettlement::Cleared
+        ));
+        id
+    };
+
+    let mut pool = wake::DispatchPool::default();
+    clock.advance(Duration::from_secs(3601));
+    assert_eq!(fx.close(clock.now()).await, NONE);
+    pool.tick_and_join(&fx.swarm).await;
+    assert_eq!(
+        fx.close(clock.now()).await,
+        NONE,
+        "expiry precedes alert projection"
+    );
+    clock.advance(Duration::from_secs(8 * 24 * 3600));
+    pool.tick_and_join(&fx.swarm).await;
+    let alert = {
+        let db = fx.swarm.db();
+        blockers::sync_wait_wake_failures(&db, KEY, clock.now()).unwrap();
+        let open = blockers::open_of(&db, KEY, "done").unwrap();
+        let [alert] = open.as_slice() else {
+            panic!("expected exactly one alert: {open:?}")
+        };
+        assert_eq!(alert.name, WAIT_WAKE_FAILED);
+        assert!(alert.prose.contains(&format!(
+            "B{id} ended, but its wake expired before dispatch"
+        )));
+        alert.id
+    };
+    assert_eq!(fx.close(clock.now()).await, NONE);
+    clear_entry(
+        &fx.swarm.db(),
+        KEY,
+        alert,
+        Clearer::User,
+        "user",
+        "cleared",
+        clock.now(),
+    )
+    .unwrap();
+    assert_eq!(fx.close(clock.now()).await, ["done"]);
+}
+
 /// An open `overlord-live` card waits for the user's upgrade of overlordd, which may never come within the ticket's life:
 /// alone it does not keep a merged ticket open. Beside another open card, the ticket stays open.
 #[tokio::test]

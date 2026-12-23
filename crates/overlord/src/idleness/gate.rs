@@ -13,6 +13,7 @@ use rusqlite::OptionalExtension as _;
 
 use super::ladder::{LAST_RUNG, LadderOps, alert_prefix, step};
 use super::records::{Covered, clear_broken, covered, main_watch_clear_since, open_broken};
+use super::wake;
 use crate::config::stored::{GATE_GRACE_SECONDS, GATE_GRACE_SETTING};
 use crate::store::asks::handoff_end_since;
 use crate::store::blockers::{self, BlockerKind, BlockerRow};
@@ -201,6 +202,9 @@ async fn gate_session(
         let db = s.db();
         let cov = covered(&db, key, &slug, Some(&h.name), now)?;
         let (end, watch) = if idle && !cov.ask && cov.cards == 0 {
+            if wake::ordinary_wait_in_flight(&db, key, &slug, &h.name, now)? {
+                return Ok(());
+            }
             (
                 Some(handoff_end_since(&db, key, &slug, last)?),
                 main_watch_clear_since(&db, key, &slug, last, now)?,
