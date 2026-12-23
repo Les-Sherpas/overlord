@@ -90,6 +90,17 @@ const PROBE = {
 };
 
 describe("a wait as one sentence", () => {
+  it("shows a Slack wait and its source availability without treating it as a manual hold", () => {
+    const prose = "Waits for a Slack reply from USENDER in TEXAMPLE/CEXAMPLE";
+    const detail = "Slack reply wait unavailable: no connected authorized source for this target.";
+    const wait = card({ kind: "slack-reply", ref: null }, { prose, detail });
+    expect(waitSentence(ticket(), wait, CTX)).toMatchObject({
+      actor: "other",
+      text: prose,
+      hint: detail,
+    });
+  });
+
   it("names a ticket-closed wait's ticket by its title, linked by its slug", () => {
     const wait = card(
       { kind: "probe", ref: "ticket-closed" },

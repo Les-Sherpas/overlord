@@ -258,8 +258,8 @@ pub fn decide(case: &Case, facts: &CaseFacts, now: f64) -> Settled {
             Some(due) if now >= due => ended("elapsed"),
             _ => Settled::Holds,
         },
-        // A probe card ends on its script's exit, not on a fact ([`run_probes`]).
-        Case::Probe(_) => Settled::Holds,
+        // Handled by their own event source or probe runner, never by this fact pass.
+        Case::SlackReply | Case::Probe(_) => Settled::Holds,
     }
 }
 
@@ -609,7 +609,10 @@ async fn settle_workspace(
     settle_reviews(s, key, now).await?;
     let open = blockers::open_all(&s.db(), key)?;
     for card in open.iter().filter(|c| c.kind == BlockerKind::Wait) {
-        if matches!(Case::parse(&card.name), Ok(Case::Probe(_))) {
+        if matches!(
+            Case::parse(&card.name),
+            Ok(Case::Probe(_) | Case::SlackReply)
+        ) {
             continue;
         }
         if let Err(e) = settle_card(s, ops, memory, key, card, now).await {
@@ -966,7 +969,11 @@ async fn read_facts(
                 Some(Some(pane)) => Some(ops.local_jobs(s, &pane).await?),
             };
         }
-        Case::DatetimeReached | Case::WindowOpened | Case::Timeout | Case::Probe(_) => {}
+        Case::DatetimeReached
+        | Case::WindowOpened
+        | Case::Timeout
+        | Case::SlackReply
+        | Case::Probe(_) => {}
     }
     Ok(Some((facts, polled_network)))
 }

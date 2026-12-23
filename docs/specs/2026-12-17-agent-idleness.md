@@ -167,6 +167,7 @@ Naming rule: `wait-<event>`. The event is what ends the wait, in the past tense:
 | `wait-datetime-reached` | ISO 8601 with an offset or zone, e.g. `2026-12-22T09:00+01:00` | now is before it | it passes (`reached`) | none needed. Refused: past, or no offset |
 | `wait-window-opened` | one-time `2026-12-20T02:00+01:00/2026-12-20T04:00+01:00`, or recurring `Mon-Thu 09:00-17:00 Europe/Paris` | now is before the window's next opening | it opens (`opened`); the wake gives the closing time | the `jiff` crate (already a dependency). Refused: a one-time window that has already closed, an unknown zone |
 | `wait-local-jobs-done` | none; the verb stores the pid of the holder's omp child | omp's `get_subagents` lists a running sub-agent, or `get_state.hasPendingAsyncWork` is true; the card's prose and detail follow them | none runs (`settled`), or the child is gone or another pid runs (`died`, plus a broken-agent `local-jobs-died` card naming them). Past `idleness.local-jobs-bound-minutes` (120) a broken-agent `local-jobs-overran` card names what still runs | `idleness::local_jobs`, through the session host's rpc. omp lists no background job by name (no per-job rpc): the card says "background jobs". Refused when nothing runs. The hung pass reads such a session as waiting, never stalled |
+| `wait-slack-reply` | Slack IDs `workspace/channel/sender/after[/thread-root]` | A connected Slack source can observe the conversation | A matching human message arrives after `after` (`Slack reply arrived`) | Slack Socket Mode and bounded, authorized history reads on declaration or reconnect |
 | `wait-<name>` (probe) | probe name | the script exits 1 | it exits 0 (`held`) | the probe runner (plan task W4) |
 
 - **Opened by Overlord itself (D3):** `wait-pr-checks-done`, `wait-pool-review-done` and `wait-pr-merged`. Overlord opens
@@ -176,6 +177,31 @@ Naming rule: `wait-<event>`. The event is what ends the wait, in the past tense:
   - MergePreparing, MergeCalled or BaseBusy → `wait-pr-merged`.
 - **When a card ends,** Overlord clears it (`cleared_by = 'overlord'`, `outcome` set), then wakes the holder with the
   outcome. The wake notice names the card, e.g. `[slug] B12 wait-pr-checks-done ended: failed (lint)`.
+
+### Slack reply waits
+
+Use `subject_block` with `case: slack-reply`. Supply Slack IDs and the exact message timestamps, not display names
+or a permalink. A channel or group DM requires a thread root; in a 1:1 DM without a thread, the next unthreaded
+message from the expected counterparty qualifies regardless of its subject. The wait never interprets the message
+or verifies that an operation succeeded. If Overlord says the wait is unavailable, no new card was recorded.
+
+To enable this on a daemon **with an already authorized, dedicated Slack app**, set the following in `overlordd.json`
+and restart Overlord:
+
+- `OVERLORD_SLACK_REPLY_WORKSPACE`: the Overlord workspace key that can use the installation.
+- `OVERLORD_SLACK_REPLY_APP_ID`: the Slack app ID from that installation.
+- `OVERLORD_SLACK_REPLY_EVENTS`: comma-separated enabled `message.*` event types for that installation's principal:
+  `channel` (`message.channels`), `group` (`message.groups`), `im` and `mpim`. List only subscriptions already
+  enabled; a read scope alone does not subscribe the app.
+
+Provide the daemon's sealed perso secrets `SLACK_REPLY_APP_TOKEN` (the dedicated Socket Mode app token) and
+`SLACK_REPLY_READ_TOKEN` (its authorized Slack workspace user or bot credential). The principal must already be
+able to see the target. A bot cannot see a private DM between two people or receive messages in an unjoined
+channel. Do not share an app connection with Parole: Slack distributes rather than broadcasts events across sockets.
+Vigie is not a Slack event source. No app is installed and no Slack permissions are changed by Overlord.
+
+The history backfill covers at most 15 minutes and is bounded by page count and duration. If it is incomplete or
+the credential cannot read that history, the open card says so; the live subscription does not fall back to polling.
 
 ### Probe contract
 

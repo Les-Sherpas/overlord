@@ -44,6 +44,20 @@ export const WaitTicketClosedDark: Story = { ...WaitTicketClosed, globals: { the
 /** A wait on the session's own sub-agents and background jobs: the detail stays in the reader. */
 export const WaitOnOwnJobs: Story = { args: { blocker: LOCAL_JOBS_WAIT } };
 
+export const SlackReply: Story = {
+  parameters: { layout: "padded" },
+  args: {
+    blocker: {
+      ...LOCAL_JOBS_WAIT,
+      name: "wait-slack-reply",
+      clears: { kind: "slack-reply", ref: null },
+      target: null,
+      detail: "Watching live Slack events.",
+      prose: "Waits for a Slack reply from USENDER in TEXAMPLE/CEXAMPLE",
+    },
+  },
+};
+
 /** A refusing rule: the warn chip. */
 export const Rule: Story = { args: { blocker: KIND("rule") } };
 
