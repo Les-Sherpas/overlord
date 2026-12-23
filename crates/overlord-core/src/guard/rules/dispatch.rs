@@ -12,7 +12,7 @@ use crate::guard::shell::{Command, ParseLimits, Script, Segment, Word, literal, 
 use crate::guard::{FileKind, Hit, Rule, Run};
 use crate::json::js_integer;
 
-use super::channels::{host_barred, host_files, host_reach, launch_store_hit, names_host_file};
+use super::channels::{host_barred, host_files, host_reach, launch_store_paths, names_host_file};
 use super::code::code_verdict;
 use super::context::{
     COMMAND_ENV, Check, ChildPositional, Ctx, DefKey, FOUND, IDENTITY, OPAQUE, Reading, Stop,
@@ -245,7 +245,8 @@ fn redirect_reads(cmd: &Command, words: &[String], ctx: &Ctx<'_>) -> Check {
     if read.is_empty() {
         return Ok(None);
     }
-    if let Some(refused) = read.iter().find_map(|path| launch_store_hit(path)) {
+    if let Some(refused) = launch_store_paths(read.iter().map(String::as_str), &ctx.cwd, ctx.probe)?
+    {
         return Ok(Some(refused));
     }
     let files = host_files(ctx.probe)?;
@@ -625,6 +626,40 @@ fn dispatch_unwrapped(
     dispatch(&unwrapped, cmd, &mut child).map(Reading::Verdict)
 }
 
+/// Expanded arguments that can designate a file. Known prose and search-pattern operands are text.
+fn launch_path_args<'a>(name: &str, rest: &'a [String]) -> impl Iterator<Item = &'a str> {
+    let args = match rest {
+        [sub, args @ ..] if name == "git" && sub == "grep" => args,
+        _ => rest,
+    };
+    let searching = args.len() < rest.len() || matches!(name, "grep" | "rg" | "egrep" | "fgrep");
+    let mut implicit_pattern = searching
+        && !args.iter().any(|arg| {
+            matches!(arg.as_str(), "-e" | "-f" | "--regexp" | "--file")
+                || arg.starts_with("--regexp=")
+                || arg.starts_with("--file=")
+        });
+    let text_flag = move |flag: &str| {
+        TEXT_FLAGS.contains(&flag) || (searching && matches!(flag, "-e" | "--regexp"))
+    };
+    args.iter().enumerate().filter_map(move |(i, word)| {
+        let previous = i.checked_sub(1).and_then(|i| args.get(i));
+        if previous.is_some_and(|p| text_flag(p)) {
+            return None;
+        }
+        if let Some((flag, path)) = word.split_once('=')
+            && (flag.starts_with("--") || flag == "if")
+        {
+            return (!text_flag(flag)).then_some(path);
+        }
+        if implicit_pattern && !word.starts_with('-') {
+            implicit_pattern = false;
+            return None;
+        }
+        Some(word.as_str())
+    })
+}
+
 fn dispatch(words: &[String], cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
     within_depth(ctx)?;
     let Some((head, rest)) = words.split_first() else {
@@ -635,7 +670,12 @@ fn dispatch(words: &[String], cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
     }
     let name = basename(head);
     if !matches!(name.as_str(), "echo" | "printf")
-        && let Some(refused) = words.iter().find_map(|word| launch_store_hit(word))
+        && !is_wrapper(&name)
+        && let Some(refused) = launch_store_paths(
+            std::iter::once(head.as_str()).chain(launch_path_args(&name, rest)),
+            &ctx.cwd,
+            ctx.probe,
+        )?
     {
         return Ok(Some(refused));
     }

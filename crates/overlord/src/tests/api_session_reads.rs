@@ -333,3 +333,43 @@ async fn a_session_s_token_reaches_the_vault_cleaning_and_scan_but_not_the_pane(
     );
     assert_eq!(a.as_session("GET", "/vault").await, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn vault_clean_masks_overlapping_registered_values_and_session_bearers() {
+    let f = Fixture::new();
+    let deps = f.deps();
+    let cleaner = &deps.nodes.vault.cleaner;
+    let bearer = "ovl_a_0123abcdEFGH_-xyz";
+    let wrapped = format!("vault-prefix/{bearer}/vault-suffix");
+    cleaner.add(&wrapped);
+    // This registered value starts inside the bearer and ends beyond it.
+    cleaner.add("EFGH_-xyz/continuation");
+    let app = app(deps);
+    let meta = "métadata ".repeat(50);
+    let body = serde_json::json!({
+        "texts": [
+            format!("{meta}wrapped=\"{wrapped}\""),
+            format!("authorization: Bearer {bearer}/continuation; done"),
+            "ready",
+        ]
+    });
+    let answer = send(
+        &app,
+        Method::POST,
+        "/api/vault/clean",
+        &As::Bearer,
+        Some(&body.to_string()),
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK);
+    assert_eq!(
+        answer.json(),
+        serde_json::json!({
+            "texts": [
+                format!("{meta}wrapped=\"[secret]\""),
+                "authorization: Bearer [secret]; done",
+                "ready",
+            ]
+        })
+    );
+}

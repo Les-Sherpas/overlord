@@ -1,8 +1,8 @@
 // overlord-clean: a credential value the vault handed out never stays in a tool result. While overlordd's cleaner is
 // active (a value was handed out since it started), every tool result of the session passes through `POST
 // /api/vault/clean` before it is saved in the session file, sent to the provider or relayed to Mimic: each text block
-// comes back with every form of every handed-out value replaced by `[secret]`, and `content` is patched with the answer.
-// Overlord session bearers are masked locally before this check, even when no vault grant is active.
+// comes back with every handed-out value's forms and Overlord session bearers replaced by `[secret]`, and `content`
+// is patched with the answer. Session bearers are masked locally when inactive or when an older cleaner returns them.
 //
 // Until cleaning is confirmed active, each result with text gets its own `GET /api/vault/clean` status check: the
 // vault may hand out its first value between results. A confirmed active state keeps sending text to the cleaner.
@@ -105,11 +105,13 @@ export default function (pi: ExtensionAPI, fetcher: typeof fetch = fetch): void 
     if (textBlocks.length === 0) {
       return undefined;
     }
-    const masked = textBlocks.map(({ text }) => text.replace(SESSION_BEARER, "[secret]"));
-    const patch = (texts: string[]) => {
+    const patch = (texts?: string[]) => {
       let content: Block[] | undefined;
       textBlocks.forEach(({ i, text }, n) => {
-        const cleaned = texts[n];
+        const cleaned = (texts === undefined ? text : texts[n])?.replace(
+          SESSION_BEARER,
+          "[secret]",
+        );
         if (cleaned !== undefined && cleaned !== text) {
           content ??= [...event.content];
           content[i] = { text: cleaned, type: "text" };
@@ -127,10 +129,11 @@ export default function (pi: ExtensionAPI, fetcher: typeof fetch = fetch): void 
       if (state !== "active") {
         state = "inactive";
         warned = false;
-        return patch(masked);
+        return patch();
       }
-      const cleaned = textsOf(await ask(fetcher, base, endpoint.token, "POST", { texts: masked }));
-      if (cleaned === null || cleaned.length !== masked.length) {
+      const texts = textBlocks.map(({ text }) => text);
+      const cleaned = textsOf(await ask(fetcher, base, endpoint.token, "POST", { texts }));
+      if (cleaned === null || cleaned.length !== texts.length) {
         throw new Error("overlordd answered texts this extension cannot read");
       }
       warned = false;

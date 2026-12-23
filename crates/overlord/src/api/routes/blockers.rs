@@ -8,17 +8,16 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::api::extract::{self, INT_MAX, Json, Path, Query};
-use overlord_core::guard::Rule;
 
 use crate::api::gate::{audited, read};
 use crate::api::http::{ApiError, Call, Params, Reply, Shared, Target, ok, param};
 use crate::api::schema::{self, Project};
 use crate::config::guard_rule_rows::write_guard_rule;
 use crate::guard::rule_grants::{self, NewPass, RuleGrant, Scope, switch_id, switched_on};
+use crate::idleness::json::grant_eligible_rule;
 use crate::idleness::records::{Clearer, clear_entry};
 use crate::notice::{Notice, OVERLORD, tell};
 use crate::store::blockers;
-use crate::store::blockers::BlockerKind;
 use crate::store::workspaces::assert_workspace;
 
 /// A card's path: its row id (`B12` is 12).
@@ -154,13 +153,9 @@ async fn blocker_allow(
         assert_workspace(&db, &key)?;
         let row = blockers::get(&db, &key, id)?
             .ok_or_else(|| Error::NotFound(format!("no blocker B{id} in {key}")))?;
-        let rule = match (row.kind, Rule::parse(&row.name)) {
-            (BlockerKind::Rule, Some(rule)) if row.cleared_ts.is_none() => rule,
-            _ => {
-                return Err(Error::refused(format!("B{id} is no open refused-call card")).into());
-            }
-        };
-        let call_text = row.target.clone().unwrap_or_default();
+        let rule = grant_eligible_rule(&row)
+            .ok_or_else(|| Error::refused(format!("B{id} does not accept a guard pass")))?;
+        let call_text = row.target.as_deref().unwrap_or_default();
         let (grant, told) = match body.scope {
             AllowScope::Forever => {
                 write_guard_rule(&db, &key, &switch_id(rule), "off", now)?;
@@ -184,7 +179,7 @@ async fn blocker_allow(
                 let pass = NewPass {
                     rule,
                     scope,
-                    call: &call_text,
+                    call: call_text,
                 };
                 let grant = rule_grants::grant(&db, &key, &row.raised_by, pass, "user", now)?;
                 (

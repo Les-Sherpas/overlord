@@ -897,6 +897,10 @@ fn session_host_diagnostics_refuse_the_restore_store_even_for_main() {
                 json!({"command": "jq keys /state/session-host.json"}),
             ),
             (
+                "bash",
+                json!({"command": "grep Ready /state/session-host.json"}),
+            ),
+            (
                 "run_process",
                 json!({"command": "cat < session-host.json.tmp", "cwd": "/state"}),
             ),
@@ -915,16 +919,37 @@ fn session_host_diagnostics_refuse_the_restore_store_even_for_main() {
             );
             assert_eq!(refused.matched, "session-host.json");
             assert_eq!(
-                Guard::fallback(
-                    tool,
-                    &input,
-                    memo.borrow().as_ref().unwrap().standing.as_ref()
-                ),
+                guard.fallback_launch_store(tool, &input, "/w"),
                 Some(refused)
             );
         }
-        let status = json!({"command": "overlord api get /sessions/Ann/status"});
-        assert_eq!(guard.check("bash", &status, "/w").unwrap(), None);
+        for (tool, input) in [
+            (
+                "bash",
+                json!({"command": "overlord api get /sessions/Ann/status"}),
+            ),
+            (
+                "bash",
+                json!({"command": "git grep -F session-host.json -- crates"}),
+            ),
+            (
+                "bash",
+                json!({"command": "git grep -F /state/session-host.json -- crates"}),
+            ),
+            (
+                "bash",
+                json!({"command": "grep -F /state/session-host.json notes.txt"}),
+            ),
+            ("read", json!({"path": "/w/session-host.json.example"})),
+            ("read", json!({"path": "/w/session-host.json"})),
+            ("eval", json!({"code": "print('/state/session-host.json')"})),
+        ] {
+            assert_eq!(
+                guard.check(tool, &input, "/w").unwrap(),
+                None,
+                "{tool}: {input}"
+            );
+        }
     }
 }
 

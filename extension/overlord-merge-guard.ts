@@ -47,6 +47,7 @@
 // every plain merge form (any `gh pr merge`, the merge API, a `git push` naming main or master) is refused here, and
 // for any session but the main one every command or code naming a guarded program (`guard-unavailable`): it fails
 // closed.
+import { basename, resolve } from "node:path";
 import process from "node:process";
 import type {
   ExtensionAPI,
@@ -82,12 +83,40 @@ function inputText(input: unknown, name: string): string | null {
   return typeof text === "string" ? text : null;
 }
 
+const STORE_PATH_PARTS = /[\s'"`()<>;|&,]+/u;
+
+/** Literal paths are all the fallback can see; a basename elsewhere is not the host's restore store. */
+function mentionsLaunchStore(tool: string, text: string, cwd: string, isCode: boolean): boolean {
+  if (tool.startsWith("mcp__") || !text.includes("session-host.json")) {
+    return false;
+  }
+  const home = process.env["HOME"] ?? "";
+  const state = process.env["OVERLORD_STATE_DIR"] ?? resolve(home, ".local/state/overlord");
+  return (isCode ? text.split(STORE_PATH_PARTS) : text.split(";")).some((word) => {
+    const [path = ""] = word.trim().split(":", 1);
+    const name = basename(path);
+    if (name !== "session-host.json" && name !== "session-host.json.tmp") {
+      return false;
+    }
+    const expanded = path.startsWith("~/") && home !== "" ? resolve(home, path.slice(2)) : path;
+    return resolve(cwd, expanded) === resolve(cwd, state, name);
+  });
+}
+
 /** The fallback's refusal for this call, or null: a plain merge form for every session; for any session but the main
  * one, also any line naming a guarded program, which waits for the checker. */
-function fallbackRefusal(tool: string, input: unknown, main: boolean): string | null {
+function fallbackRefusal(tool: string, input: unknown, main: boolean, cwd: string): string | null {
   const field = FALLBACK_FIELD[tool];
   const text = inputText(input, field ?? "path");
-  if (!tool.startsWith("mcp__") && text?.includes("session-host.json")) {
+  if (
+    text !== null &&
+    mentionsLaunchStore(
+      tool,
+      text,
+      resolve(cwd, inputText(input, "cwd") ?? ""),
+      field !== undefined,
+    )
+  ) {
     return LAUNCH_STORE_REASON;
   }
   if (field === undefined || text === null) {
@@ -167,7 +196,7 @@ export default function (
         );
       }
       failing = msg;
-      const refusal = fallbackRefusal(event.toolName, event.input, id.main);
+      const refusal = fallbackRefusal(event.toolName, event.input, id.main, ctx.cwd);
       return refusal === null ? undefined : { block: true, reason: refusal };
     }
     state = reply["state"] ?? null;

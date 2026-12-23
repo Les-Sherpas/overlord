@@ -244,20 +244,44 @@ impl<'a> Guard<'a> {
         }
     }
 
+    /// On probe failure, still refuse literal paths to the private store, never a basename in unrelated text.
+    pub(crate) fn fallback_launch_store(
+        &self,
+        tool: &str,
+        input: &Value,
+        cwd: &str,
+    ) -> Option<Hit> {
+        if tool.starts_with("mcp__") {
+            return None;
+        }
+        let fields = input.as_object()?;
+        let field = fallback_field(tool);
+        let text = fields.get(field.unwrap_or("path"))?.as_str()?;
+        let dir = fields
+            .get("cwd")
+            .and_then(Value::as_str)
+            .map(|d| overlord_core::guard::path::resolve(cwd, d));
+        let paths = text.split(|c: char| {
+            if field.is_some() {
+                c.is_whitespace() || "'\"`()<>;|&,".contains(c)
+            } else {
+                c == ';'
+            }
+        });
+        overlord_core::guard::rules::channels::launch_store_paths(
+            paths.map(|p| p.trim().split(':').next().unwrap_or(p)),
+            dir.as_deref().unwrap_or(cwd),
+            self.probe,
+        )
+        .ok()
+        .flatten()
+    }
+
     /// The verdict when [`Guard::check`] failed: a raw-text match of the plainest merge forms, one line at a time, for
     /// every session; for any session but the main one (`standing` not main, or unknown), also any call whose text
     /// names a guarded program ([`GUARDED_WORD`]): the checker could not read it, so it does not run.
     pub fn fallback(tool: &str, input: &Value, standing: Option<&Standing>) -> Option<Hit> {
-        let fields = input.as_object()?;
-        let text = fields
-            .get(fallback_field(tool).unwrap_or("path"))?
-            .as_str()?;
-        if !tool.starts_with("mcp__")
-            && let Some(hit) = overlord_core::guard::rules::channels::launch_store_hit(text)
-        {
-            return Some(hit);
-        }
-        fallback_field(tool)?;
+        let text = input.as_object()?.get(fallback_field(tool)?)?.as_str()?;
         if let Some(line) = text.split('\n').find(|l| PLAIN_MERGE.is_match(l)) {
             return Some(Hit {
                 rule: Rule::UnparsedMerge,

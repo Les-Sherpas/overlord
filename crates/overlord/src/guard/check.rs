@@ -152,8 +152,10 @@ pub fn check(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error
             });
             let failing = msg.clone();
             let standing = guard.standing();
-            let hit = Guard::fallback(tool, &input, standing.as_ref())
-                .filter(|hit| private_launch_store(hit) || probe.rule_applies(hit.rule));
+            let hit = guard.fallback_launch_store(tool, &input, cwd).or_else(|| {
+                Guard::fallback(tool, &input, standing.as_ref())
+                    .filter(|hit| probe.rule_applies(hit.rule))
+            });
             let state = cells.state(failing);
             let mut out = match hit {
                 Some(hit) => block_reply(&hit, &reason(&hit, standing.as_ref()), state),

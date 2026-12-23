@@ -224,6 +224,18 @@ fn tone(kind: BlockerKind, stuck: bool) -> &'static str {
     }
 }
 
+pub(crate) fn grant_eligible_rule(row: &BlockerRow) -> Option<Rule> {
+    if row.kind != BlockerKind::Rule || row.cleared_ts.is_some() {
+        return None;
+    }
+    let rule = Rule::parse(&row.name)?;
+    // The guard records this exact target for the always-on private restore-store refusal.
+    if rule == Rule::SessionHostReach && row.target.as_deref() == Some("session-host.json") {
+        return None;
+    }
+    Some(rule)
+}
+
 fn card_json(
     db: &Db,
     key: &str,
@@ -269,8 +281,8 @@ fn card_json(
         _ => (row.name.clone(), None),
     };
     let stuck = probe.as_ref().is_some_and(|p| p.broken);
-    let rule = match (row.kind, Rule::parse(&row.name)) {
-        (BlockerKind::Rule, Some(rule)) => Some(RuleSwitchJson {
+    let rule = match grant_eligible_rule(&row) {
+        Some(rule) => Some(RuleSwitchJson {
             setting: switch_id(rule),
             label: rule.label().to_owned(),
             on: switched_on(db, key, rule)?,
@@ -279,7 +291,7 @@ fn card_json(
                 .filter(|g| g.rule == rule.as_str())
                 .collect(),
         }),
-        _ => None,
+        None => None,
     };
     let done_button = row.kind == BlockerKind::Parked
         && row.name == "parked"

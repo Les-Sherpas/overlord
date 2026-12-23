@@ -8,7 +8,7 @@ use serde_json::{Map, Value};
 use crate::guard::{Hit, Probe, ProbeError, Rule, Who};
 use crate::json::js_trim;
 
-use super::channels::{host_barred, host_files, launch_store_hit, names_host_file};
+use super::channels::{host_barred, host_files, launch_store_paths, names_host_file};
 use super::git::github_slug;
 use super::http::protected_set;
 use super::writes::{controls_git, outside_main};
@@ -250,7 +250,10 @@ fn host_path_reach(
     if let Some(Value::String(path)) = input.get("path")
         && !tool.starts_with("mcp__")
     {
-        if let Some(refused) = launch_store_hit(path) {
+        let paths = path
+            .split(';')
+            .map(|p| js_trim(p).split(':').next().unwrap_or(p));
+        if let Some(refused) = launch_store_paths(paths, cwd, probe)? {
             return Ok(Some(refused));
         }
         if !probe.rule_applies(Rule::SessionHostReach) {

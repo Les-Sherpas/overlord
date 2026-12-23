@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::guard::path::{basename, resolve};
+use crate::guard::path::{basename, resolve, tilde};
 use crate::guard::shell::Command;
 use crate::guard::{Hit, Probe, ProbeError, Rule, Who};
 use crate::json::SPACE;
@@ -22,14 +22,32 @@ pub(crate) fn host_barred(who: &Who<'_>) -> bool {
     who.is_session() && !who.main()
 }
 
-/// Refuse references to the private restore file (including the writer's temporary file).
-/// Unlike access to the host's channels, this is not a diagnostic for any role, including main.
-pub fn launch_store_hit(text: &str) -> Option<Hit> {
-    text.contains(SESSION_HOST_STORE).then(|| Hit {
-        rule: Rule::SessionHostReach,
-        matched: SESSION_HOST_STORE.to_owned(),
-        in_text: false,
-    })
+/// Refuse paths to this host's private restore file or its atomic-write sibling, for every role.
+pub fn launch_store_paths<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+    cwd: &str,
+    probe: &dyn Probe,
+) -> Result<Option<Hit>, ProbeError> {
+    for path in paths {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if name != SESSION_HOST_STORE && name.strip_suffix(".tmp") != Some(SESSION_HOST_STORE) {
+            continue;
+        }
+        let home = if path.starts_with("~/") {
+            probe.env("HOME")?
+        } else {
+            None
+        };
+        let path = resolve(cwd, &tilde(path, home.as_deref()));
+        if path == resolve(&resolve(cwd, &probe.state_dir()?), name) {
+            return Ok(Some(Hit {
+                rule: Rule::SessionHostReach,
+                matched: SESSION_HOST_STORE.to_owned(),
+                in_text: false,
+            }));
+        }
+    }
+    Ok(None)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -156,9 +174,6 @@ pub(crate) fn host_reach(
     } else {
         None
     };
-    if let Some(refused) = fed.as_deref().and_then(launch_store_hit) {
-        return Ok(Some(refused));
-    }
     let files = host_files(ctx.probe)?;
     let reaches = args.iter().any(|a| names_host_file(a, &ctx.cwd, &files))
         || match &fed {
