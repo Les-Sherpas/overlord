@@ -256,13 +256,16 @@ jobs:
 
   publish:
     name: publish
-    # Nothing is attached unless every deb build passed; normal apt publication and image assembly both depend
-    # on this job. No step here runs repository or third-party build code: it attaches the builds' files as they are, with
+    # No deb is attached unless both debs and both native image jobs passed. The image jobs take the debs from
+    # this run's artifacts (or verify an existing attachment); they do not depend on this job.
+    # No step here runs repository or third-party build code: it attaches the builds' files as they are, with
     # the workflow's token, which this job alone may write the repository's contents with. It first attests their
     # build provenance (Sigstore, through the workflow's OIDC token): `gh attestation verify <file> --repo
     # Les-Sherpas/overlord` proves a file came out of this workflow at the tag's commit.
-    needs: [please, cut, deb]
-    if: ${{ !cancelled() && needs.deb.result == 'success' }}
+    needs: [please, cut, deb, servers, server-arm64]
+    if: >-
+      ${{ !cancelled() && needs.deb.result == 'success' &&
+          needs.servers.result == 'success' && needs.server-arm64.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -335,9 +338,9 @@ jobs:
               --tag "$CI_COMMIT_TAG" --file "$workspace/$deb" --token-file "$t/token-$(basename "$deb")"
           done
 
-  # apt.sherpas.com's suite `overlord`: the amd64 deb publish attached, signed by the broker's oracle. After publish, so
-  # apt never holds a deb its release lacks; beside the images, which it needs nothing of. A main-ref dry run checks
-  # the build but cannot call the tag-ref apt script.
+  # apt.sherpas.com's suite `overlord`: the amd64 deb, signed by the broker's oracle. The publish barrier guarantees
+  # both native image jobs passed and the deb is attached. Index assembly and APT can then run in parallel.
+  # A main-ref dry run checks the build but cannot call the tag-ref apt script.
   apt:
     name: apt
     needs: [please, cut, publish]
@@ -449,6 +452,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      attestations: read
       id-token: write
     env:
       CI_PIPELINE_EVENT: tag
@@ -484,10 +488,17 @@ jobs:
           pattern: deb-amd64
           merge-multiple: true
           path: dist/deb
-      - name: the deb's tree
+      - id: dist
+        name: the deb's tree
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/linux-server-image.sh dist
+        # A main-ref dry run can check out an older dist script. Never let it fall back to an attached deb.
+        run: &image-dist |
+          if [ -n "$DRY_RUN" ]; then
+            deb="dist/deb/overlord_${CI_COMMIT_TAG#v}_$(dpkg --print-architecture).deb"
+            [ -s "$deb" ] || { echo "FATAL: dry run did not build $deb" >&2; exit 1; }
+          fi
+          bash scripts/ci/linux-server-image.sh dist
       - name: build the images
         run: bash scripts/ci/linux-server-image.sh build
       - id: push
@@ -503,6 +514,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      attestations: read
       id-token: write
     env:
       CI_PIPELINE_EVENT: tag
@@ -537,10 +549,11 @@ jobs:
           pattern: deb-arm64
           merge-multiple: true
           path: dist/deb
-      - name: the deb's tree
+      - id: dist
+        name: the deb's tree
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash scripts/ci/linux-server-image.sh dist
+        run: *image-dist
       - name: build the image
         run: bash scripts/ci/linux-server-image.sh build
       - id: push
@@ -552,9 +565,7 @@ jobs:
   server-index:
     name: server-index
     needs: [please, cut, publish, servers, server-arm64]
-    if: >-
-      ${{ !cancelled() && (needs.please.outputs.retry == 'true' ||
-          (needs.publish.result == 'success' && needs.servers.result == 'success' && needs.server-arm64.result == 'success')) }}
+    if: ${{ !cancelled() && (needs.please.outputs.retry == 'true' || needs.publish.result == 'success') }}
     environment: release
     runs-on: ubuntu-24.04
     permissions:
