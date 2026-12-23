@@ -165,11 +165,7 @@ async fn reassign_rechecks_fifo_after_term_without_committing_over_a_new_wait() 
 
     // No generic remote spawn: it could lose the holder's profile or worktree. The
     // refusal leaves enough durable state to retry the actual handoff after clearing the wait.
-    assert!(
-        e.message()
-            .contains("overlord subject reassign s1 --to Bob"),
-        "{e}"
-    );
+    assert!(e.message().contains("retry the reassignment to Bob"), "{e}");
     {
         let rpc = f.rpc.lock().unwrap();
         assert_eq!(rpc.calls, ["kill Ann"]);

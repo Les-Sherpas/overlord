@@ -266,8 +266,8 @@ impl<'a> Transfer<'a> {
         };
         let recovery = match held() {
             Ok(true) => format!(
-                "the original holder keeps the ticket and its brief; resolve the refusal, then retry `overlord subject reassign {} --to {}` or choose another live destination",
-                self.slug, self.to.session
+                "the original holder keeps the ticket and its brief; resolve the refusal, then retry the reassignment to {} or choose another live destination",
+                self.to.session
             ),
             Ok(false) => "inspect the current assignment before retrying".to_owned(),
             Err(e) => format!("could not read the current assignment: {}", e.message()),
