@@ -14,7 +14,7 @@ use crate::guard::{Hit, ProbeError, Rule};
 use crate::json::SPACE;
 use crate::json::{is_js_space, js_trim};
 
-use super::channels::{code_reaches_host, host_barred, launch_store_paths};
+use super::channels::{code_reaches_host, host_barred};
 use super::context::{
     Check, ChildPositional, Ctx, GIT_CONFIG_ENV, GIT_CONFIG_ENV_PREFIXES, GIT_RELOCATE_ENV,
     IDENTITY, OPAQUE, Stop, compile, isolated, shell_words,
@@ -161,18 +161,7 @@ fn hit(rule: Rule, matched: String) -> Hit {
     }
 }
 
-/// A direct file lookup whose first argument is a literal path; shell calls are checked by `process_call_verdict`.
-static FILE_READ: LazyLock<Regex> =
-    LazyLock::new(|| compile(r"\b(?:open|read|readFile|readFileSync|Bun\.file|Path)\(\s*"));
-
 pub(crate) fn code_verdict(code: &str, ctx: &Ctx<'_>) -> Check {
-    for call in FILE_READ.find_iter(code) {
-        if let Some(path) = read_literal(code, call.end())
-            && let Some(refused) = launch_store_paths([path.value.as_str()], &ctx.cwd, ctx.probe)?
-        {
-            return Ok(Some(refused));
-        }
-    }
     if ctx.applies(Rule::SessionHostReach)
         && code_reaches_host(code, ctx.probe)?
         && host_barred(ctx.who)

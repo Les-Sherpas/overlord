@@ -722,6 +722,21 @@ fn a_checker_failure_falls_back_to_the_plain_text_and_warns_once() {
         (&json!(true), &Value::Null),
         "{again}"
     );
+    let diagnostic = check(
+        &request("jq keys /nonexistent/state/session-host.json", Value::Null),
+        &env,
+        &exec,
+    )
+    .unwrap();
+    assert_eq!(diagnostic["block"], true, "{diagnostic}");
+    assert_eq!(diagnostic["rule"], Value::Null, "{diagnostic}");
+    assert_eq!(diagnostic["call"], Value::Null, "{diagnostic}");
+    assert!(
+        diagnostic["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("checker is unavailable")),
+        "{diagnostic}"
+    );
     let harmless = check(&request("ls", Value::Null), &env, &exec).unwrap();
     assert_eq!(harmless["block"], false, "{harmless}");
     assert!(harmless["notify"].is_string(), "{harmless}");
@@ -894,38 +909,18 @@ fn session_host_diagnostics_refuse_the_restore_store_even_for_main() {
         for (tool, input) in [
             (
                 "bash",
-                json!({"command": "jq keys /state/session-host.json"}),
-            ),
-            (
-                "bash",
-                json!({"command": "grep Ready /state/session-host.json"}),
-            ),
-            (
-                "bash",
-                json!({"command": "rg -g '*.json' Ready /state/session-host.json"}),
-            ),
-            (
-                "bash",
-                json!({"command": "rg --ignore-file /state/session-host.json Ready crates"}),
-            ),
-            (
-                "bash",
-                json!({"command": "rg --ignore-file=/state/session-host.json Ready crates"}),
-            ),
-            (
-                "bash",
-                json!({"command": "git grep -h Ready -- /state/session-host.json"}),
+                json!({"command": "jq -r '.sessions | keys[]' /state/session-host.json"}),
             ),
             (
                 "run_process",
-                json!({"command": "cat < session-host.json.tmp", "cwd": "/state"}),
+                json!({"command": "jq keys < session-host.json.tmp", "cwd": "/state"}),
             ),
-            ("eval", json!({"code": "read('/state/session-host.json')"})),
             ("read", json!({"path": "/state/session-host.json:raw"})),
             (
                 "grep",
                 json!({"path": "/state/session-host.json.tmp", "pattern": "pid"}),
             ),
+            ("glob", json!({"path": "/state/session-host.json"})),
         ] {
             let refused = guard.check(tool, &input, "/w").unwrap().unwrap();
             assert_eq!(refused.rule, Rule::SessionHostReach, "{tool}, main={main}");
@@ -946,39 +941,25 @@ fn session_host_diagnostics_refuse_the_restore_store_even_for_main() {
             ),
             (
                 "bash",
-                json!({"command": "git grep -F session-host.json -- crates"}),
+                json!({"command": "rg -F /state/session-host.json crates"}),
             ),
-            (
-                "bash",
-                json!({"command": "git grep -F /state/session-host.json -- crates"}),
-            ),
-            (
-                "bash",
-                json!({"command": "grep -F /state/session-host.json notes.txt"}),
-            ),
-            (
-                "bash",
-                json!({"command": "rg --glob '*.rs' -F /state/session-host.json crates"}),
-            ),
-            (
-                "bash",
-                json!({"command": "rg --context-separator '---' -F /state/session-host.json crates"}),
-            ),
-            (
-                "bash",
-                json!({"command": "grep -iC 2 /state/session-host.json notes.txt"}),
-            ),
-            (
-                "bash",
-                json!({"command": "git -C /w grep -m 1 -F /state/session-host.json -- crates"}),
-            ),
-            (
-                "bash",
-                json!({"command": "grep notes.txt -e /state/session-host.json"}),
-            ),
-            ("read", json!({"path": "/w/session-host.json.example"})),
             ("read", json!({"path": "/w/session-host.json"})),
-            ("eval", json!({"code": "print('/state/session-host.json')"})),
+            (
+                "grep",
+                json!({"path": "/w", "pattern": "/state/session-host.json"}),
+            ),
+            (
+                "eval",
+                json!({"code": r#"print("open('/state/session-host.json')")"#}),
+            ),
+            (
+                "eval",
+                json!({"code": "# open('/state/session-host.json')\nprint('ready')"}),
+            ),
+            (
+                "bash",
+                json!({"command": "jq '\"/state/session-host.json\"' notes.json"}),
+            ),
         ] {
             assert_eq!(
                 guard.check(tool, &input, "/w").unwrap(),

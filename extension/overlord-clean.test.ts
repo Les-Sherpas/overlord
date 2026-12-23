@@ -130,14 +130,17 @@ describe("overlord-clean", () => {
     expect(said).toEqual([]);
   });
 
-  it("masks session bearer text locally without posting while inactive", async () => {
+  it("masks invented session bearers in JSON diagnostics without posting while inactive", async () => {
     const fake = overlordd(false);
     const loaded = load(fake.url);
-    const metadata = "métadata ".repeat(50);
-    const patch = await loaded.handler?.(result(`${metadata}"${BEARER}"`, "ready"), notices().ctx);
+    const diagnostic = (value: string) =>
+      JSON.stringify({
+        sessions: { "synthetic-session": { pid: 42, spec: { env: { OVERLORD_TOKEN: value } } } },
+      });
+    const patch = await loaded.handler?.(result(diagnostic(BEARER), "ready"), notices().ctx);
     expect(patch).toEqual({
       content: [
-        { text: `${metadata}"[secret]"`, type: "text" },
+        { text: diagnostic("[secret]"), type: "text" },
         { text: "ready", type: "text" },
       ],
     });

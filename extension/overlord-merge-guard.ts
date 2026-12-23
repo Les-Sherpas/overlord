@@ -19,7 +19,8 @@
 //     or a terminal, `osascript`'s shell, `at`, `batch`, `crontab`, `screen -dm`, tmux);
 //   - for any session but the main session, naming the session host's socket or overlordd's API token, or a bearer call to overlordd's
 //     API (`session-host-reach`): how one session would prompt another, the main session included, in the user's place;
-//   - for every session, the private session host restore file and its temporary sibling; use session status instead;
+//   - for every session, direct tool paths, shell input redirections and simple jq input operands pointing to the private
+//     restore file or its temporary sibling; use session status instead;
 //   - an `overlord` verb that is one of its role's MCP tools (`overlord-tool`): the tool is the one path;
 //   - a password manager read outside the vault tools (`vault-habit`: `op read`, `bw get`, a `--session` token, an
 //     expanded `$BW_SESSION`, ...): credentials come only from `unlock_vault`, `search_credential`, `get_credential`
@@ -84,19 +85,22 @@ function inputText(input: unknown, name: string): string | null {
 }
 
 const STORE_PATH_PARTS = /[\s'"`()<>;|&,]+/u;
-const STORE_PATH_OPTION = /^(?:--[^=]+|if)=/u;
+const SHELL_SPACE = /\s+/u;
 
-/** Literal paths are all the fallback can see; a basename elsewhere is not the host's restore store. */
-function mentionsLaunchStore(tool: string, text: string, cwd: string, isCode: boolean): boolean {
-  if (tool.startsWith("mcp__") || !text.includes("session-host.json")) {
+/** Direct tool paths and simple jq diagnostics only; never scan search patterns or eval code as paths. */
+function mentionsLaunchStore(tool: string, text: string, cwd: string): boolean {
+  if (tool.startsWith("mcp__") || tool === "eval" || !text.includes("session-host.json")) {
+    return false;
+  }
+  const diagnostic = tool === "bash" || tool === "run_process";
+  const [program = ""] = text.trimStart().split(SHELL_SPACE, 1);
+  if (diagnostic && basename(program) !== "jq") {
     return false;
   }
   const home = process.env["HOME"] ?? "";
   const state = process.env["OVERLORD_STATE_DIR"] ?? resolve(home, ".local/state/overlord");
-  return (isCode ? text.split(STORE_PATH_PARTS) : text.split(";")).some((word) => {
-    const trimmed = word.trim();
-    const operand = isCode ? trimmed.replace(STORE_PATH_OPTION, "") : trimmed;
-    const [path = ""] = operand.split(":", 1);
+  return (diagnostic ? text.split(STORE_PATH_PARTS) : text.split(";")).some((word) => {
+    const [path = ""] = word.trim().split(":", 1);
     const name = basename(path);
     if (name !== "session-host.json" && name !== "session-host.json.tmp") {
       return false;
@@ -113,12 +117,7 @@ function fallbackRefusal(tool: string, input: unknown, main: boolean, cwd: strin
   const text = inputText(input, field ?? "path");
   if (
     text !== null &&
-    mentionsLaunchStore(
-      tool,
-      text,
-      resolve(cwd, inputText(input, "cwd") ?? ""),
-      field !== undefined,
-    )
+    mentionsLaunchStore(tool, text, resolve(cwd, inputText(input, "cwd") ?? ""))
   ) {
     return field === undefined ? LAUNCH_STORE_REASON : LAUNCH_STORE_CHECKER_UNAVAILABLE;
   }
@@ -140,7 +139,7 @@ const LAUNCH_STORE_REASON = [
 
 const LAUNCH_STORE_CHECKER_UNAVAILABLE = [
   "overlord guard: refused before it ran (rule `session-host-reach`)",
-  "The checker is unavailable and cannot tell whether this command opens the private restore store or only mentions its path. Retry once the checker answers. For host metadata, use `overlord api get /sessions/<name>/status`.",
+  "The checker is unavailable and cannot verify this jq diagnostic's input paths. Retry once the checker answers. For host metadata, use `overlord api get /sessions/<name>/status`.",
 ].join("\n");
 
 /** The refusal the fallback gives every session, worded as the binary's (`guard/session.rs` `MERGE_TOLD`); the line

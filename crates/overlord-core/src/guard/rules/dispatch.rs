@@ -30,7 +30,6 @@ use super::programs::{
     forges_identity, is_text_only, is_wrapper, kills_by_pattern, runs_code, sets_git_config,
     starts_harness, unwrap, written_operands, xargs_placeholder,
 };
-use super::search::Search;
 use super::tools::{TOOL_COMMANDS, tool_input, tool_verdict};
 use super::vault::{assigns_vault_session, expands_vault_session, sets_vault_session, vault_habit};
 use super::writes::{controls_git, outside_main};
@@ -627,37 +626,6 @@ fn dispatch_unwrapped(
     dispatch(&unwrapped, cmd, &mut child).map(Reading::Verdict)
 }
 
-/// Expanded arguments that can designate a file. Known prose operands are text.
-pub(super) fn launch_path_args(args: &[String]) -> impl Iterator<Item = &str> {
-    args.iter().enumerate().filter_map(move |(i, word)| {
-        let previous = i.checked_sub(1).and_then(|i| args.get(i));
-        if previous.is_some_and(|p| TEXT_FLAGS.contains(&p.as_str())) {
-            return None;
-        }
-        if let Some((flag, path)) = word.split_once('=')
-            && (flag.starts_with("--") || flag == "if")
-        {
-            return (!TEXT_FLAGS.contains(&flag)).then_some(path);
-        }
-        Some(word.as_str())
-    })
-}
-
-/// The shell knows the program name; Git reads its own subcommand and working directory.
-fn launch_paths(head: &str, name: &str, args: &[String], ctx: &Ctx<'_>) -> Check {
-    if matches!(name, "echo" | "printf" | "git") || is_wrapper(name) {
-        return Ok(None);
-    }
-    if let Some(search) = Search::program(name) {
-        return search.launch_store(args, &ctx.cwd, ctx.probe);
-    }
-    Ok(launch_store_paths(
-        std::iter::once(head).chain(launch_path_args(args)),
-        &ctx.cwd,
-        ctx.probe,
-    )?)
-}
-
 fn dispatch(words: &[String], cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
     within_depth(ctx)?;
     let Some((head, rest)) = words.split_first() else {
@@ -669,9 +637,6 @@ fn dispatch(words: &[String], cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
     let name = basename(head);
     if let Reading::Verdict(expanded) = expand_definition(head, rest, ctx)? {
         return Ok(expanded);
-    }
-    if let Some(refused) = launch_paths(head, &name, rest, ctx)? {
-        return Ok(Some(refused));
     }
     // Unsetting an identity variable grants nothing overlord checks, but a session harness started without one starts
     // with no guard: it reads those same variables.

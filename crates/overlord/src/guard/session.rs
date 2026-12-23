@@ -88,8 +88,8 @@ fn main_of(env: &Env, key: &str) -> Option<String> {
 /// The supported read for host diagnostics in every workspace role.
 pub(crate) const LAUNCH_STORE_TOLD: &str = "The session host's restore store is private launch state. Use `overlord api get /sessions/<name>/status` for one session, or `overlord_status` for the workspace when your role has it. Neither exposes the launch environment.";
 
-/// Raw command text is ambiguous: an apparent store path may only be a search pattern.
-pub(crate) const LAUNCH_STORE_CHECKER_UNAVAILABLE: &str = "overlord guard: refused before it ran (rule `session-host-reach`)\nThe checker is unavailable and cannot tell whether this command opens the private restore store or only mentions its path. Retry once the checker answers. For host metadata, use `overlord api get /sessions/<name>/status`.";
+/// A direct `jq` diagnostic remains blocked when its input operands cannot be checked.
+pub(crate) const LAUNCH_STORE_CHECKER_UNAVAILABLE: &str = "overlord guard: refused before it ran (rule `session-host-reach`)\nThe checker is unavailable and cannot verify this jq diagnostic's input paths. Retry once the checker answers. For host metadata, use `overlord api get /sessions/<name>/status`.";
 
 /// The tool input field that holds the text the fallback reads.
 fn fallback_field(tool: &str) -> Option<&'static str> {
@@ -247,7 +247,7 @@ impl<'a> Guard<'a> {
         }
     }
 
-    /// On probe failure, still refuse literal paths to the private store, never a basename in unrelated text.
+    /// On probe failure, keep structured path denials and conservatively block direct `jq` diagnostics that name the store.
     pub(crate) fn fallback_launch_store(
         &self,
         tool: &str,
@@ -258,30 +258,33 @@ impl<'a> Guard<'a> {
             return None;
         }
         let fields = input.as_object()?;
-        let field = fallback_field(tool);
-        let text = fields.get(field.unwrap_or("path"))?.as_str()?;
+        let diagnostic = matches!(tool, "bash" | "run_process");
+        if tool == "eval" {
+            return None;
+        }
+        let text = fields
+            .get(if diagnostic { "command" } else { "path" })?
+            .as_str()?;
+        if diagnostic
+            && text
+                .split_ascii_whitespace()
+                .next()
+                .is_none_or(|program| overlord_core::guard::path::basename(program) != "jq")
+        {
+            return None;
+        }
         let dir = fields
             .get("cwd")
             .and_then(Value::as_str)
             .map(|d| overlord_core::guard::path::resolve(cwd, d));
         let paths = text.split(|c: char| {
-            if field.is_some() {
+            if diagnostic {
                 c.is_whitespace() || "'\"`()<>;|&,".contains(c)
             } else {
                 c == ';'
             }
         });
-        let paths = paths.map(|word| {
-            let word = word.trim();
-            let path = if field.is_some() {
-                word.split_once('=')
-                    .filter(|(flag, _)| flag.starts_with("--") || *flag == "if")
-                    .map_or(word, |(_, value)| value)
-            } else {
-                word
-            };
-            path.split(':').next().unwrap_or(path)
-        });
+        let paths = paths.map(|word| word.trim().split(':').next().unwrap_or(word));
         overlord_core::guard::rules::channels::launch_store_paths(
             paths,
             dir.as_deref().unwrap_or(cwd),

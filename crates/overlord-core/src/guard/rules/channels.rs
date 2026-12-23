@@ -156,6 +156,44 @@ pub(crate) fn code_reaches_host(code: &str, probe: &dyn Probe) -> Result<bool, P
         || calls_api(code, probe)?)
 }
 
+/// The supported shell diagnostic shape is `jq [switches] filter [file…]`. The filter is program text, never a path.
+/// Calls with value-taking flags and positional-data modes are not inferred to have this shape.
+fn jq_diagnostic_files(args: &[String]) -> &[String] {
+    let (flags, rest) =
+        args.split_at(args.partition_point(|arg| arg.starts_with('-') && arg != "--"));
+    let switches = flags.iter().all(|arg| match arg.as_str() {
+        "--raw-output"
+        | "--raw-output0"
+        | "--compact-output"
+        | "--slurp"
+        | "--raw-input"
+        | "--exit-status"
+        | "--sort-keys"
+        | "--monochrome-output"
+        | "--color-output"
+        | "--join-output"
+        | "--ascii-output" => true,
+        short => short
+            .strip_prefix('-')
+            .is_some_and(|s| !s.is_empty() && s.bytes().all(|c| b"cRrseSaCMj".contains(&c))),
+    });
+    let rest = match rest {
+        [separator, rest @ ..] if separator == "--" => rest,
+        _ => rest,
+    };
+    match rest {
+        [_, files @ ..]
+            if switches
+                && files
+                    .iter()
+                    .all(|file| file == "-" || !file.starts_with('-')) =>
+        {
+            files
+        }
+        _ => &[],
+    }
+}
+
 /// `session-host-reach` on one program and its arguments: one that names the session host's socket or the API token,
 /// code fed to an interpreter that does, or an HTTP client carrying a bearer token to overlordd's API. `echo` and
 /// `printf` only print what they name.
@@ -168,6 +206,15 @@ pub(crate) fn host_reach(
 ) -> Check {
     if name == "echo" || name == "printf" {
         return Ok(None);
+    }
+    if name == "jq"
+        && let Some(refused) = launch_store_paths(
+            jq_diagnostic_files(args).iter().map(String::as_str),
+            &ctx.cwd,
+            ctx.probe,
+        )?
+    {
+        return Ok(Some(refused));
     }
     let fed = if runs_code(name) {
         stdin_text(cmd, ctx)?

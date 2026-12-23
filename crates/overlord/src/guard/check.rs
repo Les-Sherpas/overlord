@@ -159,8 +159,7 @@ pub fn check(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error
             let state = cells.state(failing);
             let mut out = match hit {
                 Some(hit)
-                    if private_launch_store(&hit)
-                        && matches!(tool, "bash" | "run_process" | "eval") =>
+                    if private_launch_store(&hit) && matches!(tool, "bash" | "run_process") =>
                 {
                     block_reply(
                         &hit,
@@ -247,14 +246,14 @@ fn with_scan_warning(mut reply: Value, warning: Option<String>) -> Value {
     reply
 }
 
-/// A refusal: `rule` and `call` (the refused call, redacted) are what the guard extension records as the session's
-/// blocked-rule card (`overlord subject block-rule`).
+/// A grantable refusal includes its rule and redacted call for the extension's blocked-rule card.
 fn block_reply(hit: &Hit, text: &str, state: SessionState) -> Value {
+    let grantable = !private_launch_store(hit);
     json!({
         "block": true,
         "reason": text,
-        "rule": hit.rule.as_str(),
-        "call": redact(&hit.matched),
+        "rule": grantable.then(|| hit.rule.as_str()),
+        "call": grantable.then(|| redact(&hit.matched)),
         "notify": null,
         "state": state_value(state),
     })
