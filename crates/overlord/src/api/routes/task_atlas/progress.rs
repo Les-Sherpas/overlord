@@ -11,7 +11,7 @@ use super::model::{
 };
 
 pub(super) fn attach(db: &Db, workspace: &str, p: &mut Projection<'_>) -> Result<(), BuildError> {
-    let mut reads = HashMap::<&str, Vec<AtlasCiRef>>::new();
+    let mut reads = HashMap::<(&str, &str), Vec<AtlasCiRef>>::new();
     for binding in p.bindings_mut() {
         if !binding.condition.as_ref().is_some_and(|c| {
             matches!(
@@ -28,7 +28,7 @@ pub(super) fn attach(db: &Db, workspace: &str, p: &mut Projection<'_>) -> Result
         else {
             continue;
         };
-        binding.ci_refs = match reads.entry(url) {
+        binding.ci_refs = match reads.entry((slug, url)) {
             std::collections::hash_map::Entry::Occupied(e) => e.get().clone(),
             std::collections::hash_map::Entry::Vacant(e) => {
                 e.insert(exact_link(db, workspace, slug, url)?).clone()
@@ -38,9 +38,8 @@ pub(super) fn attach(db: &Db, workspace: &str, p: &mut Projection<'_>) -> Result
     Ok(())
 }
 
-/// The link that authorized the provenance, and only its recorded check subjects. Branch CI on a slot has to match
-/// the slot's current head; main CI must be the recorded merge commit. Stored queue candidates carry only a reusable
-/// link row ID (not the owning PR, nor the queued head), so they cannot prove an exact reference in Atlas v1.
+/// Branch CI must match the current slot head, main CI the recorded merge commit, and queue CI a proven
+/// candidate for the current link, ticket incarnation, slot, base and PR head. Legacy queue rows alone prove nothing.
 /// Nothing here opens or serializes a provider response or log.
 fn exact_link(
     db: &Db,
@@ -69,10 +68,24 @@ fn exact_link(
              CASE WHEN p.state='merged' AND EXISTS (SELECT 1 FROM task_link_trunk_checks c
                      WHERE c.workspace=p.workspace AND c.link_id=p.link_id AND c.kind='main'
                      GROUP BY c.link_id HAVING min(c.sha)=p.merge_sha AND max(c.sha)=p.merge_sha)
-                  THEN p.merge_sha END
+                  THEN p.merge_sha END,
+             CASE WHEN p.state IN ('open','merged')
+                  THEN (SELECT o.candidate FROM task_link_queue_observations o
+                      JOIN ticket_assignments a ON a.workspace=p.workspace AND a.slug=p.slug
+                     WHERE o.workspace=p.workspace AND o.link_id=p.link_id
+                       AND o.incarnation=a.incarnation AND o.repo=p.repo
+                       AND o.repo_id IS p.repo_id AND o.pr=p.pr AND o.slot_no IS p.slot_no
+                       AND ((p.slot_no IS NULL AND o.head=p.checks_head AND o.base=p.base)
+                            OR (q.state IN ('preparing','ready','called','merged')
+                                AND o.head=q.head_sha AND o.base=q.base))
+                       AND o.base<>''
+                       AND EXISTS (SELECT 1 FROM task_link_trunk_checks c
+                            WHERE c.workspace=p.workspace AND c.link_id=p.link_id AND c.kind='queue'
+                            GROUP BY c.link_id HAVING min(c.sha)=o.candidate AND max(c.sha)=o.candidate))
+                  END
            FROM task_links p JOIN subjects s ON s.workspace=p.workspace AND s.slug=p.slug
            LEFT JOIN merge_slot q ON q.workspace=p.workspace AND q.slot_no=p.slot_no
-                 AND lower(q.repo)=p.repo AND q.pr=p.pr
+                 AND q.slug=p.slug AND lower(q.repo)=p.repo AND q.pr=p.pr
           WHERE p.workspace=?1 AND p.repo=lower(?2) AND p.pr=?3 AND p.slug=?4
             AND s.closed_ts IS NULL AND s.id IS NOT NULL",
     ))?;
@@ -84,7 +97,11 @@ fn exact_link(
                 return Ok(Vec::new());
             }
             let mut refs = Vec::new();
-            for (index, phase) in [(2, AtlasCiPhase::Branch), (3, AtlasCiPhase::Main)] {
+            for (index, phase) in [
+                (2, AtlasCiPhase::Branch),
+                (3, AtlasCiPhase::Main),
+                (4, AtlasCiPhase::Queue),
+            ] {
                 if let Some(sha) = row.get::<_, Option<String>>(index)?
                     && sha.len() == 40
                     && sha.bytes().all(|b| b.is_ascii_hexdigit())

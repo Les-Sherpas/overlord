@@ -50,7 +50,7 @@ use super::slots::{
 use crate::github_app::daemon::{DaemonGithub, GhAuth};
 use crate::sha::short;
 use crate::store::stored::stored_text;
-use crate::store::task_link_checks::TrunkCiKind;
+use crate::store::task_link_checks::{QueueObservation, TrunkCiKind, queue_link, record_queue};
 use crate::swarm::Swarm;
 
 /// `merge.ecluse-url`: where écluse's API answers.
@@ -940,12 +940,12 @@ pub async fn record_queue_builds(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now
         }
     };
     let mut auths: HashMap<String, Option<GhAuth>> = HashMap::new();
-    for ((repo, pr), build) in queue_builds(&queues) {
+    for ((repo, pr), builds) in queue_builds(&queues) {
         let link = i64::try_from(pr)
             .map_err(Error::internal)
-            .and_then(|pr| crate::store::task_links::link_of_pr(&s.db(), key, &repo, pr, None));
-        let link_id = match link {
-            Ok(Some(link_id)) => link_id,
+            .and_then(|pr| queue_link(&s.db(), key, &repo, pr));
+        let link = match link {
+            Ok(Some(link)) => link,
             Ok(None) => continue,
             Err(e) => {
                 tracing::warn!(
@@ -954,6 +954,16 @@ pub async fn record_queue_builds(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now
                 );
                 continue;
             }
+        };
+        // A retarget can leave builds on two bases. Fetch checks only for the recorded base, or for the only build
+        // if the legacy link does not name a base. Atlas itself requires that base to be proven.
+        let selected = match link.base() {
+            Some(base) => builds.get_key_value(base),
+            None if builds.len() == 1 => builds.first_key_value(),
+            None => None,
+        };
+        let Some((&base, &build)) = selected else {
+            continue;
         };
         if !auths.contains_key(&repo) {
             let auth = match repo_auth(&s.db, exec, &s.github, key, &repo).await {
@@ -993,13 +1003,16 @@ pub async fn record_queue_builds(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now
         };
         let reads = candidate_reads(on_github, &build);
         let db = s.db();
-        let recorded = crate::store::task_link_checks::record_trunk(
+        let recorded = record_queue(
             &db,
             key,
-            link_id,
-            TrunkCiKind::Queue,
-            build.candidate,
-            &reads,
+            &link,
+            QueueObservation {
+                base,
+                head: build.head,
+                candidate: build.candidate,
+                checks: &reads,
+            },
             now,
         );
         if let Err(e) = recorded {
@@ -1037,19 +1050,22 @@ fn candidate_reads(mut on_github: Vec<CheckRead>, build: &QueueBuild<'_>) -> Vec
 /// and when the build started.
 #[derive(Debug, Clone, Copy, PartialEq)]
 struct QueueBuild<'a> {
+    head: &'a str,
     candidate: &'a str,
     checks: &'a [EcluseCheck],
     started: Option<f64>,
 }
 
-/// Each pull request's latest queue build across `queues`, keyed by lowercased repository and number: an entry still
-/// in the queue over a finished one of the same pull request, a newer finished one over an older. An entry with no
+type QueueBuilds<'a> = BTreeMap<(String, u64), BTreeMap<&'a str, QueueBuild<'a>>>;
+
+/// Each pull request's latest build per queue, keyed by lowercased repository and PR number, then exact queue base:
+/// an entry still in the queue over a finished one, a newer finished one over an older. An entry with no
 /// build of its own to show records none, so the one recorded before stays: a `queued` one; a `batched` one not
 /// carried by the build in flight (it takes that build when it is); outside stack mode (batch, or a mode this
 /// overlordd does not know) a `passed`, `landed` or `ejected`
 /// one whose own candidate was never pushed (no checks: the batch build behind it decided it); an `unknown` one.
-fn queue_builds(queues: &[EcluseQueue]) -> BTreeMap<(String, u64), QueueBuild<'_>> {
-    let mut latest = BTreeMap::new();
+fn queue_builds(queues: &[EcluseQueue]) -> QueueBuilds<'_> {
+    let mut latest = QueueBuilds::new();
     for q in queues {
         let carrying = q.batch.as_ref().and_then(|b| {
             let building = b.building?;
@@ -1063,7 +1079,10 @@ fn queue_builds(queues: &[EcluseQueue]) -> BTreeMap<(String, u64), QueueBuild<'_
                 EcluseEntryState::Queued | EcluseEntryState::Unknown => None,
                 EcluseEntryState::Batched => carrying
                     .filter(|(carries, _)| carries.contains(&entry.pr))
-                    .map(|(_, build)| build),
+                    .map(|(_, build)| QueueBuild {
+                        head: &entry.head_sha,
+                        ..build
+                    }),
                 EcluseEntryState::Passed | EcluseEntryState::Landed | EcluseEntryState::Ejected
                     if q.mode != EcluseQueueMode::Stack && entry.checks.is_empty() =>
                 {
@@ -1076,7 +1095,10 @@ fn queue_builds(queues: &[EcluseQueue]) -> BTreeMap<(String, u64), QueueBuild<'_
                 | EcluseEntryState::Ejected => own_build(entry),
             };
             if let Some(build) = build {
-                latest.insert((q.repo.to_lowercase(), entry.pr), build);
+                latest
+                    .entry((q.repo.to_lowercase(), entry.pr))
+                    .or_default()
+                    .insert(q.base.as_str(), build);
             }
         }
     }
@@ -1086,6 +1108,7 @@ fn queue_builds(queues: &[EcluseQueue]) -> BTreeMap<(String, u64), QueueBuild<'_
 /// The build of `entry`'s own candidate, when it has one.
 fn own_build(entry: &EcluseEntry) -> Option<QueueBuild<'_>> {
     Some(QueueBuild {
+        head: &entry.head_sha,
         candidate: entry.candidate.as_deref()?,
         checks: &entry.checks,
         started: entry.build_started,
@@ -1174,24 +1197,51 @@ mod tests {
         let build = |pr: u64| {
             builds
                 .get(&("les-sherpas/overlord".to_owned(), pr))
-                .copied()
+                .and_then(|by_base| by_base.get(q.base.as_str()))
+                .map(|b| (b.head, b.candidate, b.checks))
         };
-        assert_eq!(
-            build(1),
-            build(2),
-            "a carried entry is tested by the building one's candidate"
-        );
-        assert_eq!(build(2).unwrap().candidate, "c2");
+        let (carried_head, carried_candidate, carried_checks) = build(1).unwrap();
+        let (building_head, building_candidate, building_checks) = build(2).unwrap();
+        assert_eq!((carried_head, building_head), ("h1", "h2"));
+        assert_eq!((carried_candidate, building_candidate), ("c2", "c2"));
+        assert_eq!(carried_checks, building_checks);
         assert_eq!(
             build(3),
             None,
             "made for the next batch, not yet in a build"
         );
         assert_eq!(build(4), None);
-        let red = build(5).unwrap();
+        let (head, candidate, checks) = build(5).unwrap();
         assert_eq!(
-            (red.candidate, red.checks[0].status),
-            ("c5", EcluseCheckStatus::Failure)
+            (head, candidate, checks[0].status),
+            ("h5", "c5", EcluseCheckStatus::Failure)
+        );
+    }
+
+    #[test]
+    fn retargeted_pull_requests_keep_separate_queue_candidates_for_each_base() {
+        let q = |base, entry| {
+            let mut value = queue(json!({}), vec![entry], Vec::new());
+            value["base"] = json!(base);
+            serde_json::from_value::<EcluseQueue>(value).unwrap()
+        };
+        let observed = [
+            q("main", entry(1, "building", "pending")),
+            q("release", {
+                let mut value = entry(1, "red", "failure");
+                value["candidate"] = json!("c2");
+                value
+            }),
+        ];
+        let mut builds = queue_builds(&observed);
+        let one = builds
+            .remove(&("les-sherpas/overlord".to_owned(), 1))
+            .unwrap();
+        assert_eq!(
+            one.into_iter()
+                .map(|(base, build)| (base, build.candidate))
+                .collect::<Vec<_>>(),
+            [("main", "c1"), ("release", "c2")],
         );
     }
 

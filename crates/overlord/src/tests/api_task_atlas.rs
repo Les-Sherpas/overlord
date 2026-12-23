@@ -40,6 +40,7 @@ const PROSE_CANARY: &str = "HIDDEN_ATLAS_PROSE";
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
 const BRANCH_HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MAIN_HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const QUEUE_CANDIDATE: &str = "cccccccccccccccccccccccccccccccccccccccc";
 const CHECK_CANARY: &str = "Synthetic owner-reader check";
 
 struct World {
@@ -1097,6 +1098,8 @@ fn domain_rows(db: &Db) -> String {
             (SELECT json_group_array(json_array(id, kind, ts, data)) FROM ticket_history),
             (SELECT json_group_array(json_array(card_id, state, terminal_ts)) FROM task_link_wakes),
             (SELECT json_group_array(json_array(id, state, answered_ts, handoff_epoch)) FROM asks),
+            (SELECT json_group_array(json_array(link_id, incarnation, repo, repo_id, pr, slot_no, base, head, candidate))
+               FROM task_link_queue_observations),
             (SELECT count(*) FROM unconfirmed_handoff_wakes))", [], |row| row.get(0),
     ).unwrap()
 }
@@ -1189,13 +1192,56 @@ async fn producer_fixture_preserves_shared_bindings_until_each_clears_and_never_
 
     let branch_reader = owner_check_reader(&w).await;
     let expect_ci = |phase, sha| {
-        json!([{
+        json!({
             "owner_display_id": task(&initial, "a")["display_id"], "link_id": link, "phase": phase, "sha": sha,
-        }])
+        })
     };
-    assert_eq!(first_binding["ci_refs"], expect_ci("branch", BRANCH_HEAD));
-    assert_eq!(second_binding["ci_refs"], expect_ci("branch", BRANCH_HEAD));
+    let branch_refs = json!([expect_ci("branch", BRANCH_HEAD)]);
+    assert_eq!(first_binding["ci_refs"], branch_refs);
+    assert_eq!(second_binding["ci_refs"], branch_refs);
     assert!(!initial.to_string().contains(CHECK_CANARY));
+
+    w.db.conn()
+        .execute(
+            "UPDATE task_links SET base='main' WHERE workspace=?1 AND link_id=?2",
+            (KEY, link),
+        )
+        .unwrap();
+    let queue_link = task_link_checks::queue_link(&w.db, KEY, "atlas-example/imaginary", 42)
+        .unwrap()
+        .unwrap();
+    task_link_checks::record_queue(
+        &w.db,
+        KEY,
+        &queue_link,
+        task_link_checks::QueueObservation {
+            base: "main",
+            head: BRANCH_HEAD,
+            candidate: QUEUE_CANDIDATE,
+            checks: &[check(CheckState::Pending, CHECK_CANARY)],
+        },
+        NOW,
+    )
+    .unwrap();
+    let before_queue_read = domain_rows(&w.db);
+    let queue_while_waiting = w.snapshot(KEY).await;
+    assert_eq!(domain_rows(&w.db), before_queue_read);
+    assert_eq!(
+        queue_while_waiting["topology_revision"],
+        initial["topology_revision"]
+    );
+    let queue_refs = json!([
+        expect_ci("branch", BRANCH_HEAD),
+        expect_ci("queue", QUEUE_CANDIDATE),
+    ]);
+    for binding in [first, second] {
+        assert_eq!(
+            binding_for(&queue_while_waiting, binding).1["ci_refs"],
+            queue_refs
+        );
+    }
+    assert!(!queue_while_waiting.to_string().contains(CHECK_CANARY));
+    let queue_reader = owner_check_reader(&w).await;
 
     assert_eq!(w.db.conn().execute(
         "UPDATE task_links SET state='merged', merge_sha=?1 WHERE workspace=?2 AND link_id=?3",
@@ -1220,7 +1266,10 @@ async fn producer_fixture_preserves_shared_bindings_until_each_clears_and_never_
     assert_eq!(targets(&main_while_waiting, shared), BTreeSet::from([a, b]));
     assert_eq!(
         binding_for(&main_while_waiting, first).1["ci_refs"],
-        expect_ci("main", MAIN_HEAD)
+        json!([
+            expect_ci("main", MAIN_HEAD),
+            expect_ci("queue", QUEUE_CANDIDATE),
+        ])
     );
     assert!(!main_while_waiting.to_string().contains(CHECK_CANARY));
 
@@ -1295,6 +1344,7 @@ async fn producer_fixture_preserves_shared_bindings_until_each_clears_and_never_
         "shared": initial, "one_remaining": one_remaining, "both_cleared": both_cleared,
         "owner_only": owner_only, "chain": chain, "partial": partial, "over_limit": over_limit.json(),
         "main_while_waiting": main_while_waiting, "branch_reader": branch_reader, "main_reader": main_reader,
+        "queue_while_waiting": queue_while_waiting, "queue_reader": queue_reader,
     });
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../packages/api/src/testing/fixtures/task-atlas.json");

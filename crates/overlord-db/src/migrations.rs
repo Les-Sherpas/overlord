@@ -1691,6 +1691,8 @@ END;",
     },
     // 153: a send that may have started can invalidate a watchdog sample of its destination, not a successor's.
     &wait_wake_observations,
+    // 154: a Queue sample starts unproven until a fenced collector writes it; any other Queue write invalidates it.
+    &|c: &Connection| c.execute_batch(QUEUE_CHECK_OBSERVATIONS),
 ];
 
 fn wait_wake_observations(c: &Connection) -> rusqlite::Result<()> {
@@ -2349,6 +2351,40 @@ const TRUNK_CHECKS: &str = "
         finished REAL,
         PRIMARY KEY (workspace, link_id, kind, name)
     );";
+
+/// Step 154: Queue provenance is independent of the legacy check rows, which are not evidence of a candidate build.
+const QUEUE_CHECK_OBSERVATIONS: &str = "
+    CREATE TABLE task_link_queue_observations (
+        workspace TEXT NOT NULL,
+        link_id INTEGER PRIMARY KEY REFERENCES task_links(link_id) ON DELETE CASCADE,
+        incarnation INTEGER NOT NULL REFERENCES ticket_assignments(incarnation) ON DELETE CASCADE,
+        repo TEXT NOT NULL,
+        repo_id INTEGER,
+        pr INTEGER NOT NULL,
+        slot_no INTEGER,
+        base TEXT NOT NULL,
+        head TEXT NOT NULL,
+        candidate TEXT NOT NULL
+    );
+    CREATE INDEX task_link_queue_by_incarnation ON task_link_queue_observations(incarnation);
+    CREATE TRIGGER task_link_queue_invalidate_insert AFTER INSERT ON task_link_trunk_checks
+      WHEN NEW.kind = 'queue' BEGIN
+        DELETE FROM task_link_queue_observations WHERE workspace = NEW.workspace AND link_id = NEW.link_id;
+    END;
+    CREATE TRIGGER task_link_queue_invalidate_update
+      AFTER UPDATE OF workspace, link_id, kind, sha, name, state, url, since, queued, started, finished
+      ON task_link_trunk_checks WHEN OLD.kind = 'queue' OR NEW.kind = 'queue' BEGIN
+        DELETE FROM task_link_queue_observations
+          WHERE OLD.kind = 'queue' AND workspace = OLD.workspace AND link_id = OLD.link_id;
+        DELETE FROM task_link_queue_observations
+          WHERE NEW.kind = 'queue' AND workspace = NEW.workspace AND link_id = NEW.link_id
+            AND (OLD.kind <> 'queue' OR OLD.workspace <> NEW.workspace OR OLD.link_id <> NEW.link_id);
+    END;
+    CREATE TRIGGER task_link_queue_invalidate_delete AFTER DELETE ON task_link_trunk_checks
+      WHEN OLD.kind = 'queue' BEGIN
+        DELETE FROM task_link_queue_observations WHERE workspace = OLD.workspace AND link_id = OLD.link_id;
+    END;
+    CREATE INDEX subjects_open_by_slug ON subjects(workspace, slug) WHERE closed_ts IS NULL;";
 
 /// Step 120: the status keys out of every stored watcher state and history point that holds one.
 const DROP_WATCHER_STATUS: &str = "

@@ -187,7 +187,8 @@ impl<'a> Projection<'a> {
         let mut stmt = db.conn().prepare(
             "SELECT s.slug,s.id,s.title,s.project,s.session,s.pending_brief IS NOT NULL,
                     a.incarnation,a.epoch,s.created_ts
-               FROM subjects s LEFT JOIN ticket_assignments a ON a.workspace=s.workspace AND a.slug=s.slug
+               FROM subjects s INDEXED BY subjects_open_by_slug
+               LEFT JOIN ticket_assignments a ON a.workspace=s.workspace AND a.slug=s.slug
               WHERE s.workspace=?1 AND s.closed_ts IS NULL ORDER BY s.slug",
         )?;
         let mut rows = stmt.query([self.workspace])?;

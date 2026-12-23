@@ -22358,7 +22358,8 @@
         "type": "string",
         "enum": [
           "branch",
-          "main"
+          "main",
+          "queue"
         ]
       },
       "AtlasCiRef": {

@@ -7,6 +7,7 @@ type Snapshot = Extract<AtlasResponse, { kind: "snapshot" }>;
 
 type Sample = { kind: "response"; body: unknown } | { kind: "transport_unavailable" };
 type Binding = Snapshot["relationships"][number]["bindings"][number];
+type CiPhase = NonNullable<Binding["ci_refs"]>[number]["phase"];
 type OwnerReader = {
   workspace: string;
   id: string;
@@ -41,9 +42,9 @@ function snapshot(body: unknown): Snapshot {
   return parsed as Snapshot;
 }
 
-function checksOf(workspace: string, binding: Binding, sample: OwnerReader) {
+function checksOf(workspace: string, binding: Binding, phase: CiPhase, sample: OwnerReader) {
   const owner = binding.provenance?.owner;
-  const ref = binding.ci_refs?.[0];
+  const ref = binding.ci_refs?.find((one) => one.phase === phase);
   if (
     !ref ||
     owner?.kind !== "task" ||
@@ -131,9 +132,9 @@ describe("generated Dependency Atlas contract", () => {
     const mainSnapshot = snapshot(fixture.main_while_waiting);
     const mainRef = sharedMerge(mainSnapshot);
     expect(branchRef.ci_refs?.map((ref) => ref.phase)).toEqual(["branch"]);
-    expect(mainRef.ci_refs?.map((ref) => ref.phase)).toEqual(["main"]);
-    const branch = checksOf(branchSnapshot.workspace, branchRef, fixture.branch_reader);
-    const main = checksOf(mainSnapshot.workspace, mainRef, fixture.main_reader);
+    expect(mainRef.ci_refs?.map((ref) => ref.phase)).toEqual(["main", "queue"]);
+    const branch = checksOf(branchSnapshot.workspace, branchRef, "branch", fixture.branch_reader);
+    const main = checksOf(mainSnapshot.workspace, mainRef, "main", fixture.main_reader);
     expect(branch).toMatchObject({ pass: 4, pending: 3 });
     expect(main).toMatchObject({ pass: 0, pending: 1 });
     expect(branch?.runs.find((r) => r.state === "running")?.usual).toBeNull();
@@ -141,18 +142,48 @@ describe("generated Dependency Atlas contract", () => {
 
     const stale = structuredClone(fixture.branch_reader);
     for (const link of stale.links) link.checks.head = "cccccccccccccccccccccccccccccccccccccccc";
-    expect(checksOf(branchSnapshot.workspace, branchRef, stale)).toBeUndefined();
-    expect(checksOf(mainSnapshot.workspace, mainRef, fixture.branch_reader)).toBeUndefined();
+    expect(checksOf(branchSnapshot.workspace, branchRef, "branch", stale)).toBeUndefined();
     expect(
-      checksOf(branchSnapshot.workspace, branchRef, {
+      checksOf(mainSnapshot.workspace, mainRef, "main", fixture.branch_reader),
+    ).toBeUndefined();
+    expect(
+      checksOf(branchSnapshot.workspace, branchRef, "branch", {
         ...fixture.branch_reader,
         id: "T-synthetic-other",
       }),
     ).toBeUndefined();
     expect(
-      checksOf(branchSnapshot.workspace, branchRef, {
+      checksOf(branchSnapshot.workspace, branchRef, "branch", {
         ...fixture.branch_reader,
         workspace: "/synthetic/other",
+      }),
+    ).toBeUndefined();
+  });
+
+  it("opens Queue checks only when the current owner reader agrees on the candidate and check head", () => {
+    const current = snapshot(fixture.queue_while_waiting);
+    const binding = sharedMerge(current);
+    expect(binding.ci_refs?.map((ref) => ref.phase)).toEqual(["branch", "queue"]);
+    expect(checksOf(current.workspace, binding, "queue", fixture.queue_reader)).toMatchObject({
+      pass: 0,
+      pending: 1,
+    });
+    const wrongSha = "dddddddddddddddddddddddddddddddddddddddd";
+    const reader = structuredClone(fixture.queue_reader);
+    const candidate = reader.links
+      .flatMap((link) => link.trunk)
+      .find((one) => one.kind === "queue");
+    if (!candidate) throw new Error("Missing invented Queue candidate");
+    const sha = candidate.sha;
+    candidate.sha = wrongSha;
+    expect(checksOf(current.workspace, binding, "queue", reader)).toBeUndefined();
+    candidate.sha = sha;
+    candidate.checks.head = wrongSha;
+    expect(checksOf(current.workspace, binding, "queue", reader)).toBeUndefined();
+    expect(
+      checksOf(current.workspace, binding, "queue", {
+        ...fixture.queue_reader,
+        id: "T-synthetic-other",
       }),
     ).toBeUndefined();
   });

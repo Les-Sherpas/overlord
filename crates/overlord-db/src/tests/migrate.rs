@@ -6439,3 +6439,143 @@ fn step_153_tracks_recorded_route_changes_and_does_not_mark_legacy_wakes_admitte
     .unwrap();
     assert!(route() > moved);
 }
+
+fn queue_check_links() -> Connection {
+    let c = two_tickets(153);
+    c.execute_batch(
+        "INSERT INTO task_links (link_id, workspace, slug, repo, pr, base, state, head, how, seen_ts)
+         VALUES (1, '/w', 'a', 'owner/repo', 10, 'main', 'open', 'head-a', 'manual', 0),
+                (2, '/w', 'b', 'owner/repo', 11, 'main', 'open', 'head-b', 'manual', 0);
+         INSERT INTO task_link_trunk_checks (workspace, link_id, kind, sha, name, state, since)
+         VALUES ('/w', 1, 'queue', 'candidate', 'build', 'fail', 1),
+                ('/w', 2, 'queue', 'candidate', 'lint', 'fail', 1);",
+    )
+    .unwrap();
+    c
+}
+
+#[test]
+fn step_154_keeps_legacy_queue_checks_without_provenance() {
+    let c = queue_check_links();
+    migrate(&c, &MIGRATIONS[..154]).unwrap();
+
+    assert_eq!(
+        rows_of(
+            &c,
+            "SELECT name || ':' || sha || ':' || state FROM task_link_trunk_checks
+              WHERE kind = 'queue' ORDER BY link_id",
+        ),
+        ["build:candidate:fail", "lint:candidate:fail"],
+    );
+    assert_eq!(
+        count(&c, "SELECT count(*) FROM task_link_queue_observations"),
+        0,
+    );
+}
+
+#[test]
+fn step_154_invalidates_queue_provenance_on_legacy_writes() {
+    let c = queue_check_links();
+    migrate(&c, &MIGRATIONS[..154]).unwrap();
+
+    let prove = |link_id: i64| {
+        c.execute(
+            "INSERT INTO task_link_queue_observations (workspace, link_id, incarnation, repo, repo_id, pr, base, head, candidate)
+             SELECT l.workspace, l.link_id, a.incarnation, l.repo, l.repo_id, l.pr, l.base, l.head, 'candidate'
+               FROM task_links l JOIN ticket_assignments a USING (workspace, slug) WHERE l.link_id = ?1",
+            [link_id],
+        )
+        .unwrap();
+    };
+    let proven = || {
+        rows_of(
+            &c,
+            "SELECT CAST(link_id AS TEXT) FROM task_link_queue_observations ORDER BY link_id",
+        )
+    };
+    // The existing writer's UPSERT can insert a row or overwrite a same-name result, including with unchanged data.
+    let write = |kind: &str, name: &str| {
+        c.execute(
+            "INSERT INTO task_link_trunk_checks
+                (workspace, link_id, kind, sha, name, state, url, since, queued, started, finished)
+             VALUES ('/w', 1, ?1, 'candidate', ?2, 'fail', '', 1, 0, NULL, NULL)
+             ON CONFLICT (workspace, link_id, kind, name) DO UPDATE SET
+               url=excluded.url,
+               since=CASE WHEN task_link_trunk_checks.state=excluded.state THEN task_link_trunk_checks.since
+                          ELSE excluded.since END,
+               step=CASE WHEN task_link_trunk_checks.state=excluded.state THEN task_link_trunk_checks.step
+                         ELSE NULL END,
+               state=excluded.state,
+               queued=excluded.queued,
+               started=excluded.started,
+               finished=excluded.finished",
+            [kind, name],
+        )
+        .unwrap();
+    };
+
+    prove(1);
+    prove(2);
+    write("main", "build");
+    write("main", "build");
+    c.execute_batch(
+        "DELETE FROM task_link_trunk_checks WHERE workspace='/w' AND link_id=1 AND kind='main';
+         UPDATE task_link_trunk_checks SET step='compile'
+          WHERE workspace='/w' AND link_id=1 AND kind='queue' AND sha='candidate' AND name='build' AND state='fail';",
+    )
+    .unwrap();
+    assert_eq!(proven(), ["1", "2"], "main writes and step-only edits");
+
+    write("queue", "build");
+    assert_eq!(proven(), ["2"], "same-candidate, same-value queue UPSERT");
+
+    prove(1);
+    write("queue", "test");
+    assert_eq!(proven(), ["2"], "inserting another check on the candidate");
+
+    prove(1);
+    c.execute_batch(
+        "DELETE FROM task_link_trunk_checks WHERE workspace='/w' AND link_id=1 AND kind='queue' AND name='test';",
+    )
+    .unwrap();
+    assert_eq!(proven(), ["2"], "deleting one of the candidate's checks");
+
+    prove(1);
+    c.execute_batch(
+        "UPDATE task_link_trunk_checks SET link_id=2 WHERE workspace='/w' AND link_id=1 AND kind='queue' AND name='build';",
+    )
+    .unwrap();
+    assert!(proven().is_empty(), "both sides of a moved queue check");
+}
+
+#[test]
+fn step_154_uses_the_partial_index_to_stream_open_tasks() {
+    let c = two_tickets(153);
+    c.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM n WHERE i<200)
+         INSERT INTO subjects (workspace, slug, created_ts, closed_ts)
+         SELECT '/w', 'closed-' || i, 0, 1 FROM n;",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..154]).unwrap();
+    c.execute_batch("ANALYZE").unwrap();
+
+    let plan = c
+        .prepare(
+            "EXPLAIN QUERY PLAN
+             SELECT s.slug,s.id,s.title,s.project,s.session,s.pending_brief IS NOT NULL,
+                    a.incarnation,a.epoch,s.created_ts
+               FROM subjects s LEFT JOIN ticket_assignments a ON a.workspace=s.workspace AND a.slug=s.slug
+              WHERE s.workspace=?1 AND s.closed_ts IS NULL ORDER BY s.slug",
+        )
+        .unwrap()
+        .query_map(["/w"], |r| r.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert!(
+        plan.iter().any(|d| d.contains("subjects_open_by_slug")),
+        "{plan:?}",
+    );
+    assert!(!plan.iter().any(|d| d.contains("TEMP B-TREE")), "{plan:?}");
+}
