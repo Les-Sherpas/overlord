@@ -81,7 +81,7 @@ fn read_views(
                 .map(|n| {
                     scope.spawn(move || {
                         let view = gh_rest::pull(exec, auth, repo, *n, now)?
-                            .map(|pr| gh_rest::view(exec, auth, repo, pr, now))
+                            .map(|pr| gh_rest::view(exec, auth, repo, *n, pr, now))
                             .transpose()?;
                         Ok((*n, view))
                     })
@@ -134,10 +134,7 @@ pub fn read_repo_prs(
     }
     for branch in ask.newest_on {
         let newest = match gh_rest::newest_on(exec, auth, repo, branch, now)? {
-            Some(pr) => {
-                let number = pr.number;
-                Some((number, gh_rest::view(exec, auth, repo, pr, now)?))
-            }
+            Some((number, pr)) => Some((number, gh_rest::view(exec, auth, repo, number, pr, now)?)),
             None => None,
         };
         read.newest.insert(branch.clone(), newest);

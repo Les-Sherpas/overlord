@@ -44,7 +44,10 @@ impl Suite {
             assert_eq!(self.update(slot, &["--ready"]).code, 0);
         }
         self.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10, #11\n");
-        let train_slot = self.order("fix-two", &[]).slot();
+        lock(&self.gh.views)
+            .get_mut(&format!("{STORED}#20"))
+            .unwrap()["headRefName"] = json!("train/fix-two");
+        let train_slot = self.order("fix-two", &["--branch", "train/fix-two"]).slot();
         let adopted = self.attach(train_slot, 20);
         assert_eq!(adopted.code, 0, "{}{}", adopted.out, adopted.err);
         train_slot
@@ -359,7 +362,7 @@ fn train_declaration_rolls_back_if_an_ordered_or_preparing_carriage_is_held() {
         let db = s.db();
         let new = crate::merge::train::NewTrain {
             repo: REPO,
-            repo_id: None,
+            repo_id: s.gh.repo(REPO).unwrap()["id"].as_i64().unwrap(),
             base: "main",
             driver: ANN,
             branch: None,
@@ -514,6 +517,28 @@ fn a_held_drop_during_assembly_retires_its_output_even_without_carries_prose() {
         "{}",
         refused.out
     );
+    s.pr_body(REPO, 22, "OPEN", "main", HEAD3, "Ticket: fix-one\n");
+    let base_id = s.gh.repo(REPO).unwrap()["id"].as_i64().unwrap();
+    let fork = s.order("fix-one", &["--branch", "feat/fork"]).slot();
+    {
+        let mut views = lock(&s.gh.views);
+        let view = views.get_mut(&format!("{STORED}#22")).unwrap();
+        view["headRefName"] = json!("train/fix-two");
+        view["headRepositoryId"] = json!(null);
+    }
+    assert!(
+        s.attach(fork, 22)
+            .error()
+            .contains("did not prove the source")
+    );
+    lock(&s.gh.views).get_mut(&format!("{STORED}#22")).unwrap()["headRepositoryId"] =
+        json!(base_id + 1);
+    assert_eq!(
+        s.attach(fork, 22).code,
+        0,
+        "a fork's distinct branch is not retired"
+    );
+    assert_eq!(s.update(fork, &["--ready"]).code, 0);
     assert_eq!(s.slot(1).hold.as_deref(), Some("wait for approval"));
     assert_eq!(s.update(2, &["--ready"]).code, 0);
     assert_eq!(s.call(2).code, 0);
@@ -525,6 +550,133 @@ fn a_held_drop_during_assembly_retires_its_output_even_without_carries_prose() {
         s.attach(other, 21).code,
         0,
         "another ticket's branch was not retired"
+    );
+}
+
+#[test]
+fn a_legacy_declaration_retires_its_unique_proven_pending_output_before_reattach() {
+    let s = Suite::new();
+    let id = s.declared_from_ordered_slots();
+    let output = s.order("fix-two", &["--branch", "train/fix-two"]).slot();
+    let repo_id = s.gh.repo(REPO).unwrap()["id"].as_i64().unwrap();
+    let db = s.db();
+    db.conn()
+        .execute(
+            "DELETE FROM merge_event WHERE workspace=?1 AND slot_no=-?2",
+            rusqlite::params![KEY, id],
+        )
+        .unwrap();
+    db.conn()
+        .execute(
+            "UPDATE task_links SET repo_id=?1 WHERE workspace=?2 AND slot_no=?3",
+            rusqlite::params![repo_id, KEY, output],
+        )
+        .unwrap();
+    assert_eq!(s.update(1, &["--hold=true", "--reason", "wait"]).code, 0);
+    let response = s.train(
+        Some(ANN),
+        "drop",
+        &[
+            "--id",
+            &id.to_string(),
+            "--carried",
+            "1",
+            "--note",
+            "keep it out",
+        ],
+    );
+    assert_eq!(response.code, 0, "{}", response.out);
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Ticket: fix-two\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
+    assert!(
+        s.attach(output, 20)
+            .error()
+            .contains("train ended after a held carriage left")
+    );
+}
+
+#[test]
+fn an_attach_cannot_claim_a_reserved_output_on_a_stale_holder_read() {
+    let s = Suite::new();
+    let id = s.declared_from_ordered_slots();
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Ticket: fix-two\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
+    let output = s.order("fix-two", &["--branch", "train/fix-two"]).slot();
+    let db = s.db();
+    s.gh.after_pr_read(REPO, 20, move || {
+        db.conn()
+            .execute(
+                "UPDATE merge_slot SET session='Bob' WHERE workspace=?1 AND slot_no=?2",
+                rusqlite::params![KEY, output],
+            )
+            .unwrap();
+    });
+    let refused = s.attach(output, 20);
+    assert!(refused.error().contains("changed while attaching"));
+    assert!(s.slot(output).pr.is_none());
+    assert_eq!(
+        train_of_id(&s.db(), KEY, id).unwrap().unwrap().state,
+        TrainState::Assembling
+    );
+}
+
+#[test]
+fn carries_cannot_transfer_another_lanes_reserved_output() {
+    let s = Suite::new();
+    let first = s.declared_from_ordered_slots();
+    let carried = s.order("fix-one", &["--base", "release"]).slot();
+    let carriers = carried.to_string();
+    let declare = |branch| {
+        s.train(
+            Some(ANN),
+            "declare",
+            &[
+                "--repo", REPO, "--base", "release", "--branch", branch, "--slots", &carriers,
+            ],
+        )
+    };
+    assert!(
+        declare("train/fix-two")
+            .error()
+            .contains("already belongs to an open train")
+    );
+    assert!(
+        crate::merge::train::carrying_slot(&s.db(), KEY, carried)
+            .unwrap()
+            .is_none()
+    );
+    let second = declare("train/release");
+    assert_eq!(second.code, 0, "{}", second.out);
+    let second = second.json()["id"].as_i64().unwrap();
+    let candidate = s
+        .order(
+            "fix-two",
+            &["--base", "release", "--branch", "feat/release"],
+        )
+        .slot();
+    s.pr_body(REPO, 20, "OPEN", "release", HEAD20, "Carries #10\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
+    assert!(
+        s.attach(candidate, 20)
+            .error()
+            .contains("reserved by another train")
+    );
+    assert!(s.slot(candidate).pr.is_none());
+    s.pr_body(REPO, 20, "OPEN", "release", HEAD20, "Ticket: fix-two\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/release");
+    let attached = s.attach(candidate, 20);
+    assert_eq!(attached.code, 0, "{}", attached.out);
+    assert_eq!(
+        train_of_id(&s.db(), KEY, first).unwrap().unwrap().state,
+        TrainState::Assembling
+    );
+    assert_eq!(
+        train_of_id(&s.db(), KEY, second).unwrap().unwrap().state,
+        TrainState::Live
     );
 }
 
@@ -661,6 +813,10 @@ fn a_live_train_matches_renamed_repo_and_branch_aliases_even_with_no_local_slot(
              VALUES (?1,'alias',?2,?3,'open',?4,'merge-slot',?3,?5,?6)",
             rusqlite::params![key, renamed, pr, branch, T0, repo_id],
         ).unwrap();
+        let alias = crate::merge::slots::slot_of_no(&db, key, pr)
+            .unwrap()
+            .unwrap();
+        crate::merge::train::record_source_in(&db, &alias, Some(repo_id), branch, T0).unwrap();
     }
     db.conn()
         .execute("UPDATE merge_train SET slot_no=NULL WHERE id=?1", [id])
@@ -781,6 +937,8 @@ fn a_held_declaration_cannot_adopt_an_already_dispatched_pr() {
     )
     .unwrap();
     s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10, #11\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
     let refused = s.attach(own, 20);
     assert!(
         refused
@@ -839,7 +997,7 @@ fn a_train_never_carries_a_slot_of_another_repository() {
         KEY,
         &crate::merge::train::NewTrain {
             repo: REPO,
-            repo_id: None,
+            repo_id: s.gh.repo(REPO).unwrap()["id"].as_i64().unwrap(),
             base: "main",
             driver: ANN,
             branch: None,
@@ -1068,6 +1226,8 @@ fn a_train_s_own_slot_never_waits_on_the_slots_it_carries_and_is_called_once_rea
     let declared = train_of_id(&db, KEY, id).unwrap().unwrap();
     let members = active_members(&db, KEY).unwrap();
     s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10, #11, #999\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
     let refused = s.attach(train_slot, 20);
     assert_eq!(refused.code, 1, "{}", refused.out);
     assert!(
@@ -1084,6 +1244,8 @@ fn a_train_s_own_slot_never_waits_on_the_slots_it_carries_and_is_called_once_rea
     );
 
     s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10, #11\n");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#20")).unwrap()["headRefName"] =
+        json!("train/fix-two");
     assert_eq!(s.attach(train_slot, 20).code, 0);
     assert_eq!(s.slot(train_slot).depends, Vec::<i64>::new());
     assert_eq!(

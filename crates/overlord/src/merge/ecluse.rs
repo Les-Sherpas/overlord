@@ -476,12 +476,9 @@ pub async fn label(
         );
         return Ok(());
     }
-    if gates(s, exec, slot, pr, &lane.admission_checks, now)
-        .await?
-        .is_none()
-    {
+    let Some(read) = gates(s, exec, slot, pr, &lane.admission_checks, now).await? else {
         return Ok(());
-    }
+    };
     let auth = match label_auth(&s.github, &slot.repo).await? {
         Ok(auth) => auth,
         Err(why) => return refuse(s, slot, &why, now).await,
@@ -493,6 +490,28 @@ pub async fn label(
         db.tx(|_| {
             if !still_ready(&db, slot)? || label_on_pr(&db, slot)? {
                 return Ok::<_, Error>(None);
+            }
+            let view = &read.view;
+            if view.base != slot.base {
+                super::train::pause_in(
+                    &db,
+                    slot,
+                    "GitHub's base branch changed; attach the pull request again",
+                    now,
+                )?;
+                return Ok(None);
+            }
+            if let Some(reason) = super::train::dispatch_blocker(
+                &db,
+                slot,
+                view.number,
+                view.base_repo_id,
+                view.head_repo_id,
+                &view.branch,
+                now,
+            )? {
+                super::train::pause_in(&db, slot, &reason, now)?;
+                return Ok(None);
             }
             event(&db, key, slot.slot_no, now, LABEL_REQUESTED, &detail)?;
             let identity = admission_identity(&db, slot, pr)?;

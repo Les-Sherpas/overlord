@@ -1750,7 +1750,7 @@ async fn train_declare(mut ctx: Ctx) -> Result<Output, Error> {
         &k.key,
         &NewTrain {
             repo: &repo,
-            repo_id: Some(facts.id),
+            repo_id: facts.id,
             base: &base,
             driver: &driver,
             branch: branch.as_deref(),

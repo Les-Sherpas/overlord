@@ -1104,7 +1104,21 @@ async fn hold_and_handoff_fence_the_same_train_pr_across_workspaces() {
     super::auto_ready::open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
     round(&fx, T0 + 2.0).await;
     assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
-    assert_eq!(added_labels(&fx), Vec::<String>::new());
+    let writes: Vec<_> = fx
+        .exec
+        .calls("/issues/5/labels")
+        .into_iter()
+        .filter_map(|call| {
+            if call.contains("-X DELETE") {
+                Some("withdraw alias")
+            } else if call.contains("-X POST") {
+                Some("admit owner")
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(writes, ["withdraw alias", "admit owner"]);
 }
 
 #[tokio::test]

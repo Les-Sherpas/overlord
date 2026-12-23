@@ -674,6 +674,7 @@ pub fn cancel(
 ) -> Result<Slot, Error> {
     db.atomically(|| {
         let s = live_or_refused(db, key, slot_no)?;
+        crate::merge::train::preserve_legacy_before_cancel_in(db, &s, now)?;
         let out = set_state(db, &s, SlotState::Cancelled, note, now)?;
         event(
             db,
@@ -683,9 +684,9 @@ pub fn cancel(
             event_kind::CANCELLED,
             s.head_sha.as_str(),
         )?;
-        crate::store::task_links::drop_pending(db, key, slot_no)?;
         crate::merge::train::leave_train_in(db, key, slot_no, now)?;
         crate::merge::train::dissolve_in(db, key, &out, "its slot was cancelled", now)?;
+        crate::store::task_links::drop_pending(db, key, slot_no)?;
         Ok(out)
     })
 }

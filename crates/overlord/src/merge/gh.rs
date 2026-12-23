@@ -17,10 +17,15 @@ use crate::store::stored::stored_text;
 use super::policy::MergeMethod;
 use crate::github_app::daemon::GhAuth;
 
-/// A pull request as `gh pr view` reports it: its state, title, body, base and head and head branch, its merge commit
-/// once merged, the files it changes, and the checks on its head that gate a call.
+/// A pull request's identity, state, title, body, base and head, merge commit once merged, files, and head checks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PrView {
+    /// The PR number in GitHub's payload, not the number used to fetch it.
+    pub number: Option<i64>,
+    /// The destination repository's GitHub ID, when reported.
+    pub base_repo_id: Option<i64>,
+    /// The source repository's GitHub ID, when reported; never inferred from the destination.
+    pub head_repo_id: Option<i64>,
     pub state: PrState,
     /// Its title: the squash merge's subject (`overlord_core::conventional`).
     pub title: String,
@@ -124,7 +129,7 @@ pub fn read_pr(exec: &dyn Exec, repo: &str, pr: u64, auth: &GhAuth) -> Result<Pr
     let found = super::gh_rest::pull(exec, auth, repo, number, now)?.ok_or_else(|| {
         Error::internal(format!("{repo}#{pr}: GitHub knows no such pull request"))
     })?;
-    super::gh_rest::view(exec, auth, repo, found, now)
+    super::gh_rest::view(exec, auth, repo, number, found, now)
 }
 
 /// Close `repo#pr` with `comment`, as `account` (`None`: the active one): what a carried pull request gets once its
@@ -412,6 +417,9 @@ pub fn repo_name_of_id(exec: &dyn Exec, id: i64, auth: &GhAuth) -> Result<Option
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LandView {
     pub state: PrState,
+    pub number: Option<i64>,
+    pub base_repo_id: Option<i64>,
+    pub head_repo_id: Option<i64>,
     pub head: String,
     pub base: String,
     /// The pull request's head branch: the one branch a renumber may push to.
@@ -446,6 +454,9 @@ pub(crate) fn read_land_view(
     };
     Ok(LandView {
         state: found.pr_state(),
+        number: found.number,
+        base_repo_id: found.base.repository_id(),
+        head_repo_id: found.head.repository_id(),
         is_draft: found.draft,
         mergeable: mergeable.to_owned(),
         merge_state_status: found
@@ -969,6 +980,9 @@ mod tests {
             )
             .unwrap(),
             PrView {
+                number: Some(7),
+                base_repo_id: None,
+                head_repo_id: None,
                 state: PrState::Merged,
                 title: "fix(dock): one tab per item".to_owned(),
                 body: "Ticket: dock-tabs".to_owned(),

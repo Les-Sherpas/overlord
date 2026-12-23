@@ -25,8 +25,9 @@ mod views;
 pub use carried::*;
 pub use carries::*;
 pub(crate) use holds::{
-    declared_branch, declared_output, hold_blocker, member_held_in, pause_in,
-    record_land_dispatch_in, refuse_retired_attachment,
+    bind_attached_output_in, declared_branch, dispatch_blocker, hold_blocker, member_held_in,
+    pause_in, preserve_legacy_before_cancel_in, preserve_legacy_output_in, record_land_dispatch_in,
+    record_source_in, refuse_replacing_reserved_pending,
 };
 pub use lifecycle::*;
 pub use rows::*;

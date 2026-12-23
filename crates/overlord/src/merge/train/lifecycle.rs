@@ -25,7 +25,15 @@ pub fn ensure_train_of_slot(db: &Db, key: &str, slot: &Slot, now: f64) -> Result
     super::carried::refuse_carried_train(db, key, slot.slot_no)?;
     // The slot's own train, else the train of its pull request: a pull request that comes back on a new slot (the
     // old one cancelled, or closed and reopened) is the same train, and `merge_train_pr` allows one row per pull request.
-    if let Some(row) = train_matching_slot(db, key, slot)? {
+    let existing = train_matching_slot(db, key, slot)?;
+    super::holds::refuse_foreign_output(db, existing.as_ref(), slot)?;
+    if let Some(row) = existing {
+        if row.state == TrainState::Merged {
+            return Err(Error::refused(
+                "this train already merged and cannot be reopened",
+            ));
+        }
+        super::holds::bind_train_source_in(db, &row, slot, now)?;
         // A cancelled or closed train attached again is the same pull request's train again.
         if row.state == TrainState::Ended || row.slot_no != Some(slot.slot_no) {
             let state = if row.state == TrainState::Ended {
@@ -59,12 +67,14 @@ pub fn ensure_train_of_slot(db: &Db, key: &str, slot: &Slot, now: f64) -> Result
         params![key, slot.repo, slot.base, slot.session, slot.pr, slot.slot_no, now],
     )?;
     let id = db.conn().last_insert_rowid();
-    train_of_id(db, key, id)?.ok_or_else(|| {
+    let row = train_of_id(db, key, id)?.ok_or_else(|| {
         Error::internal(format!(
             "slot {}: the train just written is gone",
             slot.label()
         ))
-    })
+    })?;
+    super::holds::bind_train_source_in(db, &row, slot, now)?;
+    Ok(row)
 }
 
 /// The row of this slot or its PR, without creating, reopening or repointing the train.
@@ -86,70 +96,35 @@ pub fn train_slot(db: &Db, key: &str, t: &Train) -> Result<Option<Slot>, Error> 
     }
 }
 
-/// The session that owns the slot of `repo#pr` attached the pull request: the train it had declared on that base
-/// adopts it and becomes `live`. True when a declared train was adopted. Runs inside the caller's transaction.
-#[allow(
-    clippy::too_many_arguments,
-    reason = "the base, the driver and the slot that adopt the declared train"
-)]
-pub fn attach_in(
+/// Adopt the declared output already authorized by the shared branch/PR resolver; membership and lane stay intact.
+pub(super) fn adopt_output_in(
     db: &Db,
-    key: &str,
-    repo: &str,
-    base: &str,
-    session: &str,
-    slot_no: i64,
-    pr: i64,
+    declared: &Train,
+    slot: &Slot,
     now: f64,
-) -> Result<bool, Error> {
-    super::carried::refuse_carried_train(db, key, slot_no)?;
-    let declared = assembling_of(db, key, repo, base, session)?;
-    let adopted = db.conn().execute(
-        &format!(
-            "UPDATE merge_train SET state='{live}', train_pr=?1, slot_no=?2, updated_ts=?3
-             WHERE workspace=?4 AND repo=lower(?5) AND base=?6 AND driver=?7 AND state='{assembling}'",
-            live = TrainState::Live.as_str(),
-            assembling = TrainState::Assembling.as_str(),
-        ),
-        params![pr, slot_no, now, key, repo, base, session],
+) -> Result<(), Error> {
+    super::carried::refuse_carried_train(db, &slot.workspace, slot.slot_no)?;
+    db.conn().execute(
+        "UPDATE merge_train SET state='live', train_pr=?1, slot_no=?2, updated_ts=?3 WHERE id=?4",
+        params![slot.pr, slot.slot_no, now, declared.id],
     )?;
-    if let Some(declared) = declared.filter(|_| adopted > 0) {
-        let carried: Vec<i64> = members_of_train(db, key, declared.id)?
-            .iter()
-            .map(|m| m.slot_no)
-            .collect();
-        drop_carried_depends(db, key, slot_no, &carried, now)?;
-        if let Some(attached) = slot_of_no(db, key, slot_no)?
-            && super::hold_blocker(db, &attached)?.is_some()
-            && super::holds::land_dispatched(db, &attached)?
-        {
-            return Err(Error::refused(format!(
-                "{} already entered a landing lane: the held declaration needs a new pull request",
-                attached.name()
-            )));
-        }
-        return Ok(true);
+    let carried: Vec<i64> = members_of_train(db, &slot.workspace, declared.id)?
+        .iter()
+        .map(|m| m.slot_no)
+        .collect();
+    drop_carried_depends(db, &slot.workspace, slot.slot_no, &carried, now)?;
+    if super::hold_blocker(db, slot)?.is_some() && super::holds::land_dispatched(db, slot)? {
+        return Err(Error::refused(format!(
+            "{} already entered a landing lane: the held declaration needs a new pull request",
+            slot.name(),
+        )));
     }
-    // A train of this pull request on an earlier slot (cancelled and re-ordered, closed and reopened) moves to the new
-    // slot and runs again; `merge_train_pr` allows one row per pull request.
-    if let Some(row) = train_of_pr(db, key, repo, pr)?.filter(|r| r.slot_no != Some(slot_no)) {
-        db.conn().execute(
-            &format!(
-                "UPDATE merge_train SET state='{live}', slot_no=?1, ended_ts=NULL, updated_ts=?2 WHERE id=?3",
-                live = TrainState::Live.as_str(),
-            ),
-            params![slot_no, now, row.id],
-        )?;
-        return Ok(true);
-    }
-    Ok(false)
+    Ok(())
 }
 
-/// The open trains that follow `slot` to its new session (`slot.session`) when its ticket moved from `from`: the train
-/// whose own slot it is, else the train `from` declared on its base and has not attached, when `slot` is the one meant
-/// to become its pull request ([`is_train_candidate`]). A train the new session already declares on that base stays
-/// `from`'s: one declared train per driver per base. Returns the ids moved. Runs inside the caller's transaction, after
-/// the slot's own move.
+/// Move the train whose own slot moved, or the declaration whose verified pending output moved. A destination
+/// declaration on the same lane blocks the latter transfer. Runs inside the caller's transaction after the slot move,
+/// so refusing the train transfer also rolls back the slot move.
 pub fn move_driver_in(
     db: &Db,
     key: &str,
@@ -162,57 +137,58 @@ pub fn move_driver_in(
     let train = match own {
         Some(t) => Some(t),
         None => match assembling_of(db, key, &slot.repo, &slot.base, from)? {
-            Some(t) if t.slot_no.is_none() && is_train_candidate(db, key, from, slot)? => Some(t),
+            Some(t) if t.slot_no.is_none() && is_train_candidate(db, &t, slot)? => Some(t),
             _ => None,
         },
     };
     let Some(train) = train.filter(|t| t.driver != to) else {
         return Ok(Vec::new());
     };
-    let changed = db.conn().execute(
-        "UPDATE OR IGNORE merge_train SET driver=?1, updated_ts=?2 WHERE id=?3",
+    if train.state == TrainState::Assembling
+        && assembling_of(db, key, &train.repo, &train.base, to)?.is_some()
+    {
+        return Err(Error::refused(format!(
+            "{to} already declares a train on {} {}; cannot transfer train {} with slot {}",
+            train.repo,
+            train.base,
+            train.id,
+            slot.label()
+        )));
+    }
+    if train.state == TrainState::Assembling && super::holds::declared_branch(db, &train)?.is_none()
+    {
+        super::holds::bind_legacy_in(db, &train, now)?;
+    }
+    db.conn().execute(
+        "UPDATE merge_train SET driver=?1, updated_ts=?2 WHERE id=?3",
         params![to, now, train.id],
     )?;
-    Ok(if changed > 0 {
-        vec![train.id]
-    } else {
-        Vec::new()
-    })
+    Ok(vec![train.id])
 }
 
-/// Whether `slot` is the one slot that becomes the pull request of the train `from` declared on its base: among the
-/// live slots on that base no train carries, held by `from` or of `slot`'s ticket, the one on branch `train/<slug>`
-/// (its pending link's or its pull request's, the branch `merge_train_declare` tells the driver to build; the lowest
-/// number if several are), else the only one. The set counts the ticket's slots whether moved yet or not, so the
-/// answer never depends on the order a ticket's slots move in.
-fn is_train_candidate(db: &Db, key: &str, from: &str, slot: &Slot) -> Result<bool, Error> {
-    let rows: Vec<(i64, bool)> = db
-        .conn()
-        .prepare(&format!(
-            "SELECT s.slot_no,
-                    EXISTS (SELECT 1 FROM task_links l
-                             WHERE l.workspace=s.workspace AND l.slot_no=s.slot_no AND l.branch='train/' || s.slug)
-               FROM merge_slot s
-              WHERE s.workspace=?1 AND s.repo=lower(?2) AND s.base=?3 AND (s.session=?4 OR s.slug=?5)
-                AND s.state IN {live}
-                AND NOT EXISTS (SELECT 1 FROM merge_train_member m
-                                 WHERE m.workspace=s.workspace AND m.slot_no=s.slot_no AND m.ended_ts IS NULL)
-              ORDER BY s.slot_no",
-            live = SlotState::LIVE_SQL,
-        ))?
-        .query_map(
-            params![key, slot.repo, slot.base, from, slot.slug],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?
-        .collect::<rusqlite::Result<_>>()?;
-    let chosen = match rows.iter().find(|(_, on_train)| *on_train) {
-        Some((n, _)) => Some(*n),
-        None => match rows.as_slice() {
-            [(n, _)] => Some(*n),
-            _ => None,
-        },
+/// The slot row already names the new holder; its pending link still identifies the output on this lane.
+fn is_train_candidate(db: &Db, train: &Train, slot: &Slot) -> Result<bool, Error> {
+    use crate::store::task_links::LinkState;
+
+    if slot.state != SlotState::Ordered {
+        return Ok(false);
+    }
+    let branch = match super::holds::declared_branch(db, train)? {
+        Some(branch) => Some(branch),
+        None => super::holds::legacy_branch(db, train)?,
     };
-    Ok(chosen == Some(slot.slot_no))
+    let Some(branch) = branch else {
+        return Ok(false);
+    };
+    Ok(db.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM task_links l
+          WHERE l.workspace=?1 AND l.slot_no=?2 AND l.repo=lower(?3) AND l.base=?4
+            AND l.state=?5 AND l.pr IS NULL AND l.branch=?6
+            AND NOT EXISTS (SELECT 1 FROM merge_train_member m
+                             WHERE m.workspace=l.workspace AND m.slot_no=l.slot_no AND m.ended_ts IS NULL))",
+        params![train.workspace, slot.slot_no, train.repo, train.base, LinkState::Pending.as_str(), branch],
+        |r| r.get(0),
+    )?)
 }
 
 /// End the trains `from` declares (`assembling`) on a base where `to` declares one too, each with `note`: what a rename
@@ -274,7 +250,7 @@ pub fn rename_driver_in(
 #[derive(Debug, Clone, Copy)]
 pub struct NewTrain<'a> {
     pub repo: &'a str,
-    pub repo_id: Option<i64>,
+    pub repo_id: i64,
     pub base: &'a str,
     pub driver: &'a str,
     pub branch: Option<&'a str>,

@@ -729,7 +729,7 @@ async fn land(
         }
         LandStep::SendBack(why) => send_back(s, &t, &why, now).await,
         LandStep::Blocked => blocked(s, &t, now).await,
-        LandStep::Update => update(s, exec, &t, pr, auth, now).await,
+        LandStep::Update => update(s, exec, &t, pr, &view, auth, now).await,
         LandStep::Renumber(c) => ask_renumber(s, &t, &view.branch, &c, now).await,
         LandStep::Merge => merge(s, exec, &t, pr, &view, auth, now).await,
     }
@@ -746,6 +746,7 @@ async fn dispatch_for_call<T: Send + 'static>(
     slot: &Slot,
     now: f64,
     write: LandWrite,
+    view: &LandView,
     request: impl FnOnce(&str, &str) -> T + Send + 'static,
 ) -> Result<Option<T>, Error> {
     let db = Arc::clone(&s.db);
@@ -754,6 +755,13 @@ async fn dispatch_for_call<T: Send + 'static>(
         slot.slot_no,
         slot.head_sha.clone(),
         slot.called_ts,
+    );
+    let (number, base_repo, head_repo, branch, base) = (
+        view.number,
+        view.base_repo_id,
+        view.head_repo_id,
+        view.branch.clone(),
+        view.base.clone(),
     );
     tokio::task::spawn_blocking(move || -> Result<_, Error> {
         // Authorize at dispatch, after the blocking pool starts. A SHA match at GitHub cannot see a revoked
@@ -766,7 +774,18 @@ async fn dispatch_for_call<T: Send + 'static>(
                 }) else {
                     return Ok::<_, Error>(None);
                 };
-                if let Some(reason) = super::train::hold_blocker(&db, &current)? {
+                if current.base != base {
+                    super::train::pause_in(
+                        &db,
+                        &current,
+                        "GitHub's base branch changed; attach the pull request again",
+                        now,
+                    )?;
+                    return Ok(None);
+                }
+                if let Some(reason) = super::train::dispatch_blocker(
+                    &db, &current, number, base_repo, head_repo, &branch, now,
+                )? {
                     super::train::pause_in(&db, &current, &reason, now)?;
                     return Ok(None);
                 }
@@ -787,15 +806,20 @@ async fn update(
     exec: &Arc<dyn Exec>,
     slot: &Slot,
     pr: i64,
+    view: &LandView,
     auth: GhAuth,
     now: f64,
 ) -> Result<(), Error> {
     let reader = Arc::clone(exec);
-    let Some(asked) =
-        dispatch_for_call(s, slot, now, LandWrite::UpdateBranch, move |repo, head| {
-            update_branch(reader.as_ref(), auth.env(), repo, pr, head)
-        })
-        .await?
+    let Some(asked) = dispatch_for_call(
+        s,
+        slot,
+        now,
+        LandWrite::UpdateBranch,
+        view,
+        move |repo, head| update_branch(reader.as_ref(), auth.env(), repo, pr, head),
+    )
+    .await?
     else {
         return Ok(());
     };
@@ -910,7 +934,7 @@ async fn merge(
     };
     let merged_as = auth.who().to_owned();
     let reader = Arc::clone(exec);
-    let Some(asked) = dispatch_for_call(s, slot, now, LandWrite::Merge, move |repo, head| {
+    let Some(asked) = dispatch_for_call(s, slot, now, LandWrite::Merge, view, move |repo, head| {
         merge_pr(
             reader.as_ref(),
             auth.env(),
@@ -1107,6 +1131,9 @@ mod tests {
 
     fn view(mergeable: &str, status: &str) -> LandView {
         LandView {
+            number: None,
+            base_repo_id: None,
+            head_repo_id: None,
             state: PrState::Open,
             head: HEAD.to_owned(),
             base: "main".to_owned(),

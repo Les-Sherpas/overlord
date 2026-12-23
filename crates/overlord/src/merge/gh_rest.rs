@@ -302,12 +302,24 @@ pub struct RestRef {
     #[serde(rename = "ref")]
     pub name: String,
     pub sha: String,
+    repo: Option<RestRefRepo>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct RestRefRepo {
+    id: Option<i64>,
+}
+
+impl RestRef {
+    pub(super) fn repository_id(&self) -> Option<i64> {
+        self.repo.as_ref().and_then(|repo| repo.id)
+    }
 }
 
 /// A pull request as `GET repos/{repo}/pulls/{n}` gives it; a list's entries lack the counts and the mergeability.
 #[derive(Debug, Clone, Deserialize)]
 pub struct RestPr {
-    pub number: i64,
+    pub(super) number: Option<i64>,
     /// `open` or `closed`; a merged one is `closed` with `merged_at`.
     pub state: String,
     pub title: String,
@@ -339,6 +351,15 @@ pub struct RestPr {
 }
 
 impl RestPr {
+    /// A list entry must name the pull request; unlike a detail read, it has no requested number.
+    fn list_number(&self, repo: &str) -> Result<i64, Error> {
+        self.number.ok_or_else(|| {
+            Error::internal(format!(
+                "{repo}: GitHub listed a pull request without a number"
+            ))
+        })
+    }
+
     pub fn pr_state(&self) -> PrState {
         if self.merged_at.is_some() {
             PrState::Merged
@@ -355,6 +376,36 @@ impl RestPr {
             .as_ref()
             .and(self.merge_commit_sha.clone())
             .filter(|sha| !sha.is_empty())
+    }
+
+    fn into_view(self, files: Vec<String>, rollup: Vec<RollupItem>) -> PrView {
+        let state = self.pr_state();
+        let merge_sha = self.merge_sha();
+        let mergeable = match self.mergeable {
+            Some(true) => "MERGEABLE",
+            Some(false) => "CONFLICTING",
+            None => "UNKNOWN",
+        }
+        .to_owned();
+        let body = self.body.unwrap_or_default();
+        PrView {
+            number: self.number,
+            base_repo_id: self.base.repo.and_then(|repo| repo.id),
+            head_repo_id: self.head.repo.and_then(|repo| repo.id),
+            mergeable,
+            state,
+            merge_sha,
+            title: self.title,
+            head: self.head.sha,
+            base: self.base.name,
+            branch: self.head.name,
+            files,
+            depends: names_dependency(&body),
+            carries: super::train::parse_carries(&body),
+            marker: ticket_marker(&body),
+            rollup,
+            body,
+        }
     }
 }
 
@@ -475,38 +526,18 @@ pub fn checks(
     Ok(rollup)
 }
 
-/// `pr` as the slots pass and the tickets' reads see it: with its files and the checks on its head.
+/// `pr` with the files of `repo#number` and the checks on its head.
 pub fn view(
     exec: &dyn Exec,
     auth: &GhAuth,
     repo: &str,
+    number: i64,
     pr: RestPr,
     now: f64,
 ) -> Result<PrView, Error> {
-    let files = files(exec, auth, repo, pr.number, &pr.head.sha, now)?;
+    let files = files(exec, auth, repo, number, &pr.head.sha, now)?;
     let rollup = checks(exec, auth, repo, &pr.head.sha, now)?;
-    let body = pr.body.clone().unwrap_or_default();
-    let mergeable = match pr.mergeable {
-        Some(true) => "MERGEABLE",
-        Some(false) => "CONFLICTING",
-        None => "UNKNOWN",
-    }
-    .to_owned();
-    Ok(PrView {
-        mergeable,
-        state: pr.pr_state(),
-        merge_sha: pr.merge_sha(),
-        title: pr.title,
-        head: pr.head.sha,
-        base: pr.base.name,
-        branch: pr.head.name,
-        files,
-        depends: names_dependency(&body),
-        carries: super::train::parse_carries(&body),
-        marker: ticket_marker(&body),
-        rollup,
-        body,
-    })
+    Ok(pr.into_view(files, rollup))
 }
 
 /// What a query value escapes: all but letters, digits and `-._~/:`.
@@ -543,9 +574,10 @@ pub fn open_on(
     branch: &str,
     now: f64,
 ) -> Result<Option<i64>, Error> {
-    Ok(on_branch(exec, auth, repo, branch, "open", now)?
+    on_branch(exec, auth, repo, branch, "open", now)?
         .first()
-        .map(|p| p.number))
+        .map(|pr| pr.list_number(repo))
+        .transpose()
 }
 
 /// The newest pull request whose head is `branch`, in any state; `None` while it has none.
@@ -555,10 +587,12 @@ pub fn newest_on(
     repo: &str,
     branch: &str,
     now: f64,
-) -> Result<Option<RestPr>, Error> {
-    Ok(on_branch(exec, auth, repo, branch, "all", now)?
+) -> Result<Option<(i64, RestPr)>, Error> {
+    on_branch(exec, auth, repo, branch, "all", now)?
         .into_iter()
-        .next())
+        .next()
+        .map(|pr| Ok((pr.list_number(repo)?, pr)))
+        .transpose()
 }
 
 /// `repo`'s open pull requests, drafts included, the newest [`PAGE`] first.
@@ -570,15 +604,17 @@ pub fn open_list(
 ) -> Result<Vec<OpenPr>, Error> {
     let path = format!("repos/{repo}/pulls?state=open&sort=created&direction=desc&per_page={PAGE}");
     let found: Vec<RestPr> = fetch_found(exec, auth, &Get::of(&path), now)?;
-    Ok(found
+    found
         .into_iter()
-        .map(|p| OpenPr {
-            number: p.number,
-            head: p.head.name,
-            base: p.base.name,
-            body: p.body.unwrap_or_default(),
+        .map(|pr| {
+            Ok(OpenPr {
+                number: pr.list_number(repo)?,
+                head: pr.head.name,
+                base: pr.base.name,
+                body: pr.body.unwrap_or_default(),
+            })
         })
-        .collect())
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -663,6 +699,48 @@ mod tests {
             "additions": 3, "deletions": 1, "changed_files": 2,
         })
         .to_string()
+    }
+
+    #[test]
+    fn pull_identity_preserves_fork_and_absent_repository_ids() {
+        let cases = [
+            (r#"{"id": 456}"#, Some(456)),
+            ("null", None),
+            ("{}", None),
+            (r#"{"id": null}"#, None),
+        ];
+        for (repo, head_repo_id) in cases {
+            let body = format!(
+                r#"{{"number":7,"state":"open","title":"A change",
+                     "head":{{"ref":"same-ref","sha":"h1","repo":{repo}}},
+                     "base":{{"ref":"main","sha":"b1","repo":{{"id":123}}}}}}"#
+            );
+            let pr: RestPr = decode("repos/o/r/pulls/7", &body).unwrap();
+            let view = pr.into_view(Vec::new(), Vec::new());
+            assert_eq!(
+                (view.number, view.base_repo_id, view.head_repo_id),
+                (Some(7), Some(123), head_repo_id),
+                "head.repo: {repo}"
+            );
+        }
+    }
+
+    #[test]
+    fn pull_identity_leaves_missing_and_null_fields_absent() {
+        for number in ["", r#""number":null,"#] {
+            let body = format!(
+                r#"{{{number}"state":"open","title":"A change",
+                     "head":{{"ref":"same-ref","sha":"h1"}},
+                     "base":{{"ref":"main","sha":"b1","repo":null}}}}"#
+            );
+            let pr: RestPr = decode("repos/o/r/pulls/7", &body).unwrap();
+            let view = pr.into_view(Vec::new(), Vec::new());
+            assert_eq!(
+                (view.number, view.base_repo_id, view.head_repo_id),
+                (None, None, None),
+                "pull payload: {body}"
+            );
+        }
     }
 
     fn if_none_match(call: &overlord_core::exec::Call) -> Option<String> {
@@ -925,7 +1003,7 @@ mod tests {
             .on("/status", ok("\"s\"", "4990", r#"{"statuses":[]}"#));
         let pr: RestPr = serde_json::from_str(&pr_json("open", false)).unwrap();
         let auth = GhAuth::active();
-        let v = view(&exec, &auth, "o/r", pr.clone(), T0).unwrap();
+        let v = view(&exec, &auth, "o/r", 7, pr.clone(), T0).unwrap();
         assert_eq!(v.files, ["a.ts", "b/c.ts"]);
         assert_eq!(
             (v.head.as_str(), v.base.as_str(), v.branch.as_str()),
@@ -933,7 +1011,7 @@ mod tests {
         );
         assert_eq!(v.marker.as_deref(), Some("dock-tabs"));
         assert!(v.depends);
-        view(&exec, &auth, "o/r", pr, T0 + FILES_FRESH_SECONDS - 1.0).unwrap();
+        view(&exec, &auth, "o/r", 7, pr, T0 + FILES_FRESH_SECONDS - 1.0).unwrap();
         assert_eq!(
             exec.calls()
                 .iter()

@@ -47,8 +47,14 @@ fn text<'a>(v: &'a Value, field: &str) -> &'a str {
     v.get(field).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// A `gh pr view` pull request in REST's shape; `number` when the view names none.
-pub(crate) fn rest_pr(view: &Value, number: i64) -> Value {
+/// A synthetic `gh pr view` in REST's shape. Absent IDs use the fixture's repository ID; `baseRepositoryId` and
+/// `headRepositoryId` can each override it with an integer or emit a null repo with an explicit null.
+fn rest_pr(view: &Value, number: i64, repo_id: Option<i64>) -> Value {
+    let end_repo = |field| {
+        view.get(field)
+            .map_or(repo_id, Value::as_i64)
+            .map(|id| json!({ "id": id }))
+    };
     let state = text(view, "state");
     let merged = state.eq_ignore_ascii_case("MERGED");
     let mergeable = match text(view, "mergeable") {
@@ -61,14 +67,14 @@ pub(crate) fn rest_pr(view: &Value, number: i64) -> Value {
         s => s.to_ascii_lowercase(),
     };
     json!({
-        "number": view.get("number").and_then(Value::as_i64).unwrap_or(number),
+        "number": view.get("number").cloned().unwrap_or_else(|| json!(number)),
         "state": if state.eq_ignore_ascii_case("OPEN") || state.is_empty() { "open" } else { "closed" },
         "title": text(view, "title"),
         "body": view.get("body").cloned().unwrap_or(Value::Null),
         "merged_at": merged.then_some("2026-12-18T08:00:00Z"),
         "merge_commit_sha": view.pointer("/mergeCommit/oid").cloned().unwrap_or(Value::Null),
-        "head": { "ref": text(view, "headRefName"), "sha": text(view, "headRefOid") },
-        "base": { "ref": text(view, "baseRefName"), "sha": text(view, "baseRefOid") },
+        "head": { "ref": text(view, "headRefName"), "sha": text(view, "headRefOid"), "repo": end_repo("headRepositoryId") },
+        "base": { "ref": text(view, "baseRefName"), "sha": text(view, "baseRefOid"), "repo": end_repo("baseRepositoryId") },
         "draft": view.get("isDraft").and_then(Value::as_bool).unwrap_or(false),
         "mergeable": mergeable,
         "mergeable_state": merge_state,
@@ -135,6 +141,7 @@ pub(crate) fn rest_answer(path: &str, source: &dyn PrSource) -> Option<Ran> {
     let repo = format!("{}/{}", parts.next()?, parts.next()?);
     let tail = parts.next().unwrap_or_default();
     let segments: Vec<&str> = tail.split('/').collect();
+    let repo_id = || source.repo(&repo).and_then(|v| v.get("id")?.as_i64());
     Some(match segments.as_slice() {
         [""] => source.repo(&repo).map_or_else(
             || printed(404, r#"{"message":"Not Found"}"#),
@@ -147,6 +154,7 @@ pub(crate) fn rest_answer(path: &str, source: &dyn PrSource) -> Option<Ran> {
                     .map_or(head.as_str(), |(_, b)| b)
                     .to_owned();
                 let want_open = param(query, "state").as_deref() == Some("open");
+                let id = repo_id();
                 let found: Vec<Value> = source
                     .on_branch(&repo, &branch)
                     .iter()
@@ -157,14 +165,15 @@ pub(crate) fn rest_answer(path: &str, source: &dyn PrSource) -> Option<Ran> {
                         if text(&v, "headRefName").is_empty() {
                             v["headRefName"] = json!(branch);
                         }
-                        rest_pr(&v, 0)
+                        rest_pr(&v, 0, id)
                     })
                     .collect();
                 printed(200, &Value::Array(found).to_string())
             } else {
                 match source.open(&repo) {
                     Some(open) => {
-                        let list: Vec<Value> = open.iter().map(|v| rest_pr(v, 0)).collect();
+                        let id = repo_id();
+                        let list: Vec<Value> = open.iter().map(|v| rest_pr(v, 0, id)).collect();
                         printed(200, &Value::Array(list).to_string())
                     }
                     None => printed(502, ""),
@@ -175,7 +184,7 @@ pub(crate) fn rest_answer(path: &str, source: &dyn PrSource) -> Option<Ran> {
             let number: i64 = n.parse().ok()?;
             source.view(&repo, number).map_or_else(
                 || printed(404, r#"{"message":"Not Found"}"#),
-                |v| printed(200, &rest_pr(&v, number).to_string()),
+                |v| printed(200, &rest_pr(&v, number, repo_id()).to_string()),
             )
         }
         ["pulls", n, "files"] => {
