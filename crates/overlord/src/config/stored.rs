@@ -566,7 +566,7 @@ fn flag_note(flag: PanelFlag, v: &Vocabulary) -> String {
             word(v, TermId::Ticket, Say::ONE)
         ),
         PanelFlag::Graph => format!(
-            "Off (the default) hides the Table | Graph switch of the {} page, which always draws the table. On offers the Graph view.",
+            "On (the default) offers Dependency Atlas alongside the table on the {} page. Off shows only the table.",
             many(v, TermId::Ticket)
         ),
         PanelFlag::Agentation => format!(
@@ -583,7 +583,7 @@ fn flag_heading(flag: PanelFlag, v: &Vocabulary) -> String {
         PanelFlag::Roles => word(v, TermId::SpecialRoles, sentence_many),
         PanelFlag::Todos => word(v, TermId::Todo, sentence_many),
         PanelFlag::Progress => "Progress".to_owned(),
-        PanelFlag::Graph => "Graph view".to_owned(),
+        PanelFlag::Graph => "Dependency Atlas".to_owned(),
         PanelFlag::Agentation => "Agentation annotations".to_owned(),
     }
 }

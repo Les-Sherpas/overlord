@@ -93,12 +93,15 @@ export function CiProgress({
   reason = null,
   still = false,
   compact = false,
+  narrow = false,
 }: {
   readonly checks: LinkChecks;
   readonly kind: CiKind;
   readonly reason?: string | null;
   readonly still?: boolean;
   readonly compact?: boolean;
+  /** A narrow meter beside a graph node; preserves the count and scoped time. */
+  readonly narrow?: boolean;
 }) {
   const now = useNow();
   const reduced = useReducedMotion();
@@ -129,11 +132,14 @@ export function CiProgress({
             variant="bare"
           >
             <Badge aria-hidden="true" data-slot="ci-kind" variant={tone.badge}>
-              {tone.label}
+              {narrow && kind !== "queue" ? (kind === "branch" ? "Branch" : "Main") : tone.label}
             </Badge>
             <span
               aria-hidden="true"
-              className={cn("flex h-1.5 shrink-0 gap-px", compact ? "w-14" : "w-20")}
+              className={cn(
+                "flex h-1.5 shrink-0 gap-px",
+                narrow ? "w-9" : compact ? "w-14" : "w-20",
+              )}
             >
               {view.segments.map((state, i) => {
                 const sweep = moving && state === "running";
@@ -174,7 +180,10 @@ export function CiProgress({
             ) : null}
             {time === null ? null : (
               <span
-                className={cn("text-muted-foreground", compact ? "min-w-0 truncate" : "shrink-0")}
+                className={cn(
+                  "text-muted-foreground",
+                  compact && !narrow ? "min-w-0 truncate" : "shrink-0 whitespace-nowrap",
+                )}
               >
                 {time}
               </span>

@@ -1,19 +1,18 @@
 import type { Snapshot } from "@overlord/api/client/types.gen";
 import { shown as flagOn } from "@overlord/api/snapshot";
 import { type PanelLink, sessionLink } from "@overlord/core/panel/context";
-import { attentionOf, type PulseClass, pulseOf } from "@overlord/core/sessions/attention";
+import { attentionOf, pulseOf } from "@overlord/core/sessions/attention";
 import type { PanelRow } from "@overlord/core/sessions/rows";
-import { type GraphGroup, projectTitlesOf, taskGraphOf } from "@overlord/core/sessions/taskGraph";
 import { statusFlash, taskStatusKeyOf } from "@overlord/core/sessions/taskStatus";
 import { useTicketsPage } from "@overlord/core/sessions/useTicketsPage";
 import { waitContextOf } from "@overlord/core/sessions/waitSentence";
 import type { View } from "@overlord/core/table/view";
 import { word } from "@overlord/core/vocab";
-import { cn } from "cn";
 import { ListTodoIcon } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/atoms/Button";
 import { ToggleGroup, ToggleGroupItem } from "@/components/atoms/ToggleGroup";
+import { ErrorBoundary } from "@/components/organisms/ErrorBoundary";
 import { PageHeader } from "@/components/organisms/PageHeader";
 import { useDockSheet } from "@/features/dock/dockSheet";
 import { ItemSlot } from "@/features/dock/tabs/ItemSlot";
@@ -22,14 +21,14 @@ import { useDataTable } from "@/features/table/useDataTable";
 import { Alerts } from "@/features/workspace/Alerts";
 import { WorkspacePage } from "@/features/workspace/WorkspacePage";
 import { followInApp } from "@/lib/links";
-import { useReducedMotion } from "@/lib/motion";
-import { useIsMobile } from "@/lib/useIsMobile";
+import { useWidth } from "@/lib/useWidth";
 import { panelColumns } from "./columns";
-import { GraphGroupBy, GraphLegend } from "./graph/GraphChrome";
-import { readGroup, type TasksMode, writeGroup } from "./graph/graphStore";
-import { TaskGraphView } from "./graph/TaskGraphView";
+import type { TasksMode } from "./graph/graphStore";
+import type { AtlasSelection } from "./graph/TaskAtlas";
 import { Pulse } from "./Pulse";
 import { TicketPanel } from "./TicketPanel";
+
+const TaskAtlas = lazy(() => import("./graph/TaskAtlas"));
 
 /** The table's view with nothing in its URL: the open tickets, then the closed ones (folded), in order. */
 export const TICKETS_VIEW: View = {
@@ -61,6 +60,7 @@ export function TicketsPage({
   show,
   mode = "table",
   onMode,
+  atlas,
 }: {
   readonly snapshot: Snapshot;
   readonly project: string;
@@ -77,55 +77,57 @@ export function TicketsPage({
   readonly hrefOfTicket: (slug: string) => string;
   /** Opens the ticket `slug`'s panel; null closes it. */
   readonly show: (slug: string | null) => void;
-  /** Which view shows: the table, or the graph. */
   readonly mode?: TasksMode;
-  /** Switches the view; absent where the page has no Graph view to offer. */
   readonly onMode?: (mode: TasksMode) => void;
+  readonly atlas?: AtlasSelection | undefined;
 }) {
-  const { alerts, asks, fresh, main, openRow, rows, vocab } = useTicketsPage(snapshot, shown, now);
+  const { alerts, asks, main, openRow, rows, vocab } = useTicketsPage(snapshot, shown, now);
   const chatLink = (name: string) => {
     const link = sessionLink(name, project);
     return { follow: () => open(link), href: hrefOf(link) };
   };
   const heading = useRef<HTMLHeadingElement>(null);
+  const atlasInvoker = useRef<{ slug: string; anchor: HTMLAnchorElement } | null>(null);
+  // Older daemons omit the section. A persisted off also wins over any URL or preference.
+  const graphOn = flagOn(snapshot, "graph", false);
+  const hasAtlas = graphOn && atlas !== undefined && onMode !== undefined;
+  const graphShown = hasAtlas && mode === "graph";
+  const [page, setPage] = useState<HTMLDivElement | null>(null);
+  const width = useWidth(page);
+  // The dock can narrow this page even on a desktop. Leave the shell's controls in the sticky header.
+  const separateControls = hasAtlas && width !== null && width < 640;
   const peek = usePanelFocus({
     shown,
     drawn: openRow !== null,
     hrefOf: hrefOfTicket,
+    returnTo: (slug) => {
+      const invoker = atlasInvoker.current;
+      if (invoker?.slug === slug && invoker.anchor.isConnected) return invoker.anchor;
+      if (invoker?.slug === slug || graphShown) {
+        return page?.querySelector<HTMLElement>("[data-atlas-search]") ?? null;
+      }
+      return undefined;
+    },
     fallback: heading,
     sheet: useDockSheet(),
   });
+  useEffect(() => {
+    if (atlasInvoker.current?.slug !== shown) atlasInvoker.current = null;
+  }, [shown]);
+  const showTask = (slug: string, anchor: HTMLAnchorElement) => {
+    atlasInvoker.current = { slug, anchor };
+    show(slug);
+  };
   const title = word(vocab, "ticket", { many: true, sentence: true });
   const tickets = word(vocab, "ticket", { many: true });
   const ticketLink = (slug: string) => ({ follow: () => show(slug), href: hrefOfTicket(slug) });
   // The watcher's progress behind its experimental flag, off unless the workspace turned it on: it covers the Progress
   // column and the panel's Progress fact and nothing else.
   const progress = flagOn(snapshot, "progress", false);
-  // The Graph view behind its experimental flag: off hides the Table | Graph switch and draws the table, whatever mode
-  // the URL or the stored preference asks for.
-  const graphOn = flagOn(snapshot, "graph", false);
-  const phone = useIsMobile();
-  const reduced = useReducedMotion();
-  const graphShown = graphOn && mode === "graph" && rows.length > 0;
-  // Table flashes and the wall clock do not change the graph.
-  const graph = useMemo(
-    () => (graphShown ? taskGraphOf(snapshot, fresh) : null),
-    [graphShown, snapshot, fresh],
-  );
   const projectTitles = useMemo(
-    () => graph?.projectTitles ?? projectTitlesOf(snapshot.projects),
-    [graph, snapshot.projects],
+    () => new Map(snapshot.projects.map((p) => [p.key, p.title])),
+    [snapshot.projects],
   );
-  const [storedGroup, setStoredGroup] = useState<GraphGroup | null>(() => readGroup(project));
-  // Project is the default once the API serves it; Repository until then.
-  const hasProjects = graph?.hasProjects === true;
-  const group: GraphGroup =
-    storedGroup !== null && (storedGroup !== "project" || hasProjects)
-      ? storedGroup
-      : hasProjects
-        ? "project"
-        : "repo";
-  const [lit, setLit] = useState<PulseClass | null>(null);
   const waits = waitContextOf(rows, vocab, now);
   const list = useDataTable<PanelRow>({
     columns: panelColumns({
@@ -183,9 +185,30 @@ export function TicketsPage({
     },
     view,
   });
+  const switchView = hasAtlas ? (
+    <ToggleGroup
+      aria-label="View"
+      onValueChange={(next) => {
+        const m = next[0];
+        if (m === "table" || m === "graph") {
+          onMode(m);
+        }
+      }}
+      size="sm"
+      spacing={1}
+      value={[mode]}
+      variant="button"
+    >
+      <ToggleGroupItem value="graph">Atlas</ToggleGroupItem>
+      <ToggleGroupItem value="table">Table</ToggleGroupItem>
+    </ToggleGroup>
+  ) : undefined;
   return (
     <WorkspacePage asks={asks} hrefOf={hrefOf} open={open} project={project} vocab={vocab}>
-      <div className={cn("flex flex-col gap-4 tabular-nums", graphShown && "min-h-full")}>
+      <div
+        className="flex min-w-0 flex-col gap-4 tabular-nums"
+        ref={hasAtlas ? setPage : undefined}
+      >
         <ItemSlot
           close={() => show(null)}
           kind="ticket"
@@ -209,69 +232,50 @@ export function TicketsPage({
           )}
         </ItemSlot>
         <PageHeader
-          actions={
-            onMode === undefined || !graphOn ? undefined : (
-              <ToggleGroup
-                aria-label="View"
-                onValueChange={(next) => {
-                  const m = next[0];
-                  if (m === "table" || m === "graph") {
-                    onMode(m);
-                  }
-                }}
-                size="sm"
-                spacing={1}
-                value={[mode]}
-                variant="button"
-              >
-                <ToggleGroupItem value="table">Table</ToggleGroupItem>
-                <ToggleGroupItem value="graph">Graph</ToggleGroupItem>
-              </ToggleGroup>
-            )
-          }
+          actions={separateControls ? undefined : switchView}
           headingRef={heading}
           title={title}
-          toolbar={graphShown ? undefined : list.toolbar}
+          toolbar={graphShown || separateControls ? undefined : list.toolbar}
         />
+        {separateControls ? (
+          <div className="flex min-w-0 flex-wrap items-center gap-2">
+            {switchView}
+            {graphShown ? null : <div className="min-w-0 flex-[1_1_10rem]">{list.toolbar}</div>}
+          </div>
+        ) : null}
         <Alerts alerts={alerts} main={main} now={now} readAt={readAt} />
-        {rows.length === 0 ? null : (
-          <Pulse
-            end={graphShown ? <GraphLegend vocab={vocab} /> : undefined}
-            lit={graphShown ? lit : undefined}
-            middle={
+        {!graphShown && rows.length > 0 ? <Pulse pulse={pulseOf(rows)} vocab={vocab} /> : null}
+        {graphShown ? null : list.body}
+        {hasAtlas ? (
+          <ErrorBoundary
+            fallback={
               graphShown ? (
-                <GraphGroupBy
-                  group={group}
-                  hasProjects={hasProjects}
-                  onGroup={(g) => {
-                    writeGroup(project, g);
-                    setStoredGroup(g);
-                  }}
-                />
-              ) : undefined
+                <div className="space-y-2 py-4">
+                  <p className="text-sm font-semibold" role="alert">
+                    Dependency Atlas could not be displayed
+                  </p>
+                  <Button variant="quiet" onClick={() => onMode("table")}>
+                    Open Table
+                  </Button>
+                </div>
+              ) : null
             }
-            onLight={graphShown ? (c) => setLit((was) => (was === c ? null : c)) : undefined}
-            pulse={pulseOf(rows)}
-            vocab={vocab}
-          />
-        )}
-        {graph !== null ? (
-          <TaskGraphView
-            graph={graph}
-            group={group}
-            waits={waits}
-            lit={lit}
-            onLit={setLit}
-            onPin={show}
-            phone={phone}
-            pinned={shown}
-            reduced={reduced}
-            vocab={vocab}
-            workspace={project}
-          />
-        ) : (
-          list.body
-        )}
+            key={JSON.stringify([project, atlas.owner])}
+          >
+            <Suspense fallback={graphShown ? <p role="status">Loading Dependency Atlas…</p> : null}>
+              <TaskAtlas
+                {...atlas}
+                hrefOfTicket={hrefOfTicket}
+                mode={mode}
+                onTable={() => onMode("table")}
+                project={project}
+                projectTitles={projectTitles}
+                showTask={showTask}
+                snapshot={snapshot}
+              />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
       </div>
     </WorkspacePage>
   );

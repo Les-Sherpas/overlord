@@ -70,6 +70,8 @@ export default defineConfig({
   },
   // A module worker: the file panel's highlight worker code-splits its grammars, which an IIFE worker cannot.
   worker: { format: "es" },
+  // Include ELK's EPL-2.0 text and the upstream package/source details with the browser distribution.
+  build: { license: { fileName: "third-party-licenses.md" } },
   server: {
     // The workspace packages (`../packages/*`) are served from outside web/.
     fs: { allow: [".."] },

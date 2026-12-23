@@ -9,23 +9,24 @@ import type { DockSheet } from "@/features/dock/dockSheet";
 import { usePageKeys } from "@/lib/keys";
 
 /**
- * Focus follows the panel (the row `shown` while `drawn`): it takes focus as a row opens, and hands it back to that row's
- * link (`hrefOf`) as it closes (to `fallback`, the page's heading, when the row left the table with it), but only from
- * the panel: the table stays live
- * beside it, and focus the user moved there (the search box) stays where it is. The dock's sheet closed over the panel
- * (`sheet`: a phone's Close, Escape, the backdrop) closes it too, though the row stays selected: the focus, still in the
- * closing sheet, goes back to the row that opened it.
+ * Focus follows the panel (the row `shown` while `drawn`): it takes focus as a row opens, and hands it back to its
+ * invoker or the row's link as it closes (to `fallback` if neither is available), but only from the panel: the table
+ * stays live beside it, and focus the user moved there stays where it is. Closing the dock's sheet (Close, Escape, or
+ * the backdrop) restores focus too, though the row stays selected.
  */
 export function usePanelFocus({
   shown,
   drawn,
   hrefOf,
+  returnTo,
   fallback,
   sheet,
 }: {
   shown: string | null;
   drawn: boolean;
   hrefOf: (key: string) => string;
+  /** The exact invoker or its replacement; undefined uses the row link, null goes straight to the fallback. */
+  returnTo?: (key: string) => HTMLElement | null | undefined;
   fallback: RefObject<HTMLElement | null>;
   sheet: DockSheet;
 }): RefObject<HTMLElement | null> {
@@ -43,15 +44,22 @@ export function usePanelFocus({
     if (onScreen && shown !== before) {
       panel.current?.focus();
     } else if (!onScreen && before !== null && unfocused) {
-      const href = hrefOf(before);
-      const links = [...document.querySelectorAll<HTMLAnchorElement>("a[data-primary]")].filter(
-        (a) => a.getAttribute("href") === href,
-      );
-      // The sheet shut over a row that stays selected: its link is the current one.
-      const link = links.find((a) => a.getAttribute("aria-current") === "true") ?? links[0];
-      (link ?? fallback.current)?.focus();
+      let target = returnTo?.(before);
+      if (target === undefined) {
+        const href = hrefOf(before);
+        // The sheet shut over a row that stays selected: its link is the current one.
+        for (const link of document.querySelectorAll<HTMLAnchorElement>("a[data-primary]")) {
+          if (link.getAttribute("href") !== href) continue;
+          target ??= link;
+          if (link.getAttribute("aria-current") === "true") {
+            target = link;
+            break;
+          }
+        }
+      }
+      (target ?? fallback.current)?.focus();
     }
-  }, [shown, onScreen, sheetShut, sheet, hrefOf, fallback]);
+  }, [shown, onScreen, sheetShut, sheet, hrefOf, returnTo, fallback]);
   return panel;
 }
 
