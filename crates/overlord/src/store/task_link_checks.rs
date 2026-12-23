@@ -70,16 +70,19 @@ pub fn record(
 ) -> Result<(), Error> {
     let reads = worst_by_name(reads);
     db.atomically(|| -> Result<(), Error> {
+        // Link IDs can be reused. Do not retain orphaned checks until this link has observed this head itself.
+        db.conn().execute(
+            "DELETE FROM task_link_checks WHERE workspace=?1 AND link_id=?2
+               AND (head<>?3 OR EXISTS (
+                   SELECT 1 FROM task_links p WHERE p.workspace=?1 AND p.link_id=?2 AND p.checks_head IS NOT ?3))",
+            params![key, link_id, head],
+        )?;
         db.conn().execute(
             "UPDATE task_links SET
                checks_head_ts=CASE WHEN checks_head=?1 THEN checks_head_ts ELSE ?2 END,
                checks_head=?1
              WHERE workspace=?3 AND link_id=?4",
             params![head, now, key, link_id],
-        )?;
-        db.conn().execute(
-            "DELETE FROM task_link_checks WHERE workspace=?1 AND link_id=?2 AND head<>?3",
-            params![key, link_id, head],
         )?;
         let names: Vec<&str> = reads.iter().map(|r| r.check.name.as_str()).collect();
         let names_json = serde_json::to_string(&names).map_err(Error::internal)?;
@@ -374,7 +377,13 @@ pub fn record_trunk(
                    state=excluded.state,
                    queued=excluded.queued,
                    started=excluded.started,
-                   finished=excluded.finished",
+                   finished=excluded.finished
+                 WHERE excluded.kind<>'main'
+                    OR task_link_trunk_checks.state IS NOT excluded.state
+                    OR task_link_trunk_checks.url IS NOT excluded.url
+                    OR task_link_trunk_checks.queued IS NOT excluded.queued
+                    OR task_link_trunk_checks.started IS NOT excluded.started
+                    OR task_link_trunk_checks.finished IS NOT excluded.finished",
                 params![
                     key,
                     link_id,
@@ -483,19 +492,16 @@ fn attest_main_sample(
     link: &MergedLink,
     repo_id: i64,
     incarnation: i64,
-    sample_key: Option<&str>,
 ) -> Result<(), Error> {
+    // The change triggers already cleared any replaced sample; a no-op refresh keeps its key.
     db.conn().execute(
         "INSERT INTO task_link_main_observations
            (workspace, link_id, incarnation, repo, repo_id, pr, base, slot_no, merge_sha, sample_key)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,COALESCE(?10, lower(hex(randomblob(16)))))
-         ON CONFLICT (workspace, link_id) DO UPDATE SET
-           incarnation=excluded.incarnation, repo=excluded.repo, repo_id=excluded.repo_id,
-           pr=excluded.pr, base=excluded.base, slot_no=excluded.slot_no, merge_sha=excluded.merge_sha,
-           sample_key=excluded.sample_key",
+         SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9,lower(hex(randomblob(16)))
+          WHERE NOT EXISTS (SELECT 1 FROM task_link_main_observations WHERE workspace=?1 AND link_id=?2)",
         params![
             key, link.link_id, incarnation, link.repo, repo_id, link.pr, link.base,
-            link.slot_no, link.merge_sha, sample_key
+            link.slot_no, link.merge_sha
         ],
     )?;
     Ok(())
@@ -554,14 +560,14 @@ pub(crate) fn record_main_observation(
         }
         record()?;
         if !reads.is_empty() {
-            attest_main_sample(db, key, link, repo_id, incarnation, sample_key.as_deref())?;
+            attest_main_sample(db, key, link, repo_id, incarnation)?;
         }
         Ok(())
     })
 }
 
-/// Enrich only the check from the same exact local Main poll. A legacy step write invalidates a proof;
-/// this guarded write can keep the existing key, but it never creates one.
+/// Enrich only the check from the same exact local Main poll. A changed step replaces an existing sample key;
+/// a step write cannot attest a sample that was not already proved.
 pub(crate) fn record_main_step(
     db: &Db,
     key: &str,
@@ -601,9 +607,10 @@ pub(crate) fn record_main_step(
             ],
         )?;
         if changed != 0
-            && let (Some(sample_key), Some((repo_id, incarnation))) = (sample_key, proof)
+            && sample_key.is_some()
+            && let Some((repo_id, incarnation)) = proof
         {
-            attest_main_sample(db, key, link, repo_id, incarnation, Some(&sample_key))?;
+            attest_main_sample(db, key, link, repo_id, incarnation)?;
         }
         Ok(())
     })
@@ -1040,7 +1047,32 @@ mod tests {
     }
 
     #[test]
-    fn exact_main_refreshes_preserve_steps_pending_times_and_the_sample_key() {
+    fn a_reused_branch_link_never_inherits_a_prior_repositorys_failure_details() {
+        let db = merged_db();
+        let mut failure = read("rust", CheckState::Fail);
+        let head = "same head in both repositories";
+        record(&db, "w", 1, head, std::slice::from_ref(&failure), 10.0).unwrap();
+        record_step(&db, "w", 1, head, "rust", "old repo step", "old repo log").unwrap();
+
+        crate::store::tickets::remove(&db, "w", "t").unwrap();
+        db.conn().execute_batch(
+            "INSERT INTO subjects (workspace, slug, title, created_ts) VALUES ('w','mirror','',15);
+             INSERT INTO task_links (workspace,slug,repo,repo_id,pr,state,how,seen_ts)
+             VALUES ('w','mirror','mirror/r',43,1,'open','recorded',15);",
+        ).unwrap();
+        assert_eq!(db.conn().last_insert_rowid(), 1);
+        failure.check.url = "https://ci/mirror/rust".into();
+        record(&db, "w", 1, head, &[failure], 20.0).unwrap();
+
+        let (_, checks) = checks_of(&db, "w", 1).unwrap().unwrap();
+        assert_eq!(checks[0].state, CheckState::Fail);
+        assert_eq!(checks[0].since, 20.0);
+        assert_eq!(checks[0].step, None);
+        assert_eq!(checks[0].log, None);
+    }
+
+    #[test]
+    fn exact_main_keeps_a_key_only_for_an_unchanged_sample() {
         let db = merged_db();
         let link = merged_link(&db);
         let mut checks = vec![
@@ -1050,6 +1082,8 @@ mod tests {
         record_main_observation(&db, "w", &link, Some(42), &checks, 10.0).unwrap();
         let key = trunk(&db).remove(0).sample_key.unwrap();
         record_main_step(&db, "w", &link, Some(42), &checks[0].check, "test").unwrap();
+        let enriched = trunk(&db).remove(0).sample_key.unwrap();
+        assert_ne!(enriched, key);
         record_main_step(&db, "w", &link, Some(43), &checks[0].check, "other repo").unwrap();
         record_main_step(&db, "w", &link, None, &checks[0].check, "unproved refresh").unwrap();
         checks.push(read("z", CheckState::Pass));
@@ -1058,7 +1092,14 @@ mod tests {
 
         let before = trunk(&db);
         let main = &before[0];
-        assert_eq!(main.sample_key.as_deref(), Some(key.as_str()));
+        let refreshed = main.sample_key.as_deref().unwrap();
+        assert_ne!(refreshed, enriched);
+        record_main_observation(&db, "w", &link, Some(42), &checks, 24.0).unwrap();
+        assert_eq!(
+            trunk(&db),
+            before,
+            "the same observations keep the same key"
+        );
         assert_eq!(
             (main.checks[0].since, main.checks[0].step.as_deref()),
             (10.0, Some("test"))
@@ -1077,7 +1118,10 @@ mod tests {
         assert_eq!(trunk(&db), []);
         record_main_observation(&db, "w", &link, Some(42), &checks, 40.0).unwrap();
         let new_key = trunk(&db).remove(0).sample_key.unwrap();
-        assert_ne!(new_key, key, "an empty observation ends the prior sample");
+        assert_ne!(
+            new_key, refreshed,
+            "an empty observation ends the prior sample"
+        );
     }
 
     #[test]
@@ -1091,6 +1135,7 @@ mod tests {
         record_main_observation(&db, "w", &link, Some(42), &checks, 10.0).unwrap();
         let previous_rust = checks[0].check.clone();
         record_main_step(&db, "w", &link, Some(42), &previous_rust, "previous step").unwrap();
+        let stale_capture = trunk(&db).remove(0).sample_key.unwrap();
 
         checks[0].check.url = "https://ci/rust/rerun".into();
         checks[1].check.url = "https://ci/web/rerun".into();
@@ -1107,7 +1152,7 @@ mod tests {
 
         let shown = trunk(&db);
         let main = &shown[0];
-        assert!(main.sample_key.is_some());
+        assert_ne!(main.sample_key.as_deref().unwrap(), stale_capture);
         assert_eq!(main.checks[0].check.url, checks[0].check.url);
         assert_eq!(main.checks[0].step, None);
         assert_eq!(main.checks[0].since, 20.0);
