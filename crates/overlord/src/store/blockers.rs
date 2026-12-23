@@ -325,8 +325,34 @@ pub(crate) fn raise_provider_refusal(
 
 /// Raise a card. Idempotent on an open `(slug, kind, name, target)`: the open card's id comes back with `false`.
 pub fn raise(db: &Db, key: &str, b: &NewBlocker<'_>, now: f64) -> Result<(i64, bool), Error> {
+    raise_checked(db, key, b, None, now)
+}
+
+/// A declaration with asynchronous preflight cannot persist for a closed or reassigned ticket.
+pub(crate) fn raise_for_generation(
+    db: &Db,
+    key: &str,
+    b: &NewBlocker<'_>,
+    generation: &WaitGeneration,
+    now: f64,
+) -> Result<(i64, bool), Error> {
+    raise_checked(db, key, b, Some(generation), now)
+}
+
+fn raise_checked(
+    db: &Db,
+    key: &str,
+    b: &NewBlocker<'_>,
+    generation: Option<&WaitGeneration>,
+    now: f64,
+) -> Result<(i64, bool), Error> {
     let (id, fresh) = db.atomically(|| -> Result<(i64, bool), Error> {
         let conn = db.conn();
+        if let Some(expected) = generation
+            && wait_generation(db, key, b.slug)?.as_ref() != Some(expected)
+        {
+            return Err(Error::refused("ticket assignment changed before its wait was recorded"));
+        }
         let open: Option<i64> = conn
             .query_row(
                 "SELECT id FROM blockers WHERE workspace=?1 AND slug=?2 AND kind=?3 AND name=?4 AND target IS ?5
@@ -489,6 +515,10 @@ pub fn open_of(db: &Db, key: &str, slug: &str) -> Result<Vec<BlockerRow>, Error>
 /// Every open card of the workspace, oldest first.
 pub fn open_all(db: &Db, key: &str) -> Result<Vec<BlockerRow>, Error> {
     open(db, "", &[&key])
+}
+
+pub(crate) fn open_named_waits(db: &Db, key: &str, name: &str) -> Result<Vec<BlockerRow>, Error> {
+    open(db, "AND kind='wait' AND name=?2", &[&key, &name])
 }
 
 /// Run one UPDATE; publish only when it changed a row.

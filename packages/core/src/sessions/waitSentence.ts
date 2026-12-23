@@ -232,6 +232,8 @@ function cardSentence(card: BlockerJson, ctx: Scope): WaitSentence {
       return probeSentence(card, ctx);
     case "local-jobs":
       return sentence("session", `Waits for ${session}'s sub-agents and background jobs to finish`);
+    case "slack-reply":
+      return sentence("other", card.prose, { hint: card.detail });
     case "task":
       return ref === null
         ? sentence("task", `Waits for another ${word(ctx.vocab, "ticket")} to close`)

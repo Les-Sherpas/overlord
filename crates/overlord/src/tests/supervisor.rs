@@ -1990,6 +1990,39 @@ async fn an_unchecked_wait_past_threshold_opens_broken_infra_and_alerts_main_onc
 }
 
 #[tokio::test]
+async fn an_event_driven_slack_wait_is_not_an_unrun_probe() {
+    use crate::supervisor::stalls::{UNCHECKED_WAIT_CAUSE, UNCHECKED_WAIT_SECONDS};
+    let fx = Fixture::new();
+    let t0 = t0();
+    blockers::raise(
+        &fx.db.lock().unwrap(),
+        KEY,
+        &blockers::NewBlocker {
+            slug: "a",
+            kind: blockers::BlockerKind::Wait,
+            name: crate::slack_reply::CASE,
+            target: Some("synthetic event-backed target"),
+            prose: "Waits for a Slack reply",
+            detail: Some("Watching live Slack events."),
+            owner: None,
+            raised_by: "AgentA",
+            next_ts: None,
+            every_s: None,
+        },
+        t0,
+    )
+    .unwrap();
+
+    fx.pass(t0 + UNCHECKED_WAIT_SECONDS + 1.0).await;
+    assert!(
+        cards_of_a(&fx)
+            .iter()
+            .all(|(_, name)| name != UNCHECKED_WAIT_CAUSE)
+    );
+    assert!(fx.heads_to("Lead").is_empty());
+}
+
+#[tokio::test]
 async fn a_scheduled_wait_with_null_next_ts_is_caught_immediately_while_a_valid_future_timeout_is_not()
  {
     use crate::supervisor::stalls::{UNCHECKED_WAIT_CAUSE, UNCHECKED_WAIT_SECONDS};

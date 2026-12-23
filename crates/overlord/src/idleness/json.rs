@@ -102,21 +102,22 @@ impl ClearsJson {
 
 /// What ends a wait card of `case`: `primary` is the task's own pull request, read only for the cases that use it.
 fn wait_clears(case: &Case, target: Option<&str>, primary: Option<String>) -> ClearsJson {
-    let target_owned = target.map(str::to_owned);
-    let pr = target.map(pr_label);
+    let target_owned = || target.map(str::to_owned);
+    let pr = || target.map(pr_label);
     match case {
-        Case::PrChecksDone => ClearsJson::new("checks", pr.or(primary)),
-        Case::TrunkChecksDone => ClearsJson::new("trunk-checks", pr),
-        Case::RunDone => ClearsJson::new("run", target_owned),
+        Case::PrChecksDone => ClearsJson::new("checks", pr().or(primary)),
+        Case::TrunkChecksDone => ClearsJson::new("trunk-checks", pr()),
+        Case::RunDone => ClearsJson::new("run", target_owned()),
         Case::PrMerged => ClearsJson::new("merged", primary),
-        Case::OutsidePrMerged => ClearsJson::new("outside-pr", pr),
-        Case::NodeOnline => ClearsJson::new("node", target_owned),
-        Case::OverlordLive => ClearsJson::new("live", target_owned),
+        Case::OutsidePrMerged => ClearsJson::new("outside-pr", pr()),
+        Case::NodeOnline => ClearsJson::new("node", target_owned()),
+        Case::OverlordLive => ClearsJson::new("live", target_owned()),
         // The delay, like `30m`: "clears when 30m passes".
-        Case::DatetimeReached | Case::Timeout => ClearsJson::new("time", target_owned),
-        Case::WindowOpened => ClearsJson::new("window", target_owned),
+        Case::DatetimeReached | Case::Timeout => ClearsJson::new("time", target_owned()),
+        Case::WindowOpened => ClearsJson::new("window", target_owned()),
         // Its target is the omp child's pid, which no reader needs: the card names the session ([`card_clears`]).
         Case::LocalJobsDone => ClearsJson::new("local-jobs", None),
+        Case::SlackReply => ClearsJson::new(crate::slack_reply::CASE, None),
         Case::Probe(name) => ClearsJson::new("probe", Some(name.clone())),
     }
 }
@@ -290,7 +291,9 @@ fn card_json(
         tone: tone(row.kind, stuck).to_owned(),
         slug: row.slug,
         session,
-        target: if row.kind == BlockerKind::BrokenAgent && name == PROVIDER_REFUSAL {
+        target: if clears.kind == crate::slack_reply::CASE
+            || row.kind == BlockerKind::BrokenAgent && name == PROVIDER_REFUSAL
+        {
             None
         } else {
             row.target

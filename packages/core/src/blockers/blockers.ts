@@ -96,6 +96,8 @@ export function clearsLabel(clears: ClearsJson, vocab: Vocab): string | null {
       return ref === null ? "the probe passes" : `probe ${ref} passes`;
     case "local-jobs":
       return `${session}'s sub-agents and background jobs settle`;
+    case "slack-reply":
+      return "a matching Slack reply arrives";
     case "task":
       return `${word(vocab, "ticket")}${ref === null ? "" : ` ${ref}`} closes`;
     case "moved-on":
