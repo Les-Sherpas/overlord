@@ -123,6 +123,8 @@ async fn the_open_pull_request_of_a_slots_branch_attaches_itself_and_its_session
 
 #[test]
 fn reattaching_a_cancelled_slots_pr_moves_its_checks_and_records_the_new_owner() {
+    use overlord_core::github::{CheckRead, CheckState, CiCheck};
+
     use crate::merge::ci::slot_ci;
     use crate::store::{task_link_checks, task_links};
 
@@ -143,13 +145,25 @@ fn reattaching_a_cancelled_slots_pr_moves_its_checks_and_records_the_new_owner()
             .any(|link| link.pr == Some(20) && link.link_id > original)
     );
 
-    db.conn()
-        .execute(
-            "INSERT INTO task_link_checks (workspace, link_id, head, name, state, url, since, step)
-             VALUES (?1, ?2, ?3, 'rust', 'fail', 'https://ci.example/head', ?4, 'test')",
-            rusqlite::params![KEY, original, SHA, T0],
-        )
-        .unwrap();
+    task_link_checks::record(
+        &db,
+        KEY,
+        original,
+        SHA,
+        &[CheckRead {
+            check: CiCheck {
+                name: "rust".into(),
+                url: "https://ci.example/head".into(),
+            },
+            state: CheckState::Fail,
+            started: None,
+            finished: None,
+            queued: false,
+        }],
+        T0,
+    )
+    .unwrap();
+    task_link_checks::record_step(&db, KEY, original, SHA, "rust", "test", "").unwrap();
     db.conn()
         .execute(
             "INSERT INTO task_link_trunk_checks (workspace, link_id, kind, sha, name, state, url, since)

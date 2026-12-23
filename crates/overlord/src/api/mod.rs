@@ -339,6 +339,7 @@ pub fn router(deps: Shared) -> Router {
             Arc::clone(&deps),
             gate::gate,
         ))
+        .layer(middleware::from_fn(routes::task_atlas::cache_policy))
         .layer(DefaultBodyLimit::disable())
         .layer(gate::cors(&deps));
     // `/api/` itself: the nested fallback's catch-all needs a character past the slash, so it is routed here, behind

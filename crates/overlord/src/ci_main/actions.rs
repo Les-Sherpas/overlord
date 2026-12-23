@@ -23,6 +23,8 @@ struct JobJson {
     id: u64,
     name: String,
     conclusion: Option<String>,
+    #[serde(rename = "head_sha")]
+    head_sha: Option<String>,
     #[serde(default)]
     steps: Vec<StepJson>,
 }
@@ -324,6 +326,38 @@ pub async fn failed_job_log(
     check_name: &str,
     lines: usize,
 ) -> (Option<String>, String) {
+    failed_job_log_for_id(exec, env, repo, run_id, check_name, None, lines).await
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct ExactJob<'a> {
+    pub run_id: u64,
+    pub job_id: u64,
+    pub head: &'a str,
+}
+
+/// The immutable job named by a check URL in the expected repository. A run or attempt URL is not a job.
+pub(crate) fn exact_job<'a>(repo: &str, check_url: &str, head: &'a str) -> Option<ExactJob<'a>> {
+    let (observed_repo, run, job) = actions_link(check_url)?;
+    observed_repo
+        .eq_ignore_ascii_case(repo)
+        .then_some(ExactJob {
+            run_id: run.run_id,
+            job_id: job?,
+            head,
+        })
+}
+
+/// When `expected_job` is supplied, the run must contain the exact failed job on the expected head.
+pub(crate) async fn failed_job_log_for_id(
+    exec: &dyn Exec,
+    env: &[(String, String)],
+    repo: &str,
+    run_id: u64,
+    check_name: &str,
+    expected_job: Option<ExactJob<'_>>,
+    lines: usize,
+) -> (Option<String>, String) {
     if run_id == 0 {
         return (
             None,
@@ -334,18 +368,27 @@ pub async fn failed_job_log(
         Ok(jobs) => jobs,
         Err(e) => return (None, format!("(log unavailable: {})", e.message())),
     };
-    let wanted = job_name(check_name);
-    let Some(job) = jobs
-        .jobs
-        .iter()
-        .find(|j| failed(j.conclusion.as_deref()) && (j.name == wanted || j.name == check_name))
-    else {
+    let Some(job) = matching_failed_job(&jobs.jobs, check_name, expected_job) else {
         return (
             None,
             "(log unavailable: the run lists no failed job for this check)".to_owned(),
         );
     };
     job_log(exec, env, repo, job, lines).await
+}
+
+fn matching_failed_job<'a>(
+    jobs: &'a [JobJson],
+    check_name: &str,
+    expected_job: Option<ExactJob<'_>>,
+) -> Option<&'a JobJson> {
+    let wanted = job_name(check_name);
+    jobs.iter().find(|job| {
+        expected_job.is_none_or(|expected| {
+            expected.job_id == job.id && job.head_sha.as_deref() == Some(expected.head)
+        }) && failed(job.conclusion.as_deref())
+            && (job.name == wanted || job.name == check_name)
+    })
 }
 
 async fn job_log(
@@ -412,6 +455,51 @@ mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::*;
+
+    #[test]
+    fn an_exact_job_link_never_selects_a_same_named_failure_from_a_rerun() {
+        let jobs: JobsJson = serde_json::from_str(
+            r#"{"jobs":[
+                {"id":13,"name":"rust","conclusion":"failure","head_sha":"expected"},
+                {"id":12,"name":"rust","conclusion":"failure","head_sha":"expected"},
+                {"id":11,"name":"rust","conclusion":"failure","head_sha":"other"},
+                {"id":10,"name":"rust","conclusion":"failure"}
+            ]}"#,
+        )
+        .unwrap();
+        let check_url = "https://github.com/O/R/actions/runs/99/job/12";
+        let wanted = exact_job("o/r", check_url, "expected").unwrap();
+        assert_eq!((wanted.run_id, wanted.job_id), (99, 12));
+        assert_eq!(
+            matching_failed_job(&jobs.jobs, "main / rust", Some(wanted)).map(|job| job.id),
+            Some(12)
+        );
+        for job_id in [10, 11, 99] {
+            let other = ExactJob { job_id, ..wanted };
+            assert!(matching_failed_job(&jobs.jobs, "main / rust", Some(other)).is_none());
+        }
+        assert_eq!(
+            matching_failed_job(&jobs.jobs, "main / rust", None).map(|job| job.id),
+            Some(13)
+        );
+        assert!(exact_job("o/r", "https://github.com/o/r/actions/runs/99", "expected").is_none());
+        assert!(
+            exact_job(
+                "o/r",
+                "https://github.com/o/elsewhere/actions/runs/99/job/12",
+                "expected"
+            )
+            .is_none()
+        );
+        assert!(
+            exact_job(
+                "o/r",
+                "https://example.invalid/o/r/actions/runs/99/job/12",
+                "expected"
+            )
+            .is_none()
+        );
+    }
 
     #[test]
     fn a_check_names_its_job_by_its_suffix() {

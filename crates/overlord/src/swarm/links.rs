@@ -115,6 +115,9 @@ pub struct TrunkCi {
     pub kind: TrunkCiKind,
     /// The merge commit (`main`) or the merge-queue candidate (`queue`).
     pub sha: String,
+    /// Present only on a Main sample whose exact link, slot and provider repository were verified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sample_key: Option<String>,
     pub checks: LinkChecks,
 }
 
@@ -259,6 +262,7 @@ pub fn task_links(
                 kind: t.kind,
                 checks: checks_view(Some((t.sha.clone(), t.checks)), &ignored, usual_of),
                 sha: t.sha,
+                sample_key: t.sample_key,
             })
             .collect();
         task.links.push(view_of(db, key, row, view, trunk_view)?);

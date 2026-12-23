@@ -5,6 +5,7 @@ use std::collections::HashMap;
 
 use overlord_core::Error;
 use overlord_db::Db;
+use rusqlite::{Transaction, TransactionBehavior};
 use serde::Serialize;
 
 use super::alerts::open_alerts;
@@ -153,6 +154,12 @@ fn train_of(db: &Db, key: &str, slug: &str) -> Result<Option<i64>, Error> {
 }
 
 pub fn table_json(db: &Db, key: &str, include_closed: bool, now: f64) -> Result<TableJson, Error> {
+    // Read each ticket, its link identity and its checks from one snapshot even if another DB handle edits them.
+    let read = db
+        .conn()
+        .is_autocommit()
+        .then(|| Transaction::new_unchecked(db.conn(), TransactionBehavior::Deferred))
+        .transpose()?;
     let mut alerts: HashMap<String, Vec<TicketAlert>> = HashMap::new();
     for a in open_alerts(db, key)? {
         alerts.entry(a.slug).or_default().push(TicketAlert {
@@ -177,7 +184,7 @@ pub fn table_json(db: &Db, key: &str, include_closed: bool, now: f64) -> Result<
     let mut chains = crate::merge::slots::blocked_by_chains(db, key, now)?;
     let mut heads = crate::store::history::heads(db, key)?;
     let mut links = crate::swarm::links::task_links(db, key, &slugs)?;
-    Ok(TableJson {
+    let table = TableJson {
         workspace: workspace_json(db, key)?,
         subjects: subjects
             .into_iter()
@@ -199,5 +206,9 @@ pub fn table_json(db: &Db, key: &str, include_closed: bool, now: f64) -> Result<
             })
             .collect(),
         sessions: list_sessions(db, key, now, ListOptions::default())?,
-    })
+    };
+    if let Some(read) = read {
+        read.commit()?;
+    }
+    Ok(table)
 }

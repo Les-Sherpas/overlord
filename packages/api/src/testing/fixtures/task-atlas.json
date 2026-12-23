@@ -1,0 +1,1631 @@
+{
+  "shared": {
+    "kind": "snapshot",
+    "workspace": "/test/workspace",
+    "as_of": "2027-01-15T08:01:00Z",
+    "topology_revision": "64nEoG0EIq9eD02N3lpX_dGT6VE2iOWwq8POyLiy0B0",
+    "tasks": [
+      {
+        "task_key": "XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc",
+        "slug": "a",
+        "display_id": "B",
+        "safe_title": "Invented integration",
+        "project_key": "launch"
+      },
+      {
+        "task_key": "Ya50W5tMyByKmyiaj-G-pG86g6XUUdxjo75OjANZ9uI",
+        "slug": "c",
+        "display_id": "D",
+        "safe_title": "Invented follow-up",
+        "project_key": "downstream"
+      },
+      {
+        "task_key": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "slug": "b",
+        "display_id": "C",
+        "safe_title": "Invented release",
+        "project_key": "launch"
+      }
+    ],
+    "blockages": [
+      {
+        "blockage_key": "1ma5za8vuxp0uoDelGsFXGIOeYNb64B_evPQHyB5XB0",
+        "case": "release_tag",
+        "label": "Release tag exists",
+        "phase": "watching"
+      },
+      {
+        "blockage_key": "4ng_YEGRboCwlIOKEIUD8yjxDaMzHHJmvRxjb2Mfqes",
+        "case": "catalog_pr_merged",
+        "label": "Pull request merged",
+        "phase": "watching"
+      }
+    ],
+    "relationships": [
+      {
+        "prerequisite": "1ma5za8vuxp0uoDelGsFXGIOeYNb64B_evPQHyB5XB0",
+        "waiter": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "bindings": [
+          {
+            "binding_key": "JVlLH5zjkCXZWuO_LK8VU-wru2iIlaCCIG5vahwrlBo",
+            "kind": "blockage",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B243"
+            },
+            "condition": {
+              "case": "release_tag",
+              "label": "Release tag exists",
+              "target": "atlas-example/imaginary · v0.0.42"
+            },
+            "phase": "watching",
+            "raised_at": "2027-01-15T08:00:00Z"
+          }
+        ],
+        "quarantined": false
+      },
+      {
+        "prerequisite": "4ng_YEGRboCwlIOKEIUD8yjxDaMzHHJmvRxjb2Mfqes",
+        "waiter": "XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc",
+        "bindings": [
+          {
+            "binding_key": "4I_UoYX1xg12BukmgXweTC81ZEpKsOzAS5FlBe9iHNU",
+            "kind": "blockage",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B241"
+            },
+            "condition": {
+              "case": "catalog_pr_merged",
+              "label": "Pull request merged",
+              "target": "https://github.com/atlas-example/imaginary/pull/42"
+            },
+            "phase": "watching",
+            "raised_at": "2027-01-15T08:00:00Z",
+            "provenance": {
+              "owner": {
+                "kind": "task",
+                "workspace": "/test/workspace",
+                "id": "a",
+                "display_id": "B"
+              },
+              "url": "https://github.com/atlas-example/imaginary/pull/42"
+            },
+            "ci_refs": [
+              {
+                "phase": "branch",
+                "owner_display_id": "B",
+                "link_id": 1,
+                "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ]
+          }
+        ],
+        "quarantined": false
+      },
+      {
+        "prerequisite": "4ng_YEGRboCwlIOKEIUD8yjxDaMzHHJmvRxjb2Mfqes",
+        "waiter": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "bindings": [
+          {
+            "binding_key": "s31U40faWm9V8TzpkB3LtxbMGVUXpWwMF_ArBQopMcU",
+            "kind": "blockage",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B242"
+            },
+            "condition": {
+              "case": "catalog_pr_merged",
+              "label": "Pull request merged",
+              "target": "https://github.com/atlas-example/imaginary/pull/42"
+            },
+            "phase": "watching",
+            "raised_at": "2027-01-15T08:00:00Z",
+            "provenance": {
+              "owner": {
+                "kind": "task",
+                "workspace": "/test/workspace",
+                "id": "a",
+                "display_id": "B"
+              },
+              "url": "https://github.com/atlas-example/imaginary/pull/42"
+            },
+            "ci_refs": [
+              {
+                "phase": "branch",
+                "owner_display_id": "B",
+                "link_id": 1,
+                "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ]
+          }
+        ],
+        "quarantined": false
+      },
+      {
+        "prerequisite": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "waiter": "Ya50W5tMyByKmyiaj-G-pG86g6XUUdxjo75OjANZ9uI",
+        "bindings": [
+          {
+            "binding_key": "X4Rg7oio0rd6U-85SNmwcMP0Dq0xaGRRlXp3_3KV3A8",
+            "kind": "task_dependency",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B244"
+            },
+            "condition": {
+              "case": "task_dependency",
+              "label": "Task dependency"
+            },
+            "phase": "waiting",
+            "raised_at": "2027-01-15T08:00:00Z"
+          }
+        ],
+        "quarantined": false
+      }
+    ],
+    "lanes": [],
+    "annotations": [],
+    "cycles": [],
+    "coverage": "complete",
+    "vocab": {
+      "workspace": {
+        "one": "workspace",
+        "many": "workspaces"
+      },
+      "task": {
+        "one": "task",
+        "many": "tasks"
+      },
+      "project": {
+        "one": "project",
+        "many": "projects"
+      }
+    }
+  },
+  "one_remaining": {
+    "kind": "snapshot",
+    "workspace": "/test/workspace",
+    "as_of": "2027-01-15T08:01:00Z",
+    "topology_revision": "NPdsWjQoX7x6pqGSQGc-h4GRRAUDhBWg7iueZRVYLo4",
+    "tasks": [
+      {
+        "task_key": "XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc",
+        "slug": "a",
+        "display_id": "B",
+        "safe_title": "Invented integration",
+        "project_key": "launch"
+      },
+      {
+        "task_key": "Ya50W5tMyByKmyiaj-G-pG86g6XUUdxjo75OjANZ9uI",
+        "slug": "c",
+        "display_id": "D",
+        "safe_title": "Invented follow-up",
+        "project_key": "downstream"
+      },
+      {
+        "task_key": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "slug": "b",
+        "display_id": "C",
+        "safe_title": "Invented release",
+        "project_key": "launch"
+      }
+    ],
+    "blockages": [
+      {
+        "blockage_key": "1ma5za8vuxp0uoDelGsFXGIOeYNb64B_evPQHyB5XB0",
+        "case": "release_tag",
+        "label": "Release tag exists",
+        "phase": "watching"
+      },
+      {
+        "blockage_key": "4ng_YEGRboCwlIOKEIUD8yjxDaMzHHJmvRxjb2Mfqes",
+        "case": "catalog_pr_merged",
+        "label": "Pull request merged",
+        "phase": "watching"
+      }
+    ],
+    "relationships": [
+      {
+        "prerequisite": "1ma5za8vuxp0uoDelGsFXGIOeYNb64B_evPQHyB5XB0",
+        "waiter": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "bindings": [
+          {
+            "binding_key": "JVlLH5zjkCXZWuO_LK8VU-wru2iIlaCCIG5vahwrlBo",
+            "kind": "blockage",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B243"
+            },
+            "condition": {
+              "case": "release_tag",
+              "label": "Release tag exists",
+              "target": "atlas-example/imaginary · v0.0.42"
+            },
+            "phase": "watching",
+            "raised_at": "2027-01-15T08:00:00Z"
+          }
+        ],
+        "quarantined": false
+      },
+      {
+        "prerequisite": "4ng_YEGRboCwlIOKEIUD8yjxDaMzHHJmvRxjb2Mfqes",
+        "waiter": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "bindings": [
+          {
+            "binding_key": "s31U40faWm9V8TzpkB3LtxbMGVUXpWwMF_ArBQopMcU",
+            "kind": "blockage",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B242"
+            },
+            "condition": {
+              "case": "catalog_pr_merged",
+              "label": "Pull request merged",
+              "target": "https://github.com/atlas-example/imaginary/pull/42"
+            },
+            "phase": "watching",
+            "raised_at": "2027-01-15T08:00:00Z",
+            "provenance": {
+              "owner": {
+                "kind": "task",
+                "workspace": "/test/workspace",
+                "id": "a",
+                "display_id": "B"
+              },
+              "url": "https://github.com/atlas-example/imaginary/pull/42"
+            },
+            "ci_refs": [
+              {
+                "phase": "main",
+                "owner_display_id": "B",
+                "link_id": 1,
+                "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "sample_key": "abf40db0ae564ca3a1c824b60a17442c"
+              }
+            ]
+          }
+        ],
+        "quarantined": false
+      },
+      {
+        "prerequisite": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "waiter": "Ya50W5tMyByKmyiaj-G-pG86g6XUUdxjo75OjANZ9uI",
+        "bindings": [
+          {
+            "binding_key": "X4Rg7oio0rd6U-85SNmwcMP0Dq0xaGRRlXp3_3KV3A8",
+            "kind": "task_dependency",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B244"
+            },
+            "condition": {
+              "case": "task_dependency",
+              "label": "Task dependency"
+            },
+            "phase": "waiting",
+            "raised_at": "2027-01-15T08:00:00Z"
+          }
+        ],
+        "quarantined": false
+      }
+    ],
+    "lanes": [],
+    "annotations": [],
+    "cycles": [],
+    "coverage": "complete",
+    "vocab": {
+      "workspace": {
+        "one": "workspace",
+        "many": "workspaces"
+      },
+      "task": {
+        "one": "task",
+        "many": "tasks"
+      },
+      "project": {
+        "one": "project",
+        "many": "projects"
+      }
+    }
+  },
+  "both_cleared": {
+    "kind": "snapshot",
+    "workspace": "/test/workspace",
+    "as_of": "2027-01-15T08:01:00Z",
+    "topology_revision": "e4dsYGCCHK6YctTdCa8e0vxSqmcqRKTEKr4MVWFHo6w",
+    "tasks": [
+      {
+        "task_key": "XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc",
+        "slug": "a",
+        "display_id": "B",
+        "safe_title": "Invented integration",
+        "project_key": "launch"
+      },
+      {
+        "task_key": "Ya50W5tMyByKmyiaj-G-pG86g6XUUdxjo75OjANZ9uI",
+        "slug": "c",
+        "display_id": "D",
+        "safe_title": "Invented follow-up",
+        "project_key": "downstream"
+      },
+      {
+        "task_key": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "slug": "b",
+        "display_id": "C",
+        "safe_title": "Invented release",
+        "project_key": "launch"
+      }
+    ],
+    "blockages": [
+      {
+        "blockage_key": "1ma5za8vuxp0uoDelGsFXGIOeYNb64B_evPQHyB5XB0",
+        "case": "release_tag",
+        "label": "Release tag exists",
+        "phase": "watching"
+      }
+    ],
+    "relationships": [
+      {
+        "prerequisite": "1ma5za8vuxp0uoDelGsFXGIOeYNb64B_evPQHyB5XB0",
+        "waiter": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "bindings": [
+          {
+            "binding_key": "JVlLH5zjkCXZWuO_LK8VU-wru2iIlaCCIG5vahwrlBo",
+            "kind": "blockage",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B243"
+            },
+            "condition": {
+              "case": "release_tag",
+              "label": "Release tag exists",
+              "target": "atlas-example/imaginary · v0.0.42"
+            },
+            "phase": "watching",
+            "raised_at": "2027-01-15T08:00:00Z"
+          }
+        ],
+        "quarantined": false
+      },
+      {
+        "prerequisite": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "waiter": "Ya50W5tMyByKmyiaj-G-pG86g6XUUdxjo75OjANZ9uI",
+        "bindings": [
+          {
+            "binding_key": "X4Rg7oio0rd6U-85SNmwcMP0Dq0xaGRRlXp3_3KV3A8",
+            "kind": "task_dependency",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B244"
+            },
+            "condition": {
+              "case": "task_dependency",
+              "label": "Task dependency"
+            },
+            "phase": "waiting",
+            "raised_at": "2027-01-15T08:00:00Z"
+          }
+        ],
+        "quarantined": false
+      }
+    ],
+    "lanes": [],
+    "annotations": [],
+    "cycles": [],
+    "coverage": "complete",
+    "vocab": {
+      "workspace": {
+        "one": "workspace",
+        "many": "workspaces"
+      },
+      "task": {
+        "one": "task",
+        "many": "tasks"
+      },
+      "project": {
+        "one": "project",
+        "many": "projects"
+      }
+    }
+  },
+  "owner_only": {
+    "kind": "snapshot",
+    "workspace": "/test/workspace",
+    "as_of": "2027-01-15T08:01:00Z",
+    "topology_revision": "oVKV1v6wYU15e1IuW4LLP83tDRO4wuWlSRgH1lqY6sk",
+    "tasks": [
+      {
+        "task_key": "XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc",
+        "slug": "a",
+        "display_id": "B",
+        "safe_title": "PR owner"
+      },
+      {
+        "task_key": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "slug": "b",
+        "display_id": "C",
+        "safe_title": "Consumer"
+      }
+    ],
+    "blockages": [
+      {
+        "blockage_key": "4ng_YEGRboCwlIOKEIUD8yjxDaMzHHJmvRxjb2Mfqes",
+        "case": "catalog_pr_merged",
+        "label": "Pull request merged",
+        "phase": "watching"
+      }
+    ],
+    "relationships": [
+      {
+        "prerequisite": "4ng_YEGRboCwlIOKEIUD8yjxDaMzHHJmvRxjb2Mfqes",
+        "waiter": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "bindings": [
+          {
+            "binding_key": "3juSqsVComWmWS_uZAJ6tEGlrPtQl2s-5i-x_XKXaaY",
+            "kind": "blockage",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B1"
+            },
+            "condition": {
+              "case": "catalog_pr_merged",
+              "label": "Pull request merged",
+              "target": "https://github.com/atlas-example/imaginary/pull/42"
+            },
+            "phase": "watching",
+            "raised_at": "2027-01-15T08:00:00Z",
+            "provenance": {
+              "owner": {
+                "kind": "task",
+                "workspace": "/test/workspace",
+                "id": "a",
+                "display_id": "B"
+              },
+              "url": "https://github.com/atlas-example/imaginary/pull/42"
+            }
+          }
+        ],
+        "quarantined": false
+      }
+    ],
+    "lanes": [],
+    "annotations": [],
+    "cycles": [],
+    "coverage": "complete",
+    "vocab": {
+      "workspace": {
+        "one": "workspace",
+        "many": "workspaces"
+      },
+      "task": {
+        "one": "task",
+        "many": "tasks"
+      },
+      "project": {
+        "one": "project",
+        "many": "projects"
+      }
+    }
+  },
+  "chain": {
+    "kind": "snapshot",
+    "workspace": "/test/workspace",
+    "as_of": "2027-01-15T08:01:00Z",
+    "topology_revision": "CMxzpVnKnJUhO7pmr9E51zLNT6nK_ZA8d91SC7yK3Bc",
+    "tasks": [
+      {
+        "task_key": "XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc",
+        "slug": "a",
+        "display_id": "B",
+        "safe_title": "PR owner"
+      },
+      {
+        "task_key": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "slug": "b",
+        "display_id": "C",
+        "safe_title": "Consumer"
+      }
+    ],
+    "blockages": [
+      {
+        "blockage_key": "4ng_YEGRboCwlIOKEIUD8yjxDaMzHHJmvRxjb2Mfqes",
+        "case": "catalog_pr_merged",
+        "label": "Pull request merged",
+        "phase": "watching"
+      }
+    ],
+    "relationships": [
+      {
+        "prerequisite": "4ng_YEGRboCwlIOKEIUD8yjxDaMzHHJmvRxjb2Mfqes",
+        "waiter": "XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc",
+        "bindings": [
+          {
+            "binding_key": "sEW2eAjg1YU5cR_xuzKDm6azZk7aQaff5q309pdADcQ",
+            "kind": "blockage",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B2"
+            },
+            "condition": {
+              "case": "catalog_pr_merged",
+              "label": "Pull request merged",
+              "target": "https://github.com/atlas-example/imaginary/pull/42"
+            },
+            "phase": "watching",
+            "raised_at": "2027-01-15T08:00:00Z",
+            "provenance": {
+              "owner": {
+                "kind": "task",
+                "workspace": "/test/workspace",
+                "id": "a",
+                "display_id": "B"
+              },
+              "url": "https://github.com/atlas-example/imaginary/pull/42"
+            }
+          }
+        ],
+        "quarantined": false
+      },
+      {
+        "prerequisite": "XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc",
+        "waiter": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "bindings": [
+          {
+            "binding_key": "Pf_XndvdP1Vp3aHOov994HG8bfbtan5ZeCRInJNg7Ro",
+            "kind": "task_dependency",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B3"
+            },
+            "condition": {
+              "case": "task_dependency",
+              "label": "Task dependency"
+            },
+            "phase": "waiting",
+            "raised_at": "2027-01-15T08:00:03Z"
+          }
+        ],
+        "quarantined": false
+      }
+    ],
+    "lanes": [],
+    "annotations": [],
+    "cycles": [],
+    "coverage": "complete",
+    "vocab": {
+      "workspace": {
+        "one": "workspace",
+        "many": "workspaces"
+      },
+      "task": {
+        "one": "task",
+        "many": "tasks"
+      },
+      "project": {
+        "one": "project",
+        "many": "projects"
+      }
+    }
+  },
+  "partial": {
+    "kind": "snapshot",
+    "workspace": "/test/workspace",
+    "as_of": "2027-01-15T08:01:00Z",
+    "topology_revision": "lhSjmuL2KRK9xOvwvWsJ7nmDr8B7d-1DKS_Jl1aHOTU",
+    "tasks": [
+      {
+        "task_key": "XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc",
+        "slug": "a",
+        "display_id": "B",
+        "safe_title": "Invented integration",
+        "project_key": "launch"
+      },
+      {
+        "task_key": "Ya50W5tMyByKmyiaj-G-pG86g6XUUdxjo75OjANZ9uI",
+        "slug": "c",
+        "display_id": "D",
+        "safe_title": "Invented follow-up",
+        "project_key": "downstream"
+      },
+      {
+        "task_key": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "slug": "b",
+        "display_id": "C",
+        "safe_title": "Invented release",
+        "project_key": "launch"
+      },
+      {
+        "task_key": "es-_mWK9BaZrLf_mArDyAg7z5F3kfZd4u3kNPPUdw9E",
+        "slug": "queue",
+        "display_id": "E",
+        "safe_title": "Invented pending start",
+        "project_key": "launch"
+      }
+    ],
+    "blockages": [
+      {
+        "blockage_key": "1ma5za8vuxp0uoDelGsFXGIOeYNb64B_evPQHyB5XB0",
+        "case": "release_tag",
+        "label": "Release tag exists",
+        "phase": "watching"
+      },
+      {
+        "blockage_key": "I32S3U5ptHwh3GymEUnlE6X5y71rEFT5Aro5k87ObxE",
+        "case": "question",
+        "label": "Main question",
+        "phase": "pending_answer"
+      }
+    ],
+    "relationships": [
+      {
+        "prerequisite": "1ma5za8vuxp0uoDelGsFXGIOeYNb64B_evPQHyB5XB0",
+        "waiter": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "bindings": [
+          {
+            "binding_key": "JVlLH5zjkCXZWuO_LK8VU-wru2iIlaCCIG5vahwrlBo",
+            "kind": "blockage",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B243"
+            },
+            "condition": {
+              "case": "release_tag",
+              "label": "Release tag exists",
+              "target": "atlas-example/imaginary · v0.0.42"
+            },
+            "phase": "watching",
+            "raised_at": "2027-01-15T08:00:00Z"
+          }
+        ],
+        "quarantined": true
+      },
+      {
+        "prerequisite": "I32S3U5ptHwh3GymEUnlE6X5y71rEFT5Aro5k87ObxE",
+        "waiter": "es-_mWK9BaZrLf_mArDyAg7z5F3kfZd4u3kNPPUdw9E",
+        "bindings": [
+          {
+            "binding_key": "ytK7xTAlPyDHsmIsfZjJabi9zsZ2LOtuls2N1chURd4",
+            "kind": "blockage",
+            "read_ref": {
+              "kind": "question",
+              "workspace": "/test/workspace",
+              "id": 1
+            },
+            "condition": {
+              "case": "question",
+              "label": "Main question"
+            },
+            "phase": "pending_answer",
+            "raised_at": "2027-01-15T08:00:01Z"
+          }
+        ],
+        "quarantined": false
+      },
+      {
+        "prerequisite": "XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc",
+        "waiter": "es-_mWK9BaZrLf_mArDyAg7z5F3kfZd4u3kNPPUdw9E",
+        "bindings": [
+          {
+            "binding_key": "XfMrypBHNsxl8M3r63hCT9NsJVOezvaKdP4fxsS4Qac",
+            "kind": "pending_start",
+            "phase": "waiting"
+          }
+        ],
+        "quarantined": false
+      },
+      {
+        "prerequisite": "Ya50W5tMyByKmyiaj-G-pG86g6XUUdxjo75OjANZ9uI",
+        "waiter": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "bindings": [
+          {
+            "binding_key": "rk2QiWVd2sgX9SlBnQ-E7XWQMtkqErJoZpHmVxhBxEQ",
+            "kind": "task_dependency",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B900"
+            },
+            "condition": {
+              "case": "task_dependency",
+              "label": "Task dependency"
+            },
+            "phase": "waiting",
+            "raised_at": "2027-01-15T08:00:00Z"
+          }
+        ],
+        "quarantined": true
+      },
+      {
+        "prerequisite": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "waiter": "Ya50W5tMyByKmyiaj-G-pG86g6XUUdxjo75OjANZ9uI",
+        "bindings": [
+          {
+            "binding_key": "X4Rg7oio0rd6U-85SNmwcMP0Dq0xaGRRlXp3_3KV3A8",
+            "kind": "task_dependency",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B244"
+            },
+            "condition": {
+              "case": "task_dependency",
+              "label": "Task dependency"
+            },
+            "phase": "waiting",
+            "raised_at": "2027-01-15T08:00:00Z"
+          }
+        ],
+        "quarantined": true
+      }
+    ],
+    "lanes": [
+      {
+        "pending": ["es-_mWK9BaZrLf_mArDyAg7z5F3kfZd4u3kNPPUdw9E"],
+        "nonpending": ["XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc"]
+      }
+    ],
+    "annotations": [
+      {
+        "task_key": "es-_mWK9BaZrLf_mArDyAg7z5F3kfZd4u3kNPPUdw9E",
+        "reason": "unavailable_hold",
+        "direction": "upstream",
+        "read_ref": {
+          "kind": "blocker",
+          "workspace": "/test/workspace",
+          "id": "B245"
+        }
+      }
+    ],
+    "cycles": [
+      {
+        "task_keys": [
+          "Ya50W5tMyByKmyiaj-G-pG86g6XUUdxjo75OjANZ9uI",
+          "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ"
+        ]
+      }
+    ],
+    "coverage": "partial",
+    "vocab": {
+      "workspace": {
+        "one": "workspace",
+        "many": "workspaces"
+      },
+      "task": {
+        "one": "task",
+        "many": "tasks"
+      },
+      "project": {
+        "one": "project",
+        "many": "projects"
+      }
+    }
+  },
+  "over_limit": {
+    "kind": "over_limit",
+    "workspace": "/test/workspace/atlas-other",
+    "as_of": "2027-01-15T08:01:00Z"
+  },
+  "main_while_waiting": {
+    "kind": "snapshot",
+    "workspace": "/test/workspace",
+    "as_of": "2027-01-15T08:01:00Z",
+    "topology_revision": "64nEoG0EIq9eD02N3lpX_dGT6VE2iOWwq8POyLiy0B0",
+    "tasks": [
+      {
+        "task_key": "XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc",
+        "slug": "a",
+        "display_id": "B",
+        "safe_title": "Invented integration",
+        "project_key": "launch"
+      },
+      {
+        "task_key": "Ya50W5tMyByKmyiaj-G-pG86g6XUUdxjo75OjANZ9uI",
+        "slug": "c",
+        "display_id": "D",
+        "safe_title": "Invented follow-up",
+        "project_key": "downstream"
+      },
+      {
+        "task_key": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "slug": "b",
+        "display_id": "C",
+        "safe_title": "Invented release",
+        "project_key": "launch"
+      }
+    ],
+    "blockages": [
+      {
+        "blockage_key": "1ma5za8vuxp0uoDelGsFXGIOeYNb64B_evPQHyB5XB0",
+        "case": "release_tag",
+        "label": "Release tag exists",
+        "phase": "watching"
+      },
+      {
+        "blockage_key": "4ng_YEGRboCwlIOKEIUD8yjxDaMzHHJmvRxjb2Mfqes",
+        "case": "catalog_pr_merged",
+        "label": "Pull request merged",
+        "phase": "watching"
+      }
+    ],
+    "relationships": [
+      {
+        "prerequisite": "1ma5za8vuxp0uoDelGsFXGIOeYNb64B_evPQHyB5XB0",
+        "waiter": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "bindings": [
+          {
+            "binding_key": "JVlLH5zjkCXZWuO_LK8VU-wru2iIlaCCIG5vahwrlBo",
+            "kind": "blockage",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B243"
+            },
+            "condition": {
+              "case": "release_tag",
+              "label": "Release tag exists",
+              "target": "atlas-example/imaginary · v0.0.42"
+            },
+            "phase": "watching",
+            "raised_at": "2027-01-15T08:00:00Z"
+          }
+        ],
+        "quarantined": false
+      },
+      {
+        "prerequisite": "4ng_YEGRboCwlIOKEIUD8yjxDaMzHHJmvRxjb2Mfqes",
+        "waiter": "XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc",
+        "bindings": [
+          {
+            "binding_key": "4I_UoYX1xg12BukmgXweTC81ZEpKsOzAS5FlBe9iHNU",
+            "kind": "blockage",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B241"
+            },
+            "condition": {
+              "case": "catalog_pr_merged",
+              "label": "Pull request merged",
+              "target": "https://github.com/atlas-example/imaginary/pull/42"
+            },
+            "phase": "watching",
+            "raised_at": "2027-01-15T08:00:00Z",
+            "provenance": {
+              "owner": {
+                "kind": "task",
+                "workspace": "/test/workspace",
+                "id": "a",
+                "display_id": "B"
+              },
+              "url": "https://github.com/atlas-example/imaginary/pull/42"
+            },
+            "ci_refs": [
+              {
+                "phase": "main",
+                "owner_display_id": "B",
+                "link_id": 1,
+                "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "sample_key": "abf40db0ae564ca3a1c824b60a17442c"
+              }
+            ]
+          }
+        ],
+        "quarantined": false
+      },
+      {
+        "prerequisite": "4ng_YEGRboCwlIOKEIUD8yjxDaMzHHJmvRxjb2Mfqes",
+        "waiter": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "bindings": [
+          {
+            "binding_key": "s31U40faWm9V8TzpkB3LtxbMGVUXpWwMF_ArBQopMcU",
+            "kind": "blockage",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B242"
+            },
+            "condition": {
+              "case": "catalog_pr_merged",
+              "label": "Pull request merged",
+              "target": "https://github.com/atlas-example/imaginary/pull/42"
+            },
+            "phase": "watching",
+            "raised_at": "2027-01-15T08:00:00Z",
+            "provenance": {
+              "owner": {
+                "kind": "task",
+                "workspace": "/test/workspace",
+                "id": "a",
+                "display_id": "B"
+              },
+              "url": "https://github.com/atlas-example/imaginary/pull/42"
+            },
+            "ci_refs": [
+              {
+                "phase": "main",
+                "owner_display_id": "B",
+                "link_id": 1,
+                "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "sample_key": "abf40db0ae564ca3a1c824b60a17442c"
+              }
+            ]
+          }
+        ],
+        "quarantined": false
+      },
+      {
+        "prerequisite": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "waiter": "Ya50W5tMyByKmyiaj-G-pG86g6XUUdxjo75OjANZ9uI",
+        "bindings": [
+          {
+            "binding_key": "X4Rg7oio0rd6U-85SNmwcMP0Dq0xaGRRlXp3_3KV3A8",
+            "kind": "task_dependency",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B244"
+            },
+            "condition": {
+              "case": "task_dependency",
+              "label": "Task dependency"
+            },
+            "phase": "waiting",
+            "raised_at": "2027-01-15T08:00:00Z"
+          }
+        ],
+        "quarantined": false
+      }
+    ],
+    "lanes": [],
+    "annotations": [],
+    "cycles": [],
+    "coverage": "complete",
+    "vocab": {
+      "workspace": {
+        "one": "workspace",
+        "many": "workspaces"
+      },
+      "task": {
+        "one": "task",
+        "many": "tasks"
+      },
+      "project": {
+        "one": "project",
+        "many": "projects"
+      }
+    }
+  },
+  "branch_reader": {
+    "workspace": "/test/workspace",
+    "id": "B",
+    "slug": "a",
+    "closed": null,
+    "links": [
+      {
+        "link": 1,
+        "repo": "atlas-example/imaginary",
+        "base": "",
+        "branch": "feat/imaginary",
+        "pr": 42,
+        "url": "https://github.com/atlas-example/imaginary/pull/42",
+        "state": "open",
+        "merge_sha": null,
+        "slot": null,
+        "slot_state": null,
+        "self_review": null,
+        "checks": {
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pass": 4,
+          "pending": 3,
+          "fail": [],
+          "ignored": 0,
+          "runs": [
+            {
+              "name": "Synthetic compile",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            },
+            {
+              "name": "Synthetic integration",
+              "state": "running",
+              "started": 1800000001,
+              "finished": null,
+              "usual": null
+            },
+            {
+              "name": "Synthetic lint",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            },
+            {
+              "name": "Synthetic owner-reader check",
+              "state": "running",
+              "started": 1800000001,
+              "finished": null,
+              "usual": null
+            },
+            {
+              "name": "Synthetic packaging",
+              "state": "queued",
+              "started": null,
+              "finished": null,
+              "usual": null
+            },
+            {
+              "name": "Synthetic types",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            },
+            {
+              "name": "Synthetic unit tests",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            }
+          ]
+        },
+        "trunk": []
+      }
+    ]
+  },
+  "main_reader": {
+    "workspace": "/test/workspace",
+    "id": "B",
+    "slug": "a",
+    "closed": null,
+    "links": [
+      {
+        "link": 1,
+        "repo": "atlas-example/imaginary",
+        "base": "main",
+        "branch": "feat/imaginary",
+        "pr": 42,
+        "url": "https://github.com/atlas-example/imaginary/pull/42",
+        "state": "merged",
+        "merge_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "slot": 72,
+        "slot_state": "merged",
+        "self_review": null,
+        "checks": {
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pass": 4,
+          "pending": 3,
+          "fail": [],
+          "ignored": 0,
+          "runs": [
+            {
+              "name": "Synthetic compile",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            },
+            {
+              "name": "Synthetic integration",
+              "state": "running",
+              "started": 1800000001,
+              "finished": null,
+              "usual": null
+            },
+            {
+              "name": "Synthetic lint",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            },
+            {
+              "name": "Synthetic owner-reader check",
+              "state": "running",
+              "started": 1800000001,
+              "finished": null,
+              "usual": null
+            },
+            {
+              "name": "Synthetic packaging",
+              "state": "queued",
+              "started": null,
+              "finished": null,
+              "usual": null
+            },
+            {
+              "name": "Synthetic types",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            },
+            {
+              "name": "Synthetic unit tests",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            }
+          ]
+        },
+        "trunk": [
+          {
+            "kind": "main",
+            "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "sample_key": "abf40db0ae564ca3a1c824b60a17442c",
+            "checks": {
+              "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "pass": 0,
+              "pending": 1,
+              "fail": [],
+              "ignored": 0,
+              "runs": [
+                {
+                  "name": "Synthetic owner-reader check",
+                  "state": "running",
+                  "started": 1800000001,
+                  "finished": null,
+                  "usual": null
+                }
+              ]
+            }
+          },
+          {
+            "kind": "queue",
+            "sha": "cccccccccccccccccccccccccccccccccccccccc",
+            "checks": {
+              "head": "cccccccccccccccccccccccccccccccccccccccc",
+              "pass": 0,
+              "pending": 1,
+              "fail": [],
+              "ignored": 0,
+              "runs": [
+                {
+                  "name": "Synthetic owner-reader check",
+                  "state": "running",
+                  "started": 1800000001,
+                  "finished": null,
+                  "usual": null
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "main_legacy_reader": {
+    "workspace": "/test/workspace",
+    "id": "B",
+    "slug": "a",
+    "closed": null,
+    "links": [
+      {
+        "link": 1,
+        "repo": "atlas-example/imaginary",
+        "base": "main",
+        "branch": "feat/imaginary",
+        "pr": 42,
+        "url": "https://github.com/atlas-example/imaginary/pull/42",
+        "state": "merged",
+        "merge_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "slot": 72,
+        "slot_state": "merged",
+        "self_review": null,
+        "checks": {
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pass": 4,
+          "pending": 3,
+          "fail": [],
+          "ignored": 0,
+          "runs": [
+            {
+              "name": "Synthetic compile",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            },
+            {
+              "name": "Synthetic integration",
+              "state": "running",
+              "started": 1800000001,
+              "finished": null,
+              "usual": null
+            },
+            {
+              "name": "Synthetic lint",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            },
+            {
+              "name": "Synthetic owner-reader check",
+              "state": "running",
+              "started": 1800000001,
+              "finished": null,
+              "usual": null
+            },
+            {
+              "name": "Synthetic packaging",
+              "state": "queued",
+              "started": null,
+              "finished": null,
+              "usual": null
+            },
+            {
+              "name": "Synthetic types",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            },
+            {
+              "name": "Synthetic unit tests",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            }
+          ]
+        },
+        "trunk": [
+          {
+            "kind": "main",
+            "sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+            "checks": {
+              "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "pass": 0,
+              "pending": 0,
+              "fail": [
+                {
+                  "name": "Synthetic legacy Main failure",
+                  "url": "",
+                  "step": null,
+                  "log": null
+                }
+              ],
+              "ignored": 0,
+              "runs": [
+                {
+                  "name": "Synthetic legacy Main failure",
+                  "state": "failed",
+                  "started": 1800000001,
+                  "finished": 1800000000,
+                  "usual": null
+                }
+              ]
+            }
+          },
+          {
+            "kind": "queue",
+            "sha": "cccccccccccccccccccccccccccccccccccccccc",
+            "checks": {
+              "head": "cccccccccccccccccccccccccccccccccccccccc",
+              "pass": 0,
+              "pending": 1,
+              "fail": [],
+              "ignored": 0,
+              "runs": [
+                {
+                  "name": "Synthetic owner-reader check",
+                  "state": "running",
+                  "started": 1800000001,
+                  "finished": null,
+                  "usual": null
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "queue_while_waiting": {
+    "kind": "snapshot",
+    "workspace": "/test/workspace",
+    "as_of": "2027-01-15T08:01:00Z",
+    "topology_revision": "64nEoG0EIq9eD02N3lpX_dGT6VE2iOWwq8POyLiy0B0",
+    "tasks": [
+      {
+        "task_key": "XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc",
+        "slug": "a",
+        "display_id": "B",
+        "safe_title": "Invented integration",
+        "project_key": "launch"
+      },
+      {
+        "task_key": "Ya50W5tMyByKmyiaj-G-pG86g6XUUdxjo75OjANZ9uI",
+        "slug": "c",
+        "display_id": "D",
+        "safe_title": "Invented follow-up",
+        "project_key": "downstream"
+      },
+      {
+        "task_key": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "slug": "b",
+        "display_id": "C",
+        "safe_title": "Invented release",
+        "project_key": "launch"
+      }
+    ],
+    "blockages": [
+      {
+        "blockage_key": "1ma5za8vuxp0uoDelGsFXGIOeYNb64B_evPQHyB5XB0",
+        "case": "release_tag",
+        "label": "Release tag exists",
+        "phase": "watching"
+      },
+      {
+        "blockage_key": "4ng_YEGRboCwlIOKEIUD8yjxDaMzHHJmvRxjb2Mfqes",
+        "case": "catalog_pr_merged",
+        "label": "Pull request merged",
+        "phase": "watching"
+      }
+    ],
+    "relationships": [
+      {
+        "prerequisite": "1ma5za8vuxp0uoDelGsFXGIOeYNb64B_evPQHyB5XB0",
+        "waiter": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "bindings": [
+          {
+            "binding_key": "JVlLH5zjkCXZWuO_LK8VU-wru2iIlaCCIG5vahwrlBo",
+            "kind": "blockage",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B243"
+            },
+            "condition": {
+              "case": "release_tag",
+              "label": "Release tag exists",
+              "target": "atlas-example/imaginary · v0.0.42"
+            },
+            "phase": "watching",
+            "raised_at": "2027-01-15T08:00:00Z"
+          }
+        ],
+        "quarantined": false
+      },
+      {
+        "prerequisite": "4ng_YEGRboCwlIOKEIUD8yjxDaMzHHJmvRxjb2Mfqes",
+        "waiter": "XjBW8LywXFTHzUMTODv-fE40ALTrytwp-M400ZBWMMc",
+        "bindings": [
+          {
+            "binding_key": "4I_UoYX1xg12BukmgXweTC81ZEpKsOzAS5FlBe9iHNU",
+            "kind": "blockage",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B241"
+            },
+            "condition": {
+              "case": "catalog_pr_merged",
+              "label": "Pull request merged",
+              "target": "https://github.com/atlas-example/imaginary/pull/42"
+            },
+            "phase": "watching",
+            "raised_at": "2027-01-15T08:00:00Z",
+            "provenance": {
+              "owner": {
+                "kind": "task",
+                "workspace": "/test/workspace",
+                "id": "a",
+                "display_id": "B"
+              },
+              "url": "https://github.com/atlas-example/imaginary/pull/42"
+            },
+            "ci_refs": [
+              {
+                "phase": "branch",
+                "owner_display_id": "B",
+                "link_id": 1,
+                "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ]
+          }
+        ],
+        "quarantined": false
+      },
+      {
+        "prerequisite": "4ng_YEGRboCwlIOKEIUD8yjxDaMzHHJmvRxjb2Mfqes",
+        "waiter": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "bindings": [
+          {
+            "binding_key": "s31U40faWm9V8TzpkB3LtxbMGVUXpWwMF_ArBQopMcU",
+            "kind": "blockage",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B242"
+            },
+            "condition": {
+              "case": "catalog_pr_merged",
+              "label": "Pull request merged",
+              "target": "https://github.com/atlas-example/imaginary/pull/42"
+            },
+            "phase": "watching",
+            "raised_at": "2027-01-15T08:00:00Z",
+            "provenance": {
+              "owner": {
+                "kind": "task",
+                "workspace": "/test/workspace",
+                "id": "a",
+                "display_id": "B"
+              },
+              "url": "https://github.com/atlas-example/imaginary/pull/42"
+            },
+            "ci_refs": [
+              {
+                "phase": "branch",
+                "owner_display_id": "B",
+                "link_id": 1,
+                "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              }
+            ]
+          }
+        ],
+        "quarantined": false
+      },
+      {
+        "prerequisite": "ZADvxhq9McTnboJZLguUHOftantPn5B-1HhWwv7T0VQ",
+        "waiter": "Ya50W5tMyByKmyiaj-G-pG86g6XUUdxjo75OjANZ9uI",
+        "bindings": [
+          {
+            "binding_key": "X4Rg7oio0rd6U-85SNmwcMP0Dq0xaGRRlXp3_3KV3A8",
+            "kind": "task_dependency",
+            "read_ref": {
+              "kind": "blocker",
+              "workspace": "/test/workspace",
+              "id": "B244"
+            },
+            "condition": {
+              "case": "task_dependency",
+              "label": "Task dependency"
+            },
+            "phase": "waiting",
+            "raised_at": "2027-01-15T08:00:00Z"
+          }
+        ],
+        "quarantined": false
+      }
+    ],
+    "lanes": [],
+    "annotations": [],
+    "cycles": [],
+    "coverage": "complete",
+    "vocab": {
+      "workspace": {
+        "one": "workspace",
+        "many": "workspaces"
+      },
+      "task": {
+        "one": "task",
+        "many": "tasks"
+      },
+      "project": {
+        "one": "project",
+        "many": "projects"
+      }
+    }
+  },
+  "queue_reader": {
+    "workspace": "/test/workspace",
+    "id": "B",
+    "slug": "a",
+    "closed": null,
+    "links": [
+      {
+        "link": 1,
+        "repo": "atlas-example/imaginary",
+        "base": "",
+        "branch": "feat/imaginary",
+        "pr": 42,
+        "url": "https://github.com/atlas-example/imaginary/pull/42",
+        "state": "open",
+        "merge_sha": null,
+        "slot": null,
+        "slot_state": null,
+        "self_review": null,
+        "checks": {
+          "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "pass": 4,
+          "pending": 3,
+          "fail": [],
+          "ignored": 0,
+          "runs": [
+            {
+              "name": "Synthetic compile",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            },
+            {
+              "name": "Synthetic integration",
+              "state": "running",
+              "started": 1800000001,
+              "finished": null,
+              "usual": null
+            },
+            {
+              "name": "Synthetic lint",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            },
+            {
+              "name": "Synthetic owner-reader check",
+              "state": "running",
+              "started": 1800000001,
+              "finished": null,
+              "usual": null
+            },
+            {
+              "name": "Synthetic packaging",
+              "state": "queued",
+              "started": null,
+              "finished": null,
+              "usual": null
+            },
+            {
+              "name": "Synthetic types",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            },
+            {
+              "name": "Synthetic unit tests",
+              "state": "passed",
+              "started": 1800000001,
+              "finished": 1800000018,
+              "usual": null
+            }
+          ]
+        },
+        "trunk": [
+          {
+            "kind": "queue",
+            "sha": "cccccccccccccccccccccccccccccccccccccccc",
+            "checks": {
+              "head": "cccccccccccccccccccccccccccccccccccccccc",
+              "pass": 0,
+              "pending": 1,
+              "fail": [],
+              "ignored": 0,
+              "runs": [
+                {
+                  "name": "Synthetic owner-reader check",
+                  "state": "running",
+                  "started": 1800000001,
+                  "finished": null,
+                  "usual": null
+                }
+              ]
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

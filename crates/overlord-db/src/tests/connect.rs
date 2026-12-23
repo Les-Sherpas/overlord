@@ -708,6 +708,38 @@ fn tx_a_row_of_the_wrong_shape_fails_at_the_read() {
 
 // ── open_read_only, isolation, testdb ────────────────────────────────────────────────────────────────────────────
 
+#[cfg(unix)]
+#[test]
+fn a_read_only_sibling_reads_the_db_at_a_non_utf8_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let w = world();
+    let path = w.dir.path().join(OsStr::from_bytes(b"realm-\xff.db"));
+    let db = Db::open(&path, &w.env).unwrap();
+    add_workspace(&db, KEY);
+
+    let sibling = db.open_read_only_sibling().unwrap();
+    let key: String = sibling
+        .conn()
+        .query_row("SELECT key FROM workspaces", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(key, KEY);
+    assert!(
+        sibling
+            .conn()
+            .execute("DELETE FROM workspaces", [])
+            .is_err()
+    );
+}
+
+#[test]
+fn a_read_only_sibling_refuses_an_in_memory_db() {
+    let db = testdb();
+    let err = db.open_read_only_sibling().unwrap_err();
+    assert!(matches!(err, Error::Refused { .. }), "{err}");
+}
+
 #[test]
 fn open_read_only_never_changes_the_file() {
     let w = world();
