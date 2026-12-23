@@ -20,7 +20,6 @@ use utoipa::IntoParams;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use crate::api::extract;
 use crate::api::gate::read;
 use crate::api::http::{ApiError, Call, Principal, Reply, Shared};
 use crate::api::schema;
@@ -30,14 +29,14 @@ use graph::{BuildError, Projection, Visibility};
 use model::AtlasResponse;
 
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SCOPE_CHARS: usize = 1024;
 
 #[derive(Debug, Deserialize, IntoParams)]
 #[into_params(parameter_in = Query)]
 #[serde(deny_unknown_fields)]
 struct AtlasScope {
-    /// Exact workspace key, never a project within the workspace or a host-wide fallback; at most 1,024 UTF-16 code units.
-    #[serde(deserialize_with = "extract::text::<_, 1, 1024>")]
-    #[param(min_length = 1, max_length = 1024)]
+    /// Exact workspace key, never a project within the workspace or a host-wide fallback; at most 1,024 Unicode characters.
+    #[param(min_length = 1, max_length = 1024, pattern = r"^[^\u0000]+$")]
     project: String,
 }
 
@@ -63,6 +62,7 @@ pub(in crate::api) async fn cache_policy(request: Request, next: Next) -> Respon
     path = "/tasks/atlas",
     tag = "reads",
     security(("session" = [])),
+    description = "CI refs decorate a wait, not topology or settlement. Join only to the same-scope owner reader sample already accepted before this Atlas request started, with matching owner, link, phase and SHA. Version the captured reader sample by receipt, not by value equality: if it is replaced, omit CI until a fresh Atlas read validates the replacement. Never join newer owner data to an earlier Atlas proof, even when the candidate SHA matches. Stale Atlas samples do not authorize actions.",
     params(AtlasScope),
     responses(
         (status = 200, description = "Fresh authorized dependency facts, or a typed over-limit answer without graph data", body = AtlasResponse),
@@ -130,7 +130,11 @@ fn workspace_scope(raw: &str) -> Result<String, ApiError> {
         return Err(malformed());
     }
     let AtlasScope { project } = serde_urlencoded::from_str(raw).map_err(|_| malformed())?;
-    if project.contains('\0') {
+    // JSON Schema maxLength (and the generated validator) counts Unicode characters, not UTF-16 units.
+    if project.is_empty()
+        || project.chars().take(MAX_SCOPE_CHARS + 1).count() > MAX_SCOPE_CHARS
+        || project.contains('\0')
+    {
         return Err(malformed());
     }
     Ok(project)

@@ -384,7 +384,13 @@ async fn only_the_owner_web_session_gets_an_atlas_and_scope_must_be_exact() {
     let refused = send(&w.app, Method::GET, &selected, &bearer(&w.frame_cap), None).await;
     assert_eq!(refused.status, StatusCode::UNAUTHORIZED);
 
-    let too_long = scoped(ATLAS, &"🪴".repeat(513));
+    let last_accepted = w.get(&scoped(ATLAS, &"🪴".repeat(1024))).await;
+    assert_eq!(
+        last_accepted.status,
+        StatusCode::NOT_FOUND,
+        "a 1,024-character scope reaches exact lookup"
+    );
+    let too_long = scoped(ATLAS, &"🪴".repeat(1025));
     for url in [
         ATLAS,
         "/api/tasks/atlas?project=",
@@ -1041,6 +1047,123 @@ async fn delivery_reports_a_long_manual_reason_as_typed_cleared_only() {
     }
 }
 
+#[tokio::test]
+async fn a_ticket_watch_receipt_does_not_follow_its_target_slug_after_deletion() {
+    let w = World::new();
+    w.ticket("waiter", "Invented waiter", Some("Ann"), None);
+    w.ticket("target", "Original prerequisite", None, None);
+    let raised = T0 + 2.0;
+    let cleared = T0 + 6.0;
+    let (id, _) = blockers::raise(
+        &w.db,
+        KEY,
+        &NewBlocker {
+            slug: "waiter",
+            kind: BlockerKind::Wait,
+            name: "probe:ticket-closed",
+            target: Some(r#"{"ticket":"target"}"#),
+            prose: PROSE_CANARY,
+            detail: None,
+            owner: None,
+            raised_by: "Ann",
+            next_ts: Some(T0 + 3.0),
+            every_s: Some(30.0),
+        },
+        raised,
+    )
+    .unwrap();
+    tickets::close(&w.db, KEY, "target", "user", "invented close", T0 + 4.0).unwrap();
+    assert!(blockers::clear(&w.db, KEY, id, "overlord", "held", cleared).unwrap());
+    w.db.conn()
+        .execute(
+            "INSERT INTO task_link_wakes (card_id,workspace,slug,incarnation,epoch,session,state,terminal_ts)
+             SELECT ?2,s.workspace,s.slug,a.incarnation,a.epoch,s.session,'unconfirmed',?3
+               FROM subjects s JOIN ticket_assignments a USING (workspace,slug)
+              WHERE s.workspace=?1 AND s.slug='waiter'",
+            (KEY, id, T0 + 7.0),
+        )
+        .unwrap();
+    blockers::sync_wait_wake_failures(&w.db, KEY, T0 + 8.0).unwrap();
+
+    let sample = w.snapshot(KEY).await;
+    let [receipt] = list(&sample, "annotations") else {
+        panic!("expected the original target's receipt: {sample}");
+    };
+    assert_eq!(receipt["task_key"], key(&sample, "waiter"));
+    assert_eq!(receipt["delivery"], "unconfirmed");
+    assert_eq!(receipt["outcome"], "held");
+
+    seed_ticket(&w.db, OTHER, "target", "Different workspace", None, None);
+    tickets::close(&w.db, OTHER, "target", "user", "invented close", T0 + 4.0).unwrap();
+    tickets::remove(&w.db, KEY, "target").unwrap();
+    assert_eq!(w.snapshot(KEY).await["annotations"], json!([]));
+
+    // The replacement is created after declaration, even if its recorded close falls inside
+    // the old hold's interval. Neither an open nor a closed replacement can revive the receipt.
+    tickets::add(
+        &w.db,
+        KEY,
+        &NewTicket {
+            slug: "target",
+            title: "Replacement prerequisite",
+            ..NewTicket::default()
+        },
+        T0 + 3.0,
+    )
+    .unwrap();
+    assert_eq!(w.snapshot(KEY).await["annotations"], json!([]));
+    tickets::close(&w.db, KEY, "target", "user", "invented close", T0 + 4.0).unwrap();
+    assert_eq!(w.snapshot(KEY).await["annotations"], json!([]));
+
+    // A tie or inverted clock record cannot establish the target either.
+    for (created, closed) in [
+        (raised, T0 + 4.0),
+        (T0, raised - 1.0),
+        (T0, raised),
+        (T0, cleared),
+        (T0, cleared + 1.0),
+    ] {
+        w.db.conn()
+            .execute(
+                "UPDATE subjects SET created_ts=?2, closed_ts=?3 WHERE workspace=?1 AND slug='target'",
+                (KEY, created, closed),
+            )
+            .unwrap();
+        assert_eq!(
+            w.snapshot(KEY).await["annotations"],
+            json!([]),
+            "created {created}, closed {closed}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_condition_receipt_exposes_the_typed_outcome_not_the_review_reasons() {
+    let w = World::new();
+    w.ticket("waiter", "Invented waiter", Some("Ann"), None);
+    let id = w.card("waiter", "probe:invented-custom-condition", "{}");
+    assert!(blockers::clear(&w.db, KEY, id, "overlord", "rejected", T0 + 1.0).unwrap());
+    w.db.conn()
+        .execute(
+            "INSERT INTO task_link_wakes (card_id,workspace,slug,incarnation,epoch,session,state,deadline,text)
+             SELECT ?2,s.workspace,s.slug,a.incarnation,a.epoch,s.session,'pending',?3,?4
+               FROM subjects s JOIN ticket_assignments a USING (workspace,slug)
+              WHERE s.workspace=?1 AND s.slug='waiter'",
+            (KEY, id, NOW + 30.0, format!("Main rejected the condition: {PROSE_CANARY}")),
+        )
+        .unwrap();
+
+    let reply = w.sample(KEY).await;
+    let sample = reply.json();
+    let [receipt] = list(&sample, "annotations") else {
+        panic!("expected a rejection receipt: {sample}");
+    };
+    assert_eq!(receipt["task_key"], key(&sample, "waiter"));
+    assert_eq!(receipt["delivery"], "pending");
+    assert_eq!(receipt["outcome"], "rejected");
+    assert!(!reply.text.contains(PROSE_CANARY));
+}
+
 // Store writers used above are deliberately not called thousands of times. The cap cases need many real, distinct
 // fixture rows, not their write-path history. The SQLite subject trigger still assigns real incarnation identities.
 fn add_many_tasks(db: &Db, workspace: &str, count: i64, title: &str) {
@@ -1317,13 +1440,13 @@ async fn producer_fixture_preserves_shared_bindings_until_each_clears_and_never_
         KEY,
         ("atlas-example/imaginary", 42),
         &queue_links["atlas-example/imaginary"][&42],
-        task_link_checks::QueueObservation {
-            base: "main",
+        "main",
+        task_link_checks::QueueObservation::Live(task_link_checks::QueueCandidate {
             head: BRANCH_HEAD,
             candidate: QUEUE_CANDIDATE,
             repo_id: Some(702),
             checks: &[check(CheckState::Pending, CHECK_CANARY)],
-        },
+        }),
         NOW,
     )
     .unwrap();

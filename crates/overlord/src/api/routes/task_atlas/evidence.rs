@@ -751,6 +751,7 @@ static OUTBOX: LazyLock<String> = LazyLock::new(|| {
         d.on_slug,
         COALESCE(b.name=?3, 0) AS ticket_watch,
         CASE WHEN b.name=?3 AND length(CAST(b.target AS BLOB))<=8192 THEN b.target END AS watch_target,
+        b.raised_ts AS watch_raised,
         COALESCE(({ORDINARY_SETTLEMENT} AND {WAIT_WAKE_FAILURE}), 0) AS requires_alert
       FROM task_link_wakes w
       JOIN subjects s ON s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
@@ -813,19 +814,40 @@ fn visible_open_failure(
 fn watched_target_readable(
     db: &Db,
     projection: &Projection<'_>,
-    target: Option<&str>,
+    receipt: &Row<'_>,
 ) -> Result<bool, BuildError> {
-    let Some(target) = watch::ticket_closed_target(target) else {
+    let Some(target) = watch::ticket_closed_target(text(receipt, "watch_target")?) else {
         return Ok(false);
     };
     if !projection.owner_visible(&target) {
         return Ok(false);
     }
-    Ok(db.conn().query_row(
-        "SELECT EXISTS(SELECT 1 FROM subjects WHERE workspace=?1 AND slug=?2)",
-        (projection.workspace(), target),
-        |row| row.get(0),
-    )?)
+    let (ValueRef::Real(raised), ValueRef::Real(cleared)) = (
+        receipt.get_ref("watch_raised")?,
+        receipt.get_ref("settled")?,
+    ) else {
+        return Ok(false);
+    };
+    if !raised.is_finite() || !cleared.is_finite() {
+        return Ok(false);
+    }
+
+    // The card names a slug, not an incarnation. Only a ticket that was already open when
+    // the watch was raised and demonstrably closed before its clear can justify this receipt.
+    let mut statement = db.conn().prepare_cached(
+        "SELECT created_ts, closed_ts FROM subjects WHERE workspace=?1 AND slug=?2",
+    )?;
+    Ok(statement
+        .query_row((projection.workspace(), target), |row| {
+            let (ValueRef::Real(created), ValueRef::Real(closed)) =
+                (row.get_ref(0)?, row.get_ref(1)?)
+            else {
+                return Ok(false);
+            };
+            Ok(created.is_finite() && created < raised && raised < closed && closed < cleared)
+        })
+        .optional()?
+        .unwrap_or(false))
 }
 
 fn read_delivery(db: &Db, projection: &mut Projection<'_>, now: f64) -> Result<(), BuildError> {
@@ -841,7 +863,7 @@ fn read_delivery(db: &Db, projection: &mut Projection<'_>, now: f64) -> Result<(
         if !projection.record_visible(RecordKind::Blocker, id)
             || text(row, "on_slug")?.is_some_and(|target| !projection.owner_visible(target))
             || (row.get::<_, bool>("ticket_watch")?
-                && !watched_target_readable(db, projection, text(row, "watch_target")?)?)
+                && !watched_target_readable(db, projection, row)?)
             || (row.get::<_, bool>("requires_alert")?
                 && !visible_open_failure(db, projection, slug, WAIT_WAKE_FAILED, id)?)
         {
@@ -916,6 +938,7 @@ fn outcome(word: &str) -> Option<AtlasOutcome> {
     Some(match word {
         "passed" => AtlasOutcome::Passed,
         "failed" => AtlasOutcome::Failed,
+        "rejected" => AtlasOutcome::Rejected,
         "merged" => AtlasOutcome::Merged,
         "closed" => AtlasOutcome::Closed,
         "expired" => AtlasOutcome::Expired,

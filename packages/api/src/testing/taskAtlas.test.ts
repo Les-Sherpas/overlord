@@ -1,6 +1,6 @@
 import { describe, expect, expectTypeOf, it } from "vitest";
 import type { AtlasResponse } from "../client/types.gen";
-import { zAtlasResponse, zTaskLink } from "../client/zod.gen";
+import { zAtlasResponse, zGetApiTasksAtlasQuery, zTaskLink } from "../client/zod.gen";
 import fixture from "./fixtures/task-atlas.json";
 
 type Snapshot = Extract<AtlasResponse, { kind: "snapshot" }>;
@@ -15,6 +15,17 @@ type OwnerReader = {
   closed: string | null;
   links: readonly unknown[];
 };
+
+type OwnerRead = { receipt: number; value: OwnerReader };
+type OwnerSample = {
+  /** Snapshot already accepted when this Atlas request was sent. */
+  captured: OwnerRead;
+  current: OwnerRead;
+};
+function sameRead(value: OwnerReader): OwnerSample {
+  const read = { receipt: 1, value };
+  return { captured: read, current: read };
+}
 
 // Contract harness only. An older daemon/unknown payload and a failed transport are not snapshots. A client may retain
 // separate same-scope state as stale after a retryable failure, but nothing on this wire is stale or historical data.
@@ -42,7 +53,11 @@ function snapshot(body: unknown): Snapshot {
   return parsed as Snapshot;
 }
 
-function checksOf(workspace: string, binding: Binding, phase: CiPhase, sample: OwnerReader) {
+function checksOf(workspace: string, binding: Binding, phase: CiPhase, ownerRead: OwnerSample) {
+  // A candidate SHA can stay in the legacy owner reader after its proof expired at the server.
+  // Never reuse an earlier Atlas ref with a reader accepted after that Atlas request began.
+  if (ownerRead.captured.receipt !== ownerRead.current.receipt) return undefined;
+  const sample = ownerRead.captured.value;
   const owner = binding.provenance?.owner;
   const ref = binding.ci_refs?.find((one) => one.phase === phase);
   if (
@@ -84,6 +99,14 @@ function direct(snap: Snapshot, prerequisite: string): string[] {
 }
 
 describe("generated Dependency Atlas contract", () => {
+  it("matches the route's Unicode character cap in the generated validator", () => {
+    expect(zGetApiTasksAtlasQuery.safeParse({ project: "🪴".repeat(1024) }).success).toBe(true);
+    expect(zGetApiTasksAtlasQuery.safeParse({ project: "🪴".repeat(1025) }).success).toBe(false);
+    expect(zGetApiTasksAtlasQuery.safeParse({ project: "/test\u0000workspace" }).success).toBe(
+      false,
+    );
+  });
+
   it("keeps exact shared B evidence as each individual waiter settles", () => {
     const shared = snapshot(fixture.shared);
     const source = shared.blockages.find((one) => one.case === "catalog_pr_merged");
@@ -133,8 +156,13 @@ describe("generated Dependency Atlas contract", () => {
     const mainRef = sharedMerge(mainSnapshot);
     expect(branchRef.ci_refs?.map((ref) => ref.phase)).toEqual(["branch"]);
     expect(mainRef.ci_refs?.map((ref) => ref.phase)).toEqual(["main", "queue"]);
-    const branch = checksOf(branchSnapshot.workspace, branchRef, "branch", fixture.branch_reader);
-    const main = checksOf(mainSnapshot.workspace, mainRef, "main", fixture.main_reader);
+    const branch = checksOf(
+      branchSnapshot.workspace,
+      branchRef,
+      "branch",
+      sameRead(fixture.branch_reader),
+    );
+    const main = checksOf(mainSnapshot.workspace, mainRef, "main", sameRead(fixture.main_reader));
     expect(branch).toMatchObject({ pass: 4, pending: 3 });
     expect(main).toMatchObject({ pass: 0, pending: 1 });
     expect(branch?.runs.find((r) => r.state === "running")?.usual).toBeNull();
@@ -142,21 +170,33 @@ describe("generated Dependency Atlas contract", () => {
 
     const stale = structuredClone(fixture.branch_reader);
     for (const link of stale.links) link.checks.head = "cccccccccccccccccccccccccccccccccccccccc";
-    expect(checksOf(branchSnapshot.workspace, branchRef, "branch", stale)).toBeUndefined();
     expect(
-      checksOf(mainSnapshot.workspace, mainRef, "main", fixture.branch_reader),
+      checksOf(branchSnapshot.workspace, branchRef, "branch", sameRead(stale)),
     ).toBeUndefined();
     expect(
-      checksOf(branchSnapshot.workspace, branchRef, "branch", {
-        ...fixture.branch_reader,
-        id: "T-synthetic-other",
-      }),
+      checksOf(mainSnapshot.workspace, mainRef, "main", sameRead(fixture.branch_reader)),
     ).toBeUndefined();
     expect(
-      checksOf(branchSnapshot.workspace, branchRef, "branch", {
-        ...fixture.branch_reader,
-        workspace: "/synthetic/other",
-      }),
+      checksOf(
+        branchSnapshot.workspace,
+        branchRef,
+        "branch",
+        sameRead({
+          ...fixture.branch_reader,
+          id: "T-synthetic-other",
+        }),
+      ),
+    ).toBeUndefined();
+    expect(
+      checksOf(
+        branchSnapshot.workspace,
+        branchRef,
+        "branch",
+        sameRead({
+          ...fixture.branch_reader,
+          workspace: "/synthetic/other",
+        }),
+      ),
     ).toBeUndefined();
   });
 
@@ -164,10 +204,17 @@ describe("generated Dependency Atlas contract", () => {
     const current = snapshot(fixture.queue_while_waiting);
     const binding = sharedMerge(current);
     expect(binding.ci_refs?.map((ref) => ref.phase)).toEqual(["branch", "queue"]);
-    expect(checksOf(current.workspace, binding, "queue", fixture.queue_reader)).toMatchObject({
+    const sample = sameRead(fixture.queue_reader);
+    expect(checksOf(current.workspace, binding, "queue", sample)).toMatchObject({
       pass: 0,
       pending: 1,
     });
+    expect(
+      checksOf(current.workspace, binding, "queue", {
+        ...sample,
+        current: { receipt: 2, value: fixture.queue_reader },
+      }),
+    ).toBeUndefined();
     const wrongSha = "dddddddddddddddddddddddddddddddddddddddd";
     const reader = structuredClone(fixture.queue_reader);
     const candidate = reader.links
@@ -176,15 +223,20 @@ describe("generated Dependency Atlas contract", () => {
     if (!candidate) throw new Error("Missing invented Queue candidate");
     const sha = candidate.sha;
     candidate.sha = wrongSha;
-    expect(checksOf(current.workspace, binding, "queue", reader)).toBeUndefined();
+    expect(checksOf(current.workspace, binding, "queue", sameRead(reader))).toBeUndefined();
     candidate.sha = sha;
     candidate.checks.head = wrongSha;
-    expect(checksOf(current.workspace, binding, "queue", reader)).toBeUndefined();
+    expect(checksOf(current.workspace, binding, "queue", sameRead(reader))).toBeUndefined();
     expect(
-      checksOf(current.workspace, binding, "queue", {
-        ...fixture.queue_reader,
-        id: "T-synthetic-other",
-      }),
+      checksOf(
+        current.workspace,
+        binding,
+        "queue",
+        sameRead({
+          ...fixture.queue_reader,
+          id: "T-synthetic-other",
+        }),
+      ),
     ).toBeUndefined();
   });
 

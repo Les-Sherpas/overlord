@@ -77,7 +77,8 @@ fn exact_link(
                        AND o.repo_id=p.repo_id AND o.pr=p.pr AND o.slot_no IS p.slot_no
                        AND ((p.slot_no IS NULL AND o.head=p.checks_head AND o.base=p.base)
                             OR (q.state IN ('preparing','ready','called','merged')
-                                AND o.head=q.head_sha AND o.base=q.base))
+                                AND o.head=q.head_sha AND o.base=q.base
+                                AND (NULLIF(p.checks_head,'') IS NULL OR p.checks_head=q.head_sha)))
                        AND o.base<>''
                        AND EXISTS (SELECT 1 FROM task_link_trunk_checks c
                             WHERE c.workspace=p.workspace AND c.link_id=p.link_id AND c.kind='queue'

@@ -1037,6 +1037,7 @@
         "tags": [
           "reads"
         ],
+        "description": "CI refs decorate a wait, not topology or settlement. Join only to the same-scope owner reader sample already accepted before this Atlas request started, with matching owner, link, phase and SHA. Version the captured reader sample by receipt, not by value equality: if it is replaced, omit CI until a fresh Atlas read validates the replacement. Never join newer owner data to an earlier Atlas proof, even when the candidate SHA matches. Stale Atlas samples do not authorize actions.",
         "security": [
           {
             "session": []
@@ -1046,12 +1047,13 @@
           {
             "name": "project",
             "in": "query",
-            "description": "Exact workspace key, never a project within the workspace or a host-wide fallback; at most 1,024 UTF-16 code units.",
+            "description": "Exact workspace key, never a project within the workspace or a host-wide fallback; at most 1,024 Unicode characters.",
             "required": true,
             "schema": {
               "type": "string",
               "maxLength": 1024,
-              "minLength": 1
+              "minLength": 1,
+              "pattern": "^[^\\u0000]+$"
             }
           }
         ],
@@ -22499,6 +22501,7 @@
         "enum": [
           "passed",
           "failed",
+          "rejected",
           "merged",
           "closed",
           "expired",

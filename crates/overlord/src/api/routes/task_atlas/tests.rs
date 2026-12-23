@@ -8,7 +8,9 @@ use rusqlite::params;
 use serde_json::{Value, json};
 
 use super::{BoundedJson, BuildError, Visibility, read_snapshot};
-use crate::store::task_link_checks::{self, QueueObservation, TrunkCiKind};
+use crate::store::task_link_checks::{
+    self, QueueCandidate, QueueLink, QueueObservation, TrunkChecks, TrunkCiKind,
+};
 use crate::store::tickets::{self, NewTicket};
 use crate::store::workspaces::{WorkspaceFields, init_workspace};
 use crate::store::{blockers, task_deps};
@@ -363,13 +365,13 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
             KEY,
             ("example/widgets", 42),
             &owners()["example/widgets"][&42],
-            QueueObservation {
-                base,
+            base,
+            QueueObservation::Live(QueueCandidate {
                 head,
                 candidate: QUEUE,
                 repo_id,
                 checks: &checks,
-            },
+            }),
             NOW,
         )
         .unwrap();
@@ -427,13 +429,13 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
         KEY,
         ("example/widgets", 42),
         &old_head["example/widgets"][&42],
-        QueueObservation {
-            base: "main",
+        "main",
+        QueueObservation::Live(QueueCandidate {
             head: HEAD,
             candidate: OTHER_HEAD,
             repo_id: Some(11),
             checks: &checks,
-        },
+        }),
         NOW,
     )
     .unwrap();
@@ -442,6 +444,7 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
         retained[&4][0].sha, QUEUE,
         "a late old-head result cannot replace the last candidate"
     );
+    task_link_checks::record(&db, KEY, 4, OTHER_HEAD, &[], NOW).unwrap();
     queue_on("main", OTHER_HEAD, Some(11));
     assert_eq!(refs(&snapshot(&db, Visibility::OWNER))[0]["phase"], "queue");
 
@@ -550,13 +553,13 @@ fn an_orphan_queue_candidate_and_an_unrepresentable_link_id_do_not_acquire_ci_re
         KEY,
         ("example/widgets", 42),
         previous,
-        QueueObservation {
-            base: "main",
+        "main",
+        QueueObservation::Live(QueueCandidate {
             head: HEAD,
             candidate: QUEUE,
             repo_id: Some(11),
             checks: &checks,
-        },
+        }),
         NOW,
     )
     .unwrap();
@@ -575,13 +578,13 @@ fn an_orphan_queue_candidate_and_an_unrepresentable_link_id_do_not_acquire_ci_re
         KEY,
         ("example/widgets", 42),
         previous,
-        QueueObservation {
-            base: "main",
+        "main",
+        QueueObservation::Live(QueueCandidate {
             head: HEAD,
             candidate: OTHER_HEAD,
             repo_id: Some(11),
             checks: &checks,
-        },
+        }),
         NOW,
     )
     .unwrap();
@@ -669,13 +672,13 @@ fn a_closed_pr_can_finish_its_existing_queue_checks_without_an_atlas_ref() {
         KEY,
         ("example/widgets", 42),
         &links["example/widgets"][&42],
-        QueueObservation {
-            base: "main",
+        "main",
+        QueueObservation::Recent(QueueCandidate {
             head: HEAD,
             candidate: QUEUE,
             repo_id: Some(11),
             checks: &[check(CheckState::Pass)],
-        },
+        }),
         NOW,
     )
     .unwrap();
@@ -686,6 +689,298 @@ fn a_closed_pr_can_finish_its_existing_queue_checks_without_an_atlas_ref() {
             .get("ci_refs")
             .is_none()
     );
+}
+
+fn slotted_queue() -> Db {
+    let db = world();
+    task(&db, "owner", None, false, OLDER);
+    task(&db, "waiter", None, false, OLDER);
+    row(
+        &db,
+        1,
+        "waiter",
+        "probe:pr-merged",
+        &json!({"pr":PR}).to_string(),
+    );
+    db.conn().execute(
+        "INSERT INTO merge_slot (workspace,slot_no,repo,base,slug,session,pr,head_sha,state,ordered_ts,updated_ts)
+         VALUES (?1,1,'example/widgets','main','owner','AtlasLead',42,?2,'preparing',?3,?3)",
+        (KEY, HEAD, OLDER),
+    ).unwrap();
+    db.conn().execute(
+        "INSERT INTO task_links (workspace,link_id,slug,repo,repo_id,pr,slot_no,state,how,seen_ts)
+         VALUES (?1,1,'owner','example/widgets',11,42,1,'open','recorded',?2)",
+        (KEY, OLDER),
+    ).unwrap();
+    db
+}
+
+fn queue_owner(db: &Db) -> QueueLink {
+    task_link_checks::queue_links(db, KEY)
+        .unwrap()
+        .remove("example/widgets")
+        .unwrap()
+        .remove(&42)
+        .unwrap()
+}
+
+fn observe_queue(db: &Db, link: &QueueLink, base: &str, observation: QueueObservation<'_>) {
+    task_link_checks::record_queue(
+        db,
+        KEY,
+        ("example/widgets", 42),
+        link,
+        base,
+        observation,
+        NOW,
+    )
+    .unwrap();
+}
+
+fn candidate<'a>(head: &'a str, sha: &'a str, checks: &'a [CheckRead]) -> QueueCandidate<'a> {
+    QueueCandidate {
+        head,
+        candidate: sha,
+        repo_id: Some(11),
+        checks,
+    }
+}
+
+fn queue_ref(db: &Db) -> Value {
+    snapshot(db, Visibility::OWNER)["relationships"][0]["bindings"][0]["ci_refs"]
+        .as_array()
+        .and_then(|refs| refs.iter().find(|reference| reference["phase"] == "queue"))
+        .map_or(Value::Null, |reference| reference["sha"].clone())
+}
+
+fn legacy_queue(db: &Db) -> TrunkChecks {
+    task_link_checks::trunk_of_tasks(db, KEY, &["owner".to_owned()])
+        .unwrap()
+        .remove(&1)
+        .unwrap()
+        .into_iter()
+        .find(|row| row.kind == TrunkCiKind::Queue)
+        .unwrap()
+}
+
+fn queue_check(state: CheckState) -> CheckRead {
+    CheckRead {
+        check: CiCheck {
+            name: "Synthetic build".to_owned(),
+            url: String::new(),
+        },
+        state,
+        started: None,
+        finished: None,
+        queued: false,
+    }
+}
+
+#[test]
+fn queue_provenance_requires_the_pr_facts_and_slot_heads_not_to_conflict() {
+    let db = slotted_queue();
+    let pending = [queue_check(CheckState::Pending)];
+    let live = |head, sha| QueueObservation::Live(candidate(head, sha, &pending));
+    let missing_pr_head = queue_owner(&db);
+    task_link_checks::record(&db, KEY, 1, HEAD, &[], NOW).unwrap();
+    observe_queue(&db, &missing_pr_head, "main", live(HEAD, QUEUE));
+    assert!(
+        queue_ref(&db).is_null(),
+        "learning the PR head fences the in-flight write"
+    );
+
+    observe_queue(&db, &queue_owner(&db), "main", live(HEAD, QUEUE));
+    assert_eq!(queue_ref(&db), QUEUE);
+
+    task_link_checks::record(&db, KEY, 1, OTHER_HEAD, &[], NOW).unwrap();
+    assert!(
+        queue_ref(&db).is_null(),
+        "a push hides the old ref before the slot catches up"
+    );
+
+    let conflicting = queue_owner(&db);
+    for head in [HEAD, OTHER_HEAD] {
+        observe_queue(&db, &conflicting, "main", live(head, MERGE));
+    }
+    assert_eq!(
+        legacy_queue(&db).sha,
+        QUEUE,
+        "neither conflicting head can replace the build"
+    );
+}
+
+#[test]
+fn requeue_removes_only_the_current_lanes_ref_and_keeps_legacy_queue_checks() {
+    let db = slotted_queue();
+    let link = queue_owner(&db);
+    let pending = [queue_check(CheckState::Pending)];
+    observe_queue(
+        &db,
+        &link,
+        "main",
+        QueueObservation::Live(candidate(HEAD, QUEUE, &pending)),
+    );
+    assert_eq!(queue_ref(&db), QUEUE);
+    let before = legacy_queue(&db);
+
+    for (base, head) in [("release", HEAD), ("main", OTHER_HEAD)] {
+        observe_queue(
+            &db,
+            &link,
+            base,
+            QueueObservation::Superseded { head, recent: None },
+        );
+        assert_eq!(
+            queue_ref(&db),
+            QUEUE,
+            "supersession is scoped to the exact base and head"
+        );
+    }
+
+    observe_queue(
+        &db,
+        &link,
+        "main",
+        QueueObservation::Superseded {
+            head: HEAD,
+            recent: Some(candidate(HEAD, QUEUE, &pending)),
+        },
+    );
+    assert!(queue_ref(&db).is_null());
+    assert_eq!(legacy_queue(&db), before);
+    assert!(task_link_checks::trunk_running(&db, KEY, TrunkCiKind::Queue, OLDER).unwrap());
+
+    let finished = [queue_check(CheckState::Pass)];
+    observe_queue(
+        &db,
+        &link,
+        "main",
+        QueueObservation::Superseded {
+            head: HEAD,
+            recent: Some(candidate(HEAD, QUEUE, &finished)),
+        },
+    );
+    assert!(queue_ref(&db).is_null());
+    assert_eq!(legacy_queue(&db).checks[0].state, CheckState::Pass);
+}
+
+#[test]
+fn requeue_cannot_revive_a_previous_candidate_on_a_push_back_to_its_head() {
+    let db = slotted_queue();
+    let pending = [queue_check(CheckState::Pending)];
+    observe_queue(
+        &db,
+        &queue_owner(&db),
+        "main",
+        QueueObservation::Live(candidate(HEAD, QUEUE, &pending)),
+    );
+    assert_eq!(queue_ref(&db), QUEUE);
+
+    let move_head = |head| {
+        db.conn()
+            .execute(
+                "UPDATE merge_slot SET head_sha=?2 WHERE workspace=?1 AND slot_no=1",
+                (KEY, head),
+            )
+            .unwrap();
+        task_link_checks::record(&db, KEY, 1, head, &pending, NOW).unwrap();
+    };
+    move_head(OTHER_HEAD);
+    observe_queue(
+        &db,
+        &queue_owner(&db),
+        "main",
+        QueueObservation::Superseded {
+            head: OTHER_HEAD,
+            recent: None,
+        },
+    );
+    move_head(HEAD);
+    assert!(queue_ref(&db).is_null());
+    assert_eq!(legacy_queue(&db).sha, QUEUE);
+}
+
+#[test]
+fn finished_prior_head_only_settles_its_already_stored_legacy_candidate() {
+    let db = slotted_queue();
+    let pending = [queue_check(CheckState::Pending)];
+    let finished = [queue_check(CheckState::Pass)];
+    let before_push = queue_owner(&db);
+    observe_queue(
+        &db,
+        &before_push,
+        "main",
+        QueueObservation::Live(candidate(HEAD, QUEUE, &pending)),
+    );
+    let before = legacy_queue(&db);
+
+    task_link_checks::record(&db, KEY, 1, OTHER_HEAD, &[], NOW).unwrap();
+    observe_queue(
+        &db,
+        &before_push,
+        "main",
+        QueueObservation::Recent(candidate(HEAD, QUEUE, &finished)),
+    );
+    assert_eq!(
+        legacy_queue(&db),
+        before,
+        "the owner fence also applies to a late finish"
+    );
+
+    let after_push = queue_owner(&db);
+    let partial = [
+        queue_check(CheckState::Pass),
+        CheckRead {
+            check: CiCheck {
+                name: "Another check".to_owned(),
+                url: String::new(),
+            },
+            ..queue_check(CheckState::Pending)
+        },
+    ];
+    for (sha, reads) in [(QUEUE, &partial[..]), (MERGE, &finished[..])] {
+        observe_queue(
+            &db,
+            &after_push,
+            "main",
+            QueueObservation::Recent(candidate(HEAD, sha, reads)),
+        );
+        assert_eq!(legacy_queue(&db), before);
+    }
+
+    observe_queue(
+        &db,
+        &after_push,
+        "main",
+        QueueObservation::Recent(candidate(HEAD, QUEUE, &finished)),
+    );
+    assert_eq!(legacy_queue(&db).checks[0].state, CheckState::Pass);
+    assert!(!task_link_checks::trunk_running(&db, KEY, TrunkCiKind::Queue, OLDER).unwrap());
+    assert!(queue_ref(&db).is_null());
+
+    db.conn()
+        .execute(
+            "UPDATE merge_slot SET head_sha=?2 WHERE workspace=?1 AND slot_no=1",
+            (KEY, OTHER_HEAD),
+        )
+        .unwrap();
+    let caught_up = queue_owner(&db);
+    observe_queue(
+        &db,
+        &caught_up,
+        "main",
+        QueueObservation::Live(candidate(OTHER_HEAD, MERGE, &pending)),
+    );
+    observe_queue(
+        &db,
+        &caught_up,
+        "main",
+        QueueObservation::Recent(candidate(HEAD, QUEUE, &finished)),
+    );
+    let latest = legacy_queue(&db);
+    assert_eq!(latest.sha, MERGE);
+    assert_eq!(latest.checks[0].state, CheckState::Pending);
+    assert_eq!(queue_ref(&db), MERGE);
 }
 
 #[test]
@@ -746,7 +1041,15 @@ fn failed_wakes_preserve_the_snapshot_without_disclosing_a_hidden_ticket_watch_o
         "probe:ticket-closed",
         r#"{"ticket":"watch-target"}"#,
     );
-    tickets::close(&db, KEY, "watch-target", "user", "invented close", NOW).unwrap();
+    tickets::close(
+        &db,
+        KEY,
+        "watch-target",
+        "user",
+        "invented close",
+        NOW - 1.0,
+    )
+    .unwrap();
     assert!(blockers::clear(&db, KEY, WATCH, "overlord", "held", NOW).unwrap());
     unconfirmed_wake(&db, WATCH, "waiting");
     blockers::sync_wait_wake_failures(&db, KEY, NOW).unwrap();

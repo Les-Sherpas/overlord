@@ -293,6 +293,7 @@ pub(super) enum AtlasDelivery {
 pub(super) enum AtlasOutcome {
     Passed,
     Failed,
+    Rejected,
     Merged,
     Closed,
     Expired,

@@ -341,12 +341,39 @@ pub(crate) struct QueueLink {
     repo_id: Option<i64>,
     slot_no: Option<i64>,
     base: Option<String>,
-    head: Option<String>,
+    checks_head: Option<String>,
+    slot_head: Option<String>,
+    state: String,
+    slot_state: Option<String>,
 }
 
 impl QueueLink {
     pub(crate) fn base(&self) -> Option<&str> {
         self.base.as_deref()
+    }
+
+    fn agrees_with_head(&self, head: &str) -> bool {
+        [self.checks_head.as_deref(), self.slot_head.as_deref()]
+            .into_iter()
+            .all(|known| known.is_none_or(|known| known.is_empty() || known == head))
+    }
+
+    fn has_exact_lane(&self, base: &str, head: &str) -> bool {
+        let lane_head = if self.slot_no.is_some() {
+            self.slot_head.as_deref()
+        } else {
+            self.checks_head.as_deref()
+        };
+        self.base() == Some(base) && lane_head == Some(head) && self.agrees_with_head(head)
+    }
+
+    fn atlas_eligible(&self) -> bool {
+        matches!(self.state.as_str(), "open" | "merged")
+            && (self.slot_no.is_none()
+                || matches!(
+                    self.slot_state.as_deref(),
+                    Some("preparing" | "ready" | "called" | "merged")
+                ))
     }
 
     fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Self> {
@@ -356,7 +383,10 @@ impl QueueLink {
             repo_id: r.get(2)?,
             slot_no: r.get(3)?,
             base: r.get(4)?,
-            head: r.get(5)?,
+            checks_head: r.get(5)?,
+            slot_head: r.get(6)?,
+            state: r.get(7)?,
+            slot_state: r.get(8)?,
         })
     }
 }
@@ -364,9 +394,7 @@ impl QueueLink {
 const QUEUE_LINKS_SQL: &str = "SELECT p.link_id,a.incarnation,p.repo_id,p.slot_no,
             CASE WHEN p.slot_no IS NULL THEN NULLIF(p.base,'')
                  ELSE NULLIF(q.base,'') END AS base,
-            CASE WHEN p.slot_no IS NULL THEN NULLIF(p.checks_head,'')
-                 ELSE NULLIF(q.head_sha,'') END AS head,
-            p.repo,p.pr
+            p.checks_head,q.head_sha,p.state,q.state,p.repo,p.pr
        FROM task_links p JOIN ticket_assignments a ON a.workspace=p.workspace AND a.slug=p.slug
        LEFT JOIN merge_slot q ON q.workspace=p.workspace AND q.slot_no=p.slot_no
              AND q.slug=p.slug AND lower(q.repo)=p.repo AND q.pr=p.pr
@@ -391,16 +419,16 @@ pub(crate) fn queue_links(
     let mut links = HashMap::<_, HashMap<_, _>>::new();
     while let Some(row) = rows.next()? {
         links
-            .entry(row.get(6)?)
+            .entry(row.get(9)?)
             .or_default()
-            .insert(row.get(7)?, QueueLink::from_row(row)?);
+            .insert(row.get(10)?, QueueLink::from_row(row)?);
     }
     Ok(links)
 }
 
+/// Candidate checks reported for a PR's exact head.
 #[derive(Clone, Copy)]
-pub(crate) struct QueueObservation<'a> {
-    pub base: &'a str,
+pub(crate) struct QueueCandidate<'a> {
     /// The observed PR's own head, even when another batch entry built the candidate.
     pub head: &'a str,
     pub candidate: &'a str,
@@ -409,42 +437,90 @@ pub(crate) struct QueueObservation<'a> {
     pub checks: &'a [CheckRead],
 }
 
-/// Publish checks and their provenance together, only if the owner observed before the provider reads still owns
-/// the exact link. Do not retain check data (or its `since`/step) from an observation with different provenance.
+impl QueueCandidate<'_> {
+    fn valid_for(&self, link: &QueueLink) -> bool {
+        crate::sha::is_sha40(self.head)
+            && crate::sha::is_sha40(self.candidate)
+            && !matches!((link.repo_id, self.repo_id),
+                (Some(expected), Some(observed)) if expected != observed)
+    }
+}
+
+/// What the provider saw on one exact queue base for a PR.
+#[derive(Clone, Copy)]
+pub(crate) enum QueueObservation<'a> {
+    Live(QueueCandidate<'a>),
+    Recent(QueueCandidate<'a>),
+    /// A newer live attempt has no usable build. A recent build can only settle its existing legacy rows.
+    Superseded {
+        head: &'a str,
+        recent: Option<QueueCandidate<'a>>,
+    },
+}
+
+/// Publish checks and provenance together, under the owner and both heads observed before the provider request.
+/// A superseding attempt removes only its own lane's provenance, not the legacy check rows.
+///
+/// # Errors
+///
+/// Returns an error if the owner cannot be read or the observation cannot be persisted.
 pub(crate) fn record_queue(
     db: &Db,
     workspace: &str,
     (repo, pr): (&str, i64),
     link: &QueueLink,
+    base: &str,
     observation: QueueObservation<'_>,
     now: f64,
 ) -> Result<(), Error> {
-    let QueueObservation {
-        base,
-        head,
-        candidate,
-        repo_id,
-        checks,
-    } = observation;
-    if base.is_empty()
-        || link.base().is_some_and(|known| known != base)
-        || link.head.as_deref().is_some_and(|known| known != head)
-        || matches!((link.repo_id, repo_id), (Some(expected), Some(observed)) if expected != observed)
-        || !crate::sha::is_sha40(head)
-        || !crate::sha::is_sha40(candidate)
-    {
+    if base.is_empty() || link.base().is_some_and(|known| known != base) {
         return Ok(());
     }
-    let verified_repo = repo_id.filter(|&id| {
-        Some(id) == link.repo_id
-            && id > 0
-            && link.base() == Some(base)
-            && link.head.as_deref() == Some(head)
-    });
     db.atomically(|| -> Result<(), Error> {
         if queue_link(db, workspace, repo, pr)?.as_ref() != Some(link) {
             return Ok(());
         }
+        let observed = match observation {
+            QueueObservation::Live(c) | QueueObservation::Recent(c)
+                if link.agrees_with_head(c.head) =>
+            {
+                c
+            }
+            QueueObservation::Live(_) => return Ok(()),
+            QueueObservation::Recent(c) => return settle_queue(db, workspace, link, base, c, now),
+            QueueObservation::Superseded { head, recent } => {
+                if link.has_exact_lane(base, head) {
+                    // This lane has no current candidate. Remove even a receipt for its prior head so
+                    // a later push back to that head cannot revive it without a fresh provider observation.
+                    db.conn().execute(
+                        "DELETE FROM task_link_queue_observations
+                          WHERE workspace=?1 AND link_id=?2 AND incarnation=?3 AND repo=lower(?4)
+                            AND repo_id=?5 AND pr=?6 AND slot_no IS ?7 AND base=?8",
+                        params![workspace, link.id, link.incarnation, repo, link.repo_id, pr, link.slot_no, base],
+                    )?;
+                }
+                return match recent {
+                    Some(c) => settle_queue(db, workspace, link, base, c, now),
+                    None => Ok(()),
+                };
+            }
+        };
+        if !observed.valid_for(link) {
+            return Ok(());
+        }
+
+        let QueueCandidate {
+            head,
+            candidate,
+            repo_id,
+            checks,
+        } = observed;
+        let verified_repo = repo_id.filter(|&id| {
+            Some(id) == link.repo_id
+                && id > 0
+                && link.has_exact_lane(base, head)
+                && link.atlas_eligible()
+        });
         let params = params![workspace, link.id, link.incarnation, repo, verified_repo, pr, link.slot_no, base, head, candidate];
         if verified_repo.is_some() {
             db.conn().execute(
@@ -470,6 +546,48 @@ pub(crate) fn record_queue(
         }
         Ok(())
     })
+}
+
+/// Finish a superseded build only if its exact candidate is still stored. The legacy writer's triggers
+/// invalidate provenance, so do not touch a candidate already attributed to another lane.
+fn settle_queue(
+    db: &Db,
+    workspace: &str,
+    link: &QueueLink,
+    base: &str,
+    observed: QueueCandidate<'_>,
+    now: f64,
+) -> Result<(), Error> {
+    if !observed.valid_for(link)
+        || observed.checks.is_empty()
+        || observed
+            .checks
+            .iter()
+            .any(|r| r.state == CheckState::Pending)
+    {
+        return Ok(());
+    }
+    let stored: bool = db.conn().query_row(
+        "SELECT EXISTS (SELECT 1 FROM task_link_trunk_checks
+                  WHERE workspace=?1 AND link_id=?2 AND kind='queue'
+                  GROUP BY link_id HAVING min(sha)=?3 AND max(sha)=?3)
+            AND NOT EXISTS (SELECT 1 FROM task_link_queue_observations
+                  WHERE workspace=?1 AND link_id=?2 AND (candidate<>?3 OR base<>?4 OR head<>?5))",
+        params![workspace, link.id, observed.candidate, base, observed.head],
+        |r| r.get(0),
+    )?;
+    if stored {
+        record_trunk(
+            db,
+            workspace,
+            link.id,
+            TrunkCiKind::Queue,
+            observed.candidate,
+            observed.checks,
+            now,
+        )?;
+    }
+    Ok(())
 }
 
 /// Record `reads`, the checks of `kind` read now on commit `sha` for link `link_id`, as [`record`] does for a head: a

@@ -50,7 +50,9 @@ use super::slots::{
 use crate::github_app::daemon::{DaemonGithub, GhAuth};
 use crate::sha::short;
 use crate::store::stored::stored_text;
-use crate::store::task_link_checks::{QueueObservation, TrunkCiKind, queue_links, record_queue};
+use crate::store::task_link_checks::{
+    QueueCandidate, QueueObservation, TrunkCiKind, queue_links, record_queue,
+};
 use crate::swarm::Swarm;
 
 /// `merge.ecluse-url`: where écluse's API answers.
@@ -918,9 +920,9 @@ pub fn queue_builds_watched(db: &Db, key: &str, now: f64) -> Result<bool, Error>
     )
 }
 
-/// Read workspace `key`'s écluse queues once and record, for each pull request with a candidate, its candidate's
-/// checks as its link's `queue` trunk CI: an entry still in the queue over a finished one of the same pull request, a
-/// newer finished one over an older. The checks are every check run GitHub shows on the candidate (the `mq/**` build's
+/// Read workspace `key`'s écluse queues once and record candidate checks as each link's `queue` trunk CI.
+/// A live attempt supersedes an earlier build, even before the live attempt has its own candidate.
+/// The checks are every check run GitHub shows on the candidate (the `mq/**` build's
 /// jobs, the unit the branch CI counts too), plus each of écluse's required checks GitHub does not show yet
 /// ([`candidate_reads`]). A queue écluse could not be read leaves every row as it was, and is logged.
 pub async fn record_queue_builds(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now: f64) {
@@ -951,71 +953,74 @@ pub async fn record_queue_builds(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now
         }
     };
     let mut auths: HashMap<String, Option<GhAuth>> = HashMap::new();
-    for ((repo, pr), builds) in queue_builds(&queues) {
+    for ((repo, pr), attempts) in queue_attempts(&queues) {
         let Ok(pr) = i64::try_from(pr) else { continue };
         let Some(link) = links.get(&repo).and_then(|ours| ours.get(&pr)) else {
             continue;
         };
         // A retarget can leave builds on two bases. Fetch checks only for the recorded base, or for the only build
         // if the legacy link does not name a base. Atlas itself requires that base to be proven.
-        let selected = match link.base() {
-            Some(base) => builds.get_key_value(base),
-            None if builds.len() == 1 => builds.first_key_value(),
-            None => None,
+        let selected = if let Some(base) = link.base() {
+            attempts.get_key_value(base)
+        } else {
+            let mut built = attempts
+                .iter()
+                .filter(|(_, attempt)| attempt.build().is_some());
+            built.next().filter(|_| built.next().is_none())
         };
-        let Some((&base, &build)) = selected else {
+        let Some((&base, &attempt)) = selected else {
             continue;
         };
-        if !auths.contains_key(&repo) {
-            let auth = match repo_auth(&s.db, exec, &s.github, key, &repo).await {
-                Ok(auth) => Some(auth),
-                Err(e) => {
-                    tracing::info!(
-                        "overlordd: slots {key}: écluse queue builds: {repo}: {}",
-                        e.message()
-                    );
-                    None
-                }
-            };
-            auths.insert(repo.clone(), auth);
-        }
-        let (on_github, repo_id) = match auths.get(&repo).cloned().flatten() {
-            Some(auth) => {
-                let (reader, of, sha) =
-                    (Arc::clone(exec), repo.clone(), build.candidate.to_owned());
-                let read = tokio::task::spawn_blocking(move || {
-                    super::gh_rest::queue_checks(reader.as_ref(), &auth, &of, &sha, now)
-                })
-                .await
-                .map_err(Error::internal)
-                .flatten();
-                match read {
-                    Ok((rollup, repo_id)) => (overlord_core::github::check_reads(&rollup), repo_id),
+        let (reads, repo_id) = if let Some(build) = attempt.build() {
+            if !auths.contains_key(&repo) {
+                let auth = match repo_auth(&s.db, exec, &s.github, key, &repo).await {
+                    Ok(auth) => Some(auth),
                     Err(e) => {
                         tracing::info!(
-                            "overlordd: slots {key}: écluse queue build of {repo}#{pr}: candidate checks: {}",
+                            "overlordd: slots {key}: écluse queue builds: {repo}: {}",
                             e.message()
                         );
-                        (Vec::new(), None)
+                        None
+                    }
+                };
+                auths.insert(repo.clone(), auth);
+            }
+            let (on_github, repo_id) = match auths.get(&repo).cloned().flatten() {
+                Some(auth) => {
+                    let (reader, of, sha) =
+                        (Arc::clone(exec), repo.clone(), build.candidate.to_owned());
+                    let read = tokio::task::spawn_blocking(move || {
+                        super::gh_rest::queue_checks(reader.as_ref(), &auth, &of, &sha, now)
+                    })
+                    .await
+                    .map_err(Error::internal)
+                    .flatten();
+                    match read {
+                        Ok((rollup, repo_id)) => {
+                            (overlord_core::github::check_reads(&rollup), repo_id)
+                        }
+                        Err(e) => {
+                            tracing::info!(
+                                "overlordd: slots {key}: écluse queue build of {repo}#{pr}: candidate checks: {}",
+                                e.message()
+                            );
+                            (Vec::new(), None)
+                        }
                     }
                 }
-            }
-            None => (Vec::new(), None),
+                None => (Vec::new(), None),
+            };
+            (candidate_reads(on_github, &build), repo_id)
+        } else {
+            (Vec::new(), None)
         };
-        let reads = candidate_reads(on_github, &build);
-        let db = s.db();
         let recorded = record_queue(
-            &db,
+            &s.db(),
             key,
             (&repo, pr),
             link,
-            QueueObservation {
-                base,
-                head: build.head,
-                candidate: build.candidate,
-                repo_id,
-                checks: &reads,
-            },
+            base,
+            attempt.observation(repo_id, &reads),
             now,
         );
         if let Err(e) = recorded {
@@ -1059,60 +1064,118 @@ struct QueueBuild<'a> {
     started: Option<f64>,
 }
 
-type QueueBuilds<'a> = BTreeMap<(String, u64), BTreeMap<&'a str, QueueBuild<'a>>>;
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum QueueAttempt<'a> {
+    Live(QueueBuild<'a>),
+    Recent(QueueBuild<'a>),
+    Superseded {
+        head: &'a str,
+        recent: Option<QueueBuild<'a>>,
+    },
+}
 
-/// Each pull request's latest build per queue, keyed by lowercased repository and PR number, then exact queue base:
-/// an entry still in the queue over a finished one, a newer finished one over an older. An entry with no
-/// build of its own to show records none, so the one recorded before stays: a `queued` one; a `batched` one not
-/// carried by the build in flight (it takes that build when it is); outside stack mode (batch, or a mode this
-/// overlordd does not know) a `passed`, `landed` or `ejected`
-/// one whose own candidate was never pushed (no checks: the batch build behind it decided it); an `unknown` one.
-fn queue_builds(queues: &[EcluseQueue]) -> QueueBuilds<'_> {
-    let mut latest = QueueBuilds::new();
+impl<'a> QueueAttempt<'a> {
+    fn build(self) -> Option<QueueBuild<'a>> {
+        match self {
+            Self::Live(build) | Self::Recent(build) => Some(build),
+            Self::Superseded { recent, .. } => recent,
+        }
+    }
+
+    fn observation(self, repo_id: Option<i64>, checks: &'a [CheckRead]) -> QueueObservation<'a> {
+        let candidate = |build: QueueBuild<'a>| QueueCandidate {
+            head: build.head,
+            candidate: build.candidate,
+            repo_id,
+            checks,
+        };
+        match self {
+            Self::Live(build) => QueueObservation::Live(candidate(build)),
+            Self::Recent(build) => QueueObservation::Recent(candidate(build)),
+            Self::Superseded { head, recent } => QueueObservation::Superseded {
+                head,
+                recent: recent.map(candidate),
+            },
+        }
+    }
+}
+
+type QueueAttempts<'a> = BTreeMap<(String, u64), BTreeMap<&'a str, QueueAttempt<'a>>>;
+
+/// Each PR's latest attempt per exact queue base. Live takes precedence, even before it has a build.
+/// Keep the latest recent build as a possible legacy settlement when a live attempt has no usable candidate.
+fn queue_attempts(queues: &[EcluseQueue]) -> QueueAttempts<'_> {
+    let mut latest = QueueAttempts::new();
     for q in queues {
         let carrying = q.batch.as_ref().and_then(|b| {
             let building = b.building?;
             let e = q.entries.iter().find(|e| e.pr == building)?;
             let build = own_build(e)?;
-            Some((&b.carries, build))
+            Some((b.carries.as_slice(), build))
         });
-        // `recent` is newest first: walked oldest first, so a newer finished build, then a live entry, overwrites it.
-        for entry in q.recent.iter().rev().chain(&q.entries) {
-            let build = match entry.state {
-                EcluseEntryState::Queued | EcluseEntryState::Unknown => None,
-                EcluseEntryState::Batched => carrying
-                    .filter(|(carries, _)| carries.contains(&entry.pr))
-                    .map(|(_, build)| QueueBuild {
-                        head: &entry.head_sha,
-                        ..build
-                    }),
-                EcluseEntryState::Passed | EcluseEntryState::Landed | EcluseEntryState::Ejected
-                    if q.mode != EcluseQueueMode::Stack && entry.checks.is_empty() =>
-                {
-                    None
-                }
-                EcluseEntryState::Building
-                | EcluseEntryState::Red
-                | EcluseEntryState::Passed
-                | EcluseEntryState::Landed
-                | EcluseEntryState::Ejected => own_build(entry),
-            };
-            if let Some(build) = build {
+        // `recent` is newest first: walk oldest first so the latest finished build overwrites earlier ones.
+        for entry in q.recent.iter().rev() {
+            if let Some(build) = entry_build(q.mode, carrying, entry) {
                 latest
                     .entry((q.repo.to_lowercase(), entry.pr))
                     .or_default()
-                    .insert(q.base.as_str(), build);
+                    .insert(q.base.as_str(), QueueAttempt::Recent(build));
             }
+        }
+        for entry in &q.entries {
+            let base = q.base.as_str();
+            let attempts = latest.entry((q.repo.to_lowercase(), entry.pr)).or_default();
+            let attempt = match entry_build(q.mode, carrying, entry) {
+                Some(build) => QueueAttempt::Live(build),
+                None => QueueAttempt::Superseded {
+                    head: &entry.head_sha,
+                    recent: match attempts.get(base) {
+                        Some(QueueAttempt::Recent(build)) => Some(*build),
+                        _ => None,
+                    },
+                },
+            };
+            attempts.insert(base, attempt);
         }
     }
     latest
+}
+
+/// Only a pushed candidate has its own checks. In a batch, an unpushed candidate can borrow the build carrying it.
+fn entry_build<'a>(
+    mode: EcluseQueueMode,
+    carrying: Option<(&[u64], QueueBuild<'a>)>,
+    entry: &'a EcluseEntry,
+) -> Option<QueueBuild<'a>> {
+    match entry.state {
+        EcluseEntryState::Queued | EcluseEntryState::Unknown => None,
+        EcluseEntryState::Batched => carrying
+            .filter(|(carries, _)| carries.contains(&entry.pr))
+            .map(|(_, build)| QueueBuild {
+                head: &entry.head_sha,
+                ..build
+            }),
+        EcluseEntryState::Passed | EcluseEntryState::Landed | EcluseEntryState::Ejected
+            if mode != EcluseQueueMode::Stack && entry.checks.is_empty() =>
+        {
+            None
+        }
+        EcluseEntryState::Building
+        | EcluseEntryState::Red
+        | EcluseEntryState::Passed
+        | EcluseEntryState::Landed
+        | EcluseEntryState::Ejected => own_build(entry),
+    }
 }
 
 /// The build of `entry`'s own candidate, when it has one.
 fn own_build(entry: &EcluseEntry) -> Option<QueueBuild<'_>> {
     Some(QueueBuild {
         head: &entry.head_sha,
-        candidate: entry.candidate.as_deref()?,
+        candidate: entry
+            .candidate
+            .as_deref()
+            .filter(|sha| crate::sha::is_sha40(sha))?,
         checks: &entry.checks,
         started: entry.build_started,
     })
@@ -1125,12 +1188,16 @@ mod tests {
 
     use super::*;
 
-    /// An écluse `/v1/queues` entry of pull request `pr` in `state`, with candidate `c<pr>` unless queued and one
+    fn candidate_sha(pr: u64) -> String {
+        format!("{pr:040x}")
+    }
+
+    /// An écluse `/v1/queues` entry of pull request `pr` in `state`, with a candidate unless queued and one
     /// `pr / rust` check in `checks` (`none`: no checks).
     fn entry(pr: u64, state: &str, checks: &str) -> Value {
         json!({
             "id": pr, "pr": pr, "head_sha": format!("h{pr}"), "title": format!("t{pr}"), "requested_by": "label",
-            "state": state, "candidate": (state != "queued").then(|| format!("c{pr}")),
+            "state": state, "candidate": (state != "queued").then(|| candidate_sha(pr)),
             "build_started": (state != "queued").then_some(100.0), "eject_reason": null, "detail": null,
             "created": 1.0, "updated": 2.0,
             "checks": if checks == "none" { json!([]) } else { json!([{"name": "pr / rust", "status": checks, "url": null}]) },
@@ -1176,9 +1243,13 @@ mod tests {
         assert_eq!(q.mode, EcluseQueueMode::Unknown);
         assert_eq!(q.entries[0].state, EcluseEntryState::Unknown);
         assert_eq!(q.recent[0].eject_reason, Some(EcluseEjectReason::Unknown));
-        assert!(
-            queue_builds(std::slice::from_ref(&q)).is_empty(),
-            "an unknown state records no build"
+        let attempts = queue_attempts(std::slice::from_ref(&q));
+        assert_eq!(
+            attempts[&("les-sherpas/overlord".to_owned(), 1)]["main"],
+            QueueAttempt::Superseded {
+                head: "h1",
+                recent: None,
+            }
         );
     }
 
@@ -1196,17 +1267,19 @@ mod tests {
             vec![entry(5, "red", "failure")],
         ))
         .unwrap();
-        let builds = queue_builds(std::slice::from_ref(&q));
+        let attempts = queue_attempts(std::slice::from_ref(&q));
         let build = |pr: u64| {
-            builds
+            attempts
                 .get(&("les-sherpas/overlord".to_owned(), pr))
                 .and_then(|by_base| by_base.get(q.base.as_str()))
+                .and_then(|attempt| attempt.build())
                 .map(|b| (b.head, b.candidate, b.checks))
         };
         let (carried_head, carried_candidate, carried_checks) = build(1).unwrap();
         let (building_head, building_candidate, building_checks) = build(2).unwrap();
         assert_eq!((carried_head, building_head), ("h1", "h2"));
-        assert_eq!((carried_candidate, building_candidate), ("c2", "c2"));
+        assert_eq!(carried_candidate, candidate_sha(2));
+        assert_eq!(building_candidate, carried_candidate);
         assert_eq!(carried_checks, building_checks);
         assert_eq!(
             build(3),
@@ -1215,10 +1288,9 @@ mod tests {
         );
         assert_eq!(build(4), None);
         let (head, candidate, checks) = build(5).unwrap();
-        assert_eq!(
-            (head, candidate, checks[0].status),
-            ("h5", "c5", EcluseCheckStatus::Failure)
-        );
+        assert_eq!(head, "h5");
+        assert_eq!(candidate, candidate_sha(5));
+        assert_eq!(checks[0].status, EcluseCheckStatus::Failure);
     }
 
     #[test]
@@ -1232,20 +1304,48 @@ mod tests {
             q("main", entry(1, "building", "pending")),
             q("release", {
                 let mut value = entry(1, "red", "failure");
-                value["candidate"] = json!("c2");
+                value["candidate"] = json!(candidate_sha(2));
                 value
             }),
         ];
-        let mut builds = queue_builds(&observed);
-        let one = builds
+        let mut attempts = queue_attempts(&observed);
+        let one = attempts
             .remove(&("les-sherpas/overlord".to_owned(), 1))
             .unwrap();
-        assert_eq!(
-            one.into_iter()
-                .map(|(base, build)| (base, build.candidate))
-                .collect::<Vec<_>>(),
-            [("main", "c1"), ("release", "c2")],
-        );
+        assert_eq!(one["main"].build().unwrap().candidate, candidate_sha(1));
+        assert_eq!(one["release"].build().unwrap().candidate, candidate_sha(2));
+    }
+
+    #[test]
+    fn requeue_without_a_build_supersedes_only_the_same_bases_recent_build() {
+        for live in ["queued", "building", "batched", "unknown"] {
+            let mut requeued = entry(1, live, "none");
+            requeued["candidate"] = json!("not a candidate");
+            let main = serde_json::from_value::<EcluseQueue>(queue(
+                json!({}),
+                vec![requeued],
+                vec![entry(1, "ejected", "failure")],
+            ))
+            .unwrap();
+            let release = serde_json::from_value::<EcluseQueue>(queue(
+                json!({"base": "release"}),
+                vec![],
+                vec![entry(1, "ejected", "failure")],
+            ))
+            .unwrap();
+            let queues = [main, release];
+            let attempts = queue_attempts(&queues);
+            let one = &attempts[&("les-sherpas/overlord".to_owned(), 1)];
+            assert!(
+                matches!(
+                    one["main"],
+                    QueueAttempt::Superseded { head: "h1", recent: Some(build) }
+                        if build.candidate == candidate_sha(1)
+                ),
+                "live state: {live}"
+            );
+            assert!(matches!(one["release"], QueueAttempt::Recent(_)));
+        }
     }
 
     #[test]
@@ -1256,18 +1356,25 @@ mod tests {
             vec![entry(9, "landed", "none")],
         ))
         .unwrap();
-        let builds = queue_builds(std::slice::from_ref(&q));
+        let attempts = queue_attempts(std::slice::from_ref(&q));
         assert_eq!(
-            builds.keys().map(|(_, pr)| *pr).collect::<Vec<_>>(),
+            attempts
+                .iter()
+                .filter(|(_, bases)| bases["main"].build().is_some())
+                .map(|((_, pr), _)| *pr)
+                .collect::<Vec<_>>(),
             [2],
-            "entries whose own candidate was never pushed record nothing: {builds:?}"
+            "entries whose own candidate was never pushed record no build: {attempts:?}"
         );
         let stack = EcluseQueue {
             mode: EcluseQueueMode::Stack,
             ..q
         };
         assert_eq!(
-            queue_builds(std::slice::from_ref(&stack)).len(),
+            queue_attempts(std::slice::from_ref(&stack))
+                .values()
+                .filter(|bases| bases["main"].build().is_some())
+                .count(),
             3,
             "in stack mode every built entry records its own candidate"
         );
