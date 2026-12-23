@@ -85,6 +85,9 @@ fn main_of(env: &Env, key: &str) -> Option<String> {
     super::facts::fetch(env, key, None).and_then(|facts| facts.main)
 }
 
+/// The supported read for host diagnostics in every workspace role.
+pub(crate) const LAUNCH_STORE_TOLD: &str = "The session host's restore store is private launch state. Use `overlord api get /sessions/<name>/status` for one session, or `overlord_status` for the workspace when your role has it. Neither exposes the launch environment.";
+
 /// The tool input field that holds the text the fallback reads.
 fn fallback_field(tool: &str) -> Option<&'static str> {
     match tool {
@@ -245,7 +248,16 @@ impl<'a> Guard<'a> {
     /// every session; for any session but the main one (`standing` not main, or unknown), also any call whose text
     /// names a guarded program ([`GUARDED_WORD`]): the checker could not read it, so it does not run.
     pub fn fallback(tool: &str, input: &Value, standing: Option<&Standing>) -> Option<Hit> {
-        let text = input.as_object()?.get(fallback_field(tool)?)?.as_str()?;
+        let fields = input.as_object()?;
+        let text = fields
+            .get(fallback_field(tool).unwrap_or("path"))?
+            .as_str()?;
+        if !tool.starts_with("mcp__")
+            && let Some(hit) = overlord_core::guard::rules::channels::launch_store_hit(text)
+        {
+            return Some(hit);
+        }
+        fallback_field(tool)?;
         if let Some(line) = text.split('\n').find(|l| PLAIN_MERGE.is_match(l)) {
             return Some(Hit {
                 rule: Rule::UnparsedMerge,
@@ -286,6 +298,7 @@ pub fn reason(hit: &Hit, standing: Option<&Standing>) -> String {
     let route = !hit.in_text
         && !standing.is_some_and(|s| s.main)
         && own != MERGE_TOLD
+        && own != LAUNCH_STORE_TOLD
         && (matches!(hit.rule, Rule::McpAction | Rule::GhAdmin) || !own.contains("main session"));
     let heading = format!(
         "{guard}: refused before it ran (rule `{}`): {}",
@@ -373,6 +386,10 @@ fn static_text(rule: Rule) -> Option<&'static str> {
 
 /// The text of a refusal of `hit`: `told` is a main-only verb's own refusal ([`main_verb_told`]).
 fn rule_text(hit: &Hit, standing: Option<&Standing>, told: Option<&str>) -> String {
+    if hit.rule == Rule::SessionHostReach && hit.matched == overlord_core::state::SESSION_HOST_STORE
+    {
+        return LAUNCH_STORE_TOLD.to_owned();
+    }
     if let Some(text) = static_text(hit.rule) {
         return text.to_owned();
     }

@@ -111,6 +111,36 @@ async fn is_refused_on_every_route_the_allowlist_leaves_out_writes_first() {
 }
 
 #[tokio::test]
+async fn session_status_exposes_runtime_metadata_not_launch_details() {
+    let a = api();
+    let mut running = api_support::running("/synthetic/session.jsonl");
+    let synthetic = "invented-launch-detail-not-for-diagnostics";
+    running.argv = vec![synthetic.to_owned()];
+    running.failed = Some(synthetic.to_owned());
+    a.f.rpc
+        .0
+        .lock()
+        .unwrap()
+        .children
+        .insert("Bob".to_owned(), Some(running));
+
+    let url = format!(
+        "/api/sessions/Bob/status?project={}",
+        KEY.replace('/', "%2F")
+    );
+    let reply = send(&a.app, Method::GET, &url, &a.session, None).await;
+    assert_eq!(reply.status, StatusCode::OK);
+    let status = reply.json();
+    assert_eq!(status["session"], "Bob");
+    assert_eq!(status["ready"], true);
+    assert_eq!(status["running"], true);
+    assert_eq!(status["session_file"], "/synthetic/session.jsonl");
+    assert!(!reply.text.contains(synthetic));
+    assert!(status.get("env").is_none());
+    assert!(status.get("spec").is_none());
+}
+
+#[tokio::test]
 async fn opens_every_allowlisted_read_and_another_sessions_conversation_stays_closed() {
     let a = api();
     let allowed: Vec<_> = routes()

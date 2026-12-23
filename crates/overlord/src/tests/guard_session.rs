@@ -880,6 +880,55 @@ fn a_scan_overlordd_cannot_answer_refuses_a_worker_s_commit_and_lets_the_main_se
 }
 
 #[test]
+fn session_host_diagnostics_refuse_the_restore_store_even_for_main() {
+    for main in [false, true] {
+        let env = env_with(&[("OVERLORD_SESSION", "Ann")]);
+        let id = identity(&env).unwrap();
+        let defs = RefCell::new(Defs::empty());
+        let memo = RefCell::new(Some(StandingMemo {
+            standing: Some(Standing::new(Some("worker"), main)),
+        }));
+        let exec = FakeExec::new();
+        let guard = Guard::new(&id, &env, &exec, &Fixed, &defs, &memo);
+        // Verdicts only: nothing reads or creates a store.
+        for (tool, input) in [
+            (
+                "bash",
+                json!({"command": "jq keys /state/session-host.json"}),
+            ),
+            (
+                "run_process",
+                json!({"command": "cat < session-host.json.tmp", "cwd": "/state"}),
+            ),
+            ("eval", json!({"code": "read('/state/session-host.json')"})),
+            ("read", json!({"path": "/state/session-host.json:raw"})),
+            (
+                "grep",
+                json!({"path": "/state/session-host.json.tmp", "pattern": "pid"}),
+            ),
+        ] {
+            let refused = guard.check(tool, &input, "/w").unwrap().unwrap();
+            assert_eq!(refused.rule, Rule::SessionHostReach, "{tool}, main={main}");
+            assert!(
+                reason(&refused, memo.borrow().as_ref().unwrap().standing.as_ref())
+                    .contains("overlord api get")
+            );
+            assert_eq!(refused.matched, "session-host.json");
+            assert_eq!(
+                Guard::fallback(
+                    tool,
+                    &input,
+                    memo.borrow().as_ref().unwrap().standing.as_ref()
+                ),
+                Some(refused)
+            );
+        }
+        let status = json!({"command": "overlord api get /sessions/Ann/status"});
+        assert_eq!(guard.check("bash", &status, "/w").unwrap(), None);
+    }
+}
+
+#[test]
 fn a_spinoff_s_guard_refuses_read_grep_and_glob_of_the_state_dir_s_secrets_and_lets_the_worktree_through()
  {
     let pairs: Vec<(String, String)> = crate::spinoff::spinoff_env().into_iter().collect();

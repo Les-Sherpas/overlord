@@ -2,6 +2,7 @@
 // active (a value was handed out since it started), every tool result of the session passes through `POST
 // /api/vault/clean` before it is saved in the session file, sent to the provider or relayed to Mimic: each text block
 // comes back with every form of every handed-out value replaced by `[secret]`, and `content` is patched with the answer.
+// Overlord session bearers are masked locally before this check, even when no vault grant is active.
 //
 // Until cleaning is confirmed active, each result with text gets its own `GET /api/vault/clean` status check: the
 // vault may hand out its first value between results. A confirmed active state keeps sending text to the cleaner.
@@ -17,6 +18,9 @@ import { endpointOf, identity } from "./lib/overlord.ts";
 const CLEAN_TIMEOUT_MS = 10_000;
 
 type Block = ToolResultEvent["content"][number];
+
+/** Session bearer prefix and base64url alphabet (`store/tokens.rs`). Mask without truncating metadata. */
+const SESSION_BEARER = /ovl_a_[A-Za-z0-9_-]{16,}/gu;
 
 /** Only an explicit boolean status can tell us whether cleaning is active. */
 function activeOf(value: unknown): boolean {
@@ -95,16 +99,23 @@ export default function (pi: ExtensionAPI, fetcher: typeof fetch = fetch): void 
   };
 
   pi.on("tool_result", async (event: ToolResultEvent, ctx: ExtensionContext) => {
-    const at = event.content.flatMap((b, i) => (b.type === "text" ? [i] : []));
-    if (at.length === 0) {
+    const textBlocks = event.content.flatMap((b, i) =>
+      b.type === "text" ? [{ i, text: b.text }] : [],
+    );
+    if (textBlocks.length === 0) {
       return undefined;
     }
-    const withhold = (why: string) => {
-      const content: Block[] = [...event.content];
-      for (const i of at) {
-        content[i] = withheld(why);
-      }
-      return { content };
+    const masked = textBlocks.map(({ text }) => text.replace(SESSION_BEARER, "[secret]"));
+    const patch = (texts: string[]) => {
+      let content: Block[] | undefined;
+      textBlocks.forEach(({ i, text }, n) => {
+        const cleaned = texts[n];
+        if (cleaned !== undefined && cleaned !== text) {
+          content ??= [...event.content];
+          content[i] = { text: cleaned, type: "text" };
+        }
+      });
+      return content === undefined ? undefined : { content };
     };
     try {
       const active =
@@ -116,28 +127,25 @@ export default function (pi: ExtensionAPI, fetcher: typeof fetch = fetch): void 
       if (state !== "active") {
         state = "inactive";
         warned = false;
-        return undefined;
+        return patch(masked);
       }
-      const sent = at.map((i) => (event.content[i] as { text: string }).text);
-      const cleaned = textsOf(await ask(fetcher, base, endpoint.token, "POST", { texts: sent }));
-      if (cleaned === null || cleaned.length !== sent.length) {
+      const cleaned = textsOf(await ask(fetcher, base, endpoint.token, "POST", { texts: masked }));
+      if (cleaned === null || cleaned.length !== masked.length) {
         throw new Error("overlordd answered texts this extension cannot read");
       }
       warned = false;
-      if (cleaned.every((t, n) => t === sent[n])) {
-        return undefined;
-      }
-      const content: Block[] = [...event.content];
-      at.forEach((i, n) => {
-        content[i] = { text: cleaned[n] as string, type: "text" };
-      });
-      return { content };
+      return patch(cleaned);
     } catch (e) {
       if (state !== "active") {
         state = "unknown";
       }
       warn(ctx, e);
-      return withhold(e instanceof Error ? e.message : String(e));
+      const content = [...event.content];
+      const replacement = withheld(e instanceof Error ? e.message : String(e));
+      for (const { i } of textBlocks) {
+        content[i] = replacement;
+      }
+      return { content };
     }
   });
 }

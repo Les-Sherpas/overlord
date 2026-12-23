@@ -7,9 +7,11 @@ use regex::Regex;
 
 use crate::guard::path::{basename, resolve};
 use crate::guard::shell::Command;
-use crate::guard::{Probe, ProbeError, Rule, Who};
+use crate::guard::{Hit, Probe, ProbeError, Rule, Who};
 use crate::json::SPACE;
-use crate::state::{API_PORT, API_PORT_ENV, CLIENT_FILE_TAIL, SECRET_FILES, STATE_TAIL};
+use crate::state::{
+    API_PORT, API_PORT_ENV, CLIENT_FILE_TAIL, SECRET_FILES, SESSION_HOST_STORE, STATE_TAIL,
+};
 
 use super::context::{Check, Ctx, compile, guard_path, hit};
 use super::expand::stdin_text;
@@ -18,6 +20,16 @@ use super::programs::{HTTP, runs_code};
 /// A session other than the main session: overlordd's session host and API are no way for it to reach another.
 pub(crate) fn host_barred(who: &Who<'_>) -> bool {
     who.is_session() && !who.main()
+}
+
+/// Refuse references to the private restore file (including the writer's temporary file).
+/// Unlike access to the host's channels, this is not a diagnostic for any role, including main.
+pub fn launch_store_hit(text: &str) -> Option<Hit> {
+    text.contains(SESSION_HOST_STORE).then(|| Hit {
+        rule: Rule::SessionHostReach,
+        matched: SESSION_HOST_STORE.to_owned(),
+        in_text: false,
+    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -139,12 +151,15 @@ pub(crate) fn host_reach(
     if name == "echo" || name == "printf" {
         return Ok(None);
     }
-    let files = host_files(ctx.probe)?;
     let fed = if runs_code(name) {
         stdin_text(cmd, ctx)?
     } else {
         None
     };
+    if let Some(refused) = fed.as_deref().and_then(launch_store_hit) {
+        return Ok(Some(refused));
+    }
+    let files = host_files(ctx.probe)?;
     let reaches = args.iter().any(|a| names_host_file(a, &ctx.cwd, &files))
         || match &fed {
             Some(fed) => code_reaches_host(fed, ctx.probe)?,

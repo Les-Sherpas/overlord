@@ -153,7 +153,7 @@ pub fn check(request: &Value, env: &Env, exec: &dyn Exec) -> Result<Value, Error
             let failing = msg.clone();
             let standing = guard.standing();
             let hit = Guard::fallback(tool, &input, standing.as_ref())
-                .filter(|hit| probe.rule_applies(hit.rule));
+                .filter(|hit| private_launch_store(hit) || probe.rule_applies(hit.rule));
             let state = cells.state(failing);
             let mut out = match hit {
                 Some(hit) => block_reply(&hit, &reason(&hit, standing.as_ref()), state),
@@ -178,6 +178,9 @@ fn with_once_passes(
     let mut verdict = check();
     let mut used: Vec<OncePass> = Vec::new();
     while let Ok(Some(hit)) = &verdict {
+        if private_launch_store(hit) {
+            break;
+        }
         let call = redact(&hit.matched);
         let rule = hit.rule;
         let fits = |p: &OncePass| p.rule == rule.as_str() && p.call == call;
@@ -192,6 +195,11 @@ fn with_once_passes(
         verdict = check();
     }
     (verdict, used)
+}
+
+/// The private restore file is not inspectable under either a lasting or a one-call host reach grant.
+fn private_launch_store(hit: &Hit) -> bool {
+    hit.rule == Rule::SessionHostReach && hit.matched == overlord_core::state::SESSION_HOST_STORE
 }
 
 /// Spend the `once` passes a call that passed used, through overlordd (`overlord guard grant-spend`), which proves the

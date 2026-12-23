@@ -19,6 +19,7 @@
 //     or a terminal, `osascript`'s shell, `at`, `batch`, `crontab`, `screen -dm`, tmux);
 //   - for any session but the main session, naming the session host's socket or overlordd's API token, or a bearer call to overlordd's
 //     API (`session-host-reach`): how one session would prompt another, the main session included, in the user's place;
+//   - for every session, the private session host restore file and its temporary sibling; use session status instead;
 //   - an `overlord` verb that is one of its role's MCP tools (`overlord-tool`): the tool is the one path;
 //   - a password manager read outside the vault tools (`vault-habit`: `op read`, `bw get`, a `--session` token, an
 //     expanded `$BW_SESSION`, ...): credentials come only from `unlock_vault`, `search_credential`, `get_credential`
@@ -75,21 +76,21 @@ const PLAIN_MERGE =
 /** A word naming a program the guard reads (`guard/session.rs` `GUARDED_WORD`). */
 const GUARDED_WORD = /\b(?:git|gh|hub|curl|wget|http|https|xh|xhs|overlord)\b/u;
 
-/** The text the fallback reads: the call's command or code, or null for a tool without one. */
-function fallbackText(tool: string, input: unknown): string | null {
-  const name = FALLBACK_FIELD[tool];
-  const text =
-    name !== undefined && typeof input === "object" && input !== null
-      ? Reflect.get(input, name)
-      : null;
+/** Read a string field from the fallback's tool input. */
+function inputText(input: unknown, name: string): string | null {
+  const text = typeof input === "object" && input !== null ? Reflect.get(input, name) : null;
   return typeof text === "string" ? text : null;
 }
 
 /** The fallback's refusal for this call, or null: a plain merge form for every session; for any session but the main
  * one, also any line naming a guarded program, which waits for the checker. */
 function fallbackRefusal(tool: string, input: unknown, main: boolean): string | null {
-  const text = fallbackText(tool, input);
-  if (text === null) {
+  const field = FALLBACK_FIELD[tool];
+  const text = inputText(input, field ?? "path");
+  if (!tool.startsWith("mcp__") && text?.includes("session-host.json")) {
+    return LAUNCH_STORE_REASON;
+  }
+  if (field === undefined || text === null) {
     return null;
   }
   const lines = text.split("\n");
@@ -98,6 +99,12 @@ function fallbackRefusal(tool: string, input: unknown, main: boolean): string | 
   }
   return !main && lines.some((l) => GUARDED_WORD.test(l)) ? UNAVAILABLE_REASON : null;
 }
+
+/** The launch store fallback uses the same fixed advice as `guard/session.rs`. */
+const LAUNCH_STORE_REASON = [
+  "overlord guard: refused before it ran (rule `session-host-reach`)",
+  "The session host's restore store is private launch state. Use `overlord api get /sessions/<name>/status` for one session, or `overlord_status` for the workspace when your role has it. Neither exposes the launch environment.",
+].join("\n");
 
 /** The refusal the fallback gives every session, worded as the binary's (`guard/session.rs` `MERGE_TOLD`); the line
  * is not quoted. */

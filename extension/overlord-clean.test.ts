@@ -128,6 +128,26 @@ describe("overlord-clean", () => {
     expect(said).toEqual([]);
   });
 
+  it.each([false, true])(
+    "masks session bearer text before vault cleaning (active: %s)",
+    async (active) => {
+      const fake = overlordd(active);
+      const loaded = load(fake.url);
+      // Invented bearer-shaped text; no live data or actual token minting.
+      const dummy = `ovl_a_${"synthetic_diagnostic_marker_".repeat(2)}`;
+      const text = `${"metadata ".repeat(50)}"${dummy}"`;
+      const masked = `${"metadata ".repeat(50)}"[secret]"`;
+      const patch = await loaded.handler?.(result(text, "ready"), notices().ctx);
+      expect(patch).toEqual({
+        content: [
+          { text: masked, type: "text" },
+          { text: "ready", type: "text" },
+        ],
+      });
+      expect(fake.posts).toEqual(active ? [{ texts: [masked, "ready"] }] : []);
+    },
+  );
+
   it("posts nothing for a result without text", async () => {
     const fake = overlordd(true);
     const loaded = load(fake.url);

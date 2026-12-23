@@ -14,7 +14,7 @@ use crate::guard::{Hit, ProbeError, Rule};
 use crate::json::SPACE;
 use crate::json::{is_js_space, js_trim};
 
-use super::channels::{code_reaches_host, host_barred};
+use super::channels::{code_reaches_host, host_barred, launch_store_hit};
 use super::context::{
     Check, ChildPositional, Ctx, GIT_CONFIG_ENV, GIT_CONFIG_ENV_PREFIXES, GIT_RELOCATE_ENV,
     IDENTITY, OPAQUE, Stop, compile, isolated, shell_words,
@@ -162,6 +162,9 @@ fn hit(rule: Rule, matched: String) -> Hit {
 }
 
 pub(crate) fn code_verdict(code: &str, ctx: &Ctx<'_>) -> Check {
+    if let Some(refused) = launch_store_hit(code) {
+        return Ok(Some(refused));
+    }
     if ctx.applies(Rule::SessionHostReach)
         && code_reaches_host(code, ctx.probe)?
         && host_barred(ctx.who)

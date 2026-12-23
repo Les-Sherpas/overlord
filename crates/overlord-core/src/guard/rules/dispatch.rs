@@ -12,7 +12,7 @@ use crate::guard::shell::{Command, ParseLimits, Script, Segment, Word, literal, 
 use crate::guard::{FileKind, Hit, Rule, Run};
 use crate::json::js_integer;
 
-use super::channels::{host_barred, host_files, host_reach, names_host_file};
+use super::channels::{host_barred, host_files, host_reach, launch_store_hit, names_host_file};
 use super::code::code_verdict;
 use super::context::{
     COMMAND_ENV, Check, ChildPositional, Ctx, DefKey, FOUND, IDENTITY, OPAQUE, Reading, Stop,
@@ -244,6 +244,9 @@ fn redirect_reads(cmd: &Command, words: &[String], ctx: &Ctx<'_>) -> Check {
     let read = fields(&cmd.reads, ctx)?;
     if read.is_empty() {
         return Ok(None);
+    }
+    if let Some(refused) = read.iter().find_map(|path| launch_store_hit(path)) {
+        return Ok(Some(refused));
     }
     let files = host_files(ctx.probe)?;
     if ctx.applies(Rule::SessionHostReach)
@@ -631,6 +634,11 @@ fn dispatch(words: &[String], cmd: &Command, ctx: &mut Ctx<'_>) -> Check {
         return unresolved(head, rest, cmd, ctx);
     }
     let name = basename(head);
+    if !matches!(name.as_str(), "echo" | "printf")
+        && let Some(refused) = words.iter().find_map(|word| launch_store_hit(word))
+    {
+        return Ok(Some(refused));
+    }
     if let Reading::Verdict(expanded) = expand_definition(head, rest, ctx)? {
         return Ok(expanded);
     }

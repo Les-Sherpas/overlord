@@ -46,7 +46,8 @@ use self::shell::{ParseLimits, Script, Segment, parse};
 /// A guard rule's id, the one a refusal is made under. Of note: `OverlordMainVerb` is
 /// `overlord dispatch`, `spawn`, `retire`, `subject reassign` or `session restart|set-model` from any session but the
 /// main one; `SessionHostReach` is a session other than the main one naming the session host's socket or overlordd's
-/// API token, or calling overlordd's API with a bearer token; `KillPattern` a kill by name or pattern;
+/// API token, or calling overlordd's API with a bearer token; it also refuses any session's access to the private
+/// session restore store. `KillPattern` is a kill by name or pattern;
 /// `ParseLimit` a command the parser could not read: past its bounds, or not parsing at all; `UnparsedMerge` the session's fallback when this checker fails: a raw-text match of the plainest merge
 /// forms; `OverlordTool` an `overlord` verb the session has as one of its MCP tools; `GhPrMerge` any `gh pr merge`,
 /// `--admin` included, from any session: only overlordd's land merges a pull request. `ProcessQueue` is no refusal:
@@ -191,7 +192,9 @@ impl Rule {
                 "dispatch, spawn, retire, reassign or a session restart from a session other than main."
             }
             Rule::IdentityForge => "Setting or stripping the session's identity variables.",
-            Rule::SessionHostReach => "Naming the session host's socket or overlordd's API token.",
+            Rule::SessionHostReach => {
+                "Access to the session restore store, the host socket or overlordd's API token."
+            }
             Rule::KillPattern => "`pkill`, `killall` or a kill by name or pattern.",
             Rule::ParseLimit => "A command the guard cannot parse or that passes its bounds.",
             Rule::UnparsedMerge => "A plain merge form when the checker failed.",

@@ -301,6 +301,14 @@ describe("overlord-merge-guard when `overlord guard check` cannot answer", () =>
     expect(v.cases.some((c) => c.matched === null)).toBeTrue();
   });
 
+  it("refuses direct access to private launch state when the checker cannot answer", async () => {
+    const { handler } = failing(true, "synthetic checker outage");
+    const refusal = { block: true, reason: expect.stringContaining("/sessions/<name>/status") };
+    expect(await handler("bash", { command: "jq keys /state/session-host.json" })).toEqual(refusal);
+    expect(await handler("read", { path: "/state/session-host.json.tmp" })).toEqual(refusal);
+    expect(await handler("read", { path: "/work/session_host.rs" })).toBeUndefined();
+  });
+
   it("warns once per failure, not once per call, and again after the checker has answered in between", async () => {
     let failure: string | null = "boom";
     const handler = handlerOf(WORKER, () =>

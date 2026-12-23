@@ -91,9 +91,13 @@ pub fn read_store(path: &Path, log: &LogFn) -> BTreeMap<String, StoredEntry> {
             BTreeMap::new()
         }
         Err(e) => {
+            // A serde data error can quote the offending value. The file stores credentials.
             log(&format!(
-                "rpc: {} ignored, no session resumed: {e}",
-                path.display()
+                "rpc: {} ignored, no session resumed: invalid store ({:?} at line {}, column {})",
+                path.display(),
+                e.classify(),
+                e.line(),
+                e.column()
             ));
             BTreeMap::new()
         }
@@ -257,6 +261,10 @@ mod tests {
         let path = dir.path().join("session-host.json");
         let mut spec = SpawnSpec::blank("Bob");
         spec.cwd = Some("/w".to_owned());
+        let synthetic = "invented-launch-value-for-restore-test";
+        spec.env
+            .insert("OVERLORD_TOKEN".to_owned(), synthetic.to_owned());
+        assert!(!format!("{spec:?}").contains(synthetic));
         let mut sessions = BTreeMap::new();
         sessions.insert(
             "Bob".to_owned(),
@@ -304,7 +312,12 @@ mod tests {
         assert!(read_store(&missing, &log).is_empty());
         assert!(lines.lock().unwrap().is_empty());
         let corrupt = dir.path().join("corrupt.json");
-        fs::write(&corrupt, "{not json").unwrap();
+        let synthetic = "invented-sensitive-store-value";
+        fs::write(
+            &corrupt,
+            json!({"sessions": {}, "version": synthetic}).to_string(),
+        )
+        .unwrap();
         assert!(read_store(&corrupt, &log).is_empty());
         let newer = dir.path().join("newer.json");
         fs::write(&newer, r#"{"sessions":{},"version":4}"#).unwrap();
@@ -312,9 +325,10 @@ mod tests {
         let lines = lines.lock().unwrap();
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert!(lines[0].starts_with(&format!(
-            "rpc: {} ignored, no session resumed: ",
+            "rpc: {} ignored, no session resumed: invalid store (Data at line 1, column ",
             corrupt.display()
         )));
+        assert!(!lines[0].contains(synthetic));
         assert_eq!(
             lines[1],
             format!(
