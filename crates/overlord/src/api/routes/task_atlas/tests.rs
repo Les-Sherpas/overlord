@@ -352,8 +352,11 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
     assert_eq!(branch_refs[0]["phase"], "branch");
     assert_eq!(branch_refs[0]["sha"], HEAD);
     assert_eq!(branch_refs[0]["link_id"], 4);
-    assert_eq!(branch_refs[1]["phase"], "queue");
-    assert_eq!(branch_refs[1]["sha"], QUEUE);
+    assert_eq!(
+        branch_refs.as_array().unwrap().len(),
+        1,
+        "a stored queue SHA alone does not prove a PR association"
+    );
     assert!(branch["blockages"][0].get("ci_refs").is_none());
     assert!(!branch.to_string().contains("synthetic check output"));
 
@@ -365,9 +368,8 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
         )
         .unwrap();
     let mixed = snapshot(&db, Visibility::OWNER);
-    assert_eq!(
-        refs(&mixed)[0]["phase"],
-        "queue",
+    assert!(
+        refs(&mixed).is_null(),
         "mixed branch heads cannot produce a branch reference"
     );
     assert_eq!(mixed["topology_revision"], branch["topology_revision"]);
@@ -418,6 +420,62 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
         )
         .unwrap();
     assert_eq!(hidden(), before);
+}
+
+#[test]
+fn an_orphan_queue_candidate_and_an_unrepresentable_link_id_do_not_acquire_ci_refs() {
+    const BIG: i64 = 9_007_199_254_740_992;
+    let db = world();
+    for slug in ["old-owner", "new-owner", "waiter"] {
+        task(&db, slug, None, false, OLDER);
+    }
+    db.conn()
+        .execute(
+            "INSERT INTO task_links (workspace,link_id,slug,repo,pr,state,how,seen_ts)
+          VALUES (?1,1,'old-owner','example/previous',9,'open','recorded',?2)",
+            (KEY, OLDER),
+        )
+        .unwrap();
+    let checks = [CheckRead {
+        check: CiCheck {
+            name: "Synthetic previous run".to_owned(),
+            url: String::new(),
+        },
+        state: CheckState::Pending,
+        started: None,
+        finished: None,
+        queued: true,
+    }];
+    task_link_checks::record_trunk(&db, KEY, 1, TrunkCiKind::Queue, QUEUE, &checks, NOW).unwrap();
+    tickets::remove(&db, KEY, "old-owner").unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO task_links (workspace,slug,repo,pr,state,how,seen_ts)
+          VALUES (?1,'new-owner','example/widgets',42,'open','recorded',?2)",
+            (KEY, NOW),
+        )
+        .unwrap();
+    assert_eq!(db.conn().last_insert_rowid(), 1);
+    row(
+        &db,
+        1,
+        "waiter",
+        "probe:pr-merged",
+        &json!({"pr":PR}).to_string(),
+    );
+    let binding = |sample: &Value| sample["relationships"][0]["bindings"][0].clone();
+    let orphan = binding(&snapshot(&db, Visibility::OWNER));
+    assert_eq!(orphan["provenance"]["owner"]["id"], "new-owner");
+    assert!(orphan.get("ci_refs").is_none());
+
+    db.conn()
+        .execute(
+            "UPDATE task_links SET link_id=?2 WHERE workspace=?1 AND link_id=1",
+            (KEY, BIG),
+        )
+        .unwrap();
+    task_link_checks::record(&db, KEY, BIG, HEAD, &checks, NOW).unwrap();
+    assert_eq!(binding(&snapshot(&db, Visibility::OWNER)), orphan);
 }
 
 #[test]
@@ -503,29 +561,29 @@ fn failed_wakes_preserve_the_snapshot_without_disclosing_a_hidden_ticket_watch_o
     assert_eq!(hidden["annotations"][0]["delivery"], "unconfirmed");
     assert_ne!(hidden["annotations"][0]["outcome"], "held");
 
-    let hide_first_alert = || Visibility {
-        record: &|_, id| id != 21,
+    let alert: i64 = db
+        .conn()
+        .query_row(
+            "SELECT id FROM blockers WHERE workspace=?1 AND name='wait-wake-failed'",
+            [KEY],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let hide_alert = Visibility {
+        record: &|_, id| id != alert,
         ..Visibility::OWNER
     };
-    for alert in [21, 22] {
-        db.conn().execute(
-            "INSERT INTO blockers (id,workspace,slug,kind,name,target,prose,raised_by,raised_ts,cleared_ts)
-             VALUES (?2,?1,'waiting','broken-infra','wait-wake-failed',CAST(?3 AS TEXT),'synthetic alert','overlord',?4,?4)",
-            (KEY, alert, WATCH, NOW),
-        ).unwrap();
-        let scoped = snapshot(&db, hide_first_alert());
-        if alert == 21 {
-            assert_eq!(
-                scoped, visible,
-                "a hidden acknowledgement cannot suppress a visible receipt"
-            );
-        } else {
-            assert_eq!(
-                scoped, hidden,
-                "a visible acknowledgement still clears its receipt after a hidden one"
-            );
-        }
-    }
+    assert_eq!(
+        snapshot(&db, hide_alert),
+        hidden,
+        "a hidden alert cannot expose its failure receipt"
+    );
+    assert!(blockers::clear(&db, KEY, alert, "user", "cleared", NOW).unwrap());
+    assert_eq!(
+        snapshot(&db, Visibility::OWNER),
+        hidden,
+        "an acknowledged alert is no longer outstanding"
+    );
 
     db.conn()
         .execute(
@@ -534,6 +592,35 @@ fn failed_wakes_preserve_the_snapshot_without_disclosing_a_hidden_ticket_watch_o
         )
         .unwrap();
     assert_eq!(snapshot(&db, Visibility::OWNER)["annotations"], json!([]));
+}
+
+#[test]
+fn malformed_probe_counters_do_not_poison_other_waits_or_the_snapshot() {
+    let db = world();
+    task(&db, "waiting", None, false, OLDER);
+    row(&db, 1, "waiting", "timeout", "10m");
+    row(
+        &db,
+        2,
+        "waiting",
+        "probe:pr-merged",
+        &json!({"pr":PR}).to_string(),
+    );
+    db.conn()
+        .execute(
+            "UPDATE blockers SET broken_runs='malformed' WHERE workspace=?1",
+            [KEY],
+        )
+        .unwrap();
+    let sample = snapshot(&db, Visibility::OWNER);
+    assert_eq!(sample["blockages"].as_array().unwrap().len(), 1);
+    assert_eq!(sample["blockages"][0]["case"], "timeout");
+    assert_eq!(
+        sample["relationships"][0]["bindings"][0]["read_ref"]["id"],
+        "B1"
+    );
+    assert_eq!(sample["annotations"][0]["reason"], "unavailable_hold");
+    assert_eq!(sample["coverage"], "partial");
 }
 
 #[test]

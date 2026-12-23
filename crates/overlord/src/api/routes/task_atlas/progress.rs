@@ -6,7 +6,9 @@ use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 
 use super::graph::{BuildError, Projection};
-use super::model::{AtlasCase, AtlasCiPhase, AtlasCiRef, AtlasProvenance, AtlasReadRef};
+use super::model::{
+    AtlasCase, AtlasCiPhase, AtlasCiRef, AtlasProvenance, AtlasReadRef, readable_number,
+};
 
 pub(super) fn attach(db: &Db, workspace: &str, p: &mut Projection<'_>) -> Result<(), BuildError> {
     let mut reads = HashMap::<&str, Vec<AtlasCiRef>>::new();

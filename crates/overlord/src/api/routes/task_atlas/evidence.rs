@@ -307,6 +307,17 @@ fn read_cards(db: &Db, projection: &mut Projection<'_>) -> Result<(), BuildError
         } else {
             target
         };
+        let broken_runs: Option<i64> = row.get("broken_runs")?;
+        if name.starts_with("probe:") && broken_runs.is_none() {
+            let read_ref = Some(projection.blocker_ref(id));
+            annotate_boundary(
+                projection,
+                slug,
+                AtlasAnnotationReason::UnavailableHold,
+                read_ref,
+            )?;
+            continue;
+        }
         let card = Card {
             id,
             slug,
@@ -710,7 +721,11 @@ fn read_questions(db: &Db, projection: &mut Projection<'_>) -> Result<(), BuildE
         let binding = AtlasBinding {
             binding_key: projection.key("question", &[&id.to_string()]),
             kind: AtlasBindingKind::Blockage,
-            read_ref: pending_reader.then(|| projection.question_ref(id)),
+            read_ref: if pending_reader {
+                projection.question_ref(id)
+            } else {
+                None
+            },
             condition: Some(condition(AtlasCase::Question, label)),
             phase,
             outcome: None,
@@ -858,12 +873,12 @@ fn read_delivery(db: &Db, projection: &mut Projection<'_>, now: f64) -> Result<(
         if shown == Some(id) || !projection.record_visible(RecordKind::Question, id) {
             continue;
         }
-        let delivery = if row.get("accepted")? {
-            AtlasDelivery::Accepted
-        } else if handoff.contains(projection, slug, id)? {
-            continue;
-        } else {
-            AtlasDelivery::Unconfirmed
+        let delivery = match row.get::<_, Option<i64>>("alert_id")? {
+            Some(alert) if projection.record_visible(RecordKind::Blocker, alert) => {
+                AtlasDelivery::Unconfirmed
+            }
+            Some(_) => continue,
+            None => AtlasDelivery::Accepted,
         };
         shown = Some(id);
         let outcome = match text(row, "state")? {

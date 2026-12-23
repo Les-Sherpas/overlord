@@ -113,6 +113,29 @@ async fn task_atlas(call: Call, RawQuery(query): RawQuery) -> Result<Reply, ApiE
     Ok(Reply::raw(response))
 }
 
+fn workspace_scope(raw: &str) -> Result<String, ApiError> {
+    let malformed = || ApiError::Invalid("Malformed workspace scope".to_owned());
+    // Form decoding is lossy for invalid UTF-8 by default. Check escapes before decoding so no malformed scope
+    // can alias a recorded key, including keys with valid whitespace or the literal replacement character.
+    if raw.as_bytes().iter().enumerate().any(|(at, &byte)| {
+        byte == b'%'
+            && !raw
+                .as_bytes()
+                .get(at + 1..at + 3)
+                .is_some_and(|pair| pair.iter().all(u8::is_ascii_hexdigit))
+    }) || percent_encoding::percent_decode_str(raw)
+        .decode_utf8()
+        .is_err()
+    {
+        return Err(malformed());
+    }
+    let AtlasScope { project } = serde_urlencoded::from_str(raw).map_err(|_| malformed())?;
+    if project.contains('\0') {
+        return Err(malformed());
+    }
+    Ok(project)
+}
+
 fn unavailable() -> ApiError {
     ApiError::http(StatusCode::SERVICE_UNAVAILABLE, "Atlas sample unavailable")
 }

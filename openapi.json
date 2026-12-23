@@ -22358,8 +22358,7 @@
         "type": "string",
         "enum": [
           "branch",
-          "main",
-          "queue"
+          "main"
         ]
       },
       "AtlasCiRef": {
@@ -22376,7 +22375,9 @@
             "type": "string"
           },
           "link_id": {
-            "type": "integer"
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 9007199254740991
           },
           "phase": {
             "$ref": "#/components/schemas/AtlasCiPhase"
@@ -22581,7 +22582,9 @@
                 "type": "string"
               },
               "id": {
-                "type": "integer"
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
               },
               "kind": {
                 "type": "string",

@@ -402,7 +402,13 @@ async fn only_the_owner_web_session_gets_an_atlas_and_scope_must_be_exact() {
         );
         assert_eq!(rejected.header("cache-control"), Some("private, no-store"));
     }
-    for missing in ["release", "/test/WORKSPACE", "/test/workspace/"] {
+    for missing in [
+        "release",
+        "/test/WORKSPACE",
+        "/test/workspace/",
+        " /test/workspace",
+        "/test/workspace ",
+    ] {
         let reply = w.get(&scoped(ATLAS, missing)).await;
         assert_eq!(
             reply.status,
@@ -413,6 +419,21 @@ async fn only_the_owner_web_session_gets_an_atlas_and_scope_must_be_exact() {
         assert_eq!(reply.header("cache-control"), Some("private, no-store"));
         assert!(reply.json().get("tasks").is_none());
     }
+    let exact = "/test/atlas � ";
+    init_workspace(
+        &w.db,
+        exact,
+        "WhitespaceMain",
+        T0,
+        &WorkspaceFields::default(),
+    )
+    .unwrap();
+    seed_ticket(&w.db, exact, "a", "Synthetic exact path", None, None);
+    assert_eq!(w.snapshot(exact).await["tasks"][0]["slug"], "a");
+    let lossy = w
+        .get("/api/tasks/atlas?project=%2Ftest%2Fatlas%20%FF%20")
+        .await;
+    assert_eq!(lossy.status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
@@ -855,6 +876,64 @@ async fn linked_question_uses_the_same_identity_during_dispatch_without_an_open_
     assert_eq!(key(&transferred, "a"), waiter);
     assert_eq!(question_binding(&transferred, latest).0, active);
     assert_eq!(w.fixture.rpc.calls(), calls, "the Atlas read sent work");
+}
+
+#[tokio::test]
+async fn a_question_without_an_exact_js_reader_ref_still_holds_its_waiter() {
+    const MAX: i64 = 9_007_199_254_740_991;
+    let w = World::new();
+    w.ticket("a", "Exact question waiter", Some("Ann"), None);
+    for (name, id) in [("representable", MAX), ("unrepresentable", MAX + 1)] {
+        let saved =
+            asks::raise_handoff_question(&w.db, KEY, "Lead", &question(name), None, "a", T0)
+                .unwrap();
+        w.db.conn()
+            .execute("UPDATE asks SET id=?2 WHERE id=?1", (saved, id))
+            .unwrap();
+    }
+    let sample = w.snapshot(KEY).await;
+    assert_eq!(question_sources(&sample).len(), 2);
+    assert_eq!(question_binding(&sample, MAX).1["phase"], "pending_answer");
+    assert!(
+        list(&sample, "relationships")
+            .iter()
+            .flat_map(|pair| list(pair, "bindings"))
+            .any(|binding| {
+                binding["phase"] == "pending_answer" && binding.get("read_ref").is_none()
+            })
+    );
+}
+
+#[tokio::test]
+async fn a_main_failure_receipt_requires_its_exact_outstanding_alert() {
+    let w = World::new();
+    w.ticket("a", "Exact question waiter", Some("Ann"), None);
+    let id = asks::raise_handoff_question(&w.db, KEY, "Lead", &question("failure"), None, "a", T0)
+        .unwrap();
+    let ask = asks::ask_of(&w.db, id).unwrap().unwrap();
+    assert_eq!(
+        asks::claim_user_answer(&w.db, &ask, AskState::Answered, None, "user", T0 + 1.0).unwrap(),
+        Some(true)
+    );
+    w.db.conn()
+        .execute(
+            "UPDATE asks SET answered_ts=?2, handoff_sent_ts=?2 WHERE id=?1",
+            (id, T0 + 2.0),
+        )
+        .unwrap();
+    assert_eq!(w.snapshot(KEY).await["annotations"], json!([]));
+    blockers::sync_handoff_wake_failures(&w.db, KEY, T0 + 2.0).unwrap();
+    let failed = w.snapshot(KEY).await;
+    assert_eq!(failed["annotations"][0]["delivery"], "unconfirmed");
+    assert_eq!(failed["annotations"][0]["outcome"], "answered");
+    assert_eq!(failed["relationships"], json!([]));
+    let alert = blockers::open_of(&w.db, KEY, "a")
+        .unwrap()
+        .into_iter()
+        .find(|card| card.name == "handoff-wake-unconfirmed")
+        .unwrap();
+    assert!(blockers::clear(&w.db, KEY, alert.id, "user", "cleared", T0 + 3.0).unwrap());
+    assert_eq!(w.snapshot(KEY).await["annotations"], json!([]));
 }
 
 // Store writers used above are deliberately not called thousands of times. The cap cases need many real, distinct
