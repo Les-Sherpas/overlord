@@ -759,10 +759,10 @@ async fn a_legacy_ecluse_label_is_withdrawn_while_a_carriage_is_held() {
     .unwrap();
     fx.sql("UPDATE merge_slot SET hold_reason='wait for approval' WHERE slot_no=2");
     round(&fx, T0 + 1.0).await;
-    assert!(added_labels(&fx).is_empty());
+    assert_eq!(added_labels(&fx), Vec::<String>::new());
     assert_eq!(removed_labels(&fx).len(), 1);
     round(&fx, T0 + 2.0).await;
-    assert!(added_labels(&fx).is_empty());
+    assert_eq!(added_labels(&fx), Vec::<String>::new());
 }
 
 #[tokio::test]

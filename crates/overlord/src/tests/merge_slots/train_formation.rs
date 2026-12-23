@@ -364,11 +364,7 @@ fn train_declaration_rolls_back_if_an_ordered_or_preparing_carriage_is_held() {
         };
         let refused = crate::merge::train::declare_train(&db, KEY, &new, T0).unwrap_err();
         assert!(refused.message().contains("wait for approval"));
-        assert!(
-            crate::merge::train::open_trains_of(&db, KEY)
-                .unwrap()
-                .is_empty()
-        );
+        assert_eq!(crate::merge::train::open_trains_of(&db, KEY).unwrap(), []);
         assert_eq!(active_members(&db, KEY).unwrap(), []);
         assert_eq!(count_events(&db, KEY, first, "carried").unwrap(), 0);
 

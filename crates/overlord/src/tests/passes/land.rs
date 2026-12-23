@@ -200,7 +200,7 @@ async fn a_train_called_while_a_member_was_held_never_dispatches_its_merge() {
     );
     round(&fx, &mut SlotsPass::new(fx.exec()), T0 + 1.0).await;
 
-    assert!(merges(&fx).is_empty());
+    assert_eq!(merges(&fx), Vec::<String>::new());
     let train = merge_slot_now(&fx);
     assert_eq!((train.state, train.called_ts), (SlotState::Preparing, None));
     assert!(train.note.unwrap().contains("wait for approval"));
