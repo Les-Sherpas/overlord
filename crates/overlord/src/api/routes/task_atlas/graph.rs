@@ -144,11 +144,11 @@ impl<'a> Projection<'a> {
         }
     }
 
-    pub(super) fn question_ref(&self, id: i64) -> AtlasReadRef {
-        AtlasReadRef::Question {
+    pub(super) fn question_ref(&self, id: i64) -> Option<AtlasReadRef> {
+        super::model::readable_number(id).then(|| AtlasReadRef::Question {
             workspace: self.workspace.to_owned(),
             id,
-        }
+        })
     }
 
     pub(super) fn task_ref(&self, slug: &str, display_id: &str) -> AtlasReadRef {

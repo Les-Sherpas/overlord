@@ -5,6 +5,11 @@ use utoipa::ToSchema;
 
 use crate::vocab::Term;
 
+/// JS consumers cannot address a numeric reader ID they cannot represent exactly.
+pub(super) fn readable_number(id: i64) -> bool {
+    (1..=9_007_199_254_740_991).contains(&id)
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 #[expect(
@@ -180,6 +185,7 @@ pub(super) enum AtlasReadRef {
     },
     Question {
         workspace: String,
+        #[schema(minimum = 1, maximum = 9_007_199_254_740_991_i64)]
         id: i64,
     },
     Task {
@@ -200,6 +206,7 @@ pub(super) struct AtlasProvenance {
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub(super) struct AtlasCiRef {
     pub owner_display_id: String,
+    #[schema(minimum = 1, maximum = 9_007_199_254_740_991_i64)]
     pub link_id: i64,
     pub phase: AtlasCiPhase,
     pub sha: String,
@@ -210,7 +217,6 @@ pub(super) struct AtlasCiRef {
 pub(super) enum AtlasCiPhase {
     Branch,
     Main,
-    Queue,
 }
 
 /// The exact authorized direct gates of a pending task are the earlier pending keys and all the nonpending keys.

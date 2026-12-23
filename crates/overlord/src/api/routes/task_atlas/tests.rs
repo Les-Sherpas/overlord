@@ -370,7 +370,6 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
         "queue",
         "mixed branch heads cannot produce a branch reference"
     );
-    assert_eq!(refs(&mixed).as_array().unwrap().len(), 1);
     assert_eq!(mixed["topology_revision"], branch["topology_revision"]);
     task_link_checks::record(&db, KEY, 4, HEAD, &checks, NOW).unwrap();
 
@@ -381,7 +380,7 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
         )
         .unwrap();
     let moved = snapshot(&db, Visibility::OWNER);
-    assert_eq!(refs(&moved)[0]["phase"], "queue");
+    assert!(refs(&moved).is_null());
     assert_eq!(moved["topology_revision"], branch["topology_revision"]);
 
     db.conn()
@@ -392,7 +391,7 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
         .unwrap();
     task_link_checks::record_trunk(&db, KEY, 4, TrunkCiKind::Main, OTHER_HEAD, &checks, NOW)
         .unwrap();
-    assert_eq!(refs(&snapshot(&db, Visibility::OWNER))[0]["phase"], "queue");
+    assert!(refs(&snapshot(&db, Visibility::OWNER)).is_null());
     task_link_checks::record_trunk(&db, KEY, 4, TrunkCiKind::Main, MERGE, &checks, NOW).unwrap();
     let main = snapshot(&db, Visibility::OWNER);
     assert_eq!(refs(&main)[0]["phase"], "main");
@@ -482,6 +481,7 @@ fn failed_wakes_preserve_the_snapshot_without_disclosing_a_hidden_ticket_watch_o
     tickets::close(&db, KEY, "watch-target", "user", "invented close", NOW).unwrap();
     assert!(blockers::clear(&db, KEY, WATCH, "overlord", "held", NOW).unwrap());
     unconfirmed_wake(&db, WATCH, "waiting");
+    blockers::sync_wait_wake_failures(&db, KEY, NOW).unwrap();
 
     let visible = snapshot(&db, Visibility::OWNER);
     let annotations = visible["annotations"].as_array().unwrap();

@@ -85,13 +85,7 @@ async fn task_atlas(call: Call, RawQuery(query): RawQuery) -> Result<Reply, ApiE
         ));
     }
     // Unlike the general API query extractor's first-value policy, Atlas refuses ambiguous scope.
-    let AtlasScope { project: workspace } =
-        serde_urlencoded::from_str(query.as_deref().unwrap_or(""))
-            .map_err(|_| ApiError::Invalid("Malformed workspace scope".to_owned()))?;
-    if workspace.trim() != workspace || workspace.chars().any(|c| c.is_control() || c == '\u{fffd}')
-    {
-        return Err(ApiError::Invalid("Malformed workspace scope".to_owned()));
-    }
+    let workspace = workspace_scope(query.as_deref().unwrap_or(""))?;
     let deps = call.deps;
     let bytes = tokio::task::spawn_blocking(move || {
         // Take only the path from the writer's handle; a slow read never pins the API's db mutex.

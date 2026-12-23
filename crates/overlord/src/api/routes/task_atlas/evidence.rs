@@ -179,7 +179,9 @@ fn read_dependencies(db: &Db, projection: &mut Projection<'_>) -> Result<(), Bui
 
 // Payload reads use byte bounds before SQLite hands text to the Rust decoders. In particular probe detail after a
 // poll is provider output, not identity; only the attached native CI case has a defined scope in that column.
-const CARDS: &str = "SELECT b.id, b.slug, b.raised_ts, b.next_ts, b.broken_runs,
+const CARDS: &str = "SELECT b.id, b.slug, b.raised_ts, b.next_ts,
+        CASE WHEN b.name GLOB 'probe:*' AND typeof(b.broken_runs)='integer' AND b.broken_runs>=0
+             THEN b.broken_runs END AS broken_runs,
         CASE WHEN length(CAST(b.kind AS BLOB))<=16 THEN b.kind END AS kind,
         CASE WHEN length(CAST(b.name AS BLOB))<=128 THEN b.name END AS name,
         CASE WHEN b.kind IN ('wait','parked') AND length(CAST(b.target AS BLOB))<=8192
@@ -313,7 +315,7 @@ fn read_cards(db: &Db, projection: &mut Projection<'_>) -> Result<(), BuildError
             target,
             raised: row.get("raised_ts")?,
             next: row.get("next_ts")?,
-            broken_runs: row.get("broken_runs")?,
+            broken_runs: broken_runs.unwrap_or_default(),
             head: attached_ci
                 .map(|(_, head)| head)
                 .filter(|head| is_sha(head)),
@@ -733,7 +735,7 @@ static OUTBOX: LazyLock<String> = LazyLock::new(|| {
         d.on_slug,
         COALESCE(b.name=?3, 0) AS ticket_watch,
         CASE WHEN b.name=?3 AND length(CAST(b.target AS BLOB))<=8192 THEN b.target END AS watch_target,
-        COALESCE(({ORDINARY_SETTLEMENT} AND {WAIT_WAKE_FAILURE}), 0) AS can_acknowledge
+        COALESCE(({ORDINARY_SETTLEMENT} AND {WAIT_WAKE_FAILURE}), 0) AS requires_alert
       FROM task_link_wakes w
       JOIN subjects s ON s.workspace=w.workspace AND s.slug=w.slug AND s.session=w.session
       JOIN ticket_assignments a ON a.workspace=w.workspace AND a.slug=w.slug
@@ -752,65 +754,44 @@ static OUTBOX: LazyLock<String> = LazyLock::new(|| {
 )
 });
 
-const HANDOFF_RECEIPTS: &str = "SELECT t.slug, a.id, a.answered_ts, a.state,
-        a.handoff_wake_accepted_ts IS NOT NULL AS accepted
+// For outstanding Main failures start from the existing indexed open alerts. Never walk old cleared alerts or
+// turn a retained answer without a current failure alert into an outstanding delivery problem.
+const HANDOFF_RECEIPTS: &str = "SELECT t.slug AS slug, a.id AS ask_id, a.answered_ts AS answered_ts,
+           a.state AS state, NULL AS alert_id
       FROM asks a JOIN ticket_assignments t ON t.incarnation=a.handoff_incarnation AND t.epoch=a.handoff_epoch
       JOIN subjects s ON s.workspace=t.workspace AND s.slug=t.slug
       LEFT JOIN sessions holder ON holder.workspace=t.workspace AND holder.name=s.session
      WHERE t.workspace=?1 AND s.closed_ts IS NULL AND a.kind='question' AND a.state IN ('answered','cancelled')
-       AND a.handoff_sent_ts IS NOT NULL AND a.answered_ts IS NOT NULL
-       AND (a.handoff_wake_accepted_ts IS NULL OR a.answered_ts>=MAX(?2,COALESCE(holder.last_activity_ts,?2)))
-     ORDER BY a.id";
+       AND a.handoff_sent_ts IS NOT NULL AND a.handoff_wake_accepted_ts IS NOT NULL
+       AND a.answered_ts>=MAX(?2,COALESCE(holder.last_activity_ts,?2))
+     UNION ALL
+     SELECT f.slug, a.id, a.answered_ts, a.state, b.id AS alert_id
+       FROM blockers b JOIN unconfirmed_handoff_wakes f
+         ON f.workspace=b.workspace AND f.slug=b.slug AND f.ask_id=CAST(b.target AS INTEGER)
+          AND CAST(f.ask_id AS TEXT)=b.target
+       JOIN asks a ON a.id=f.ask_id
+      WHERE b.workspace=?1 AND b.name=?3 AND b.kind='broken-infra' AND b.cleared_ts IS NULL
+        AND a.kind='question' AND a.state IN ('answered','cancelled')
+     ORDER BY ask_id, alert_id";
 
-// Both receipt streams are ordered by immutable ID. Merge against one ordered statement per alert family instead
-// of scanning cleared blocker history again for each receipt. Keep one lookahead; hidden matches never suppress a
-// visible receipt. Compare the exact slug too: an ID copied onto another task's alert is not an acknowledgement.
-const ACKS: &str = "SELECT CAST(target AS INTEGER) AS receipt_id, id, slug FROM blockers
-     WHERE workspace=?1 AND name=?2 AND kind='broken-infra' AND cleared_ts IS NOT NULL
-       AND target=CAST(CAST(target AS INTEGER) AS TEXT)
-     ORDER BY receipt_id, id";
-
-struct Acknowledgements<'a> {
-    rows: rusqlite::Rows<'a>,
-    // Receipt ID and exact visible task incarnation.
-    next: Option<(i64, i64)>,
-}
-
-impl Acknowledgements<'_> {
-    fn contains(
-        &mut self,
-        projection: &Projection<'_>,
-        slug: &str,
-        receipt_id: i64,
-    ) -> Result<bool, BuildError> {
-        let Some(waiter) = projection.task(slug) else {
-            return Ok(false);
-        };
-        loop {
-            let (id, task_incarnation) = if let Some(ack) = self.next.take() {
-                ack
-            } else {
-                let Some(row) = self.rows.next()? else {
-                    return Ok(false);
-                };
-                let alert = row.get(1)?;
-                if !projection.record_visible(RecordKind::Blocker, alert) {
-                    continue;
-                }
-                let Some(task) = text(row, "slug")?.and_then(|task| projection.task(task)) else {
-                    continue;
-                };
-                (row.get(0)?, task.incarnation)
-            };
-            if id > receipt_id {
-                self.next = Some((id, task_incarnation));
-                return Ok(false);
-            }
-            if id == receipt_id && task_incarnation == waiter.incarnation {
-                return Ok(true);
-            }
+fn visible_open_failure(
+    db: &Db,
+    projection: &Projection<'_>,
+    slug: &str,
+    name: &str,
+    receipt_id: i64,
+) -> Result<bool, BuildError> {
+    let mut statement = db.conn().prepare_cached(
+        "SELECT id FROM blockers WHERE workspace=?1 AND slug=?2 AND cleared_ts IS NULL
+           AND name=?3 AND kind='broken-infra' AND target=CAST(?4 AS TEXT)",
+    )?;
+    let mut rows = statement.query((projection.workspace(), slug, name, receipt_id))?;
+    while let Some(row) = rows.next()? {
+        if projection.record_visible(RecordKind::Blocker, row.get(0)?) {
+            return Ok(true);
         }
     }
+    Ok(false)
 }
 
 fn watched_target_readable(
@@ -836,11 +817,6 @@ fn read_delivery(db: &Db, projection: &mut Projection<'_>, now: f64) -> Result<(
     let since = now - 7.0 * 24.0 * 3600.0;
     let mut statement = db.conn().prepare_cached(&OUTBOX)?;
     let mut rows = statement.query((projection.workspace(), since, watch::TICKET_CLOSED_CARD))?;
-    let mut acks = db.conn().prepare_cached(ACKS)?;
-    let mut ordinary = Acknowledgements {
-        rows: acks.query((projection.workspace(), WAIT_WAKE_FAILED))?,
-        next: None,
-    };
     while let Some(row) = rows.next()? {
         let Some(slug) = text(row, "slug")?.filter(|slug| projection.task(slug).is_some()) else {
             continue;
@@ -850,8 +826,8 @@ fn read_delivery(db: &Db, projection: &mut Projection<'_>, now: f64) -> Result<(
             || text(row, "on_slug")?.is_some_and(|target| !projection.owner_visible(target))
             || (row.get::<_, bool>("ticket_watch")?
                 && !watched_target_readable(db, projection, text(row, "watch_target")?)?)
-            || (row.get::<_, bool>("can_acknowledge")?
-                && ordinary.contains(projection, slug, id)?)
+            || (row.get::<_, bool>("requires_alert")?
+                && !visible_open_failure(db, projection, slug, WAIT_WAKE_FAILED, id)?)
         {
             continue;
         }
@@ -871,19 +847,15 @@ fn read_delivery(db: &Db, projection: &mut Projection<'_>, now: f64) -> Result<(
             row.get("settled")?,
         )?;
     }
-    drop(ordinary);
     let mut statement = db.conn().prepare_cached(HANDOFF_RECEIPTS)?;
-    let mut rows = statement.query((projection.workspace(), since))?;
-    let mut handoff = Acknowledgements {
-        rows: acks.query((projection.workspace(), HANDOFF_WAKE_UNCONFIRMED))?,
-        next: None,
-    };
+    let mut rows = statement.query((projection.workspace(), since, HANDOFF_WAKE_UNCONFIRMED))?;
+    let mut shown = None;
     while let Some(row) = rows.next()? {
         let Some(slug) = text(row, "slug")?.filter(|slug| projection.task(slug).is_some()) else {
             continue;
         };
-        let id = row.get("id")?;
-        if !projection.record_visible(RecordKind::Question, id) {
+        let id = row.get("ask_id")?;
+        if shown == Some(id) || !projection.record_visible(RecordKind::Question, id) {
             continue;
         }
         let delivery = if row.get("accepted")? {
@@ -893,6 +865,7 @@ fn read_delivery(db: &Db, projection: &mut Projection<'_>, now: f64) -> Result<(
         } else {
             AtlasDelivery::Unconfirmed
         };
+        shown = Some(id);
         let outcome = match text(row, "state")? {
             Some("answered") => Some(AtlasOutcome::Answered),
             Some("cancelled") => Some(AtlasOutcome::Dismissed),

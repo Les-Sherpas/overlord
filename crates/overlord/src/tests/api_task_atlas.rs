@@ -387,8 +387,8 @@ async fn only_the_owner_web_session_gets_an_atlas_and_scope_must_be_exact() {
     for url in [
         ATLAS,
         "/api/tasks/atlas?project=",
-        "/api/tasks/atlas?project=%20%2Ftest%2Fworkspace",
-        "/api/tasks/atlas?project=%2Ftest%2Fworkspace%20",
+        "/api/tasks/atlas?project=%2Ftest%2Fworkspace%FF",
+        "/api/tasks/atlas?project=%2Ftest%2Fworkspace%ZZ",
         "/api/tasks/atlas?project=%2Ftest%00workspace",
         "/api/tasks/atlas?project=%2Ftest%2Fworkspace&project=%2Ftest",
         too_long.as_str(),

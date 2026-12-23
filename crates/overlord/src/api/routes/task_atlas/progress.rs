@@ -37,8 +37,9 @@ pub(super) fn attach(db: &Db, workspace: &str, p: &mut Projection<'_>) -> Result
 }
 
 /// The link that authorized the provenance, and only its recorded check subjects. Branch CI on a slot has to match
-/// the slot's current head; main CI must be the recorded merge commit. Queue CI names the exact stored candidate,
-/// not a guess about which candidate is building now. Nothing here opens or serializes a provider response or log.
+/// the slot's current head; main CI must be the recorded merge commit. Stored queue candidates carry only a reusable
+/// link row ID (not the owning PR, nor the queued head), so they cannot prove an exact reference in Atlas v1.
+/// Nothing here opens or serializes a provider response or log.
 fn exact_link(
     db: &Db,
     workspace: &str,
@@ -66,10 +67,7 @@ fn exact_link(
              CASE WHEN p.state='merged' AND EXISTS (SELECT 1 FROM task_link_trunk_checks c
                      WHERE c.workspace=p.workspace AND c.link_id=p.link_id AND c.kind='main'
                      GROUP BY c.link_id HAVING min(c.sha)=p.merge_sha AND max(c.sha)=p.merge_sha)
-                  THEN p.merge_sha END,
-             CASE WHEN p.state IN ('open','merged') THEN (
-                 SELECT min(c.sha) FROM task_link_trunk_checks c WHERE c.workspace=p.workspace
-                    AND c.link_id=p.link_id AND c.kind='queue' HAVING min(c.sha)=max(c.sha)) END
+                  THEN p.merge_sha END
            FROM task_links p JOIN subjects s ON s.workspace=p.workspace AND s.slug=p.slug
            LEFT JOIN merge_slot q ON q.workspace=p.workspace AND q.slot_no=p.slot_no
                  AND lower(q.repo)=p.repo AND q.pr=p.pr
@@ -80,12 +78,11 @@ fn exact_link(
         .query_row(params![workspace, repo, number, slug], |row| {
             let owner_display_id: String = row.get(0)?;
             let link_id = row.get(1)?;
+            if !readable_number(link_id) {
+                return Ok(Vec::new());
+            }
             let mut refs = Vec::new();
-            for (index, phase) in [
-                (2, AtlasCiPhase::Branch),
-                (3, AtlasCiPhase::Main),
-                (4, AtlasCiPhase::Queue),
-            ] {
+            for (index, phase) in [(2, AtlasCiPhase::Branch), (3, AtlasCiPhase::Main)] {
                 if let Some(sha) = row.get::<_, Option<String>>(index)?
                     && sha.len() == 40
                     && sha.bytes().all(|b| b.is_ascii_hexdigit())
