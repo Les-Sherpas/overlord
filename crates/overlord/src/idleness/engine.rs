@@ -2734,6 +2734,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_temporarily_unaddressable_holder_has_a_visible_unsent_wake_without_replay() {
+        use crate::daemon::events::{DaemonEvent, drain, in_round};
+
         for gone_before_settlement in [false, true] {
             let fx = Fixture::new();
             let id = card(&fx, "a", "node-online", Some("laptop"));
@@ -2748,8 +2750,12 @@ mod tests {
             if !gone_before_settlement {
                 crate::store::sessions::record_pane_read(&fx.db(), KEY, "Ann", true, T0).unwrap();
             }
-            wake::DispatchPool::default().tick_and_join(&fx.swarm).await;
+            drain(&fx.db()).unwrap();
+            let mut wakes = wake::DispatchPool::default();
+            in_round(async { wakes.schedule(&fx.swarm).unwrap() }).await;
+            wakes.join().await;
             assert_eq!(wake_state(&fx, id).as_deref(), Some("ineligible"));
+            assert_eq!(drain(&fx.db()).unwrap(), [DaemonEvent::BlockerMoved]);
             settle_all(&fx.swarm, &ops, &mut memory, T0).await;
             let [alert]: [BlockerRow; 1] = blockers::open_of(&fx.db(), KEY, "a")
                 .unwrap()

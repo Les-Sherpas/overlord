@@ -1712,9 +1712,9 @@ fn wait_wake_observations(c: &Connection) -> rusqlite::Result<()> {
          CREATE TRIGGER wait_wake_route_delete AFTER DELETE ON sessions BEGIN
            DELETE FROM session_route_generations WHERE workspace=OLD.workspace AND session=OLD.name;
          END;
-         CREATE TRIGGER wait_wake_route_move AFTER UPDATE OF workspace, name, pane, home, node, instance, retired_ts ON sessions
+         CREATE TRIGGER wait_wake_route_move AFTER UPDATE OF workspace, name, pane, home, node, retired_ts ON sessions
            WHEN OLD.workspace IS NOT NEW.workspace OR OLD.name IS NOT NEW.name OR OLD.pane IS NOT NEW.pane
-             OR OLD.home IS NOT NEW.home OR OLD.node IS NOT NEW.node OR OLD.instance IS NOT NEW.instance
+             OR OLD.home IS NOT NEW.home OR OLD.node IS NOT NEW.node
              OR OLD.retired_ts IS NOT NEW.retired_ts BEGIN
            DELETE FROM session_route_generations
              WHERE (workspace=OLD.workspace AND session=OLD.name)

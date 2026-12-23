@@ -227,9 +227,14 @@ pub(crate) fn enqueue(
     }))
 }
 
-/// Claim just before invoking the transport. Check the generation and liveness under the same writer lock.
+#[cfg(test)]
 pub(crate) fn claim(db: &Db, card_id: i64, clock: &dyn Clock) -> Result<Option<Claim>, Error> {
-    let (item, skipped) = db.tx(|conn| -> Result<_, Error> {
+    claim_pending(db, card_id, clock).map(|(claim, _)| claim)
+}
+
+/// Claim just before invoking the transport; the flag records an ineligible decision for the next projection pass.
+fn claim_pending(db: &Db, card_id: i64, clock: &dyn Clock) -> Result<(Option<Claim>, bool), Error> {
+    db.tx(|conn| {
         let now = clock.now();
         let row = conn.query_row(
             "SELECT workspace, slug, incarnation, epoch, session, text
@@ -250,11 +255,7 @@ pub(crate) fn claim(db: &Db, card_id: i64, clock: &dyn Clock) -> Result<Option<C
         let deadline = now + CLAIM_SECONDS;
         conn.execute("UPDATE task_link_wakes SET state='claimed', deadline=?2 WHERE card_id=?1", params![card_id, deadline])?;
         Ok((Some(Claim { card_id, key, session: to.session, text, deadline }), false))
-    })?;
-    if skipped {
-        crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::BlockerMoved);
-    }
-    Ok(item)
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -446,7 +447,10 @@ fn reap(db: &Db, clock: &dyn Clock) -> Result<(), Error> {
 /// B ids go first globally; new notices cannot overtake them. Slow transports cannot keep a slot longer than the
 /// background timeout. Dropping this pool aborts local waiters, not transport effects; the DB reaps their claims.
 #[derive(Debug, Default)]
-pub(crate) struct DispatchPool(JoinSet<Result<(), Error>>);
+pub(crate) struct DispatchPool {
+    deliveries: JoinSet<Result<(), Error>>,
+    pass_signal: JoinSet<()>,
+}
 
 impl DispatchPool {
     #[cfg(test)]
@@ -465,8 +469,11 @@ impl DispatchPool {
         reason = "a dispatcher failure must fail the test"
     )]
     pub(crate) async fn join(&mut self) {
-        while let Some(done) = self.0.join_next().await {
+        while let Some(done) = self.deliveries.join_next().await {
             done.unwrap().unwrap();
+        }
+        while let Some(done) = self.pass_signal.join_next().await {
+            done.unwrap();
         }
     }
 
@@ -478,14 +485,14 @@ impl DispatchPool {
     /// The pass can fill spare slots again after settlement. Claim before spawning so it cannot schedule the same
     /// decision twice even if the earlier tasks have not started yet.
     pub(crate) fn schedule(&mut self, swarm: &Swarm) -> Result<(), Error> {
-        while let Some(done) = self.0.try_join_next() {
+        while let Some(done) = self.deliveries.try_join_next() {
             match done {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => tracing::warn!(error = %e.message(), "wait wake dispatch failed"),
                 Err(e) => tracing::warn!(error = %e, "wait wake dispatcher task failed"),
             }
         }
-        let free = PARALLEL.saturating_sub(self.0.len());
+        let free = PARALLEL.saturating_sub(self.deliveries.len());
         if free == 0 {
             return Ok(());
         }
@@ -500,11 +507,14 @@ impl DispatchPool {
             .collect::<rusqlite::Result<Vec<i64>>>()?;
         let scan_full = i64::try_from(ids.len()).map_err(Error::internal)? == REAP_LIMIT;
         drop(stmt);
+        let mut skipped = false;
         for id in ids {
-            if self.0.len() == PARALLEL {
+            if self.deliveries.len() == PARALLEL {
                 break;
             }
-            let Some(item) = claim(&db, id, clock)? else {
+            let (item, ineligible) = claim_pending(&db, id, clock)?;
+            skipped |= ineligible;
+            let Some(item) = item else {
                 continue;
             };
             let (db, clock, notify) = (
@@ -512,22 +522,24 @@ impl DispatchPool {
                 Arc::clone(&swarm.clock),
                 Arc::clone(&swarm.notify),
             );
-            self.0.spawn(async move {
+            self.deliveries.spawn(async move {
                 dispatch(&db, clock.as_ref(), notify.as_ref(), item, true).await?;
                 Ok(())
             });
         }
-        if scan_full && self.0.len() < PARALLEL {
-            // A full scan with spare slots terminalized skipped rows. Notify outside the current round's
-            // task-local suppression so the next bounded batch does not have to wait for the full-round timer.
-            let db = Arc::clone(&swarm.db);
-            self.0.spawn(async move {
-                crate::daemon::events::publish(
-                    &lock(&db),
-                    crate::daemon::events::DaemonEvent::BlockerMoved,
-                );
-                Ok(())
-            });
+        if skipped || (scan_full && self.deliveries.len() < PARALLEL) {
+            // Signal outside the round's task-local suppression: if the last scan found a failure, it needs
+            // projection, and a full scan with spare capacity needs another batch. Neither costs a delivery slot.
+            while self.pass_signal.try_join_next().is_some() {}
+            if self.pass_signal.is_empty() {
+                let db = Arc::clone(&swarm.db);
+                self.pass_signal.spawn(async move {
+                    crate::daemon::events::publish(
+                        &lock(&db),
+                        crate::daemon::events::DaemonEvent::BlockerMoved,
+                    );
+                });
+            }
         }
         Ok(())
     }
@@ -804,7 +816,7 @@ mod tests {
         }
         let mut pool = DispatchPool::default();
         pool.tick(&fx.swarm).unwrap();
-        assert_eq!(pool.0.len(), PARALLEL);
+        assert_eq!(pool.deliveries.len(), PARALLEL);
         let mut first = Vec::new();
         for _ in 0..PARALLEL {
             first.push(
@@ -832,7 +844,7 @@ mod tests {
         let mut reboot = DispatchPool::default();
         reboot.tick(&fx.swarm).unwrap();
         assert_eq!(state(&fx.db(), stalled).as_deref(), Some("unconfirmed"));
-        assert!(reboot.0.is_empty());
+        assert!(reboot.deliveries.is_empty());
         assert!(received.try_recv().is_err());
     }
 
@@ -863,6 +875,34 @@ mod tests {
             panic!("expected one wake: {sent:?}");
         };
         assert_eq!(recipient, "Ira");
+    }
+
+    #[tokio::test]
+    async fn a_bounded_refill_signal_does_not_take_a_transport_slot() {
+        use crate::daemon::events::in_round;
+        use crate::store::sessions::record_pane_read;
+
+        let fx = Fixture::new();
+        for _ in 0..REAP_LIMIT - i64::try_from(PARALLEL - 1).unwrap() {
+            panel_clear(&fx.db(), KEY);
+        }
+        seed(&fx.db(), "/eligible", "Ira");
+        for _ in 1..PARALLEL {
+            panel_clear(&fx.db(), "/eligible");
+        }
+        record_pane_read(&fx.db(), KEY, "Ann", true, T0).unwrap();
+        let mut pool = DispatchPool::default();
+
+        in_round(async {
+            pool.tick(&fx.swarm).unwrap();
+            let last = panel_clear(&fx.db(), "/eligible");
+            pool.schedule(&fx.swarm).unwrap();
+            assert_eq!(state(&fx.db(), last).as_deref(), Some("claimed"));
+            pool.join().await;
+            assert_eq!(state(&fx.db(), last).as_deref(), Some("accepted"));
+        })
+        .await;
+        assert_eq!(fx.sent().len(), PARALLEL);
     }
 
     #[tokio::test]
@@ -917,7 +957,7 @@ done
         ))));
         let mut pool = DispatchPool::default();
         pool.tick(&fx.swarm).unwrap();
-        tokio::time::timeout(Duration::from_secs(5), pool.0.join_next())
+        tokio::time::timeout(Duration::from_secs(5), pool.deliveries.join_next())
             .await
             .unwrap()
             .unwrap()
@@ -941,7 +981,7 @@ done
         let mut fresh = DispatchPool::default();
         fresh.tick(&fx.swarm).unwrap();
         assert!(
-            fresh.0.is_empty(),
+            fresh.deliveries.is_empty(),
             "a fresh pass cannot retry an uncertain decision"
         );
         assert_eq!(notices(&fake), wire);
