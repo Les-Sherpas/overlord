@@ -17,7 +17,7 @@ use crate::conditions::{catalog, watch};
 use crate::config::stored::{PROBE_BROKEN_RUNS, PROBE_BROKEN_RUNS_SETTING};
 use crate::idleness::cases::{Case, parse_datetime, parse_timeout, parse_window};
 use crate::idleness::readers::is_sha;
-use crate::idleness::records::{attached_ci_scope_fields, attached_ci_scope_superseded};
+use crate::idleness::records::attached_ci_scope_fields;
 use crate::store::asks::HANDOFF_WAIT_RECORDS;
 use crate::store::blockers::{
     BlockerKind, ORDINARY_SETTLEMENT, WAIT_WAKE_FAILED, WAIT_WAKE_FAILURE,
@@ -287,22 +287,21 @@ fn read_cards(db: &Db, projection: &mut Projection<'_>) -> Result<(), BuildError
         }
         let attached_ci = attached_ci_scope_fields(kind, name, derived, ci_detail);
         let target = if let Some(scope) = attached_ci {
-            // Authorize the exact owning link before checking workspace-wide scheduler state.
-            let Some(exact_destination) =
-                attached_target(db, projection.workspace(), slug, scope.0, target)?
-            else {
-                annotate_boundary(
-                    projection,
-                    slug,
-                    AtlasAnnotationReason::UnavailableHold,
-                    None,
-                )?;
-                continue;
-            };
-            if attached_ci_scope_superseded(db, projection.workspace(), scope)? {
-                continue;
+            match attached_target(db, projection.workspace(), slug, scope, target)? {
+                Some(AttachedTarget::Current { exact_destination }) => {
+                    target.filter(|_| exact_destination)
+                }
+                Some(AttachedTarget::Superseded) => continue,
+                None => {
+                    annotate_boundary(
+                        projection,
+                        slug,
+                        AtlasAnnotationReason::UnavailableHold,
+                        None,
+                    )?;
+                    continue;
+                }
             }
-            target.filter(|_| exact_destination)
         } else {
             target
         };
@@ -343,13 +342,18 @@ fn read_cards(db: &Db, projection: &mut Projection<'_>) -> Result<(), BuildError
     Ok(())
 }
 
+enum AttachedTarget {
+    Current { exact_destination: bool },
+    Superseded,
+}
+
 fn attached_target(
     db: &Db,
     workspace: &str,
     slug: &str,
-    slot: i64,
+    (slot, head): (i64, &str),
     target: Option<&str>,
-) -> Result<Option<bool>, BuildError> {
+) -> Result<Option<AttachedTarget>, BuildError> {
     let pr = target.and_then(canonical_pull);
     let params = (
         workspace,
@@ -357,15 +361,31 @@ fn attached_target(
         slot,
         pr.as_ref().map(|(repo, _)| repo.as_str()),
         pr.as_ref().map(|(_, number)| *number),
+        head,
     );
+    // A transfer moves the sole link, but leaves the old slot's PR and cancellation intact.
+    // Only that exact cancelled attachment can prove supersession without the owning link.
     let mut statement = db.conn().prepare_cached(
-        "SELECT COALESCE(l.repo=lower(?4) AND l.pr=?5, 0)
-           FROM task_links l JOIN merge_slot s
-             ON s.workspace=l.workspace AND s.slot_no=l.slot_no AND s.slug=l.slug
+        "SELECT s.state='cancelled' OR s.head_sha<>?6 OR (l.checks_head IS NOT NULL AND l.checks_head<>?6),
+                COALESCE(lower(s.repo)=lower(?4) AND s.pr=?5, 0)
+           FROM merge_slot s LEFT JOIN task_links l
+             ON l.workspace=s.workspace AND l.slot_no=s.slot_no AND l.slug=s.slug
                 AND l.repo=lower(s.repo) AND l.pr=s.pr
-          WHERE l.workspace=?1 AND l.slug=?2 AND l.slot_no=?3",
+          WHERE s.workspace=?1 AND s.slug=?2 AND s.slot_no=?3
+            AND (l.link_id IS NOT NULL OR (s.state='cancelled' AND s.pr IS NOT NULL
+                 AND (?5 IS NULL OR (lower(s.repo)=lower(?4) AND s.pr=?5))))",
     )?;
-    Ok(statement.query_row(params, |row| row.get(0)).optional()?)
+    Ok(statement
+        .query_row(params, |row| {
+            if row.get(0)? {
+                Ok(AttachedTarget::Superseded)
+            } else {
+                Ok(AttachedTarget::Current {
+                    exact_destination: row.get(1)?,
+                })
+            }
+        })
+        .optional()?)
 }
 
 fn add_card(

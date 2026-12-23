@@ -429,6 +429,104 @@ fn pr_progress_reuses_exact_owner_link_and_sha_without_changing_causality() {
     assert_eq!(hidden(), before);
 }
 
+#[test]
+fn cancelled_attached_ci_stays_suppressed_when_the_pull_transfers() {
+    use crate::merge::{facts::HeadOf, slots};
+    use crate::store::task_links;
+    use overlord_core::github::PrState;
+
+    let db = world();
+    let head = HeadOf {
+        repo: "example/widgets",
+        pr: 42,
+        base: "main",
+        sha: HEAD,
+    };
+    for (slot_no, slug) in [(1, "old-owner"), (2, "replacement")] {
+        task(&db, slug, None, false, OLDER);
+        db.conn().execute(
+            "INSERT INTO merge_slot (workspace,slot_no,repo,base,slug,session,state,ordered_ts,updated_ts)
+             VALUES (?1,?2,?3,'main',?4,'AtlasLead','ordered',?5,?5)",
+            (KEY, slot_no, head.repo, slug, OLDER),
+        ).unwrap();
+    }
+    let attach = |slot_no, slug, at| {
+        db.tx(|_| {
+            slots::attach(&db, KEY, slot_no, &head, at)?;
+            task_links::attach_link(
+                &db,
+                KEY,
+                slot_no,
+                &task_links::Row {
+                    slug,
+                    repo: head.repo,
+                    pr: head.pr,
+                    state: PrState::Open,
+                    head: "synthetic-branch",
+                    how: task_links::How::MergeSlot,
+                    slot_no: Some(slot_no),
+                    repo_id: Some(11),
+                },
+                at,
+            )
+        })
+        .unwrap();
+    };
+    attach(1, "old-owner", OLDER + 10.0);
+    db.conn().execute(
+        "INSERT INTO blockers (id,workspace,slug,kind,name,target,prose,raised_by,raised_ts,detail)
+         VALUES (1,?1,'old-owner','wait','pr-checks-done',?2,'Synthetic CI card','overlord',?3,?4)",
+        (KEY, PR, OLDER + 20.0, format!("1:{HEAD}")),
+    ).unwrap();
+    let old_owner_only = || {
+        snapshot(
+            &db,
+            Visibility {
+                task: &|slug| slug == "old-owner",
+                ..Visibility::OWNER
+            },
+        )
+    };
+    let active = old_owner_only();
+    assert_eq!(active["blockages"][0]["case"], "pr_checks_done");
+    let condition = &active["relationships"][0]["bindings"][0]["condition"];
+    assert_eq!(condition["target"], PR);
+    assert_eq!(condition["head"], HEAD);
+
+    slots::cancel(&db, KEY, 1, None, OLDER + 30.0).unwrap();
+    let cancelled = old_owner_only();
+    assert_eq!(cancelled["blockages"], json!([]));
+    assert_eq!(cancelled["annotations"], json!([]));
+    assert_eq!(cancelled["coverage"], "complete");
+    attach(2, "replacement", OLDER + 40.0);
+    assert_eq!(
+        task_links::owner(&db, KEY, head.repo, head.pr)
+            .unwrap()
+            .as_deref(),
+        Some("replacement")
+    );
+    assert_eq!(old_owner_only(), cancelled);
+
+    slots::cancel(&db, KEY, 2, None, OLDER + 50.0).unwrap();
+    for (slot_no, target) in [
+        (1, "https://github.com/example/widgets/pull/43"),
+        (1, "https://github.com/other/widgets/pull/42"),
+        (2, PR), // Same PR and a cancelled slot, but the wrong owner.
+        (3, PR), // No slot.
+    ] {
+        db.conn()
+            .execute(
+                "UPDATE blockers SET target=?2, detail=?3 WHERE workspace=?1 AND id=1",
+                (KEY, target, format!("{slot_no}:{HEAD}")),
+            )
+            .unwrap();
+        let fallback = old_owner_only();
+        assert_eq!(fallback["coverage"], "partial", "slot {slot_no}, {target}");
+        assert_eq!(fallback["annotations"][0]["reason"], "unavailable_hold");
+        assert_eq!(fallback["blockages"], json!([]));
+    }
+}
+
 fn ci_refs(sample: &Value) -> &Value {
     &sample["relationships"][0]["bindings"][0]["ci_refs"]
 }

@@ -6,7 +6,7 @@ use std::path::Path;
 use axum::Router;
 use axum::http::{Method, StatusCode};
 use overlord_core::github::{CheckRead, CheckState, CiCheck, PrState};
-use overlord_db::Db;
+use overlord_db::{Db, SCHEMA_VERSION};
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use rusqlite::params;
 use serde_json::{Value, json};
@@ -294,6 +294,50 @@ fn assert_over_limit(answer: &Answer, workspace: &str) {
         json!({ "kind": "over_limit", "workspace": workspace, "as_of": body["as_of"] })
     );
     assert!(body["as_of"].is_string());
+}
+
+#[tokio::test]
+async fn owner_atlas_reads_an_additive_schema_already_accepted_by_the_daemon() {
+    let fixture = Fixture::new();
+    let db = fixture.open_db();
+    seed_ticket(&db, KEY, "kept", "Invented task before upgrade", None, None);
+    let owner = As::Session(sign_in(&db, NOW));
+
+    // Simulate an additive migration left on disk before the older daemon opens it.
+    let ahead = SCHEMA_VERSION + 1;
+    db.tx::<_, rusqlite::Error>(|conn| {
+        conn.execute_batch("ALTER TABLE workspaces ADD COLUMN synthetic_future_note TEXT")?;
+        conn.pragma_update(None, "user_version", ahead)
+    })
+    .unwrap();
+
+    let mut deps = fixture.deps_at(NOW);
+    deps.web = Some(Fixture::web());
+    assert!(matches!(
+        Db::open_read_only(db.path(), &fixture.env),
+        Err(overlord_core::Error::Refused { .. })
+    ));
+    let sibling = deps.db().open_read_only_sibling().unwrap();
+    let api = app(deps);
+    let reply = send(&api, Method::GET, &scoped(ATLAS, KEY), &owner, None).await;
+    assert_eq!(reply.status, StatusCode::OK, "{}", reply.text);
+    let body = reply.json();
+    assert_eq!(body["kind"], "snapshot");
+    assert_eq!(
+        task(&body, "kept")["safe_title"],
+        "Invented task before upgrade"
+    );
+
+    let version: i64 = db
+        .conn()
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(version, ahead);
+    let query_only: bool = sibling
+        .conn()
+        .pragma_query_value(None, "query_only", |row| row.get(0))
+        .unwrap();
+    assert!(query_only);
 }
 
 #[tokio::test]

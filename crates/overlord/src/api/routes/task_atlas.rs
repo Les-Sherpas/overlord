@@ -88,9 +88,8 @@ async fn task_atlas(call: Call, RawQuery(query): RawQuery) -> Result<Reply, ApiE
     let workspace = workspace_scope(query.as_deref().unwrap_or(""))?;
     let deps = call.deps;
     let bytes = tokio::task::spawn_blocking(move || {
-        // Take only the path from the writer's handle; a slow read never pins the API's db mutex.
-        let path = deps.db().path().to_path_buf();
-        let db = Db::open_read_only(&path, &deps.env)?;
+        // The daemon already admitted this database. The guard drops before the sibling reads its snapshot.
+        let db = deps.db().open_read_only_sibling()?;
         read_snapshot(
             &db,
             &workspace,
