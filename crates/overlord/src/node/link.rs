@@ -849,7 +849,7 @@ impl Links {
                 ),
             },
         );
-        if let Err(error @ (Error::Internal(_) | Error::Unavailable(_))) = result {
+        if let Err(error @ Error::Internal(_)) = result {
             return Err(error);
         }
         let keep = matches!(body, OwnerReviewBody::Started { .. }) && result.is_ok();

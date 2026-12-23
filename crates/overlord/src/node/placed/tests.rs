@@ -13,7 +13,7 @@ use overlord_node_proto::session::SessionStatus;
 use overlord_node_proto::{EventBody, NodeId, SessionEvent};
 use serde_json::{Map, Value, json};
 
-use super::{AfterStop, PlacedSessions};
+use super::{AfterStop, PlacedSessions, ReviewPlacement};
 use crate::node::offline::{OfflineChoice, ParkReason};
 use crate::rpc::watch::{Queue, WatchFrame};
 use crate::store::sessions::{add_node_session, node_sessions, set_session_node};
@@ -445,6 +445,32 @@ fn an_unanswered_node_stop_can_be_retried_after_a_central_restart() {
             .get("A"),
         None
     );
+}
+
+#[test]
+fn owner_review_replies_keep_their_claim_until_the_stop_is_admitted() -> Result<(), Error> {
+    const WORKSPACE: &str = "/test/workspace";
+    let db = Arc::new(Mutex::new(testdb()));
+    {
+        let conn = db.lock().unwrap();
+        init_workspace(&conn, WORKSPACE, "Lead", 1.0, &WorkspaceFields::default())?;
+        add_node_session(&conn, WORKSPACE, "A", "laptop", None, 1.0)?;
+    }
+    let node = laptop();
+    let placed = reloaded(&db);
+    placed.place("A", &node, "laptop", "folders/a")?;
+    let (claim, _) = placed.claimed("A").unwrap();
+    let stop = placed.begin_node_stop("A", claim, WORKSPACE)?;
+    let start = || placed.with_owner_review("A", claim, &node, ReviewPlacement::Start, || Ok(()));
+    let reply = || placed.with_owner_review("A", claim, &node, ReviewPlacement::Reply, || Ok(()));
+    assert!(start().is_err());
+    reply()?;
+    placed.with_stop("A", claim, None, || Ok(()))?;
+    assert!(start().is_err());
+    reply()?;
+    stop.admitted(2.0)?;
+    assert!(reply().is_err());
+    Ok(())
 }
 
 #[test]

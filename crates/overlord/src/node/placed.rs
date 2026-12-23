@@ -371,7 +371,8 @@ impl PlacedSessions {
         self.sessions().get(session).map(|p| p.id) == expected
     }
 
-    /// Replies already owned by this claim can replay before the heartbeat resumes a silent park.
+    /// Replies may replay before a silent park resumes. A stop revokes replies only once admitted,
+    /// not while it is reserved or awaiting its transport acknowledgement.
     pub(crate) fn with_owner_review<T>(
         &self,
         owner: &str,
@@ -393,14 +394,8 @@ impl PlacedSessions {
                     && placed.stopping.is_none()
             })
             .ok_or_else(changed)?;
-        if placed.stop_admission.is_some() {
-            return Err(match phase {
-                ReviewPlacement::Start => changed(),
-                // A failed or dropped stop may leave this exact placement intact.
-                ReviewPlacement::Reply => {
-                    Error::Unavailable(format!("{owner}'s node stop is awaiting admission"))
-                }
-            });
+        if phase == ReviewPlacement::Start && placed.stop_admission.is_some() {
+            return Err(changed());
         }
         op()
     }

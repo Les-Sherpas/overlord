@@ -193,6 +193,31 @@ async fn owner_review_replays_its_original_completion_when_the_ack_wait_and_firs
 
     central.clock.advance(REVIEW_START_WITHIN);
     assert!(matches!(waiting.await.unwrap(), Err(Error::Unanswered(_))));
+    let reservation = central
+        .links
+        .placed
+        .begin_node_stop("A", claim, "/w")
+        .unwrap();
+    central
+        .links
+        .placed
+        .with_stop("A", claim, None, || Ok(()))
+        .unwrap();
+    node.send(
+        "started",
+        2,
+        Body::OwnerReview(OwnerReviewBody::Started {
+            owner: "A".to_owned(),
+            run_id: run_id.clone(),
+        }),
+    );
+    assert_eq!(
+        node.ack().await,
+        2,
+        "an awaiting stop does not disconnect before its acknowledgement"
+    );
+    drop(reservation);
+
     assert_eq!(
         central
             .links
@@ -209,28 +234,6 @@ async fn owner_review_replays_its_original_completion_when_the_ack_wait_and_firs
         parked.message().contains("placement changed"),
         "new starts must remain parked"
     );
-
-    let reservation = central
-        .links
-        .placed
-        .begin_node_stop("A", claim, "/w")
-        .unwrap();
-    let started = Body::OwnerReview(OwnerReviewBody::Started {
-        owner: "A".to_owned(),
-        run_id: run_id.clone(),
-    });
-    node.send("started", 2, started.clone());
-    assert_eq!(
-        node.wire.rx.recv().await,
-        None,
-        "an unsettled stop must not acknowledge or consume a review reply"
-    );
-    drop(reservation);
-
-    let mut node = NodeEnd::answer_sealed(central.connect(), &identity).await;
-    assert_eq!(node.ack().await, 1);
-    node.send("started", 2, started);
-    assert_eq!(node.ack().await, 2);
 
     let completion = Body::OwnerReview(OwnerReviewBody::Completed {
         owner: "A".to_owned(),
