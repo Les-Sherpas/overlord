@@ -11,7 +11,7 @@ use serde::Serialize;
 
 use crate::idleness::cases::Case;
 use crate::idleness::json::{BlockerJson, blocker_card_json};
-use crate::merge::ci::{link_verdict, names, slot_ci};
+use crate::merge::ci::{SlotCi, link_verdict, names, slot_ci};
 use crate::merge::policy::{AutoMerge, auto_merge};
 use crate::merge::slots::{Slot, SlotState, live_slots, minutes};
 use crate::merge::train::{carrying_slot, landed_member, landed_slot_rows};
@@ -24,7 +24,7 @@ use crate::store::task_links::LinkState;
 use crate::store::tickets::Ticket;
 use overlord_core::github::PrChecks;
 
-/// Why a ticket waits, first match wins in this order.
+/// Why a ticket waits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum WaitingKind {
@@ -83,6 +83,9 @@ pub struct WaitingOn {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(nullable = false)]
     pub card: Option<Box<BlockerJson>>,
+    /// The exact pull request to watch when this CI wait comes from the slot rather than the newest task link.
+    #[serde(skip)]
+    pub(crate) ci_target: Option<String>,
 }
 
 fn fact(kind: WaitingKind, text: String, detail: String) -> WaitingOn {
@@ -92,6 +95,7 @@ fn fact(kind: WaitingKind, text: String, detail: String) -> WaitingOn {
         detail,
         ticket: None,
         card: None,
+        ci_target: None,
     }
 }
 
@@ -358,7 +362,18 @@ fn waiting_fact_of_ticket(
             ..fact(WaitingKind::Blocker, text, card.prose.clone())
         });
     }
-    if let Some(red) = slot_red_fact(db, key, session, newest)? {
+    let ci = match newest.filter(|slot| {
+        matches!(
+            slot.state,
+            SlotState::Preparing | SlotState::Ready | SlotState::Expired
+        )
+    }) {
+        Some(slot) => slot_ci(db, key, slot.slot_no)?,
+        None => None,
+    };
+    if let (Some(slot), Some(ci)) = (newest, &ci)
+        && let Some(red) = slot_red_fact(session, slot, ci)
+    {
         return Ok(red);
     }
     let pr = row.pr.map(|n| format!("#{n}"));
@@ -372,7 +387,7 @@ fn waiting_fact_of_ticket(
     }
     // An ordered slot holds no pull request yet: the ticket waits on its own session's work, not on the merge.
     if let Some(m) = newest.filter(|m| m.state != SlotState::Ordered) {
-        return merge_fact(db, key, m, facts, now);
+        return merge_fact(db, key, m, ci.as_ref(), facts, now);
     }
     if let (Some(pr), Some(PrChecks::Pending)) = (&pr, checks) {
         return Ok(fact(
@@ -458,44 +473,33 @@ impl<'t> SessionQueues<'t> {
             ),
             ticket: Some(head.slug.clone()),
             card: None,
+            ci_target: None,
         })
     }
 }
 
-/// The checks that failed on the own head of `newest`, the ticket's newest live slot, while it prepares, is ready or
-/// its call expired. A slot whose own head was read red names the failed checks; the verdict of the ticket's pull
-/// request's checks (its link's, whatever head GitHub shows) only says that some fail.
-fn slot_red_fact(
-    db: &Db,
-    key: &str,
-    session: &str,
-    newest: Option<&Slot>,
-) -> Result<Option<WaitingOn>, Error> {
-    let Some(m) = newest.filter(|m| {
-        matches!(
-            m.state,
-            SlotState::Preparing | SlotState::Ready | SlotState::Expired
-        )
-    }) else {
-        return Ok(None);
-    };
-    let Some(ci) = slot_ci(db, key, m.slot_no)? else {
-        return Ok(None);
-    };
-    let red = ci.red_on(&m.head_sha);
+/// A slot whose own head was read red names the failed checks; the verdict of its task link, whatever head GitHub
+/// shows, only says that some fail.
+fn slot_red_fact(session: &str, slot: &Slot, ci: &SlotCi) -> Option<WaitingOn> {
+    let red = ci.red_on(&slot.head_sha);
     if red.is_empty() {
-        return Ok(None);
+        return None;
     }
-    let slot_pr = m.pr.map_or_else(|| m.label(), |n| format!("#{n}"));
-    Ok(Some(fact(
+    let slot_pr = slot.pr.map_or_else(|| slot.label(), |n| format!("#{n}"));
+    let names = names(&red);
+    Some(fact(
         WaitingKind::CiFailing,
-        format!("CI red: {} · {slot_pr}", names(&red)),
+        format!("CI red: {names} · {slot_pr}"),
         format!(
-            "{} failed on {slot_pr}'s head {}: {session} fixes it and pushes; a red head is neither marked ready nor called.",
-            names(&red),
-            short(&m.head_sha)
+            "{names} failed on {slot_pr}'s head {}: {session} fixes it and pushes; a red head is neither marked ready nor called.",
+            short(&slot.head_sha)
         ),
-    )))
+    ))
+}
+
+/// An actual CI-completion wait on the attached head, not a stale rollup or a failed check.
+pub(crate) fn slot_checks_running(slot: &Slot, ci: &SlotCi) -> bool {
+    ci.head.as_deref() == Some(slot.head_sha.as_str()) && ci.pending > 0 && ci.red.is_empty()
 }
 
 fn session_gone_reason(
@@ -526,6 +530,7 @@ fn merge_fact(
     db: &Db,
     key: &str,
     slot: &Slot,
+    ci: Option<&SlotCi>,
     facts: &Facts,
     now: f64,
 ) -> Result<WaitingOn, Error> {
@@ -561,6 +566,21 @@ fn merge_fact(
         });
     }
     if let Some(reason) = crate::merge::slots::review_missing(db, key, slot)? {
+        if let Some(n) = slot.pr
+            && ci.is_some_and(|ci| slot_checks_running(slot, ci))
+        {
+            return Ok(WaitingOn {
+                ci_target: Some(format!("https://github.com/{}/pull/{n}", slot.repo)),
+                ..fact(
+                    WaitingKind::CiRunning,
+                    format!("CI running · {pr}"),
+                    format!(
+                        "Checks still run on {pr}'s head {}. The owner review is still needed: {reason}.",
+                        short(&slot.head_sha)
+                    ),
+                )
+            });
+        }
         return Ok(fact(
             WaitingKind::MergeNeedsReview,
             format!("Needs review · {pr}"),
@@ -705,6 +725,7 @@ fn turn_fact(slot: &Slot, pr: &str, facts: &Facts) -> WaitingOn {
             ),
             ticket: Some(o.slug.clone()),
             card: None,
+            ci_target: None,
         };
     }
     fact(

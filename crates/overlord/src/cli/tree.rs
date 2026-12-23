@@ -388,7 +388,7 @@ Cases: `pr-checks-done` checks on your pull request (`target` its URL); `trunk-c
             ("approve", keyed_verb("Approve the call of a ready merge slot, as the user answers the question `merge.auto-merge: ask` (or `deploys-ask`) raised: the orchestrator is then told it may call it.\n\nRun by the main session, on the user's word, or by the user. Refused unless `merge.auto-merge` asks for the slot (`ask`, or `deploys-ask` on a repository `merge.deploys` lists) and the slot is ready. The approval covers the slot's current head and one call: a new head, or a call that ended, needs a new one. Returns the slot.", vec![
                 Opt::int("slot").required().help(SLOT),
             ])),
-            ("review", keyed_verb("Record the result of `/review` or `ocr delegate` run on the exact pushed head of your merge slot. Run by the slot's session or the main session. `head` must be the slot's attached head as GitHub shows it now; `findings` counts the findings still open on that head. In `summary`, say what was found and why any findings were dismissed. If you push fixes, review and record the new head. The newest owner review on that head must have zero open findings for the slot to be marked ready; CI and the other gates still apply. Returns the slot.", vec![
+            ("review", keyed_verb("Record the result of `/review` or `ocr delegate` run on the exact pushed head of your merge slot. Run by the slot's session or the main session.\n\n`head` must be the slot's attached head as GitHub shows it now. `findings` counts what is still open; in `summary`, explain any dismissals. If you push fixes, review and record the new head. Readiness requires zero open findings in the newest owner verdict, green CI, and all other gates. Returns the slot.", vec![
                 Opt::int("slot").required().help(SLOT),
                 Opt::string("tool").required().choices(["omp-review", "ocr"]).help("the tool that ran the review: `omp-review` for `/review`, or `ocr` for `ocr delegate`"),
                 Opt::string("head").required().help("the head the review ran on: its sha, full or short; the slot's attached head"),
@@ -463,7 +463,7 @@ Cases: `pr-checks-done` checks on your pull request (`target` its URL); `trunk-c
                     Opt::strings("slots").help("a slot to carry, one per value, in the order the train merges them, e.g. [\"451\", \"452\"]"),
                     Opt::string("note").help("one line on why the train is declared, shown with it"),
                 ])),
-                ("end", keyed_verb("End a merge train that will not merge: every slot it carried is ready again on its own head, keeping its verdict.\n\nName the train by its own `slot` or by its `id`. Run by its driver, the orchestrator or the main session; refused for a train already ended or merged. Overlord ends a declared train itself once its driver retired.", vec![
+                ("end", keyed_verb("End a merge train that will not merge: every slot it carried returns to its own head and readiness gate.\n\nName the train by its own `slot` or by its `id`. Run by its driver, the orchestrator or the main session; refused for a train already ended or merged. Overlord ends a declared train itself once its driver retired.", vec![
                     Opt::int("slot").help("the train's own slot, once its pull request is attached"),
                     Opt::int("id").help("the train's id, as `merge_status` with `json` shows it"),
                     Opt::string("note").required().help("why it is ended, for its driver and the orchestrator"),
@@ -473,7 +473,7 @@ Cases: `pr-checks-done` checks on your pull request (`target` its URL); `trunk-c
                     Opt::int("id").help("a declared train's id, when it has no slot of its own yet"),
                     Opt::int("carried").required().help("the slot to carry"),
                 ])),
-                ("drop", keyed_verb("Take a slot off a merge train when it cannot be fixed on the train: it is ready again on its own head, keeping its verdict; then remove its commits from the train branch.\n\nName the train by its own `slot` or a declared train's `id`. Run by its driver, the orchestrator or the main session; refused for a train already ended or merged.", vec![
+                ("drop", keyed_verb("Take a slot off a merge train when it cannot be fixed on the train: it returns to its own head and readiness gate. Then remove its commits from the train branch.\n\nName the train by its own `slot` or a declared train's `id`. Run by its driver, the orchestrator or the main session; refused for a train already ended or merged.", vec![
                     Opt::int("slot").help("the train's own slot; omit it and name a declared train by `id`"),
                     Opt::int("id").help("a declared train's id, when it has no slot of its own yet"),
                     Opt::int("carried").required().help("the carried slot to take off"),

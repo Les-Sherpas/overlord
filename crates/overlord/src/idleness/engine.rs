@@ -48,7 +48,7 @@ use crate::store::task_links::{LinkState, links_of, primary_pr};
 use crate::store::tickets::{self, Ticket, record_of};
 use crate::store::tokens::{issue_condition_token, revoke_token};
 use crate::swarm::Swarm;
-use crate::swarm::waiting_on::{WaitingKind, waiting_on};
+use crate::swarm::waiting_on::{WaitingKind, slot_checks_running, waiting_on};
 use rusqlite::params;
 
 /// Where a merge slot stands, for `wait-pr-merged`.
@@ -195,10 +195,19 @@ pub fn decide(case: &Case, facts: &CaseFacts, now: f64) -> Settled {
                 "cant-hold",
                 "its pull request was closed without merging: the merge this card waited for cannot happen".to_owned(),
             ),
-            Some(MergeFact::ReviewMissing(reason)) => ended_with(
-                "cant-hold",
-                format!("its slot needs review: {reason}; it waits on its holder, not on overlord"),
-            ),
+            Some(MergeFact::ReviewMissing(reason)) => {
+                let ci = if matches!(facts.checks, Some(ChecksVerdict::Pending)) {
+                    ". CI is still running; use a `pr-checks-done` wait for that separately."
+                } else {
+                    ""
+                };
+                ended_with(
+                    "cant-hold",
+                    format!(
+                        "its slot needs review: {reason}; it waits on its holder, not on overlord{ci}"
+                    ),
+                )
+            }
             Some(MergeFact::Pending) | None => Settled::Holds,
         },
         Case::OutsidePrMerged => {
@@ -743,7 +752,7 @@ fn raise_derived(s: &Swarm, key: &str, all: &[Ticket], now: f64) -> Result<(), E
                     m.pr.map(|n| format!("https://github.com/{}/pull/{n}", m.repo))
                 })
         } else {
-            None
+            wait.ci_target
         };
         let prose = if wait.detail.is_empty() {
             &wait.text
@@ -930,7 +939,14 @@ async fn read_facts(
                         MergeFact::Expired
                     }
                     Some(slot) => match crate::merge::slots::review_missing(&db, key, &slot)? {
-                        Some(reason) => MergeFact::ReviewMissing(reason),
+                        Some(reason) => {
+                            if crate::merge::ci::slot_ci(&db, key, slot.slot_no)?
+                                .is_some_and(|ci| slot_checks_running(&slot, &ci))
+                            {
+                                facts.checks = Some(ChecksVerdict::Pending);
+                            }
+                            MergeFact::ReviewMissing(reason)
+                        }
                         None => MergeFact::Pending,
                     },
                     None => MergeFact::Pending,
@@ -2442,6 +2458,100 @@ mod tests {
         let stop =
             crate::idleness::records::covered(&fx.db(), KEY, "a", Some("Ann"), T0 + 30.0).unwrap();
         assert!(!stop.declared(), "{stop:?}");
+    }
+
+    #[tokio::test]
+    async fn stale_merge_wait_ends_but_the_attached_heads_running_ci_has_its_own_wait_and_wake() {
+        use crate::merge::ci::{record_ci, rollup_of};
+        use crate::tests::slot_support::{ReadySlot, ready_slot};
+
+        const SHA: &str = "1111111111111111111111111111111111111111";
+        let fx = Fixture::new();
+        let slot = ready_slot(
+            &fx.db(),
+            KEY,
+            &ReadySlot {
+                repo: "o/r",
+                base: "main",
+                pr: 10,
+                slug: "a",
+                session: "Ann",
+                head: SHA,
+            },
+            T0,
+        );
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE merge_slot SET state='preparing' WHERE workspace=?1 AND slot_no=?2",
+                params![KEY, slot.slot_no],
+            )
+            .unwrap();
+        // Another PR is the latest link, but this wait must follow the attached slot's own CI.
+        link(&fx, 11, "open");
+        let rollup = rollup_of(&[], &["test"]);
+        let covered =
+            |at| crate::idleness::records::covered(&fx.db(), KEY, "a", Some("Ann"), at).unwrap();
+        record_ci(
+            &fx.db(),
+            KEY,
+            slot.slot_no,
+            "2222222222222222222222222222222222222222",
+            &rollup,
+            T0 - 1.0,
+        )
+        .unwrap();
+        assert!(!covered(T0).declared(), "a stale rollup is not a CI wait");
+        record_ci(&fx.db(), KEY, slot.slot_no, SHA, &rollup, T0).unwrap();
+        let wait = crate::swarm::waiting_on::waiting_on_one(&fx.db(), KEY, "a", T0)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (wait.kind, wait.text.as_str()),
+            (WaitingKind::CiRunning, "CI running · #10")
+        );
+        assert!(covered(T0).declared());
+
+        let url = "https://github.com/o/r/pull/10";
+        let previous = card(&fx, "a", "pr-merged", Some(url));
+        let (ops, mut memory) = (FakeOps::default(), Memory::default());
+        round(&fx, &ops, &mut memory, T0 + 1.0).await;
+        assert_eq!(row(&fx, previous).outcome.as_deref(), Some("cant-hold"));
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert!(sent[0].1.contains("CI is still running"), "{sent:?}");
+
+        round(&fx, &ops, &mut memory, T0 + 2.0).await;
+        let open = blockers::open_of(&fx.db(), KEY, "a").unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!(
+            (open[0].name.as_str(), open[0].target.as_deref()),
+            ("pr-checks-done", Some(url))
+        );
+        let link = crate::store::task_links::link_of_slot(&fx.db(), KEY, slot.slot_no)
+            .unwrap()
+            .unwrap();
+        fx.db()
+            .conn()
+            .execute(
+                "UPDATE task_link_checks SET state='pass' WHERE workspace=?1 AND link_id=?2",
+                params![KEY, link],
+            )
+            .unwrap();
+
+        round(&fx, &ops, &mut memory, T0 + 3.0).await;
+        assert_eq!(row(&fx, open[0].id).outcome.as_deref(), Some("passed"));
+        let sent = fx.sent();
+        assert_eq!(sent.len(), 2, "{sent:?}");
+        assert_eq!(sent[1].0, "Ann");
+        assert!(
+            sent[1].1.contains("wait-pr-checks-done ended: passed"),
+            "{sent:?}"
+        );
+        assert!(
+            !covered(T0 + 3.0).declared(),
+            "review alone must not cover a stop"
+        );
     }
 
     /// Ticket `a`'s link to `o/r#<pr>` in `state`.

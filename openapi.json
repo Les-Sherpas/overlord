@@ -40118,7 +40118,7 @@
       },
       "WaitingKind": {
         "type": "string",
-        "description": "Why a ticket waits, first match wins in this order.",
+        "description": "Why a ticket waits.",
         "enum": [
           "unassigned",
           "session_gone",

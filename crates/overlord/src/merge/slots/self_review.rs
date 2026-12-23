@@ -63,8 +63,8 @@ pub struct NewSelfReview<'a> {
 }
 
 /// Record a self-review of `slot`'s attached head and log `self-review` on the slot. Refused for a slot with no pull
-/// request, a sha other than the slot's head, an empty summary or a negative number of findings. Rows are never
-/// edited: the newest one on a head is its self-review.
+/// request, a sha other than the supplied slot's head, an empty summary or a negative number of findings. The
+/// newest owner review with open findings sends a ready or called slot still on that head back to preparing.
 pub fn record_self_review(
     db: &Db,
     key: &str,
@@ -122,14 +122,41 @@ pub fn record_self_review(
                 now
             ],
         )?;
-        event(
-            db,
-            key,
-            slot.slot_no,
-            now,
-            event_kind::SELF_REVIEW,
-            &described(&review),
-        )
+        let description = described(&review);
+        let demoted = review.findings > 0
+            && review.session != "overlord"
+            && db.conn().execute(
+                "UPDATE merge_slot SET state='preparing', called_ts=NULL, expires_ts=NULL,
+                        phase_ts=?1, updated_ts=?1, note=?2
+                  WHERE workspace=?3 AND slot_no=?4 AND lower(repo)=lower(?5) AND pr=?6 AND head_sha=?7
+                    AND state IN ('ready','called')
+                    AND last_insert_rowid()=(
+                        SELECT id FROM merge_self_reviews
+                         WHERE workspace=?3 AND repo=lower(?5) AND pr=?6 AND sha=?7 AND session <> 'overlord'
+                         ORDER BY ts DESC, id DESC LIMIT 1
+                    )",
+                params![
+                    now,
+                    format!("record a clean owner review of this head; {description}"),
+                    key,
+                    slot.slot_no,
+                    slot.repo,
+                    pr,
+                    review.sha,
+                ],
+            )? > 0;
+        event(db, key, slot.slot_no, now, event_kind::SELF_REVIEW, &description)?;
+        if demoted {
+            event(
+                db,
+                key,
+                slot.slot_no,
+                now,
+                event_kind::OWNER_REVIEW_REQUIRED,
+                &format!("{} → preparing: {description}", review.sha),
+            )?;
+        }
+        Ok(())
     })?;
     Ok(review)
 }

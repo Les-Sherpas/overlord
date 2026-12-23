@@ -153,42 +153,52 @@ impl NotReady {
     /// The refusal slot `label`'s session reads: what is wrong on `head`, a pull request into `base`, and what to do.
     pub fn refusal(&self, label: &str, base: &str, head: &str) -> String {
         let h = short(head);
-        let start_ci = "Start the CI with a new commit: `git commit --allow-empty -m \"ci: run the checks\"`, `git push`, \
-             give the slot its new `head` (`merge_update`), `subject_block` (`case: pr-checks-done`, `target` the pull \
-             request's URL) and end your turn: overlord marks it ready once every check on it is green.";
+        let review_new = "give the slot its new `head` (`merge_update`), review the exact pushed head with `/review` \
+                          or `ocr delegate`, and record the result with `merge_review`";
+        let ready =
+            "Overlord marks it ready once the owner review is clean and the ready gate passes.";
+        let start_ci = || {
+            format!(
+                "Start CI with a new commit: `git commit --allow-empty -m \"ci: run the checks\"`, `git push`, \
+                 {review_new}. While CI runs, use `subject_block` (`case: pr-checks-done`, `target` the pull request's \
+                 URL). {ready}"
+            )
+        };
         match self {
             NotReady::Conflicting => format!(
                 "slot {label} is not ready: {h} conflicts with {base}. Rebase onto {base}: `git fetch origin`, \
-                 `git rebase origin/{base}`, resolve every conflict, rerun your gate, `git push --force-with-lease`, give \
-                 the slot its new `head` (`merge_update`): overlord marks it ready once every check on it is green."
+                 `git rebase origin/{base}`, resolve every conflict, rerun your gate, then `git push --force-with-lease` \
+                 and {review_new}. {ready}"
             ),
             NotReady::Red(checks) => format!(
-                "slot {label} is not ready: CI is red on {h}: {}. Read the failed check's log, fix it, push, \
-                 `merge_update` the slot's `head`: overlord marks it ready once every check on the new head is green. A real \
-                 exception (a CI outage, a check this pull request cannot affect), once every check finished: \
+                "slot {label} is not ready: CI is red on {h}: {}. Read the failed check's log, fix it, push, then \
+                 {review_new}. {ready} A real exception (a CI outage, a check this pull request cannot affect), once \
+                 every check finished: \
                  `merge_update` with `ready` and `ci_override` naming why. It covers the checks red then and no other, \
                  is logged on the slot and shown to the main session and the orchestrator.",
                 described(checks)
             ),
             NotReady::Running(checks) => format!(
                 "slot {label} is not ready: CI is still running on {h}: {}. `subject_block` (`case: pr-checks-done`, \
-                 `target` the pull request's URL) and end your turn: overlord marks it ready once every check on it is \
-                 green. `ci_override` covers only checks that already failed.",
+                 `target` the pull request's URL) can wait on CI. If the owner review is missing, review the exact \
+                 pushed head and record it with `merge_review`. {ready} `ci_override` covers only checks that already failed.",
                 described(checks)
             ),
             NotReady::MissingRequired(names) => format!(
-                "slot {label} is not ready: the checks {base} requires never reported on {h}: {}. {start_ci}",
-                names.join(", ")
+                "slot {label} is not ready: the checks {base} requires never reported on {h}: {}. {}",
+                names.join(", "),
+                start_ci()
             ),
             NotReady::NoChecks => format!(
                 "slot {label} is not ready: no check ran on {h}, so nothing shows it builds, and the repository runs CI \
-                 on {base}. {start_ci} A real exception (a CI outage, a pull request no workflow runs on): `merge_update` \
-                 with `ready` and `ci_override` naming why; it is logged on the slot and shown to the main session and \
-                 the orchestrator."
+                 on {base}. {} A real exception (a CI outage, a pull request no workflow runs on): `merge_update` with \
+                 `ready` and `ci_override` naming why; it is logged on the slot and shown to the main session and the \
+                 orchestrator.",
+                start_ci()
             ),
             NotReady::MergeableUnknown => format!(
                 "slot {label} is not ready: GitHub still cannot say whether {h} merges into {base}. Overlord reads it \
-                 again each minute; if it stays so, rebase onto {base}."
+                 again each minute; if it stays so, rebase onto {base}, push, then {review_new}. {ready}"
             ),
         }
     }
@@ -432,6 +442,10 @@ mod tests {
             .unwrap()
             .refusal("#1", "main", "1111111111111111111111111111111111111111");
         assert!(text.contains("Rebase onto main"), "{text}");
+        assert!(
+            text.contains("review the exact pushed head") && text.contains("`merge_review`"),
+            "{text}"
+        );
     }
 
     #[test]

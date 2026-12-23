@@ -364,6 +364,8 @@ pub mod event_kind {
     pub const ATTACHED: &str = "attached";
     /// Its holder recorded a self-review of the attached head; the detail is `omp-review on abc1234, 2 findings`.
     pub const SELF_REVIEW: &str = "self-review";
+    /// The slot lost readiness and needs a clean owner verdict: detail identifies the head and reason.
+    pub const OWNER_REVIEW_REQUIRED: &str = "owner-review-required";
     /// The orchestrator called it.
     pub const CALLED: &str = "called";
     /// The user approved a call of its head under `merge.auto-merge: ask`; the detail is the head approved.

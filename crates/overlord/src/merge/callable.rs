@@ -32,8 +32,8 @@ use super::ecluse::{Lane, Lanes};
 use super::policy::{AutoMerge, auto_merge, auto_merge_for};
 use super::sequenced::Sequenced;
 use super::slots::{
-    Slot, SlotState, approved, deploy_effect, event, event_logged, minutes, plan, slot_of_no,
-    tell_orchestrator,
+    Slot, SlotState, approved, deploy_effect, event, event_kind::OWNER_REVIEW_REQUIRED,
+    event_logged, minutes, plan, slot_of_no, tell_orchestrator,
 };
 use crate::config::stored::{CALLABLE_NUDGE_SECONDS, CALLABLE_NUDGE_SETTING};
 use crate::lenses::questions::{Question, QuestionKind};
@@ -174,9 +174,9 @@ async fn tell_one(
     let lane = lanes.of(&s.db, exec, &s.github, key, &t).await?;
     let awaiting =
         auto_merge_for(&s.db(), key, &t.repo)? == AutoMerge::Ask && !approved(&s.db(), key, &t)?;
-    let asked = awaiting && event_logged(&s.db(), key, slot_no, ASKED, &t.head_sha)?;
+    let keep_ask = || Ok(awaiting && approval_already_asked(&s.db(), &t)?);
     let Some(read) = read.filter(|r| r.head == t.head_sha) else {
-        return Ok(asked);
+        return keep_ask();
     };
     // An écluse lane admits a head on its admission checks, not écluse's own check run, and a `ci_override` on this
     // head covers the red checks it names.
@@ -194,7 +194,7 @@ async fn tell_one(
     let green = match checks {
         PrChecks::Pass => "green",
         PrChecks::None => "no checks",
-        PrChecks::Pending | PrChecks::Fail => return Ok(asked),
+        PrChecks::Pending | PrChecks::Fail => return keep_ask(),
     };
     let why = format!("{green} on {}", short(&t.head_sha));
     if awaiting {
@@ -239,32 +239,51 @@ async fn tell_one(
 }
 
 /// `merge.auto-merge` asks for this callable slot (`ask`, or `deploys-ask` on a repository that deploys) and the user
-/// has not approved it: raise the main session's `go` question that asks them (once per head) and tell the
-/// orchestrator to wait for the approval. True while the question should stay open.
+/// has not approved it: raise the main session's `go` question and tell the orchestrator to wait. True while the
+/// question should stay open.
 async fn ask_user(s: &Swarm, slot: &Slot, why: &str, lane: &Lane, now: f64) -> Result<bool, Error> {
     let key = &slot.workspace;
-    if !event_logged(&s.db(), key, slot.slot_no, ASKED, &slot.head_sha)? {
-        let effect = deploy_effect(&s.db(), key, slot)?;
-        let main = crate::store::sessions::main_name(&s.db(), key)?;
-        let question = ask_question(slot, why, effect)?;
-        crate::lenses::store::set_question(&s.db(), key, &main, &question, None, now)?;
-        event(&s.db(), key, slot.slot_no, now, ASKED, &slot.head_sha)?;
-        let then = if lane.is_ecluse() {
-            "overlordd hands it to écluse once they approved it; nobody calls it"
-        } else {
-            "you are told once they approved it, then call it. Do not call it before"
-        };
-        let body = format!(
-            "slot {} ({}) is ready to call: {why}. {}: overlord asked the user (a question in the main session's \
-             chat naming its pull request, base {} and {effect}); {then}.",
-            slot.label(),
-            slot.name(),
-            auto_merge(&s.db(), key)?.asks_because(),
-            slot.base
-        );
+    let (keep, body) = {
+        let db = s.db();
+        db.atomically(|| -> Result<_, Error> {
+            // A review can demote this head while the pass reads GitHub. Do not log an ask after that reset.
+            let Some(current) = slot_of_no(&db, key, slot.slot_no)?
+                .filter(|t| t.state == SlotState::Ready && t.head_sha == slot.head_sha)
+            else {
+                return Ok((false, None));
+            };
+            let mode = auto_merge(&db, key)?;
+            if mode.for_repo(&db, key, &current.repo)? != AutoMerge::Ask || approved(&db, key, &current)? {
+                return Ok((false, None));
+            }
+            if approval_already_asked(&db, &current)? {
+                return Ok((true, None));
+            }
+            let effect = deploy_effect(&db, key, &current)?;
+            let main = crate::store::sessions::main_name(&db, key)?;
+            let question = ask_question(&current, why, effect)?;
+            crate::lenses::store::set_question(&db, key, &main, &question, None, now)?;
+            event(&db, key, current.slot_no, now, ASKED, &current.head_sha)?;
+            let then = if lane.is_ecluse() {
+                "overlordd hands it to écluse once they approved it; nobody calls it"
+            } else {
+                "you are told once they approved it, then call it. Do not call it before"
+            };
+            let body = format!(
+                "slot {} ({}) is ready to call: {why}. {}: overlord asked the user (a question in the main session's \
+                 chat naming its pull request, base {} and {effect}); {then}.",
+                current.label(),
+                current.name(),
+                mode.asks_because(),
+                current.base
+            );
+            Ok((true, Some(body)))
+        })?
+    };
+    if let Some(body) = body {
         tell(s, slot, &body, "ask").await;
     }
-    Ok(true)
+    Ok(keep)
 }
 
 /// The `go` question that asks the user whether the slot may be called: its pull request, base and deploy effect; a Go
@@ -309,6 +328,18 @@ async fn tell(s: &Swarm, slot: &Slot, body: &str, what: &str) -> bool {
             false
         }
     }
+}
+
+/// An earlier ask may have been withdrawn after an owner-review reset, even on the same head.
+fn approval_already_asked(db: &Db, slot: &Slot) -> Result<bool, Error> {
+    Ok(db.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM merge_event a
+                        WHERE a.workspace=?1 AND a.slot_no=?2 AND a.kind=?3 AND a.detail=?4
+                          AND a.id>COALESCE((SELECT MAX(r.id) FROM merge_event r
+                                              WHERE r.workspace=?1 AND r.slot_no=?2 AND r.kind=?5), 0))",
+        params![slot.workspace, slot.slot_no, ASKED, slot.head_sha, OWNER_REVIEW_REQUIRED],
+        |r| r.get(0),
+    )?)
 }
 
 /// The id of slot `slot_no`'s approval question: `merge-call-<slot>`.

@@ -658,7 +658,7 @@ impl Suite {
                 summary: "clean",
                 session: ANN,
             },
-            T0,
+            0.0,
         )
         .unwrap();
     }
@@ -975,6 +975,56 @@ fn an_order_reads_the_repo_default_branch_from_github_each_time() {
         &["--slug", "fix-two", "--repo", "widgets/api"],
     );
     assert_eq!(again.json()["base"], json!("trunk"));
+}
+
+#[test]
+fn a_new_review_reports_the_demoted_slot_and_guides_manual_re_ready_over_same_head_ci() {
+    let s = Suite::new();
+    s.pr(REPO, 10, "OPEN", "main", SHA);
+    let slot = s.order("fix-one", &[]).slot();
+    assert_eq!(s.attach(slot, 10).json()["state"], "preparing");
+    lock(&s.gh.views).get_mut(&format!("{STORED}#10")).unwrap()["statusCheckRollup"] = json!([
+        {"name": "pr / rust", "status": "COMPLETED", "conclusion": "FAILURE"},
+    ]);
+    assert_eq!(
+        s.update(slot, &["--ready", "--ci-override", "known CI outage"])
+            .json()["state"],
+        "ready"
+    );
+
+    let slot = slot.to_string();
+    let review = |findings| {
+        s.merge(
+            Some(ANN),
+            "review",
+            &[
+                "--slot",
+                &slot,
+                "--head",
+                SHA,
+                "--tool",
+                "omp-review",
+                "--findings",
+                findings,
+                "--summary",
+                "reviewed the attached head",
+            ],
+        )
+        .json()
+    };
+    let with_findings = review("1");
+    assert_eq!(with_findings["state"], "preparing");
+    assert_eq!(with_findings["self_review"]["findings"], 1);
+    assert!(with_findings["next_action"].is_null());
+
+    let clean = review("0");
+    assert_eq!(clean["state"], "preparing");
+    assert_eq!(clean["self_review"]["findings"], 0);
+    let guidance = clean["next_action"].as_str().unwrap();
+    assert!(
+        guidance.contains("manually") && guidance.contains("ci_override"),
+        "{guidance}"
+    );
 }
 
 #[test]

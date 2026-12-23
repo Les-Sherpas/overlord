@@ -8,8 +8,8 @@
 //!   `ready` on its own head. Whether a merge holds a carriage's changes is [`gh::holds_changes`]'s answer, never a bare
 //!   head-sha comparison: a train merged by squash or rebase rewrites the commit GitHub compares against, so its
 //!   carriages would read as left behind (the incident of train PR #322).
-//! - The train's call ended and its pull request closed unmerged: what it carried is `ready` again.
-//! - A train declared and never attached whose driver retired: ended, what it carried ready again (`end_abandoned`).
+//! - The train's call ended and its pull request closed unmerged: what it carried goes back on its own.
+//! - A train declared and never attached whose driver retired: ended, what it carried back on its own (`end_abandoned`).
 //! - The train still open: a carried pull request that gained commits is told once to the train's session and the
 //!   orchestrator, unless the train's head already holds them (then its row records the new head); one merged or
 //!   closed outside its train settles as any outside merge or close.
@@ -171,7 +171,7 @@ async fn close_carried(
 /// How many failed closes of one carried pull request are told to the orchestrator.
 const CLOSE_FAILURES_TOLD: i64 = 3;
 
-/// `m` stays open: its current head is not in the merged train. Its slot is `ready` again; both sides are told.
+/// `m` stays open: its current head is not in the merged train. Its slot returns on its own; both sides are told.
 async fn leave_behind(s: &Swarm, key: &str, train: &Slot, m: &Member, head: &str, now: f64) {
     let name = m.name();
     let train_name = m.train_name();
@@ -185,7 +185,8 @@ async fn leave_behind(s: &Swarm, key: &str, train: &Slot, m: &Member, head: &str
                 "left behind",
                 &format!(
                     "`{train_name}` merged without `{name}`'s head ({head}), so `{name}` stays open. Its slot is \
-                     ready again: keep working it; it merges on its own call."
+                     {state} on its own head; its own readiness gate applies.",
+                    state = back.state.as_str()
                 ),
             )
             .await;
@@ -428,7 +429,7 @@ async fn dissolve_closed(s: &Swarm, key: &str, train: &Slot, members: &[Member],
         train,
         "dissolved",
         &format!(
-            "slot {}'s pull request was closed unmerged: what it carried ({}) is ready again on its own heads.",
+            "slot {}'s pull request was closed unmerged: what it carried ({}) is back on its own heads.",
             train.label(),
             pr_list(&slots)
         ),
@@ -436,13 +437,14 @@ async fn dissolve_closed(s: &Swarm, key: &str, train: &Slot, members: &[Member],
     .await;
     for m in members {
         let back = slot_of_no(&s.db(), key, m.slot_no).ok().flatten();
-        if let Some(back) = back.filter(|slot| slot.state == SlotState::Ready) {
+        if let Some(back) = back.filter(|slot| slot.state.is_live()) {
             let body = format!(
-                "slot {} (`{}`) was carried by slot {}, which closed unmerged: your slot is ready again on its own \
-                 head and merges on its own call.",
+                "slot {} (`{}`) was carried by slot {}, which closed unmerged: your slot is {} on its own head; \
+                 its own readiness gate applies.",
                 back.label(),
                 back.name(),
-                train.label()
+                train.label(),
+                back.state.as_str()
             );
             told_worker(s, &back, "dissolved", &body).await;
         }
@@ -450,7 +452,7 @@ async fn dissolve_closed(s: &Swarm, key: &str, train: &Slot, members: &[Member],
 }
 
 /// A train declared and never attached whose driver's session retired (its task closed): nothing will finish it, so
-/// overlord ends it, what it carried is ready again on its own head, and the orchestrator and each carried session are
+/// overlord ends it, what it carried returns to its own head, and the orchestrator and each carried session are
 /// told. A driver only gone for now (a crash being restarted) keeps its train: the panel flags it stale.
 async fn end_abandoned(s: &Swarm, key: &str, now: f64) {
     let trains = match open_trains_of(&s.db(), key) {
@@ -496,8 +498,8 @@ async fn end_abandoned(s: &Swarm, key: &str, now: f64) {
             &named,
             "abandoned",
             &format!(
-                "The merge train `{}` declared by {} was ended: {note}. What it carried ({carried}) is ready again on \
-                 its own heads.",
+                "The merge train `{}` declared by {} was ended: {note}. What it carried ({carried}) is back on its \
+                 own heads.",
                 ended.name(),
                 ended.driver,
             ),
@@ -505,11 +507,12 @@ async fn end_abandoned(s: &Swarm, key: &str, now: f64) {
         .await;
         for slot in &back {
             let body = format!(
-                "slot {} (`{}`) was carried by the merge train `{}`, which overlord ended: {note}. Your slot is ready \
-                 again on its own head and merges on its own call.",
+                "slot {} (`{}`) was carried by the merge train `{}`, which overlord ended: {note}. Your slot is {} \
+                 on its own head; its own readiness gate applies.",
                 slot.label(),
                 slot.name(),
-                ended.name()
+                ended.name(),
+                slot.state.as_str()
             );
             told_worker(s, slot, "abandoned", &body).await;
         }

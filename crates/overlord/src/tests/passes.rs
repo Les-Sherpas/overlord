@@ -3731,10 +3731,43 @@ async fn a_check_red_on_a_live_slots_head_tells_the_orchestrator_once_per_head_a
         [
             "[fix] task link: alice-dev/minutier#5 check red: rust",
             "[fix] task link: alice-dev/minutier#5 check red: web",
+            "[fix] merge slot: #1 alice-dev/minutier#5",
             "[fix] task link: alice-dev/minutier#5 check red: rust",
         ],
         "its holder hears each (head, check) once too"
     );
+}
+
+#[tokio::test]
+async fn a_push_to_a_ready_slot_wakes_its_owner_and_still_notifies_the_orchestrator() {
+    let fx = Fx::new();
+    merge_slot(&fx, "ready");
+    orchestrator(&fx);
+    fx.exec.on("gh auth token", Ran::ok("token"));
+    fx.exec.on(
+        "gh pr view",
+        open_with_checks(HEAD_B, &[("pr / rust", "SUCCESS")]),
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    pass.run(&fx.swarm).await.unwrap();
+    pass.run(&fx.swarm).await.unwrap();
+
+    let slot = merge_slot_now(&fx);
+    assert_eq!(
+        (slot.state, slot.head_sha.as_str()),
+        (SlotState::Preparing, HEAD_B)
+    );
+    let sent = fx.told.sent();
+    for recipient in ["Ann", "Orch"] {
+        let notices: Vec<_> = sent
+            .iter()
+            .filter(|notice| notice.0 == recipient && body(notice).contains("head moved"))
+            .collect();
+        assert_eq!(notices.len(), 1, "{sent:?}");
+        let text = body(notices[0]);
+        assert!(text.contains("from aaaaaaa to bbbbbbb"), "{text}");
+        assert!(text.contains("`merge_review`"), "{text}");
+    }
 }
 
 #[tokio::test]
@@ -4009,7 +4042,7 @@ async fn a_retried_close_checks_the_head_again_and_a_closed_pull_request_the_tra
     on_pr(&fx, 5, "OPEN", HEAD_C, None);
     fx.exec.on("gh pr close", Ran::ok(""));
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
-    assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Ready);
+    assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Preparing);
     assert_eq!(
         fx.exec.calls("gh pr close 5 ").len(),
         1,
@@ -4045,12 +4078,15 @@ async fn a_carried_pull_request_with_new_commits_is_told_once_and_left_open_when
             && text.contains("ccccccc")),
         "{sent:?}"
     );
-    // The train merges without #5's new commits: #5 stays open, ready again; #6 is closed with the train.
+    // The train merges without #5's new commits: #5 stays open and needs review; #6 is closed with the train.
     on_pr(&fx, 30, "MERGED", HEAD_A, Some("m30"));
     fx.exec.on("gh pr close", Ran::ok(""));
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
     let five = slot_with_pr(&fx, 5);
-    assert_eq!(five.state, SlotState::Ready);
+    assert_eq!(
+        (five.state, five.head_sha.as_str()),
+        (SlotState::Preparing, HEAD_C)
+    );
     none(&fx.exec.calls("gh pr close 5 "));
     assert_eq!(slot_with_pr(&fx, 6).state, SlotState::Merged);
     assert!(
@@ -4177,14 +4213,14 @@ async fn a_train_whose_call_ended_and_whose_pull_request_then_merged_or_closed_s
 async fn a_train_closed_unmerged_returns_its_pull_requests_to_the_queue_and_tells_their_sessions() {
     let fx = Fx::new();
     train_of_two(&fx, "ready");
+    fx.sql("UPDATE merge_slot SET state='preparing' WHERE pr=6");
     on_pr(&fx, 30, "CLOSED", HEAD_A, None);
     on_pr(&fx, 5, "OPEN", HEAD_A, None);
     on_pr(&fx, 6, "OPEN", HEAD_B, None);
     SlotsPass::new(fx.exec()).run(&fx.swarm).await.unwrap();
     assert_eq!(slot_with_pr(&fx, 30).state, SlotState::Cancelled);
-    for pr in [5, 6] {
-        assert_eq!(slot_with_pr(&fx, pr).state, SlotState::Ready, "#{pr}");
-    }
+    assert_eq!(slot_with_pr(&fx, 5).state, SlotState::Ready);
+    assert_eq!(slot_with_pr(&fx, 6).state, SlotState::Preparing);
     none(&crate::merge::train::active_members(&fx.db(), KEY).unwrap());
     let sent = fx.told.sent();
     assert!(
@@ -4194,7 +4230,12 @@ async fn a_train_closed_unmerged_returns_its_pull_requests_to_the_queue_and_tell
     );
     assert!(
         sent.iter()
-            .any(|(to, text)| to == "Bob" && text.contains("ready again on its own head")),
+            .any(|(to, text)| to == "Bob" && text.contains("head in `ready`")),
+        "{sent:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|(to, text)| to == "Ann" && text.contains("head in `preparing`")),
         "{sent:?}"
     );
     none(&fx.exec.calls("gh pr close"));

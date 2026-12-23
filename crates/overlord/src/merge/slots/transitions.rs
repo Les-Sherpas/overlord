@@ -246,7 +246,7 @@ pub(crate) fn set_head(
 
 /// A new commit on slot `s`'s pull request: the slot is `preparing` again on `head`, its note dropped; the new head
 /// needs its own self-review.
-fn move_head(db: &Db, key: &str, s: &Slot, head: &str, now: f64) -> Result<(), Error> {
+pub(crate) fn move_head(db: &Db, key: &str, s: &Slot, head: &str, now: f64) -> Result<(), Error> {
     db.conn().execute(
         "UPDATE merge_slot SET head_sha=?1, state=?5, note=NULL, phase_ts=?2, \
          updated_ts=?2 WHERE workspace=?3 AND slot_no=?4",

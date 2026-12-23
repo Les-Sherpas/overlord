@@ -152,7 +152,7 @@ pub async fn tell_moved_holders(
 }
 
 /// Tell each merge train a main session's rename ended ([`crate::merge::train::end_trains_shadowed_in`]) to the session of
-/// every slot it carried, ready again on its own head, and to the orchestrator.
+/// every slot it carried, now back on its own head, and to the orchestrator.
 pub async fn tell_trains_ended_by_rename(
     db: &std::sync::Mutex<Db>,
     notify: &dyn Notify,
@@ -164,13 +164,14 @@ pub async fn tell_trains_ended_by_rename(
         for s in carried {
             let body = format!(
                 "Slot {} (`{}`) was carried by the merge train `{}`, which ended: {} became the main session {main}, \
-                 who already declares a train on {} {}.\n\nIt is ready again on its own head and merges on its own call.",
+                 who already declares a train on {} {}.\n\nIt is {} on its own head; its own readiness gate applies.",
                 s.label(),
                 s.name(),
                 train.name(),
                 train.driver,
                 train.repo,
                 train.base,
+                s.state.as_str(),
             );
             if let Err(e) = tell_worker(db, notify, s, None, &body).await {
                 tracing::info!(

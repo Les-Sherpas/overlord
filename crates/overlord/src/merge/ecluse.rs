@@ -389,7 +389,8 @@ pub async fn label(
     let detail = format!("{head} {label}");
     {
         let db = s.db();
-        if label_on(&db, key, slot.slot_no, &detail)?
+        if !still_ready(&db, slot)?
+            || label_on(&db, key, slot.slot_no, &detail)?
             || event_logged(&db, key, slot.slot_no, REFUSED, head)?
         {
             return Ok(());
@@ -425,6 +426,10 @@ pub async fn label(
         Ok(auth) => auth,
         Err(why) => return refuse(s, slot, &why, now).await,
     };
+    // A review can send the slot back while the GitHub reads are in flight.
+    if !still_ready(&s.db(), slot)? {
+        return Ok(());
+    }
     add_label(exec, &auth, &slot.repo, pr, label).await?;
     event(&s.db(), key, slot.slot_no, now, LABELLED, &detail)?;
     tracing::info!(
@@ -579,15 +584,31 @@ async fn unready(s: &Swarm, slot: &Slot, problem: &NotReady, now: f64) -> Result
     Ok(())
 }
 
+fn still_ready(db: &Db, slot: &Slot) -> Result<bool, Error> {
+    Ok(
+        slot_of_no(db, &slot.workspace, slot.slot_no)?.is_some_and(|current| {
+            current.state == SlotState::Ready
+                && current.head_sha == slot.head_sha
+                && current.hold.is_none()
+        }),
+    )
+}
+
 async fn refuse(s: &Swarm, slot: &Slot, why: &str, now: f64) -> Result<(), Error> {
-    event(
-        &s.db(),
-        &slot.workspace,
-        slot.slot_no,
-        now,
-        REFUSED,
-        &slot.head_sha,
-    )?;
+    {
+        let db = s.db();
+        if !still_ready(&db, slot)? {
+            return Ok(());
+        }
+        event(
+            &db,
+            &slot.workspace,
+            slot.slot_no,
+            now,
+            REFUSED,
+            &slot.head_sha,
+        )?;
+    }
     let body = format!(
         "slot {} ({}) is callable but écluse lands {} and it was not {DONE}: {why}. Nothing is retried on this head.",
         slot.label(),

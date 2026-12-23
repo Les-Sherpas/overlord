@@ -152,6 +152,47 @@ fn a_dropped_slot_is_ready_again_on_its_own_head_and_goes_back_on_by_the_train_s
 }
 
 #[test]
+fn dropping_a_preparing_member_reports_its_actual_state_to_its_owner_and_the_orchestrator() {
+    let s = Suite::new();
+    s.pr(REPO, 10, "OPEN", "main", SHA);
+    let member = s.order("fix-one", &[]).slot();
+    assert_eq!(s.attach(member, 10).json()["state"], "preparing");
+    s.ready("fix-two", 11, HEAD2, &[]);
+    s.pr_body(REPO, 20, "OPEN", "main", HEAD20, "Carries #10, #11\n");
+    let train = s.order("fix-two", &[]).slot();
+    assert_eq!(s.attach(train, 20).json()["carries"], json!([10, 11]));
+
+    let dropped = s.train(
+        Some(ANN),
+        "drop",
+        &[
+            "--slot",
+            &train.to_string(),
+            "--carried",
+            &member.to_string(),
+            "--note",
+            "this car needs more work",
+        ],
+    );
+    assert_eq!(dropped.json()["state"], "preparing");
+    for (recipient, phrase) in [
+        (ANN, "was dropped from the merge train"),
+        (ORCH, "dropped slot #1 from the train"),
+    ] {
+        let messages = s.told_to(recipient);
+        let notice = messages
+            .iter()
+            .find(|notice| notice.contains(phrase))
+            .unwrap();
+        assert!(
+            notice.contains("It is preparing on its own head"),
+            "{notice}"
+        );
+        assert!(!notice.contains("ready again"), "{notice}");
+    }
+}
+
+#[test]
 fn a_train_is_changed_only_while_github_shows_it_open_and_carries_only_open_pull_requests() {
     let s = Suite::new();
     assert_eq!(s.train_of_three().code, 0);

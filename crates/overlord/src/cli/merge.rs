@@ -514,7 +514,8 @@ async fn update(mut ctx: Ctx) -> Result<Output, Error> {
         if let Some(pass) = &pass {
             if pass.head != head {
                 return Err(Error::refused(format!(
-                    "slot {}: GitHub's checks are on {}, not {}; refresh the slot's head and try again",
+                    "slot {}: GitHub's checks are on {}, not {}; refresh the slot's head, review the exact pushed \
+                     head, and record it with `merge_review` before trying again",
                     slot.label(),
                     short(&pass.head),
                     short(head)
@@ -626,8 +627,9 @@ async fn review(mut ctx: Ctx) -> Result<Output, Error> {
     let github = DaemonGithub::shared(&ctx.env);
     let attached = slot.pr.map(|pr| (slot.repo.clone(), pr));
     let head = full_head(&k.db, &ctx.exec, &github, &k.key, attached, &given).await?;
+    let db = k.db();
     record_self_review(
-        &k.db(),
+        &db,
         &k.key,
         &slot,
         &NewSelfReview {
@@ -639,7 +641,22 @@ async fn review(mut ctx: Ctx) -> Result<Output, Error> {
         },
         ctx.now,
     )?;
-    let out = slot_json(&k.db(), &slot, ctx.now)?;
+    let slot = live_slot(&db, &k.key, slot_no)?;
+    let mut out = slot_json(&db, &slot, ctx.now)?;
+    if findings == 0
+        && slot.state == SlotState::Preparing
+        && slot.hold.is_none()
+        && crate::merge::ci::slot_ci(&db, &k.key, slot_no)?
+            .is_some_and(|ci| ci.override_head.as_deref() == Some(slot.head_sha.as_str()))
+        && let Some(fields) = out.as_object_mut()
+    {
+        fields.insert(
+            "next_action".to_owned(),
+            "If this head still needs a CI exception, mark the slot ready manually with `merge_update` \
+             (`ready: true`, `ci_override` naming why). Overlord does not automatically reapply the previous override."
+                .into(),
+        );
+    }
     Ok(Output::Json(out))
 }
 
@@ -1569,11 +1586,11 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
             Ok((train, own, back, orchestrator_name(&db, &k.key)?))
         })?
     };
+    let returned = train_return_state(&back);
     let body = format!(
-        "slot {} (`{}`) was dropped from the merge train `{}` by {caller}: {note}\n\nIt is ready again on its own \
-         head. Fix what the train found and push, then run `/review` or `ocr delegate` on the exact pushed head \
-         and record it with `merge_review`. Overlord marks it ready again once the review, CI, and other gates pass; \
-         `merge_status` says where it stands.",
+        "slot {} (`{}`) was dropped from the merge train `{}` by {caller}: {note}\n\n{returned} \
+         If you push a fix, review the exact pushed head with `/review` or `ocr delegate` and record it with \
+         `merge_review`. `merge_status` says where the slot stands.",
         back.label(),
         back.name(),
         train.name()
@@ -1603,7 +1620,7 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
     }
     if orchestrator.as_deref() != Some(caller.as_str()) {
         let body = format!(
-            "{caller} dropped slot {} from the train `{}`: {note}\n\nIt is ready again; the train goes on without it.",
+            "{caller} dropped slot {} from the train `{}`: {note}\n\n{returned} The train goes on without it.",
             back.label(),
             train.name()
         );
@@ -1614,6 +1631,18 @@ async fn train_drop(mut ctx: Ctx) -> Result<Output, Error> {
     }
     let out = slot_json(&k.db(), &back, ctx.now)?;
     Ok(Output::Json(out))
+}
+
+fn train_return_state(slot: &Slot) -> String {
+    match slot.state {
+        SlotState::Ready => "It is ready again on its own head.".to_owned(),
+        SlotState::Preparing => {
+            "It is preparing on its own head. It needs a clean owner review on that head and \
+                                 must pass the ready gate before it can land."
+                .to_owned()
+        }
+        state => format!("It is back on its own in `{}`.", state.as_str()),
+    }
 }
 
 /// `--slots`: each value is one slot number.
@@ -1749,11 +1778,11 @@ async fn train_end(mut ctx: Ctx) -> Result<Output, Error> {
     };
     for s in &back {
         let body = format!(
-            "slot {} (`{}`) was carried by the merge train `{}`, which {caller} ended: {note}\n\nIt is ready again on \
-             its own head and merges on its own call.",
+            "slot {} (`{}`) was carried by the merge train `{}`, which {caller} ended: {note}\n\n{}",
             s.label(),
             s.name(),
-            ended.name()
+            ended.name(),
+            train_return_state(s)
         );
         best_effort(
             "merge train end: carried session",
@@ -1761,15 +1790,17 @@ async fn train_end(mut ctx: Ctx) -> Result<Output, Error> {
         );
     }
     let body = format!(
-        "{caller} ended the merge train `{}`: {note}\n\n{} is ready again on its own head.",
+        "{caller} ended the merge train `{}`: {note}\n\n{}",
         ended.name(),
         if back.is_empty() {
-            "nothing it carried".to_owned()
+            "It carried no slots.".to_owned()
         } else {
-            format!(
-                "what it carried ({})",
-                back.iter().map(Slot::label).collect::<Vec<_>>().join(", ")
-            )
+            let states = back
+                .iter()
+                .map(|slot| format!("{} `{}`", slot.label(), slot.state.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("Its slots return to the queue: {states}.")
         }
     );
     best_effort(

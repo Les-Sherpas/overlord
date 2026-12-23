@@ -436,7 +436,7 @@ fn renaming_the_main_session_to_a_driver_on_the_same_base_ends_its_old_train_and
     assert!(
         holder.iter().any(|t| t.ends_with(&format!(
             "was carried by the merge train `{STORED} (assembling)`, which ended: {MAIN} became the main session {ANN}, \
-             who already declares a train on {STORED} main.\n\nIt is ready again on its own head and merges on its own call."
+             who already declares a train on {STORED} main.\n\nIt is ordered on its own head; its own readiness gate applies."
 
         ))),
         "{holder:?}"

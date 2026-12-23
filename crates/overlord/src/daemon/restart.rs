@@ -9,6 +9,7 @@ use overlord_db::Db;
 use rusqlite::params;
 
 use crate::jobs::queue::{Released, release_claims};
+use crate::merge::slots::event_kind::OWNER_REVIEW_REQUIRED;
 
 /// Reconcile the retired review writer on the existing schema, before old deliveries, crons or slots can run.
 pub(crate) fn retire_daemon_reviews(db: &Db, now: f64) -> Result<(), Error> {
@@ -33,9 +34,10 @@ pub(crate) fn retire_daemon_reviews(db: &Db, now: f64) -> Result<(), Error> {
             [now],
         )?;
 
-        // Match the owner gate's exact-head predicate and tie break. A head advanced by a call's own
-        // land inherits that call's authority, and écluse's ready renumber inherits its readiness.
-        // An owner verdict on the current head takes precedence over either kind of inheritance.
+        // Match the owner gate's exact-head predicate and tie break. A land or renumber can advance a
+        // head without a new ready transition. Preserve that existing authority only when the last
+        // readiness event is still the anchor, no ordinary push broke continuity, and the attached
+        // head is the authorized result. An owner verdict on that result takes precedence.
         let mut ask = conn.prepare(
             "SELECT s.workspace, s.slot_no, s.state, s.head_sha, s.note
                FROM merge_slot s
@@ -46,28 +48,30 @@ pub(crate) fn retire_daemon_reviews(db: &Db, now: f64) -> Result<(), Error> {
                      AND r.session <> 'overlord'
                      AND (r.sha=s.head_sha OR r.sha=(
                        SELECT anchor.detail FROM merge_event anchor
-                        WHERE anchor.workspace=s.workspace AND anchor.slot_no=s.slot_no
-                          AND ((s.state='called' AND anchor.kind='called' AND anchor.ts=s.called_ts)
-                            OR (s.state='ready' AND anchor.kind='ready'))
+                        WHERE anchor.id=(
+                          SELECT MAX(e.id) FROM merge_event e
+                           WHERE e.workspace=s.workspace AND e.slot_no=s.slot_no
+                             AND e.kind IN ('ready','attached','head-moved','ci-red',?1)
+                        )
+                          AND anchor.kind='ready'
                           AND EXISTS (
                             SELECT 1 FROM merge_event adopted
                              WHERE adopted.workspace=s.workspace AND adopted.slot_no=s.slot_no
-                               AND adopted.id>anchor.id AND adopted.ts>=anchor.ts
-                               AND adopted.detail=s.head_sha
+                               AND adopted.id>anchor.id AND adopted.detail=s.head_sha
                                AND (adopted.kind='land-renumbered'
-                                 OR (s.state='called' AND adopted.kind='land-adopted'))
-                          )
-                          AND NOT EXISTS (
-                            SELECT 1 FROM merge_event later
-                             WHERE later.workspace=s.workspace AND later.slot_no=s.slot_no
-                               AND later.kind=anchor.kind AND later.id>anchor.id
+                                 OR (adopted.kind='land-adopted' AND (s.state='called' OR EXISTS (
+                                   SELECT 1 FROM merge_event blocked
+                                    WHERE blocked.workspace=s.workspace AND blocked.slot_no=s.slot_no
+                                      AND blocked.id>adopted.id AND blocked.detail=s.head_sha
+                                      AND blocked.kind='land-blocked'
+                                 ))))
                           )
                      ))
                    ORDER BY (r.sha=s.head_sha) DESC, r.ts DESC, r.id DESC LIMIT 1
                 ), -1) <> 0",
         )?;
         let slots = ask
-            .query_map([], |r| {
+            .query_map([OWNER_REVIEW_REQUIRED], |r| {
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, i64>(1)?,
@@ -85,7 +89,7 @@ pub(crate) fn retire_daemon_reviews(db: &Db, now: f64) -> Result<(), Error> {
         )?;
         let mut audit = conn.prepare(
             "INSERT INTO merge_event (workspace, slot_no, ts, kind, detail)
-             VALUES (?1, ?2, ?3, 'owner-review-required', ?4)",
+             VALUES (?1, ?2, ?3, ?4, ?5)",
         )?;
         for (workspace, slot_no, state, head, note) in &slots {
             let mut reason = format!("{head} {state} → preparing: daemon PR reviews retired");
@@ -94,7 +98,7 @@ pub(crate) fn retire_daemon_reviews(db: &Db, now: f64) -> Result<(), Error> {
                 reason.push_str(note);
             }
             demote.execute(params![now, workspace, slot_no])?;
-            audit.execute(params![workspace, slot_no, now, reason])?;
+            audit.execute(params![workspace, slot_no, now, OWNER_REVIEW_REQUIRED, reason])?;
         }
         Ok((archived, slots.len()))
     })?;
@@ -326,7 +330,8 @@ mod tests {
         db.conn()
             .execute_batch(
                 "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES ('/w', 0, 0);
-                 WITH tickets(slug) AS (VALUES ('a'), ('b'), ('c'), ('d'), ('e'), ('f'), ('g'), ('h'), ('i'))
+                 WITH tickets(slug) AS (VALUES ('a'), ('b'), ('c'), ('d'), ('e'), ('f'), ('g'), ('h'), ('i'),
+                                              ('j'), ('k'), ('l'))
                  INSERT INTO subjects (workspace, slug, title, created_ts)
                    SELECT '/w', slug, slug, 0 FROM tickets;
                  INSERT INTO merge_slot (workspace, slot_no, repo, base, slug, session, pr, head_sha,
@@ -339,7 +344,10 @@ mod tests {
                         ('/w', 6, 'Acme/A', 'main', 'f', 'Ann', 6, 'f', 'called', 0, 3, 1, 100),
                         ('/w', 7, 'Acme/A', 'main', 'g', 'Ann', 7, 'g', 'called', 0, 3, 2, 100),
                         ('/w', 8, 'Acme/A', 'main', 'h', 'Ann', 8, 'h', 'ready', 0, 3, NULL, NULL),
-                        ('/w', 9, 'Acme/A', 'main', 'i', 'Ann', 9, 'i', 'merged', 0, 3, NULL, NULL);
+                        ('/w', 9, 'Acme/A', 'main', 'i', 'Ann', 9, 'i', 'merged', 0, 3, NULL, NULL),
+                        ('/w', 10, 'Acme/A', 'main', 'j', 'Ann', 10, 'j', 'ready', 0, 3, NULL, NULL),
+                        ('/w', 11, 'Acme/A', 'main', 'k', 'Ann', 11, 'k', 'called', 0, 4, 4, 100),
+                        ('/w', 12, 'Acme/A', 'main', 'l', 'Ann', 12, 'l', 'called', 0, 3, 1, 100);
                  INSERT INTO merge_self_reviews (workspace, repo, pr, sha, tool, findings, summary, session, ts)
                  VALUES ('/w', 'acme/a', 1, 'a', 'omp-review', 0, 'old daemon verdict', 'overlord', 1),
                         ('/w', 'acme/a', 2, 'old-b', 'omp-review', 0, 'different head', 'Ann', 1),
@@ -351,20 +359,39 @@ mod tests {
                         ('/w', 'acme/a', 5, 'e', 'omp-review', 0, 'clean exact head', 'Ann', 1),
                         ('/w', 'acme/a', 6, 'call-f', 'ocr', 0, 'review before the land', 'Ann', 1),
                         ('/w', 'acme/a', 7, 'call-g', 'ocr', 0, 'prior call', 'Ann', 1),
-                        ('/w', 'acme/a', 8, 'ready-h', 'ocr', 0, 'review before renumber', 'Ann', 1);
+                        ('/w', 'acme/a', 8, 'ready-h', 'ocr', 0, 'review before renumber', 'Ann', 1),
+                        ('/w', 'acme/a', 10, 'ready-j', 'ocr', 0, 'review before blocked land', 'Ann', 1),
+                        ('/w', 'acme/a', 11, 'ready-k', 'ocr', 0, 'review before recalled land', 'Ann', 1),
+                        ('/w', 'acme/a', 12, 'ready-l', 'omp-review', 0, 'daemon reviewed original head', 'overlord', 1);
                  UPDATE merge_slot SET hold_reason='wait for release',
                         ci_override_head='a', ci_override_checks='[\"check\"]', note='old land note' WHERE slot_no=1;
                  INSERT INTO merge_event (workspace, slot_no, ts, kind, detail) VALUES
                    ('/w', 1, 1, 'called', 'a'),
                    ('/w', 2, 1, 'approved', 'b'),
                    ('/w', 2, 1, 'ecluse-labelled', 'b queue'),
+                   ('/w', 6, 0, 'ready', 'call-f'),
                    ('/w', 6, 1, 'called', 'call-f'),
                    ('/w', 6, 3, 'land-adopted', 'f'),
+                   ('/w', 7, 0, 'ready', 'call-g'),
                    ('/w', 7, 0, 'called', 'call-g'),
                    ('/w', 7, 1, 'land-adopted', 'g'),
-                   ('/w', 7, 2, 'called', 'call-g'),
+                   ('/w', 7, 2, 'head-moved', 'g'),
+                   ('/w', 7, 2, 'ready', 'g'),
+                   ('/w', 7, 2, 'called', 'g'),
                    ('/w', 8, 1, 'ready', 'ready-h'),
-                   ('/w', 8, 3, 'land-renumbered', 'h');",
+                   ('/w', 8, 3, 'land-renumbered', 'h'),
+                   ('/w', 10, 0, 'ready', 'ready-j'),
+                   ('/w', 10, 1, 'called', 'ready-j'),
+                   ('/w', 10, 2, 'land-adopted', 'j'),
+                   ('/w', 10, 3, 'land-blocked', 'j'),
+                   ('/w', 11, 0, 'ready', 'ready-k'),
+                   ('/w', 11, 1, 'called', 'ready-k'),
+                   ('/w', 11, 2, 'land-adopted', 'k'),
+                   ('/w', 11, 3, 'land-blocked', 'k'),
+                   ('/w', 11, 4, 'called', 'k'),
+                   ('/w', 12, 0, 'ready', 'ready-l'),
+                   ('/w', 12, 1, 'called', 'ready-l'),
+                   ('/w', 12, 3, 'land-adopted', 'l');",
             )
             .unwrap();
 
@@ -386,6 +413,9 @@ mod tests {
                 "7:preparing:-",
                 "8:ready:-",
                 "9:merged:-",
+                "10:ready:-",
+                "11:called:100",
+                "12:preparing:-",
             ]
         );
         assert_eq!(
@@ -405,7 +435,7 @@ mod tests {
         );
         assert_eq!(
             records(&db, "SELECT CAST(COUNT(*) AS TEXT) FROM merge_self_reviews"),
-            ["11"]
+            ["14"]
         );
         assert_eq!(
             records(

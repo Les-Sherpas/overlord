@@ -596,6 +596,16 @@ fn read_recorded(db: &Db, key: &str, slot: &Slot, pr: i64, now: f64) -> Result<R
     })
 }
 
+fn still_called(db: &Db, slot: &Slot) -> Result<bool, Error> {
+    Ok(
+        slot_of_no(db, &slot.workspace, slot.slot_no)?.is_some_and(|current| {
+            current.state == SlotState::Called
+                && current.head_sha == slot.head_sha
+                && current.called_ts == slot.called_ts
+        }),
+    )
+}
+
 async fn land(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -667,7 +677,13 @@ async fn land(
             read_required_checks(exec, &auth, &t.repo, &view.base, checkless).await?;
         (missing_required(&required, &own, &ignored), no_ci)
     };
-    let recorded = read_recorded(&s.db(), key, &t, pr, now)?;
+    let recorded = {
+        let db = s.db();
+        if !still_called(&db, &t)? {
+            return Ok(());
+        }
+        read_recorded(&db, key, &t, pr, now)?
+    };
     let step = decide(&LandFacts {
         view: &view,
         ci: &ci,
@@ -729,15 +745,19 @@ async fn update(
                 slot.base
             );
             db.tx(|_| -> Result<(), Error> {
-                change_called(
-                    &db,
-                    slot,
-                    CalledChange::Updated {
-                        expires,
-                        note: &note,
-                    },
-                    now,
-                )?;
+                if !still_called(&db, slot)?
+                    || !change_called(
+                        &db,
+                        slot,
+                        CalledChange::Updated {
+                            expires,
+                            note: &note,
+                        },
+                        now,
+                    )?
+                {
+                    return Ok(());
+                }
                 event(
                     &db,
                     &slot.workspace,
@@ -823,6 +843,10 @@ async fn merge(
     } else {
         auth
     };
+    // The mass-deletion, repository and auth reads can outlive the call.
+    if !still_called(&s.db(), slot)? {
+        return Ok(());
+    }
     let merged_as = auth.who().to_owned();
     let (reader, repo, head) = (Arc::clone(exec), slot.repo.clone(), slot.head_sha.clone());
     let asked = tokio::task::spawn_blocking(move || {

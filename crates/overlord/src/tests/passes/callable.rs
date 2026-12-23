@@ -337,6 +337,30 @@ async fn under_ask_a_callable_slot_raises_a_go_question_once_and_is_told_to_call
 }
 
 #[tokio::test]
+async fn owner_review_cutover_reasks_a_withdrawn_approval_on_the_same_head() {
+    use super::auto_ready::{open_for_gate, self_reviewed};
+
+    let fx = Fx::new();
+    set_auto_merge(&fx, "ask");
+    merge_slot(&fx, "ready");
+    orchestrator(&fx);
+    open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
+    round(&fx, T0 + 1.0).await;
+    assert_eq!(approval_questions(&fx).len(), 1);
+
+    crate::daemon::restart::retire_daemon_reviews(&fx.db(), T0 + 2.0).unwrap();
+    round(&fx, T0 + 3.0).await;
+    assert_eq!(approval_questions(&fx), Vec::<Question>::new());
+    assert_eq!(merge_slot_now(&fx).state, SlotState::Preparing);
+
+    self_reviewed(&fx, HEAD_A, 0, T0 + 4.0);
+    round(&fx, T0 + 5.0).await;
+    assert_eq!(approval_questions(&fx).len(), 1);
+    round(&fx, T0 + 6.0).await;
+    assert_eq!(approval_questions(&fx).len(), 1);
+}
+
+#[tokio::test]
 async fn under_ask_the_question_is_withdrawn_once_the_slot_no_longer_waits_for_it() {
     let fx = Fx::new();
     set_auto_merge(&fx, "ask");
