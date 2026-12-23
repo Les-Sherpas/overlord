@@ -25,7 +25,7 @@ type Step = {
 async function releaseWorkflow() {
   return Bun.YAML.parse(await readFile(join(ROOT, ".github/workflows/release.yml"), "utf8")) as {
     concurrency: { group: string; queue: string };
-    jobs: Partial<Record<string, { steps: Step[] }>>;
+    jobs: Partial<Record<string, { if?: string; needs?: string | string[]; steps: Step[] }>>;
   };
 }
 
@@ -351,6 +351,61 @@ it("accepts only the exact published, attested amd64 package for a historical re
   expect(exact.exitCode).toBe(0);
 });
 
+it("gates APT on both image jobs without blocking retry attachments or creating a cycle", async () => {
+  const { jobs } = await releaseWorkflow();
+  const remaining = new Set(Object.keys(jobs));
+  while (remaining.size > 0) {
+    const ready = [...remaining].filter((job) =>
+      [jobs[job]?.needs ?? []].flat().every((need) => !remaining.has(need)),
+    );
+    expect(ready.length).toBeGreaterThan(0);
+    for (const job of ready) {
+      remaining.delete(job);
+    }
+  }
+
+  function requiresSuccess(job: string, need: string) {
+    expect(jobs[job]?.needs).toContain(need);
+    expect(jobs[job]?.if).toContain(`needs.${need}.result == 'success'`);
+  }
+  requiresSuccess("apt", "publish");
+  requiresSuccess("publish", "deb");
+  for (const imageJob of ["servers", "server-arm64"]) {
+    requiresSuccess("apt", imageJob);
+    expect(jobs["publish"]?.needs).not.toContain(imageJob);
+  }
+});
+
+it.each([
+  ["servers", "amd64"],
+  ["server-arm64", "arm64"],
+] as const)(
+  "requires a freshly built deb on a %s dry run of a historical tag",
+  async (job, arch) => {
+    dir = await mkdtemp(join(tmpdir(), "release-image-dry-"));
+    const bin = join(dir, "bin");
+    await installShims(bin, { dpkg: `[ "$*" = --print-architecture ] && echo ${arch}` });
+    await mkdir(join(dir, "scripts/ci"), { recursive: true });
+    await writeFile(join(dir, "scripts/ci/linux-server-image.sh"), 'echo "historical script ran"');
+    const env = {
+      CI_COMMIT_TAG: "v10.6.0",
+      DRY_RUN: "1",
+      PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+    };
+    const missing = await runStep(job, "dist", env);
+    expect(missing.exitCode).toBe(1);
+    expect(missing.stdout.toString()).toBe("");
+    expect(missing.stderr.toString()).toContain(
+      `dry run did not build dist/deb/overlord_10.6.0_${arch}.deb`,
+    );
+    await mkdir(join(dir, "dist/deb"), { recursive: true });
+    await writeFile(join(dir, `dist/deb/overlord_10.6.0_${arch}.deb`), "fresh deb");
+    const fresh = await runStep(job, "dist", env);
+    expect(fresh.exitCode).toBe(0);
+    expect(fresh.stdout.toString()).toBe("historical script ran\n");
+  },
+);
+
 it("selects only new packages from the run's source commit for attestation and attachment", async () => {
   dir = await mkdtemp(join(tmpdir(), "release-packages-"));
   const bin = join(dir, "bin");
@@ -400,6 +455,104 @@ async function installShims(bin: string, shims: Record<string, string>) {
     ),
   );
 }
+
+describe("server package staging", () => {
+  for (const [arch, machine] of [
+    ["amd64", "x86_64"],
+    ["arm64", "aarch64"],
+  ] as const) {
+    async function stage({
+      runArtifact = false,
+      attestedCommit = "tag-commit",
+      attestedWorkflow = "example/overlord/.github/workflows/release.yml",
+      attachedBytes = "attested deb",
+    } = {}) {
+      dir = await mkdtemp(join(tmpdir(), "release-server-deb-"));
+      const bin = join(dir, "bin");
+      const events = join(dir, "events");
+      const name = `overlord_10.6.0_${arch}.deb`;
+      await writeFile(events, "");
+      await installShims(bin, {
+        uname: `echo ${machine}`,
+        git: '[ "$*" = "rev-parse HEAD" ] && echo tag-commit',
+        gh: `case "$1/$2" in
+          release/download)
+            echo download >>"$EVENTS"
+            [ "$3 $4 $5 $6 $8 $9" = "v10.6.0 --repo example/overlord --dir --pattern ${name}" ] &&
+              printf '%s' "$ATTACHED_BYTES" >"$7/${name}" ;;
+          attestation/verify)
+            echo verify >>"$EVENTS"
+            [ "$(cat "$3")" = "attested deb" ] &&
+              [ "$4 $5 $6 $7 $8 $9" = "--repo example/overlord --signer-workflow $ATTESTED_WORKFLOW --source-digest $ATTESTED_COMMIT" ] ;;
+          *) exit 1 ;;
+        esac`,
+        "dpkg-deb": `case "$1/\${3:-}" in
+          -f/Package) echo overlord ;;
+          -f/Version) echo 10.6.0 ;;
+          -f/Architecture) echo ${arch} ;;
+          -x/*)
+            echo extract >>"$EVENTS"
+            dest="$3/opt/overlord"
+            mkdir -p "$dest/bin"
+            echo '{}' >"$dest/version.json"
+            cat >"$dest/bin/overlord" <<'STUB'
+#!/usr/bin/env bash
+echo smoke >>"$EVENTS"
+echo '{"installed":"10.6.0"}'
+STUB
+            chmod 700 "$dest/bin/overlord" ;;
+          *) exit 1 ;;
+        esac`,
+      });
+      if (runArtifact) {
+        await mkdir(join(dir, "dist/deb"), { recursive: true });
+        await writeFile(join(dir, "dist/deb", name), "current run deb");
+      }
+      const result = Bun.spawnSync(
+        ["bash", join(ROOT, "scripts/ci/linux-server-image.sh"), "dist"],
+        {
+          cwd: dir,
+          env: {
+            ATTACHED_BYTES: attachedBytes,
+            ATTESTED_COMMIT: attestedCommit,
+            ATTESTED_WORKFLOW: attestedWorkflow,
+            CI_COMMIT_TAG: "v10.6.0",
+            CI_PIPELINE_EVENT: "tag",
+            CI_REPO: "example/overlord",
+            EVENTS: events,
+            GITHUB_SHA: "different-workflow-run-commit",
+            PATH: `${bin}:${process.env["PATH"] ?? ""}`,
+            RUNNER_TEMP: dir,
+            TMPDIR: dir,
+          },
+        },
+      );
+      return { result, events: (await readFile(events, "utf8")).trim().split("\n") };
+    }
+
+    it(`verifies the attached ${arch} deb at the checked-out tag commit before extraction`, async () => {
+      const { result, events } = await stage();
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(events).toEqual(["download", "verify", "extract", "smoke"]);
+    });
+
+    it.each([
+      ["unattested bytes", { attachedBytes: "unattested deb" }],
+      ["another source commit", { attestedCommit: "other-commit" }],
+      ["another signing workflow", { attestedWorkflow: "example/overlord/other.yml" }],
+    ] as const)(`rejects an attached ${arch} deb with %s before extraction`, async (_, proof) => {
+      const { result, events } = await stage(proof);
+      expect(events).toEqual(["download", "verify"]);
+      expect(result.exitCode).not.toBe(0);
+    });
+
+    it(`uses this run's ${arch} artifact without a release lookup`, async () => {
+      const { result, events } = await stage({ runArtifact: true });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(events).toEqual(["extract", "smoke"]);
+    });
+  }
+});
 
 const IMAGE_SHIMS = {
   uname: "echo x86_64",

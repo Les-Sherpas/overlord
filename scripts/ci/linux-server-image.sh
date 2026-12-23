@@ -19,7 +19,8 @@
 #   await-deb     waits until this run's `deb (<arch>)` job passed (the workflow's token, actions: read, in GH_TOKEN): the
 #                 image jobs start beside the deb build, and nothing but this wait ties them to it
 #   dist          unpacks this runner's architecture's release deb's /opt/overlord into docker/server/dist/ (the image's
-#                 overlordd is the apt release's) and runs its overlord; no credential but the workflow's read token
+#                 overlordd is the apt release's) and runs its overlord; verifies any attached deb against its exact
+#                 tag commit before reading it; no credential but the workflow's read token
 #   build         builds this runner's architecture's images (amd64: server, chrome; arm64: server) to docker-archive
 #                 tarballs dist-images/<image>-<arch>.tar, overlord-server checked by mac-node-image-check.sh; holds no credential
 #   push          pushes every tarball in dist-images/ under <image>:vX.Y.Z-<arch> (role image-push-overlord), and writes
@@ -77,14 +78,17 @@ install_sesame() {
 }
 
 dist() {
-  local name work
+  local name work commit
   name="overlord_${version}_${arch}.deb"
   work=$(mktemp -d)
   # The deb this run built, or the one the release already carries (a rebuild of a published tag attaches none).
   if [ -f "dist/deb/$name" ]; then
     cp "dist/deb/$name" "$work/"
   else
+    commit=$(git rev-parse HEAD)
     gh release download "$tag" --repo "$repo" --dir "$work" --pattern "$name"
+    gh attestation verify "$work/$name" --repo "$repo" \
+      --signer-workflow "$repo/.github/workflows/release.yml" --source-digest "$commit"
   fi
   [ "$(dpkg-deb -f "$work/$name" Package)/$(dpkg-deb -f "$work/$name" Version)/$(dpkg-deb -f "$work/$name" Architecture)" \
     = "overlord/$version/$arch" ] || { echo "FATAL: $name is not overlord $version for $arch" >&2; exit 1; }
