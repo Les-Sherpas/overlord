@@ -1,7 +1,7 @@
 //! The host's admission fence for native OMP review receipts.
 
 use std::fmt::{self, Write as _};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use overlord_core::Error;
 use overlord_db::Db;
@@ -115,6 +115,24 @@ pub(crate) fn matches_target(request: &OwnerReviewRequest, receipt: &OwnerReview
             OwnerReviewVerdict::Clean => receipt.open_findings == 0,
             OwnerReviewVerdict::Findings => receipt.open_findings > 0,
         }
+}
+
+/// The uplink must be able to read a stop ACK even when a receipt write cannot get either database lock.
+pub(crate) fn try_save_node(
+    db: &Mutex<Db>,
+    owner: &str,
+    request: &OwnerReviewRequest,
+    receipt: &OwnerReviewReceipt,
+    now: f64,
+) -> Result<(), Error> {
+    let mut db = db
+        .try_lock()
+        .map_err(|_| Error::internal("owner review receipt store unavailable"))?;
+    db.without_busy_wait(|db| {
+        save(db, owner, request, receipt, now)?;
+        crate::daemon::events::publish(db, crate::daemon::events::DaemonEvent::SlotMoved);
+        Ok(())
+    })
 }
 
 pub(crate) fn save(

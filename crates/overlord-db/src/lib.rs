@@ -436,6 +436,23 @@ impl Db {
         Ok(out)
     }
 
+    /// Take one attempt without waiting on SQLite or the writers' advisory lock. The caller must handle contention.
+    /// The closure can use [`Db::atomically`] and publish its result after commit without restoring SQLite waits
+    /// between the two operations.
+    pub fn without_busy_wait<T, E: From<rusqlite::Error>>(
+        &mut self,
+        f: impl FnOnce(&Db) -> Result<T, E>,
+    ) -> Result<T, E> {
+        self.conn.busy_timeout(Duration::ZERO)?;
+        let waiters = self.waiters.take();
+        let result = f(self);
+        let restore = wait_while_busy(&mut self.conn, waiters.clone());
+        self.waiters = waiters;
+        let output = result?;
+        restore?;
+        Ok(output)
+    }
+
     /// `f` in the caller's transaction when one is open, else in a [`Db::tx`] of its own: several writes that must
     /// land together (a fact and its `ticket_history` row) without nesting a `BEGIN`.
     pub fn atomically<T, E: From<rusqlite::Error>>(

@@ -762,7 +762,8 @@ pub struct DenyBody {
     pub request: String,
 }
 
-pub const CAPABILITY_OWNER_REVIEW: &str = "owner-review:v2";
+/// Sealed owner-review traffic with bounded reply admission and receipt ingestion.
+pub const CAPABILITY_OWNER_REVIEW: &str = "owner-review:v3";
 
 /// Internal owner review traffic, distinct from agent event streaming.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

@@ -282,7 +282,7 @@ async fn a_start_inside_the_stop_window_is_refused_until_the_node_reports_the_ch
             session: "A".to_owned(),
             seq: 1,
             event: SessionEvent::Status {
-                status: SessionStatus::not_running(None),
+                status: SessionStatus::not_running(placed.status),
             },
         }))
         .unwrap();
@@ -295,6 +295,32 @@ async fn a_start_inside_the_stop_window_is_refused_until_the_node_reports_the_ch
         ["home A", "start A", "home A", "start A"]
     );
     rig.node.abort();
+}
+
+#[tokio::test]
+async fn a_captured_name_route_cannot_stop_a_same_node_replacement() {
+    for after in [AfterStop::Forget, AfterStop::Keep] {
+        let rig = rig().await;
+        rig.routed.place("A", LAPTOP, "folders/a").await.unwrap();
+        let (old_claim, old_placement) = rig.routed.remote_route("A").await.unwrap().unwrap();
+        rig.links.placed.forget("A");
+        rig.routed
+            .place("A", LAPTOP, "folders/replacement")
+            .await
+            .unwrap();
+        let error = rig
+            .routed
+            .remote
+            .stop_on("A", old_claim, old_placement, after)
+            .await
+            .unwrap_err();
+
+        assert!(matches!(error, Error::Refused { .. }));
+        let replacement = rig.links.placed.get("A").unwrap();
+        assert_eq!(replacement.replica, "folders/replacement");
+        assert!(replacement.stopping.is_none());
+        rig.node.abort();
+    }
 }
 
 /// A running status, as a node reports one.

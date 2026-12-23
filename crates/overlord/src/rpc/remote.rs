@@ -42,7 +42,9 @@ use super::watch::WatchCursor;
 use crate::node::approval::{command_problem, why_problem};
 use crate::node::link::{Links, LiveNode};
 use crate::node::offline::{OfflineChoice, Parked};
-use crate::node::placed::{AfterStop, PlacedView, PlacementCall, PlacementId, asleep_or_revoked};
+use crate::node::placed::{
+    AfterStop, NodeStop, PlacedView, PlacementCall, PlacementId, asleep_or_revoked,
+};
 use crate::session_files::session::SessionModel;
 
 /// How long a `stop` lets the node wait for the session's turn to end before it kills the child.
@@ -127,7 +129,7 @@ impl RemoteBackend {
         Ok(placed)
     }
 
-    fn awake_claimed(&self, session: &str, claim: PlacementId) -> Result<PlacedView, Error> {
+    fn claim_view(&self, session: &str, claim: PlacementId) -> Result<PlacedView, Error> {
         let (_, placed) = self
             .links
             .placed
@@ -138,7 +140,7 @@ impl RemoteBackend {
                     "{session}'s placement changed before its node request"
                 ))
             })?;
-        Self::require_awake(session, placed)
+        Ok(placed)
     }
 
     /// The move addresses only the placement it claimed, never a new placement that took its name.
@@ -147,7 +149,7 @@ impl RemoteBackend {
         spec: &SpawnSpec,
         claim: PlacementId,
     ) -> Result<(), Error> {
-        let placed = self.awake_claimed(&spec.session, claim)?;
+        let placed = Self::require_awake(&spec.session, self.claim_view(&spec.session, claim)?)?;
         self.start_on(spec, claim, &placed).await
     }
 
@@ -307,12 +309,13 @@ pub(crate) fn check_replica(replica: &str) -> Result<(), Error> {
 }
 
 impl RemoteBackend {
-    /// `stop` to `session`'s node, at the quiet point; `after` says what becomes of the placement once the node
-    /// reports the child not running. Marked stopping before the frame leaves: the node's last status may come
-    /// before its ack is read.
     async fn stop_child(&self, session: &str, after: AfterStop) -> Result<(), Error> {
-        let placed = self.awake(session)?;
-        self.stop_on(session, &placed.node, after, None).await
+        let (claim, placed) = self
+            .links
+            .placed
+            .claimed(session)
+            .ok_or_else(|| not_placed(session))?;
+        self.stop_on(session, claim, placed, after).await
     }
 
     /// Send a stop for the exact remote claim, without routing to a local home.
@@ -322,9 +325,8 @@ impl RemoteBackend {
         claim: PlacementId,
         after: AfterStop,
     ) -> Result<(), Error> {
-        let placed = self.awake_claimed(session, claim)?;
-        self.stop_on(session, &placed.node, after, Some(claim))
-            .await
+        let placed = self.claim_view(session, claim)?;
+        self.stop_on(session, claim, placed, after).await
     }
 
     /// `node stop` addresses only this placement. Admission retires its node membership, not its worker files.
@@ -335,17 +337,29 @@ impl RemoteBackend {
         workspace: &str,
         now: f64,
     ) -> Result<(), Error> {
-        let placed = self.awake_claimed(session, claim)?;
+        let placed = Self::require_awake(session, self.claim_view(session, claim)?)?;
         let pending = self
             .links
             .placed
             .begin_node_stop(session, claim, workspace)?;
+        self.send_stop(session, claim, &placed.node, pending, now)
+            .await
+    }
+
+    async fn send_stop(
+        &self,
+        session: &str,
+        claim: PlacementId,
+        node: &NodeId,
+        pending: NodeStop<'_>,
+        now: f64,
+    ) -> Result<(), Error> {
         self.links
             .call_placed(
-                &placed.node,
+                node,
                 session,
                 claim,
-                PlacementCall::MemberStop,
+                PlacementCall::Stop(pending.attempt()),
                 Self::quiet_stop(session),
             )
             .await?;
@@ -369,40 +383,17 @@ impl RemoteBackend {
         Ok(())
     }
 
-    async fn send_quiet_stop(&self, session: &str, node: &NodeId) -> Result<(), Error> {
-        self.links.call(node, Self::quiet_stop(session)).await
-    }
-
     async fn stop_on(
         &self,
         session: &str,
-        node: &NodeId,
+        claim: PlacementId,
+        placed: PlacedView,
         after: AfterStop,
-        claim: Option<PlacementId>,
     ) -> Result<(), Error> {
-        let mark = self
-            .links
-            .placed
-            .stopping_if(session, after, claim)
-            .ok_or_else(|| not_placed(session))?;
-        let sent = match claim {
-            Some(claim) => {
-                self.links
-                    .call_placed(
-                        node,
-                        session,
-                        claim,
-                        PlacementCall::MoveStop(mark),
-                        Self::quiet_stop(session),
-                    )
-                    .await
-            }
-            None => self.send_quiet_stop(session, node).await,
-        };
-        if sent.is_err() {
-            self.links.placed.stop_failed(session, mark);
-        }
-        sent
+        let placed = Self::require_awake(session, placed)?;
+        let pending = self.links.placed.begin_legacy_stop(session, claim, after)?;
+        self.send_stop(session, claim, &placed.node, pending, self.links.now())
+            .await
     }
 }
 
@@ -428,11 +419,7 @@ impl Backend for RemoteBackend {
         request: &'a OwnerReviewRequest,
     ) -> BoxFuture<'a, String> {
         Box::pin(async move {
-            let (claim, placed) = self
-                .links
-                .placed
-                .claimed(owner)
-                .ok_or_else(|| not_placed(owner))?;
+            let (claim, placed) = self.links.placed.claimed_owner_review(owner)?;
             let placed = Self::require_awake(owner, placed)?;
             self.links
                 .owner_review(&placed.node, owner, claim, request)
@@ -749,17 +736,28 @@ impl Routed {
             return Ok(self.local.as_ref());
         };
         if self.local.status(session).await?.known {
-            self.drop_collision(session, &placed.node_name);
-            return Ok(self.local.as_ref());
+            self.drop_collision(session, claim, &placed.node_name);
+            return Ok(None);
         }
-        Ok(&self.remote)
+        Ok(Some((claim, placed)))
     }
 
-    fn drop_collision(&self, session: &str, node: &str) {
+    fn drop_collision(&self, session: &str, claim: PlacementId, node: &str) {
         tracing::warn!(
-            "session {session} is placed on node {node} and runs on this machine: its placement is dropped, the session stays here"
+            "session {session} is placed on node {node} and runs on this machine: dropping that placement, the session stays here"
         );
-        self.remote.links.placed.forget(session);
+        self.remote.links.placed.forget_if(session, Some(claim));
+    }
+
+    async fn stop_routed(&self, session: &str, after: AfterStop) -> Result<Option<String>, Error> {
+        if let Some((claim, placed)) = self.remote_route(session).await? {
+            self.remote.stop_on(session, claim, placed, after).await?;
+            return Ok(None);
+        }
+        match after {
+            AfterStop::Forget => self.local.stop(session).await,
+            AfterStop::Keep => self.local.stop_for_relaunch(session).await,
+        }
     }
 }
 
@@ -807,8 +805,9 @@ impl Backend for Routed {
             let local = self.local.homes().await?;
             let mut homes = self.remote.homes().await?;
             for session in local.keys().filter(|s| homes.contains_key(*s)) {
-                let node = self.remote.node_of(session).unwrap_or_default();
-                self.drop_collision(session, &node);
+                if let Some((claim, placed)) = self.remote.links.placed.claimed(session) {
+                    self.drop_collision(session, claim, &placed.node_name);
+                }
             }
             homes.extend(local);
             Ok(homes)
@@ -824,7 +823,7 @@ impl Backend for Routed {
     }
 
     fn stop<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
-        Box::pin(async move { self.of(session).await?.stop(session).await })
+        Box::pin(self.stop_routed(session, AfterStop::Forget))
     }
 
     fn close_local_home<'a>(&'a self, session: &'a str) -> BoxFuture<'a, &'static str> {
@@ -837,7 +836,7 @@ impl Backend for Routed {
     }
 
     fn stop_for_relaunch<'a>(&'a self, session: &'a str) -> BoxFuture<'a, Option<String>> {
-        Box::pin(async move { self.of(session).await?.stop_for_relaunch(session).await })
+        Box::pin(self.stop_routed(session, AfterStop::Keep))
     }
 
     fn status<'a>(&'a self, session: &'a str) -> BoxFuture<'a, StatusReply> {

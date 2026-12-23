@@ -97,6 +97,32 @@ fn connect_a_test_process_skips_the_fsync_and_any_other_keeps_it() {
 }
 
 #[test]
+fn a_write_without_busy_wait_returns_contention_and_can_be_retried() {
+    let w = world();
+    let mut db = Db::open(&w.path, &w.env).unwrap();
+    let writer = Db::open(&w.path, &w.env).unwrap();
+    writer.conn().execute_batch("BEGIN IMMEDIATE").unwrap();
+    let insert = |db: &Db| {
+        db.tx(|conn| {
+            conn.execute(
+                "INSERT INTO workspaces (key, created_ts, updated_ts) VALUES (?1, ?2, ?2)",
+                rusqlite::params![KEY, T0],
+            )
+        })
+    };
+    let err = db.without_busy_wait(insert).unwrap_err();
+    assert_eq!(
+        err.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy)
+    );
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM workspaces"), 0);
+
+    writer.conn().execute_batch("ROLLBACK").unwrap();
+    assert_eq!(db.without_busy_wait(insert).unwrap(), 1);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM workspaces"), 1);
+}
+
+#[test]
 fn connect_reopening_runs_no_migration_again() {
     let w = world();
     let first = Db::open(&w.path, &w.env).unwrap();

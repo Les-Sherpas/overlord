@@ -740,13 +740,23 @@ pub fn retire_node_session(db: &Db, key: &str, name: &str, now: f64) -> Result<(
     Ok(())
 }
 
-/// Whether this exact node still owns the live workspace member.
-pub(crate) fn is_node_member(db: &Db, key: &str, name: &str, node: &str) -> Result<bool, Error> {
-    Ok(db.conn().query_row(
-        "SELECT EXISTS(SELECT 1 FROM sessions WHERE workspace=? AND name=? AND node=? AND retired_ts IS NULL)",
-        [key, name, node],
-        |r| r.get(0),
-    )?)
+/// The live member's route generation fences a stop against a move or a same-name rejoin.
+pub(crate) fn node_member_generation(
+    db: &Db,
+    key: &str,
+    name: &str,
+    node: &str,
+) -> Result<Option<i64>, Error> {
+    Ok(db
+        .conn()
+        .query_row(
+            "SELECT g.id FROM sessions s JOIN session_route_generations g
+                ON g.workspace=s.workspace AND g.session=s.name
+              WHERE s.workspace=? AND s.name=? AND s.node=? AND s.retired_ts IS NULL",
+            [key, name, node],
+            |r| r.get(0),
+        )
+        .optional()?)
 }
 
 /// Retire only the admitted CLI stop's current node membership, in its placement transaction.
@@ -755,11 +765,15 @@ pub(crate) fn retire_node_session_in(
     key: &str,
     name: &str,
     node: &str,
+    generation: i64,
     now: f64,
 ) -> Result<(), Error> {
     let retired = conn.execute(
-        "UPDATE sessions SET retired_ts=? WHERE workspace=? AND name=? AND node=? AND retired_ts IS NULL",
-        rusqlite::params![now, key, name, node],
+        "UPDATE sessions SET retired_ts=?1
+          WHERE workspace=?2 AND name=?3 AND node=?4 AND retired_ts IS NULL
+            AND EXISTS (SELECT 1 FROM session_route_generations
+                         WHERE workspace=?2 AND session=?3 AND id=?5)",
+        rusqlite::params![now, key, name, node, generation],
     )?;
     if retired == 0 {
         return Err(Error::refused(format!(

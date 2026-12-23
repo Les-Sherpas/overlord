@@ -26,7 +26,10 @@ use overlord_node_proto::{
 };
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
-use super::{BACKOFF_FIRST, Dial, Outbox, Probe, Uplink, UplinkConfig};
+use super::{
+    BACKOFF_FIRST, Dial, OWNER_REVIEW_FRAME_MAX_BYTES, Outbox, Probe, REVIEW_MAX_BYTES,
+    REVIEW_MAX_FRAMES, REVIEW_REJECTION_MAX_FRAMES, ReviewProgress, Uplink, UplinkConfig,
+};
 use crate::node::channel::{CentralKey, Ephemeral, Side, sealed};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
 use crate::node::wire::{PING_EVERY, SILENT_WITHIN, Wire, fake_node_socket};
@@ -755,8 +758,44 @@ fn the_outbox_refuses_past_its_cap_with_outbox_full_until_an_ack_frees_it() {
     assert_eq!(outbox.bytes(), 0);
 }
 
+fn review_completion(owner: &str, run_id: &str, summary: String) -> OwnerReviewBody {
+    OwnerReviewBody::Completed {
+        owner: owner.to_owned(),
+        receipt: OwnerReviewReceipt {
+            version: 1,
+            run_id: run_id.to_owned(),
+            session_id: "abcd0000-0000-4000-8000-000000000002".to_owned(),
+            method: OwnerReviewMethod::OmpReview,
+            repository: "owner/repo".to_owned(),
+            pull_request: 5,
+            head: "a".repeat(40),
+            merge_base: "b".repeat(40),
+            started_at: "2026-12-23T09:00:00Z".to_owned(),
+            completed_at: "2026-12-23T09:01:00Z".to_owned(),
+            verdict: OwnerReviewVerdict::Findings,
+            open_findings: 1,
+            summary,
+        },
+    }
+}
+
+fn review_started(run_id: &str) -> OwnerReviewBody {
+    OwnerReviewBody::Started {
+        owner: "A".to_owned(),
+        run_id: run_id.to_owned(),
+    }
+}
+
+fn review_refused(run_id: &str) -> OwnerReviewBody {
+    OwnerReviewBody::Refused {
+        owner: "A".to_owned(),
+        run_id: run_id.to_owned(),
+        detail: "the child never dispatched".to_owned(),
+    }
+}
+
 #[test]
-fn an_owner_review_completion_is_replayed_after_a_full_outbox_until_its_ack() {
+fn a_reserved_completion_can_precede_started_and_replay_through_a_full_ordinary_outbox() {
     let node = NodeId(NODE.to_owned());
     let ordinary_id = FrameId("ordinary".to_owned());
     let receipt_id = FrameId("review".to_owned());
@@ -771,29 +810,39 @@ fn an_owner_review_completion_is_replayed_after_a_full_outbox_until_its_ack() {
     .len();
     let mut outbox = Outbox::new(node, cap);
     outbox.push(ordinary_id, ordinary).unwrap();
-    let completion = Body::OwnerReview(OwnerReviewBody::Completed {
-        owner: "A".to_owned(),
-        receipt: OwnerReviewReceipt {
-            version: 1,
-            run_id: "abcd0000-0000-4000-8000-000000000001".to_owned(),
-            session_id: "abcd0000-0000-4000-8000-000000000002".to_owned(),
-            method: OwnerReviewMethod::OmpReview,
-            repository: "owner/repo".to_owned(),
-            pull_request: 5,
-            head: "a".repeat(40),
-            merge_base: "b".repeat(40),
-            started_at: "2026-12-23T09:00:00Z".to_owned(),
-            completed_at: "2026-12-23T09:01:00Z".to_owned(),
-            verdict: OwnerReviewVerdict::Findings,
-            open_findings: 1,
-            summary: "Native review found a regression".to_owned(),
-        },
-    });
-    let receipt_seq = outbox.push(receipt_id.clone(), completion.clone()).unwrap();
+
+    let run_id = "abcd0000-0000-4000-8000-000000000001";
+    let completion = review_completion("A", run_id, "Native review found a regression".to_owned());
+    assert!(
+        outbox
+            .push_review(receipt_id.clone(), completion.clone())
+            .is_err(),
+        "no completion is queued without the exact reservation"
+    );
+    assert!(outbox.review.reserve("A", run_id).unwrap());
+    assert!(
+        outbox
+            .push_review(
+                receipt_id.clone(),
+                review_completion("B", run_id, String::new()),
+            )
+            .is_err(),
+        "another owner cannot spend the reserved completion"
+    );
+
+    let receipt_seq = outbox
+        .push_review(receipt_id.clone(), completion.clone())
+        .unwrap();
+    assert!(
+        outbox
+            .push_review(FrameId("duplicate".to_owned()), completion.clone())
+            .is_err(),
+        "a repeated completion cannot spend the Started opportunity"
+    );
     outbox.ack_through(receipt_seq - 1);
     let replayed = decode(outbox.replay().next().unwrap()).unwrap();
     assert_eq!(replayed.id, receipt_id);
-    assert_eq!(replayed.body, completion);
+    assert_eq!(replayed.body, Body::OwnerReview(completion));
     assert!(
         outbox
             .push(FrameId("ordinary-2".to_owned()), event("A", 2))
@@ -801,5 +850,166 @@ fn an_owner_review_completion_is_replayed_after_a_full_outbox_until_its_ack() {
     );
 
     outbox.ack_through(receipt_seq);
+    assert!(!outbox.review.reserve("A", run_id).unwrap());
+    let started = outbox
+        .push_review(FrameId("started".to_owned()), review_started(run_id))
+        .unwrap();
+    assert!(!outbox.review.reserve("A", run_id).unwrap());
+    outbox.ack_through(started);
     assert!(outbox.replay().next().is_none());
+    assert!(!outbox.review.runs.contains_key(run_id));
+}
+
+#[test]
+fn reserved_and_unacknowledged_review_bytes_prevent_over_admission() {
+    let mut outbox = Outbox::new(NodeId(NODE.to_owned()), 0);
+    for index in 0..(REVIEW_MAX_BYTES / (2 * OWNER_REVIEW_FRAME_MAX_BYTES)) {
+        assert!(outbox.review.reserve("A", &index.to_string()).unwrap());
+    }
+    assert!(outbox.review.reserve("A", "extra").is_err());
+    let refused = outbox
+        .push_review(FrameId("refused".to_owned()), review_refused("0"))
+        .unwrap();
+    assert!(outbox.review.reserve("A", "extra").is_err());
+    outbox.ack_through(refused);
+    assert!(
+        outbox.review.reserve("A", "extra").unwrap(),
+        "definitive refusal relinquishes the pending completion and then ACK frees the queued frame"
+    );
+}
+
+#[test]
+fn small_review_refusals_still_exhaust_frame_capacity_and_do_not_block_link_control() {
+    let mut outbox = Outbox::new(NodeId(NODE.to_owned()), 0);
+    for index in 0..(REVIEW_MAX_FRAMES - 1) {
+        let run = index.to_string();
+        assert!(outbox.review.reserve("A", &run).unwrap());
+        outbox
+            .push_review(FrameId(run.clone()), review_refused(&run))
+            .unwrap();
+    }
+    assert!(outbox.review.reserve("A", "extra").is_err());
+    let control = outbox.push_control(
+        FrameId("stop-ack".to_owned()),
+        Body::Ack(AckBody { through: 42 }),
+    );
+    let replayed = decode(outbox.replay().last().unwrap()).unwrap();
+    assert_eq!(replayed.seq, control);
+    assert_eq!(replayed.body, Body::Ack(AckBody { through: 42 }));
+
+    outbox.ack_through(1);
+    assert!(outbox.review.reserve("A", "extra").unwrap());
+}
+
+#[test]
+fn only_a_bounded_number_of_non_dispatch_errors_can_replay_and_they_correlate_the_start() {
+    let mut outbox = Outbox::new(NodeId(NODE.to_owned()), 0);
+    let full = Error::Unavailable("owner review capacity".to_owned());
+    for index in 0..REVIEW_REJECTION_MAX_FRAMES {
+        outbox
+            .reject_review_start(
+                FrameId(index.to_string()),
+                FrameId(format!("start-{index}")),
+                &full,
+            )
+            .unwrap();
+    }
+    assert!(
+        outbox
+            .reject_review_start(
+                FrameId("beyond-cap".to_owned()),
+                FrameId("start-extra".to_owned()),
+                &full,
+            )
+            .is_err()
+    );
+    let rejected = decode(outbox.replay().last().unwrap()).unwrap();
+    assert!(matches!(
+        rejected.body,
+        Body::Error(error)
+            if error.code == ErrorCode::NodeUnavailable
+                && error.of == Some(FrameId(format!("start-{}", REVIEW_REJECTION_MAX_FRAMES - 1)))
+    ));
+    outbox.ack_through(1);
+    assert!(
+        outbox
+            .reject_review_start(
+                FrameId("within-cap".to_owned()),
+                FrameId("start-extra".to_owned()),
+                &full,
+            )
+            .is_ok()
+    );
+}
+
+#[test]
+fn an_uncertain_start_keeps_its_completion_opportunity_across_rebase_and_ack() {
+    let mut outbox = Outbox::new(NodeId(NODE.to_owned()), 0);
+    assert!(outbox.review.reserve("A", "uncertain").unwrap());
+    outbox
+        .review
+        .progress("A", "uncertain", ReviewProgress::Uncertain, || Ok(((), 0)))
+        .unwrap();
+    outbox.rebase(100);
+    outbox.ack_through(100);
+    assert!(!outbox.review.reserve("A", "uncertain").unwrap());
+    let completion = review_completion("A", "uncertain", "original receipt".to_owned());
+    let seq = outbox
+        .push_review(FrameId("completion".to_owned()), completion.clone())
+        .unwrap();
+    assert_eq!(
+        decode(outbox.replay().next().unwrap()).unwrap().body,
+        Body::OwnerReview(completion)
+    );
+    outbox.ack_through(seq);
+    assert!(!outbox.review.runs.contains_key("uncertain"));
+}
+
+#[test]
+fn json_escaping_can_exceed_the_ceiling_without_queuing_a_result_or_leaking_the_reserve() {
+    let mut outbox = Outbox::new(NodeId(NODE.to_owned()), 0);
+    assert!(outbox.review.reserve("A", "oversize").unwrap());
+    let completion = review_completion("A", "oversize", "\0".repeat(12 * 1024));
+    assert!(
+        outbox
+            .push_review(FrameId("no-proof".to_owned()), completion)
+            .is_err()
+    );
+    assert!(outbox.replay().next().is_none());
+    let seq = outbox
+        .push_review(FrameId("started".to_owned()), review_started("oversize"))
+        .unwrap();
+    assert_eq!(
+        decode(outbox.replay().next().unwrap()).unwrap().body,
+        Body::OwnerReview(review_started("oversize"))
+    );
+    outbox.ack_through(seq);
+    assert!(!outbox.review.runs.contains_key("oversize"));
+}
+
+#[test]
+fn a_near_ceiling_completion_stays_within_the_limit_after_rebase_to_a_wider_sequence() {
+    let node = NodeId(NODE.to_owned());
+    let id = FrameId("completion".to_owned());
+    let summary_free = serde_json::to_string(&Frame::new(
+        id.clone(),
+        1,
+        node.clone(),
+        Body::OwnerReview(review_completion("A", "limit", String::new())),
+    ))
+    .unwrap()
+    .len();
+    let mut outbox = Outbox::new(node, 0);
+    assert!(outbox.review.reserve("A", "limit").unwrap());
+    let summary = "a".repeat(OWNER_REVIEW_FRAME_MAX_BYTES - summary_free - 19);
+    let completion = review_completion("A", "limit", summary);
+    outbox.push_review(id, completion.clone()).unwrap();
+
+    let through = 10_000_000_000_000_000_000;
+    outbox.rebase(through);
+    let text = outbox.replay().next().unwrap();
+    assert_eq!(text.len(), OWNER_REVIEW_FRAME_MAX_BYTES);
+    let replayed = decode(text).unwrap();
+    assert_eq!(replayed.seq, through + 1);
+    assert_eq!(replayed.body, Body::OwnerReview(completion));
 }

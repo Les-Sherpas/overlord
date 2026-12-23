@@ -18,20 +18,21 @@ use overlord_node_proto::session::{
     OwnerReviewMethod, OwnerReviewReceipt, OwnerReviewRequest, OwnerReviewVerdict,
 };
 use overlord_node_proto::{
-    AckBody, Body, CAPABILITY_OWNER_REVIEW, ErrorCode, Frame, FrameId, HelloBody, HostFacts,
-    LoadBody, MAJOR, NodeCaps, NodeId, NodeUpgrade, NodeUpgradeState, OwnerReviewBody, SendBody,
-    SendMessage, decode,
+    AckBody, Body, CAPABILITY_OWNER_REVIEW, ErrorBody, ErrorCode, Frame, FrameId, HelloBody,
+    HostFacts, LoadBody, MAJOR, NodeCaps, NodeId, NodeUpgrade, NodeUpgradeState, OwnerReviewBody,
+    SendBody, SendMessage, StopBody, StopMode, decode,
 };
 
 use super::{
     ANSWER_MAX_BYTES, CALL_WITHIN, HANDSHAKES_MAX, LIVE_CHECK, LOAD_STALE, Links, ParkReason,
-    REVIEW_START_WITHIN, TAKEN_AHEAD_MAX,
+    REVIEW_GAPS_MAX, REVIEW_RETRY_DELAY, REVIEW_RETRY_WITHIN, REVIEW_START_WITHIN, TAKEN_AHEAD_MAX,
 };
 use crate::node::channel::{Ephemeral, Side, sealed};
 use crate::node::enroll::{issue, redeem};
 use crate::node::identity::{NodeIdentity, generate_key, public_key};
+use crate::node::placed::{AfterStop, PlacementCall, PlacementId, ReviewPlacement, StopAttempt};
 use crate::node::registry::{forget_mimic_instance, revoke};
-use crate::node::uplink::{Dial, Probe, Uplink, UplinkConfig};
+use crate::node::uplink::{Dial, OWNER_REVIEW_FRAME_MAX_BYTES, Probe, Uplink, UplinkConfig};
 use crate::node::wire::Wire;
 use crate::rpc::backend::BoxFuture;
 use crate::swarm::start::undelivered;
@@ -114,10 +115,11 @@ async fn a_legacy_unsealed_node_cannot_admit_an_owner_review_even_if_it_claims_s
     ));
 }
 
-#[tokio::test]
-async fn owner_review_replays_its_original_completion_when_the_ack_wait_and_first_save_fail() {
-    let (central, identity) = central();
-    let mut node = NodeEnd::answer_sealed(central.connect(), &identity).await;
+async fn review_ready(
+    central: &Central,
+    identity: &NodeIdentity,
+) -> (NodeEnd, PlacementId, OwnerReviewRequest) {
+    let mut node = NodeEnd::answer_sealed(central.connect(), identity).await;
     assert_eq!(node.ack().await, 0);
     let mut caps = load();
     caps.capabilities.push(CAPABILITY_OWNER_REVIEW.to_owned());
@@ -201,7 +203,7 @@ async fn owner_review_replays_its_original_completion_when_the_ack_wait_and_firs
     central
         .links
         .placed
-        .with_stop("A", claim, None, || Ok(()))
+        .with_stop("A", claim, reservation.attempt(), || Ok(()))
         .unwrap();
     node.send(
         "started",
@@ -235,38 +237,11 @@ async fn owner_review_replays_its_original_completion_when_the_ack_wait_and_firs
         "new starts must remain parked"
     );
 
-    let completion = Body::OwnerReview(OwnerReviewBody::Completed {
-        owner: "A".to_owned(),
-        receipt: OwnerReviewReceipt {
-            version: 1,
-            run_id: run_id.clone(),
-            session_id: "abcd0000-0000-4000-8000-000000000001".to_owned(),
-            method: OwnerReviewMethod::OmpReview,
-            repository: request.repository.clone(),
-            pull_request: request.pull_request,
-            head: request.head.clone(),
-            merge_base: request.merge_base.clone(),
-            started_at: "1970-01-01T00:16:41Z".to_owned(),
-            completed_at: "1970-01-01T00:16:42Z".to_owned(),
-            verdict: OwnerReviewVerdict::Findings,
-            open_findings: 1,
-            summary: "Native review found a regression".to_owned(),
-        },
-    });
+    let completion = completion(&request, &run_id);
     node.send("review", 3, completion.clone());
-    assert_eq!(
-        node.wire.rx.recv().await,
-        None,
-        "a failed save closes without ack"
-    );
-    central
-        .links
-        .db
-        .lock()
-        .unwrap()
-        .conn()
-        .execute_batch("DROP TRIGGER fail_review_save;")
-        .unwrap();
+    assert_eq!(node.ack().await, 2, "the failed save leaves an open gap");
+    drop(node);
+    recover_review_storage(&central);
 
     let mut node = NodeEnd::answer_sealed(central.connect(), &identity).await;
     assert_eq!(
@@ -274,7 +249,7 @@ async fn owner_review_replays_its_original_completion_when_the_ack_wait_and_firs
         2,
         "the native completion was not consumed"
     );
-    node.send("review", 3, completion);
+    node.send("review", 3, completion.clone());
     assert_eq!(node.ack().await, 3, "the saved completion is acknowledged");
     let stored: String = central
         .links
@@ -292,7 +267,7 @@ async fn owner_review_replays_its_original_completion_when_the_ack_wait_and_firs
 
     // Replayed completions do not need a fresh heartbeat, but new starts must not use the
     // old link's advertised capability after a restart or release rollback.
-    for capabilities in [None, Some("owner-review:v1")] {
+    for capabilities in [None, Some("owner-review:v2")] {
         if let Some(cap) = capabilities {
             let mut heartbeat = load();
             heartbeat.capabilities.push(cap.to_owned());

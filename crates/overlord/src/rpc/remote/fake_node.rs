@@ -155,20 +155,17 @@ impl Probe for NodeProbe {
 }
 
 /// Report `session`'s status as the node's next event of it.
-async fn report(
+fn report(
     sender: &UplinkSender,
-    host: &FakeHost,
     seqs: &mut BTreeMap<String, u64>,
-    session: &str,
+    session: String,
+    status: SessionStatus,
 ) {
-    let Some(status) = host.status(session).await.unwrap().status else {
-        return;
-    };
-    let seq = seqs.entry(session.to_owned()).or_default();
+    let seq = seqs.entry(session.clone()).or_default();
     *seq += 1;
     sender
         .send(Body::Event(EventBody {
-            session: session.to_owned(),
+            session,
             seq: *seq,
             event: SessionEvent::Status { status },
         }))
@@ -226,6 +223,7 @@ async fn play(
     let tails = NodeTails::new();
     let sender = uplink.sender();
     let mut seqs = BTreeMap::new();
+    let mut reported = BTreeMap::new();
     loop {
         let frame = tokio::select! {
             frame = uplink.recv() => match frame {
@@ -306,7 +304,10 @@ async fn play(
                     ..spawn.spec
                 };
                 let _ = host.start(&spec).await;
-                report(&sender, &host, &mut seqs, &session).await;
+                if let Some(status) = host.status(&session).await.unwrap().status {
+                    reported.insert(session.clone(), status.clone());
+                    report(&sender, &mut seqs, session, status);
+                }
             }
             Body::Send(send) => {
                 let session = send.session;
@@ -327,18 +328,10 @@ async fn play(
             }
             Body::Stop(stop) => {
                 host.stop(&stop.session).await.unwrap();
-                // As the node does once no child runs: the placement waits on it.
-                let seq = seqs.entry(stop.session.clone()).or_default();
-                *seq += 1;
-                sender
-                    .send(Body::Event(EventBody {
-                        session: stop.session,
-                        seq: *seq,
-                        event: SessionEvent::Status {
-                            status: SessionStatus::not_running(None),
-                        },
-                    }))
-                    .unwrap();
+                // Like the real node, preserve the last reported child through stop retries.
+                let status = SessionStatus::not_running(reported.remove(&stop.session));
+                reported.insert(stop.session.clone(), status.clone());
+                report(&sender, &mut seqs, stop.session, status);
             }
             _ => {}
         }

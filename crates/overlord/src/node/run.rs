@@ -245,11 +245,19 @@ pub async fn main(env: Env, central: &str) -> Result<(), Error> {
     let sender = uplink.sender();
     let receipts = sender.clone();
     hosting.set_review_sink(ReviewSink::new(move |owner, _, receipt, _| {
-        receipts.send(Body::OwnerReview(OwnerReviewBody::Completed {
-            owner: owner.to_owned(),
-            receipt: receipt.clone(),
-        }))?;
-        Ok(())
+        receipts
+            .send_review(OwnerReviewBody::Completed {
+                owner: owner.to_owned(),
+                receipt: receipt.clone(),
+            })
+            .inspect_err(|error| {
+                tracing::warn!(
+                    %owner,
+                    run_id = %receipt.run_id,
+                    %error,
+                    "node: owner review completed without deliverable proof"
+                );
+            })
     }))?;
     let announce: Arc<dyn Fn() + Send + Sync> = {
         let sender = sender.clone();

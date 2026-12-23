@@ -949,7 +949,23 @@ fn ready_under(mode: &str) -> (Suite, i64) {
         T0,
     );
     s.pr(REPO, 5, "OPEN", "main", SHA);
+    ready_reviewed_slot(&s, slot.slot_no);
     (s, slot.slot_no)
+}
+
+fn ready_reviewed_slot(s: &Suite, slot_no: i64) {
+    s.self_reviewed(slot_no, SHA);
+    crate::merge::slots::refresh(
+        &s.db(),
+        KEY,
+        slot_no,
+        &crate::merge::slots::Update {
+            ready: true,
+            ..Default::default()
+        },
+        T0 + 1.0,
+    )
+    .unwrap();
 }
 
 #[test]
@@ -971,6 +987,35 @@ fn auto_merge_yes_calls_a_ready_slot_whatever_its_repo_and_base() {
     let called = s.call(slot);
     assert_eq!(called.code, 0, "{}{}", called.out, called.err);
     assert_eq!(s.slot(slot).state.as_str(), "called");
+}
+
+#[test]
+fn a_call_does_not_spend_approval_while_the_review_base_is_being_compared() {
+    use crate::merge::slots::{
+        ReviewObservation, TEST_REVIEW_BASE, observe_review_base, prepare_review_base,
+    };
+    let (s, slot_no) = ready_under("ask");
+    let db = s.db();
+    crate::merge::slots::approve(&db, KEY, slot_no, T0 + 2.0).unwrap();
+    let slot = s.slot(slot_no);
+    let obs = ReviewObservation::begin(&db, &slot).unwrap().unwrap();
+    let new_tip = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    assert!(
+        prepare_review_base(&db, &slot, obs, new_tip)
+            .unwrap()
+            .is_none()
+    );
+
+    let refused = s.call(slot_no);
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    assert!(refused.error().contains("no authenticated review"));
+    assert_eq!(s.slot(slot_no).state.as_str(), "ready");
+    assert!(crate::merge::slots::approved(&db, KEY, &slot).unwrap());
+
+    observe_review_base(&db, &slot, obs, new_tip, TEST_REVIEW_BASE, T0 + 3.0).unwrap();
+    let called = s.call(slot_no);
+    assert_eq!(called.code, 0, "{}{}", called.out, called.err);
+    assert_eq!(s.slot(slot_no).state.as_str(), "called");
 }
 
 #[test]
@@ -1123,6 +1168,7 @@ fn a_slot_whose_base_is_not_the_default_branch_is_called_by_the_same_rule() {
             [slot],
         )
         .unwrap();
+    ready_reviewed_slot(&s, slot);
     assert_eq!(s.call(slot).code, 1);
     assert_eq!(
         s.merge_approved(Some(MAIN), "approve", &["--slot", &slot.to_string()])
