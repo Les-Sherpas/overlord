@@ -186,6 +186,112 @@ fn fifo_direct_gates_follow_visible_sql_order_including_younger_nonpending_sibli
 }
 
 #[test]
+fn fifo_recompacts_survivors_without_replacing_quarantined_evidence() {
+    fn bindings<'a>(sample: &'a Value, (a, b): (&str, &str)) -> &'a Value {
+        &sample["relationships"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|edge| edge["prerequisite"] == a && edge["waiter"] == b)
+            .unwrap()["bindings"]
+    }
+
+    let db = world();
+    task(&db, "running", Some("Worker"), false, OLDER);
+    for slug in ["a", "b", "c", "d", "e"] {
+        task(&db, slug, Some("Worker"), true, OLDER);
+    }
+    for slug in ["x", "y"] {
+        task(&db, slug, None, false, OLDER);
+    }
+    row(&db, 1, "d", "probe:ticket-closed", r#"{"ticket":"b"}"#);
+    let before = snapshot(&db, Visibility::OWNER);
+
+    for (id, waiter, prereq) in [(2, "a", "x"), (3, "x", "a"), (4, "c", "y"), (5, "y", "c")] {
+        row(
+            &db,
+            id,
+            waiter,
+            "probe:ticket-closed",
+            &json!({"ticket":prereq}).to_string(),
+        );
+    }
+    let sample = snapshot(&db, Visibility::OWNER);
+    let k = keys(&sample);
+    let incident = [
+        (k["running"], k["a"]),
+        (k["a"], k["b"]),
+        (k["b"], k["c"]),
+        (k["c"], k["d"]),
+    ];
+    assert_eq!(
+        pairs(&sample, true),
+        BTreeSet::from_iter(incident.into_iter().chain([
+            (k["a"], k["x"]),
+            (k["x"], k["a"]),
+            (k["c"], k["y"]),
+            (k["y"], k["c"]),
+        ]))
+    );
+    for pair in incident {
+        assert_eq!(bindings(&sample, pair), bindings(&before, pair));
+    }
+
+    let safe_pairs = [(k["running"], k["b"]), (k["b"], k["d"]), (k["d"], k["e"])];
+    assert_eq!(pairs(&sample, false), BTreeSet::from(safe_pairs));
+    assert_eq!(sample["lanes"], before["lanes"]);
+    let without_cycle_members = snapshot(
+        &db,
+        Visibility {
+            task: &|slug| !matches!(slug, "a" | "c" | "x" | "y"),
+            ..Visibility::OWNER
+        },
+    );
+    for pair in safe_pairs {
+        assert_eq!(
+            bindings(&sample, pair),
+            bindings(&without_cycle_members, pair)
+        );
+    }
+
+    // Adding independent evidence for a restored pair must not change its structural revision.
+    row(
+        &db,
+        6,
+        "b",
+        "probe:ticket-closed",
+        r#"{"ticket":"running"}"#,
+    );
+    let corroborated = snapshot(&db, Visibility::OWNER);
+    assert_eq!(
+        corroborated["topology_revision"],
+        sample["topology_revision"]
+    );
+}
+
+#[test]
+fn a_restored_fifo_binding_counts_against_the_authorized_limit_on_an_existing_pair() {
+    let db = world();
+    for (slug, pending) in [("a", true), ("b", true), ("r", false)] {
+        task(&db, slug, Some("Worker"), pending, OLDER);
+    }
+    row(&db, 1, "a", "probe:ticket-closed", r#"{"ticket":"a"}"#);
+    // Three lane memberships, two original gates, one self-loop, and one restored binding.
+    db.conn()
+        .execute(
+            "WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<3994)
+             INSERT INTO blockers (id,workspace,slug,kind,name,target,prose,raised_by,raised_ts,next_ts,every_s)
+             SELECT i,?1,'b','wait','probe:ticket-closed',?2,'synthetic','Worker',?3,?4,300 FROM n",
+            (KEY, r#"{"ticket":"r"}"#, OLDER, NOW + 100.0),
+        )
+        .unwrap();
+    assert_eq!(snapshot(&db, Visibility::OWNER)["kind"], "snapshot");
+
+    row(&db, 3995, "b", "probe:ticket-closed", r#"{"ticket":"r"}"#);
+    assert_eq!(snapshot(&db, Visibility::OWNER)["kind"], "over_limit");
+}
+
+#[test]
 fn legacy_cycle_self_loop_and_incident_edges_are_diagnostics_not_paths() {
     let db = world();
     for slug in ["a", "b", "c", "d", "e", "self", "unknown"] {

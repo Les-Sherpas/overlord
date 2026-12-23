@@ -284,6 +284,11 @@ impl<'a> Projection<'a> {
         let (Some(a), Some(b)) = (self.task(prerequisite), self.task(waiter)) else {
             return Ok(());
         };
+        let (pair, binding) = self.pending_gate(a, b);
+        self.add_binding(pair, binding)
+    }
+
+    fn pending_gate(&self, a: &TaskFact, b: &TaskFact) -> (Pair, AtlasBinding) {
         let binding_key = self.key(
             "pending-start",
             &[
@@ -293,9 +298,8 @@ impl<'a> Projection<'a> {
                 &b.epoch.to_string(),
             ],
         );
-        self.add_task_wait(
-            prerequisite,
-            waiter,
+        (
+            (a.task_key.clone(), b.task_key.clone()),
             AtlasBinding {
                 binding_key,
                 kind: AtlasBindingKind::PendingStart,
@@ -310,6 +314,57 @@ impl<'a> Projection<'a> {
         )
     }
 
+    fn task_by_key(&self, task_key: &str) -> Option<&TaskFact> {
+        let index = self
+            .tasks
+            .binary_search_by(|task| task.task_key.as_str().cmp(task_key))
+            .ok()?;
+        self.task(&self.tasks.get(index)?.slug)
+    }
+
+    fn restore_fifo_gates(
+        &mut self,
+        lanes: &[AtlasLane],
+        in_cycle: &HashSet<&str>,
+    ) -> Result<(), BuildError> {
+        if in_cycle.is_empty() {
+            return Ok(());
+        }
+        let mut add_gate = |a, b| {
+            let a = self.task_by_key(a).ok_or(BuildError::Unavailable)?;
+            let b = self.task_by_key(b).ok_or(BuildError::Unavailable)?;
+            let (pair, binding) = self.pending_gate(a, b);
+            self.add_binding(pair, binding)
+        };
+        // Keep the original incident gates as evidence. Each restored literal gate already had a
+        // path in the full compaction, so it cannot change cycle membership.
+        for lane in lanes {
+            let mut pending = lane
+                .pending
+                .iter()
+                .map(String::as_str)
+                .enumerate()
+                .filter(|(_, key)| !in_cycle.contains(key));
+            let Some((mut prior_at, mut prior)) = pending.next() else {
+                continue;
+            };
+            if prior_at != 0 {
+                for gate in lane.nonpending.iter().map(String::as_str) {
+                    if !in_cycle.contains(gate) {
+                        add_gate(gate, prior)?;
+                    }
+                }
+            }
+            for (at, waiter) in pending {
+                if at != prior_at + 1 {
+                    add_gate(prior, waiter)?;
+                }
+                (prior_at, prior) = (at, waiter);
+            }
+        }
+        Ok(())
+    }
+
     pub(super) fn add_task_wait(
         &mut self,
         prerequisite: &str,
@@ -318,9 +373,14 @@ impl<'a> Projection<'a> {
     ) -> Result<(), BuildError> {
         if let (Some(a), Some(b)) = (self.task(prerequisite), self.task(waiter)) {
             let pair = (a.task_key.clone(), b.task_key.clone());
-            self.charge(1)?;
-            self.bindings.entry(pair).or_default().push(binding);
+            self.add_binding(pair, binding)?;
         }
+        Ok(())
+    }
+
+    fn add_binding(&mut self, pair: Pair, binding: AtlasBinding) -> Result<(), BuildError> {
+        self.charge(1)?;
+        self.bindings.entry(pair).or_default().push(binding);
         Ok(())
     }
 
@@ -387,11 +447,21 @@ impl<'a> Projection<'a> {
         self.bindings.values_mut().flatten()
     }
 
-    pub(super) fn finish(mut self, as_of: String, vocab: AtlasVocabulary) -> AtlasResponse {
+    pub(super) fn finish(
+        mut self,
+        as_of: String,
+        vocab: AtlasVocabulary,
+    ) -> Result<AtlasResponse, BuildError> {
         self.tasks
             .sort_unstable_by(|a, b| a.task_key.cmp(&b.task_key));
-        self.lanes
-            .sort_unstable_by(|a, b| a.pending.cmp(&b.pending));
+        let cycles = cycle_groups(&self.bindings);
+        let in_cycle: HashSet<_> = cycles
+            .iter()
+            .flat_map(|cycle| cycle.task_keys.iter().map(String::as_str))
+            .collect();
+        let mut lanes = std::mem::take(&mut self.lanes);
+        self.restore_fifo_gates(&lanes, &in_cycle)?;
+        lanes.sort_unstable_by(|a, b| a.pending.cmp(&b.pending));
         let mut revision = self.key_context("topology");
         for task in &self.tasks {
             field(&mut revision, "task");
@@ -408,11 +478,6 @@ impl<'a> Projection<'a> {
             field(&mut revision, waiter);
         }
         let topology_revision = URL_SAFE_NO_PAD.encode(revision.sign().as_ref());
-        let cycles = cycle_groups(&self.bindings);
-        let in_cycle: HashSet<_> = cycles
-            .iter()
-            .flat_map(|cycle| cycle.task_keys.iter().map(String::as_str))
-            .collect();
         let relationships = self
             .bindings
             .into_iter()
@@ -438,19 +503,19 @@ impl<'a> Projection<'a> {
         } else {
             AtlasCoverage::Partial
         };
-        AtlasResponse::Snapshot {
+        Ok(AtlasResponse::Snapshot {
             workspace: self.workspace.to_owned(),
             as_of,
             topology_revision,
             tasks: self.tasks,
             blockages: self.blockages.into_values().map(|(node, _)| node).collect(),
             relationships,
-            lanes: self.lanes,
+            lanes,
             annotations: self.annotations,
             cycles,
             coverage,
             vocab,
-        }
+        })
     }
 }
 

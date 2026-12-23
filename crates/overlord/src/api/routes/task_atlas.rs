@@ -167,9 +167,10 @@ fn read_snapshot(
     let observed = projection
         .read_tasks(db)
         .and_then(|()| evidence::read(db, &mut projection, now))
-        .and_then(|()| progress::attach(db, workspace, &mut projection));
+        .and_then(|()| progress::attach(db, workspace, &mut projection))
+        .and_then(|()| projection.finish(as_of.clone(), graph::vocab(db, workspace)?));
     let snapshot = match observed {
-        Ok(()) => Some(projection.finish(as_of.clone(), graph::vocab(db, workspace)?)),
+        Ok(snapshot) => Some(snapshot),
         Err(BuildError::OverLimit) => None,
         Err(error) => return Err(error),
     };

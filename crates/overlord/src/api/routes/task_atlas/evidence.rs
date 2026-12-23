@@ -793,7 +793,10 @@ static OUTBOX: LazyLock<String> = LazyLock::new(|| {
      WHERE w.workspace=?1 AND s.closed_ts IS NULL AND (b.id IS NOT NULL OR d.card_id IS NOT NULL)"
     )
     };
-    let regular = receipt("task_link_wakes w", "NULL");
+    // Seek the workspace's active partial index. For terminal receipts the timestamp index is global;
+    // seek the workspace prefix of the session index instead and apply the time bounds within that scope.
+    let active = receipt("task_link_wakes w INDEXED BY task_link_wakes_hold", "NULL");
+    let terminal = receipt("task_link_wakes w INDEXED BY wait_wake_session", "NULL");
     // Walk the workspace's open-alert index once, then look up each matching wake by its primary key.
     // The integer lookup is only a candidate: the alert must contain the exact canonical card id text.
     let failed = receipt(
@@ -804,10 +807,12 @@ static OUTBOX: LazyLock<String> = LazyLock::new(|| {
         "alert.id",
     );
     format!(
-        "{regular}
+        "{active}
+           AND w.state IN ('pending','claimed') AND w.deadline>?4
+         UNION ALL
+         {terminal}
+           AND w.terminal_ts>=?2 AND w.terminal_ts>=COALESCE(holder.last_activity_ts,?2)
            AND NOT COALESCE(({ORDINARY_SETTLEMENT} AND {WAIT_WAKE_FAILURE}), 0)
-           AND CASE WHEN w.state IN ('pending','claimed') THEN w.deadline>?4
-                    ELSE w.terminal_ts>=MAX(?2,COALESCE(holder.last_activity_ts,?2)) END
          UNION ALL
          {failed}
            AND alert.workspace=?1 AND alert.cleared_ts IS NULL
@@ -833,12 +838,25 @@ fn failed_wakes_read_open_alerts_once_and_seek_each_link_wake_by_id() {
         .unwrap()
         .collect::<rusqlite::Result<Vec<_>>>()
         .unwrap();
-    assert!(
+    let wakes: Vec<_> = plan
+        .iter()
+        .map(String::as_str)
+        .filter(|line| line.starts_with("SEARCH w ") || line.starts_with("SCAN w "))
+        .collect();
+    assert_eq!(wakes.len(), 3, "{plan:?}");
+    for seek in [
+        "SEARCH w USING INDEX task_link_wakes_hold (workspace=?)",
+        "SEARCH w USING INDEX wait_wake_session (workspace=?)",
+        "SEARCH w USING INTEGER PRIMARY KEY (rowid=?)",
+    ] {
+        assert!(wakes.contains(&seek), "{seek}: {plan:?}");
+    }
+    assert_eq!(
         plan.iter()
-            .any(|line| line.contains("alert USING INDEX blockers_open"))
-            && plan
-                .iter()
-                .any(|line| line.contains("w USING INTEGER PRIMARY KEY")),
+            .filter(|line| line.starts_with("SEARCH alert ") || line.starts_with("SCAN alert "))
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+        ["SEARCH alert USING INDEX blockers_open (workspace=?)"],
         "{plan:?}"
     );
 }

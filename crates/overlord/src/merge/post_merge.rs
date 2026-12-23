@@ -18,9 +18,10 @@ use overlord_core::exec::Exec;
 use overlord_core::github::CiCheck;
 
 use super::attach::repo_auth;
-use super::ci_red::{CiRed, FailedStep, RedOn, failed_step};
+use super::ci_red::{CiRed, FailedStep, RedOn, failed_step_for_job};
 use super::link_notice::{PostMergeOn, tell_post_merge_red};
 use super::slots::{event, event_logged, slot_of_no, tell_orchestrator_on};
+use crate::ci_main::actions::exact_job;
 use crate::ci_main::github::{Check, Commit, main_history_with_repo_id};
 use crate::ci_main::pass::{BRANCH, REPO_SETTING};
 use crate::sha::short;
@@ -219,8 +220,13 @@ async fn tell_red(
         name: red.check.name.clone(),
         url: red.check.url.clone(),
     };
-    let step = failed_step(exec.as_ref(), env, &link.repo, &check).await;
-    if red.on == PostMergeOn::Push
+    // A run-only link can still aid the original notice, but its latest jobs cannot attest a stored step.
+    let job = match red.on {
+        PostMergeOn::Push => exact_job(&link.repo, &check.url),
+        PostMergeOn::Tag => None,
+    };
+    let step = failed_step_for_job(exec.as_ref(), env, &link.repo, &check, job).await;
+    if job.is_some()
         && let FailedStep::Read { step: failed, .. } = &step
         && let Err(e) = record_main_step(&s.db(), key, link, repo_id, &check, failed)
     {
