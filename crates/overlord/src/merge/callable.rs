@@ -207,12 +207,28 @@ async fn tell_one(
         }
         Lane::Land => {}
     }
-    let (generation, told_ts) = {
+    let snapshot = {
         let db = s.db();
-        (
-            review_generation(&db, &t)?,
-            notice_since_review_reset(&db, &t, TOLD)?,
-        )
+        db.atomically(|| -> Result<_, Error> {
+            let Some(current) = slot_of_no(&db, key, slot_no)?.filter(|slot| {
+                slot.state == SlotState::Ready
+                    && slot.pr == t.pr
+                    && slot.head_sha == t.head_sha
+                    && slot.hold.is_none()
+            }) else {
+                return Ok(None);
+            };
+            if super::train::carrying_slot(&db, key, slot_no)?.is_some() {
+                return Ok(None);
+            }
+            Ok(Some((
+                review_generation(&db, &current)?,
+                notice_since_review_reset(&db, &current, TOLD)?,
+            )))
+        })?
+    };
+    let Some((generation, told_ts)) = snapshot else {
+        return Ok(false);
     };
     let Some(told_ts) = told_ts else {
         let body = format!(
@@ -437,9 +453,9 @@ fn base_freed_ts(db: &Db, key: &str, slot: &Slot) -> Result<Option<f64>, Error> 
     Ok(db.conn().query_row(
         &format!(
             "SELECT MAX(e.ts) FROM merge_event e JOIN merge_slot s ON s.workspace=e.workspace AND s.slot_no=e.slot_no
-             WHERE e.workspace=?1 AND s.repo=lower(?2) AND s.base=?3
-               AND ((s.called_ts IS NOT NULL AND e.kind IN ({kinds}))
-                     OR (e.kind=?4 AND e.detail LIKE 'called:%'))"
+             WHERE e.workspace=?1 AND s.repo=lower(?2)
+               AND ((s.base=?3 AND s.called_ts IS NOT NULL AND e.kind IN ({kinds}))
+                     OR (e.kind=?4 AND instr(e.detail,'called:' || ?3 || ' ')=1))"
         ),
         params![key, slot.repo, slot.base, OWNER_REVIEW_REQUIRED],
         |r| r.get::<_, Option<f64>>(0),

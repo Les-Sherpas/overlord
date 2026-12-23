@@ -346,7 +346,7 @@ fn raise_checked(
     generation: Option<&WaitGeneration>,
     now: f64,
 ) -> Result<(i64, bool), Error> {
-    let (id, fresh) = db.atomically(|| -> Result<(i64, bool), Error> {
+    let (id, fresh, promoted) = db.atomically(|| -> Result<(i64, bool, bool), Error> {
         let conn = db.conn();
         if let Some(expected) = generation
             && wait_generation(db, key, b.slug)?.as_ref() != Some(expected)
@@ -362,7 +362,15 @@ fn raise_checked(
             )
             .optional()?;
         if let Some(id) = open {
-            return Ok((id, false));
+            // An explicit PR wait follows the PR; don't silently reuse an automatic card pinned to its old head.
+            let promoted = b.kind == BlockerKind::Wait && b.name == "pr-checks-done"
+                && b.raised_by != crate::notice::OVERLORD
+                && conn.execute(
+                    "UPDATE blockers SET prose=?1, detail=?2, owner=?3, raised_by=?4
+                      WHERE workspace=?5 AND id=?6 AND raised_by='overlord' AND detail IS NOT NULL",
+                    params![b.prose, b.detail, b.owner, b.raised_by, key, id],
+                )? > 0;
+            return Ok((id, false, promoted));
         }
         if matches!(b.kind, BlockerKind::Wait | BlockerKind::Parked)
             && b.name == crate::conditions::watch::TICKET_CLOSED_CARD
@@ -370,9 +378,9 @@ fn raise_checked(
         {
             super::task_deps::check_watched_ticket(conn, key, b.slug, &target)?;
         }
-        Ok((insert(conn, key, b, now)?, true))
+        Ok((insert(conn, key, b, now)?, true, false))
     })?;
-    if fresh {
+    if fresh || promoted {
         publish(db, DaemonEvent::BlockerMoved);
     }
     Ok((id, fresh))

@@ -133,9 +133,12 @@ pub(crate) fn attached_ci_wait_superseded(
         return Ok(false);
     };
     Ok(db.conn().query_row(
-        "SELECT NOT EXISTS(SELECT 1 FROM merge_slot WHERE workspace=?1 AND slot_no=?2 AND head_sha=?3)
-             OR EXISTS(SELECT 1 FROM task_links WHERE workspace=?1 AND slot_no=?2
-                         AND pr IS NOT NULL AND checks_head<>?3)",
+        "SELECT NOT EXISTS (
+            SELECT 1 FROM merge_slot s JOIN task_links l
+              ON l.workspace=s.workspace AND l.slot_no=s.slot_no AND l.pr=s.pr AND l.repo=lower(s.repo)
+             WHERE s.workspace=?1 AND s.slot_no=?2 AND s.head_sha=?3
+               AND s.state<>'cancelled' AND (l.checks_head IS NULL OR l.checks_head=?3)
+        )",
         (key, slot_no, head),
         |row| row.get(0),
     )?)
@@ -388,6 +391,19 @@ pub(crate) fn settle_wait(
     now: f64,
 ) -> Result<WaitSettlement, Error> {
     let settled = db.tx(|conn| -> Result<_, Error> {
+        if row.name == "pr-checks-done"
+            && row.raised_by == crate::notice::OVERLORD
+            && row.detail.is_some()
+        {
+            let same_scope = blockers::get(db, key, row.id)?.is_some_and(|current| {
+                current.raised_by == row.raised_by && current.detail == row.detail
+            });
+            if !same_scope
+                || attached_ci_wait_superseded(db, key, row)? != (outcome == "head-moved")
+            {
+                return Ok(WaitSettlement::Stale);
+            }
+        }
         if blockers::wait_generation(db, key, &row.slug)?.as_ref() != Some(evaluated)
             || blockers::clear_on(conn, key, row.id, "overlord", outcome, now)? == 0
         {

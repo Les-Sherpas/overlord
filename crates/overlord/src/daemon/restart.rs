@@ -39,7 +39,7 @@ pub(crate) fn retire_daemon_reviews(db: &Db, now: f64) -> Result<(), Error> {
         // readiness event is still the anchor, no ordinary push broke continuity, and the attached
         // head is the authorized result. An owner verdict on that result takes precedence.
         let mut ask = conn.prepare(
-            "SELECT s.workspace, s.slot_no, s.state, s.head_sha, s.note
+            "SELECT s.workspace, s.slot_no, s.state, s.head_sha, s.note, s.base
                FROM merge_slot s
               WHERE s.pr IS NOT NULL AND s.state IN ('ready','called')
                 AND COALESCE((
@@ -78,6 +78,7 @@ pub(crate) fn retire_daemon_reviews(db: &Db, now: f64) -> Result<(), Error> {
                     r.get::<_, String>(2)?,
                     r.get::<_, String>(3)?,
                     r.get::<_, Option<String>>(4)?,
+                    r.get::<_, String>(5)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -91,8 +92,12 @@ pub(crate) fn retire_daemon_reviews(db: &Db, now: f64) -> Result<(), Error> {
             "INSERT INTO merge_event (workspace, slot_no, ts, kind, detail)
              VALUES (?1, ?2, ?3, ?4, ?5)",
         )?;
-        for (workspace, slot_no, state, head, note) in &slots {
-            let mut reason = format!("{state}: {head} → preparing: daemon PR reviews retired");
+        for (workspace, slot_no, state, head, note, base) in &slots {
+            let mut reason = if state == "called" {
+                format!("called:{base} {head} → preparing: daemon PR reviews retired")
+            } else {
+                format!("ready: {head} → preparing: daemon PR reviews retired")
+            };
             if let Some(note) = note.as_deref().filter(|note| !note.is_empty()) {
                 reason.push_str("; previous note: ");
                 reason.push_str(note);
@@ -426,7 +431,7 @@ mod tests {
             ),
             [
                 "1:called:a",
-                "1:owner-review-required:called: a → preparing: daemon PR reviews retired; previous note: old land note",
+                "1:owner-review-required:called:main a → preparing: daemon PR reviews retired; previous note: old land note",
                 "2:approved:b",
                 "2:ecluse-labelled:b queue",
                 "2:owner-review-required:ready: b → preparing: daemon PR reviews retired",

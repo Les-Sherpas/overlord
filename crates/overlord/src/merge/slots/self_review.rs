@@ -124,12 +124,15 @@ pub fn record_self_review(
         )?;
         let description = described(&review);
         let can_demote = review.findings > 0 && review.session != "overlord";
-        let ended_call = can_demote
-            && db.conn().query_row(
-                "SELECT EXISTS(SELECT 1 FROM merge_slot WHERE workspace=?1 AND slot_no=?2 AND state='called')",
+        let called_base: Option<String> = if can_demote {
+            db.conn().query_row(
+                "SELECT base FROM merge_slot WHERE workspace=?1 AND slot_no=?2 AND state='called'",
                 params![key, slot.slot_no],
-                |r| r.get::<_, bool>(0),
-            )?;
+                |r| r.get(0),
+            ).optional()?
+        } else {
+            None
+        };
         let demoted = can_demote
             && db.conn().execute(
                 "UPDATE merge_slot SET state='preparing', called_ts=NULL, expires_ts=NULL,
@@ -153,15 +156,11 @@ pub fn record_self_review(
             )? > 0;
         event(db, key, slot.slot_no, now, event_kind::SELF_REVIEW, &description)?;
         if demoted {
-            let from = if ended_call { "called" } else { "ready" };
-            event(
-                db,
-                key,
-                slot.slot_no,
-                now,
-                event_kind::OWNER_REVIEW_REQUIRED,
-                &format!("{from}: {} → preparing: {description}", review.sha),
-            )?;
+            let reason = match called_base {
+                Some(base) => format!("called:{base} {} → preparing: {description}", review.sha),
+                None => format!("ready: {} → preparing: {description}", review.sha),
+            };
+            event(db, key, slot.slot_no, now, event_kind::OWNER_REVIEW_REQUIRED, &reason)?;
         }
         Ok(())
     })?;

@@ -639,7 +639,7 @@ async fn review(mut ctx: Ctx) -> Result<Output, Error> {
             summary: &summary,
             session: &caller,
         },
-        ctx.now,
+        ctx.clock.now(),
     )?;
     let slot = live_slot(&db, &k.key, slot_no)?;
     let mut out = slot_json(&db, &slot, ctx.now)?;
