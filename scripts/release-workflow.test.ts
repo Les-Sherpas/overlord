@@ -19,7 +19,7 @@ type Step = {
   id?: string;
   run?: string;
   "working-directory"?: string;
-  with?: Record<string, string | number>;
+  with?: Record<string, string>;
 };
 
 async function releaseWorkflow() {
@@ -351,7 +351,7 @@ it("accepts only the exact published, attested amd64 package for a historical re
   expect(exact.exitCode).toBe(0);
 });
 
-it("puts deb attachment and APT behind both image builds without a dependency cycle", async () => {
+it("gates APT on both image jobs without blocking retry attachments or creating a cycle", async () => {
   const { jobs } = await releaseWorkflow();
   const remaining = new Set(Object.keys(jobs));
   while (remaining.size > 0) {
@@ -369,17 +369,11 @@ it("puts deb attachment and APT behind both image builds without a dependency cy
     expect(jobs[job]?.if).toContain(`needs.${need}.result == 'success'`);
   }
   requiresSuccess("apt", "publish");
-  for (const build of ["deb", "servers", "server-arm64"]) {
-    requiresSuccess("publish", build);
+  requiresSuccess("publish", "deb");
+  for (const imageJob of ["servers", "server-arm64"]) {
+    requiresSuccess("apt", imageJob);
+    expect(jobs["publish"]?.needs).not.toContain(imageJob);
   }
-});
-
-it("retains the debs through GitHub's failed-job rerun window", async () => {
-  const { jobs } = await releaseWorkflow();
-  const upload = jobs["deb"]?.steps.find(
-    (step) => step.with?.["name"] === "deb-$" + "{{ matrix.arch }}",
-  );
-  expect(Number(upload?.with?.["retention-days"])).toBeGreaterThanOrEqual(30);
 });
 
 it.each([

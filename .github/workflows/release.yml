@@ -4,9 +4,10 @@
 # packages (amd64 and arm64, each on a runner of its architecture), handing its
 # files over as a run artifact and attaching nothing. servers and server-arm64 start beside it: each builds what its
 # image holds besides the deb, waits for its architecture's deb job, then builds and pushes its images under
-# vX.Y.Z-<arch> tags, which nothing installs. Only when every build passed does publish attach the debs to the release;
-# then apt publishes the amd64 deb to apt.sherpas.com and server-index tags and signs the server images, whose digests
-# images attaches as IMAGES: a failed build releases nothing anywhere. A retry with IMAGES already attached verifies
+# vX.Y.Z-<arch> tags, which nothing installs. Once both deb builds pass, publish attests and attaches them to the
+# prerelease so failed image jobs can recover them even after the run artifacts expire. Only after both image jobs
+# also pass does apt publish the amd64 deb to apt.sherpas.com and server-index tag and sign the server images,
+# whose digests images attaches as IMAGES. A retry with IMAGES already attached verifies
 # its provenance and the ECR version tags instead of replacing those tags. cut leaves the release a GitHub prerelease,
 # which no overlordd installs, until apt succeeds and IMAGES is attached or verified. publish and images attest every
 # new file's build provenance before attaching it. No apt or AWS key is a GitHub secret: apt, servers, server-arm64 and
@@ -252,22 +253,15 @@ jobs:
           name: deb-${{ matrix.arch }}
           path: dist/deb/*.deb
           if-no-files-found: error
-          # Failed-image reruns reuse these debs before they are attached. GitHub allows reruns for 30 days after
-          # the initial run, and the repository retains run artifacts for up to 30 days after upload.
-          retention-days: 30
+          retention-days: 7
 
   publish:
     name: publish
-    # No deb is attached unless both debs and both native image jobs passed. The image jobs take the debs from
-    # this run's artifacts (or verify an existing attachment); they do not depend on this job.
-    # No step here runs repository or third-party build code: it attaches the builds' files as they are, with
-    # the workflow's token, which this job alone may write the repository's contents with. It first attests their
-    # build provenance (Sigstore, through the workflow's OIDC token): `gh attestation verify <file> --repo
-    # Les-Sherpas/overlord` proves a file came out of this workflow at the tag's commit.
-    needs: [please, cut, deb, servers, server-arm64]
-    if: >-
-      ${{ !cancelled() && needs.deb.result == 'success' &&
-          needs.servers.result == 'success' && needs.server-arm64.result == 'success' }}
+    # Stage the debs on the prerelease as soon as both deb jobs pass, even if an image job fails. Its rerun can
+    # verify and reuse these attachments after the run artifacts expire. This job attests and attaches the
+    # build outputs without running build code; neither the deb builds nor the image builds can attach files.
+    needs: [please, cut, deb]
+    if: ${{ !cancelled() && needs.deb.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -340,13 +334,15 @@ jobs:
               --tag "$CI_COMMIT_TAG" --file "$workspace/$deb" --token-file "$t/token-$(basename "$deb")"
           done
 
-  # apt.sherpas.com's suite `overlord`: the amd64 deb, signed by the broker's oracle. The publish barrier guarantees
-  # both native image jobs passed and the deb is attached. Index assembly and APT can then run in parallel.
-  # A main-ref dry run checks the build but cannot call the tag-ref apt script.
+  # apt.sherpas.com's suite `overlord`: after the deb is attached and both native image jobs pass. Index assembly
+  # and APT can then run in parallel. A main-ref dry run checks the build but cannot call the tag-ref apt script.
   apt:
     name: apt
-    needs: [please, cut, publish]
-    if: ${{ !cancelled() && needs.publish.result == 'success' && (inputs.dry_run != true || github.ref_type == 'tag') }}
+    needs: [please, cut, publish, servers, server-arm64]
+    if: >-
+      ${{ !cancelled() && needs.publish.result == 'success' &&
+          needs.servers.result == 'success' && needs.server-arm64.result == 'success' &&
+          (inputs.dry_run != true || github.ref_type == 'tag') }}
     environment: release
     runs-on: ubuntu-24.04
     permissions:
@@ -567,7 +563,9 @@ jobs:
   server-index:
     name: server-index
     needs: [please, cut, publish, servers, server-arm64]
-    if: ${{ !cancelled() && (needs.please.outputs.retry == 'true' || needs.publish.result == 'success') }}
+    if: >-
+      ${{ !cancelled() && (needs.please.outputs.retry == 'true' ||
+          (needs.publish.result == 'success' && needs.servers.result == 'success' && needs.server-arm64.result == 'success')) }}
     environment: release
     runs-on: ubuntu-24.04
     permissions:
