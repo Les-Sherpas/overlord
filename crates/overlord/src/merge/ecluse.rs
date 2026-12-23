@@ -1290,8 +1290,8 @@ fn queue_builds(queues: &[EcluseQueue]) -> BTreeMap<(String, &str, u64), QueueBu
             let build = own_build(e)?;
             Some((&b.carries, build))
         });
-        // `recent` is newest first: walked oldest first, so a newer finished build, then a live entry, overwrites it.
-        for entry in q.recent.iter().rev().chain(&q.entries) {
+        // Écluse sends retained attempts oldest first. A newer finished build, then a live entry, overwrites it.
+        for entry in q.recent.iter().chain(&q.entries) {
             let build = match entry.state {
                 EcluseEntryState::Queued | EcluseEntryState::Unknown => None,
                 EcluseEntryState::Batched => carrying
@@ -1386,6 +1386,20 @@ mod tests {
         assert!(
             queue_builds(std::slice::from_ref(&q)).is_empty(),
             "an unknown state records no build"
+        );
+    }
+
+    #[test]
+    fn legacy_queue_ci_prefers_the_newest_retained_attempt_in_provider_order() {
+        let older = entry(1, "ejected", "failure");
+        let mut newer = entry(1, "landed", "success");
+        newer["candidate"] = json!("c-new");
+        let state: EcluseQueue =
+            serde_json::from_value(queue(json!({}), vec![], vec![older, newer])).unwrap();
+        let builds = queue_builds(std::slice::from_ref(&state));
+        assert_eq!(
+            builds[&("les-sherpas/overlord".to_owned(), "main", 1)].candidate,
+            "c-new"
         );
     }
 

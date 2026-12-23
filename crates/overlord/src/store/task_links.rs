@@ -513,6 +513,7 @@ macro_rules! link_base_sql {
         )
     };
 }
+pub(crate) use link_base_sql;
 
 /// The ticket `s` (a `subjects` row under that alias) holds an open pull request (`open_link_sql!`). A draft is open, and
 /// so is one with no slot.
@@ -661,6 +662,10 @@ pub struct MergedLink {
     /// Whether its ticket is still open.
     pub task_open: bool,
     pub link_id: i64,
+    /// The GitHub repository identity recorded when the link was picked up for polling, if known.
+    pub repo_id: Option<i64>,
+    /// The ticket identity recorded when the link was picked up for polling, if known.
+    pub incarnation: Option<i64>,
 }
 
 /// The links of workspace `key` a merge slot merged since `since` whose merge commit is known, oldest first. When it
@@ -671,8 +676,8 @@ pub fn merged_since(db: &Db, key: &str, since: f64) -> Result<Vec<MergedLink>, E
         link_base_sql!(),
                 ", p.pr, p.slot_no, p.merge_sha,
                 EXISTS (SELECT 1 FROM subjects s WHERE s.workspace=p.workspace AND s.slug=p.slug AND s.closed_ts IS NULL),
-                p.link_id
-           FROM task_links p
+                p.link_id, CASE WHEN p.repo_id>0 THEN p.repo_id END, a.incarnation
+           FROM task_links p LEFT JOIN ticket_assignments a ON a.workspace=p.workspace AND a.slug=p.slug
           WHERE p.workspace=?1 AND p.state=?3 AND p.merge_sha IS NOT NULL AND p.slot_no IS NOT NULL
             AND p.pr IS NOT NULL
             AND (SELECT MAX(e.ts) FROM merge_event e WHERE e.workspace=p.workspace AND e.slot_no=p.slot_no
@@ -692,6 +697,8 @@ pub fn merged_since(db: &Db, key: &str, since: f64) -> Result<Vec<MergedLink>, E
                 merge_sha: r.get(5)?,
                 task_open: r.get(6)?,
                 link_id: r.get(7)?,
+                repo_id: r.get(8)?,
+                incarnation: r.get(9)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;

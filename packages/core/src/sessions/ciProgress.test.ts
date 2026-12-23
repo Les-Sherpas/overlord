@@ -1,4 +1,6 @@
 import type { CheckRun, LinkChecks } from "@overlord/api/client/types.gen";
+import { zLinkChecks } from "@overlord/api/client/zod.gen";
+import atlas from "@overlord/api/testing/fixtures/task-atlas.json";
 import { describe, expect, it } from "vitest";
 import { ciProgress, ciRunning } from "./ciProgress";
 
@@ -16,6 +18,47 @@ function checks(runs: CheckRun[]): LinkChecks {
 }
 
 describe("a link's CI progress", () => {
+  it("formats Atlas Branch and Main CI independently without inventing an estimate", () => {
+    const now = Date.parse(atlas.shared.as_of);
+    const branch = ciProgress(zLinkChecks.parse(atlas.branch_reader.links[0]?.checks), now);
+    const mainObservation = atlas.main_reader.links[0]?.trunk.find((ci) => ci.kind === "main");
+    const main = ciProgress(zLinkChecks.parse(mainObservation?.checks), now);
+    expect(branch).toMatchObject({
+      count: "4/7",
+      segments: ["passed", "passed", "passed", "passed", "running", "running", "queued"],
+      left: null,
+    });
+    expect(main).toMatchObject({ count: "0/1", segments: ["running"], left: null });
+    expect(atlas.main_while_waiting.topology_revision).toBe(atlas.shared.topology_revision);
+  });
+
+  it("still formats the exact Queue checks from the legacy owner reader", () => {
+    const now = Date.parse(atlas.queue_while_waiting.as_of);
+    const observation = atlas.queue_reader.links[0]?.trunk.find((ci) => ci.kind === "queue");
+    if (!observation) throw new Error("Missing invented legacy Queue observation");
+    const queue = zLinkChecks.parse(observation.checks);
+    expect(observation.sha).toBe("cccccccccccccccccccccccccccccccccccccccc");
+    expect(queue.head).toBe(observation.sha);
+    expect(ciProgress(queue, now)).toEqual({
+      count: "0/1",
+      elapsed: "59s",
+      failed: 0,
+      left: null,
+      lines: [
+        {
+          duration: "59s",
+          name: "Synthetic owner-reader check",
+          state: "running",
+          usual: null,
+          words: "running",
+        },
+      ],
+      segments: ["running"],
+      summary: "CI 0/1 done · 1 running · running 59s",
+      verdict: "running",
+    });
+  });
+
   it("is nothing while no check was read", () => {
     expect(ciProgress(checks([]), NOW)).toBeNull();
     expect(ciRunning(checks([]))).toBe(false);

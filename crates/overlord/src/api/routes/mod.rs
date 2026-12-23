@@ -37,6 +37,7 @@ pub mod skills;
 pub mod sources;
 pub mod spinoffs;
 pub mod stream;
+pub(super) mod task_atlas;
 pub mod terminals;
 pub mod titles;
 pub mod upgrade;
@@ -52,6 +53,7 @@ use super::Shared;
 pub fn router() -> OpenApiRouter<Shared> {
     OpenApiRouter::new()
         .merge(reads::router())
+        .merge(task_atlas::router())
         .merge(accounts::router())
         .merge(actions::router())
         .merge(artifacts::router())

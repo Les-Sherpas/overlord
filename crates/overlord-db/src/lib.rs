@@ -3,8 +3,8 @@
 //!
 //! Every handle runs with WAL, foreign keys and a 10 s busy timeout. A db this code may migrate (`may_migrate`) is
 //! brought to `SCHEMA_VERSION`, and one already past it (an install rolled back over a migration) opens as it is: no
-//! check refuses it. Any other (the live db, from code outside the install) opens only at exactly that version
-//! (`require_schema`).
+//! check refuses it. A standalone open from outside the install on the live db, or a standalone read-only open,
+//! requires the exact version (`require_schema`). A read-only sibling uses the schema already accepted by its handle.
 
 mod citation;
 pub mod history;
@@ -391,6 +391,56 @@ impl Db {
     /// setting, not a write), so a read joined through one of the schema's references sees the same rows either way.
     pub fn open_read_only(path: &Path, env: &Env) -> Result<Db, Error> {
         refuse_live(path, env)?;
+        let db = Self::read_only_connection(path)?;
+        require_schema(&db.conn, path, SCHEMA_VERSION, env)?;
+        Ok(db)
+    }
+
+    /// Open an independent query-only connection to this handle's existing database file.
+    ///
+    /// The original open owns schema admission, including additive schemas accepted during installed rollback.
+    /// This does not recheck the version, create a database, or migrate it. Use [`Db::open_read_only`] for an
+    /// independent path that has not already been opened as a `Db`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this handle has no usable on-disk filename or the sibling cannot be opened or configured.
+    pub fn open_read_only_sibling(&self) -> Result<Db, Error> {
+        let db = self.sibling_connection()?;
+        db.conn.pragma_update(None, "query_only", true)?;
+        Ok(db)
+    }
+
+    fn sibling_connection(&self) -> Result<Db, Error> {
+        match self.conn.path() {
+            Some(path) if !path.is_empty() => return Self::read_only_connection(Path::new(path)),
+            #[cfg(unix)]
+            None => {
+                use std::ffi::OsStr;
+                use std::os::unix::ffi::OsStrExt;
+
+                // `Connection::path()` cannot express non-UTF-8 filenames. Use the bytes of SQLite's
+                // resolved main filename, not the original open argument (which can be a URI).
+                let mut stmt = self.conn.prepare("PRAGMA database_list")?;
+                let mut rows = stmt.query([])?;
+                while let Some(row) = rows.next()? {
+                    if row.get_ref(1)?.as_bytes().map_err(Error::internal)? == b"main" {
+                        let file = row.get_ref(2)?.as_bytes().map_err(Error::internal)?;
+                        if !file.is_empty() {
+                            return Self::read_only_connection(Path::new(OsStr::from_bytes(file)));
+                        }
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Err(Error::refused(
+            "a read-only sibling requires an on-disk database path",
+        ))
+    }
+
+    fn read_only_connection(path: &Path) -> Result<Db, Error> {
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
             | OpenFlags::SQLITE_OPEN_NO_MUTEX
             | OpenFlags::SQLITE_OPEN_URI;
@@ -398,7 +448,6 @@ impl Db {
             Connection::open_with_flags(path, flags).map_err(|e| open_error(path, &e))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         wait_while_busy(&mut conn, None)?;
-        require_schema(&conn, path, SCHEMA_VERSION, env)?;
         Ok(Db {
             conn,
             path: path.to_path_buf(),

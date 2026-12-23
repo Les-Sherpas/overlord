@@ -1032,6 +1032,95 @@
         ]
       }
     },
+    "/api/tasks/atlas": {
+      "get": {
+        "tags": [
+          "reads"
+        ],
+        "description": "CI refs decorate a wait, not topology or settlement. Join only to the same-scope owner reader sample already accepted before this Atlas request started, with matching owner, link, phase and SHA. Main also requires matching nonempty sample_key values in the reference and the owner reader. Version the captured reader sample by receipt, not by value equality: if it is replaced, omit CI until a fresh Atlas read validates the replacement. Never join newer owner data to an earlier Atlas proof, even when the SHA matches. Stale Atlas samples do not authorize actions.",
+        "security": [
+          {
+            "session": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "description": "Exact workspace key, never a project within the workspace or a host-wide fallback; at most 1,024 Unicode characters.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "maxLength": 1024,
+              "minLength": 1,
+              "pattern": "^[^\\u0000]+$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Fresh authorized dependency facts, or a typed over-limit answer without graph data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AtlasResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed workspace scope",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No authenticated session or token",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Only the signed-in owner's web panel can open Atlas",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such workspace",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Atlas could not read a fresh sample; the server does not replay an old graph",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/mimic/accounts/sign-in": {
       "post": {
         "tags": [
@@ -22046,6 +22135,720 @@
           }
         }
       },
+      "AtlasAnnotation": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/AtlasAnnotationEvidence"
+          },
+          {
+            "type": "object",
+            "required": [
+              "task_key"
+            ],
+            "properties": {
+              "task_key": {
+                "type": "string"
+              }
+            }
+          }
+        ]
+      },
+      "AtlasAnnotationEvidence": {
+        "type": "object",
+        "required": [
+          "reason",
+          "direction"
+        ],
+        "properties": {
+          "reason": {
+            "$ref": "#/components/schemas/AtlasAnnotationReason"
+          },
+          "direction": {
+            "$ref": "#/components/schemas/AtlasDirection"
+          },
+          "read_ref": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AtlasReadRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "outcome": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AtlasOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "settled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "delivery": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AtlasDelivery"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "AtlasAnnotationReason": {
+        "type": "string",
+        "enum": [
+          "unavailable_hold",
+          "target_closed_unsettled",
+          "delivery",
+          "warning"
+        ]
+      },
+      "AtlasBinding": {
+        "type": "object",
+        "required": [
+          "binding_key",
+          "kind",
+          "phase"
+        ],
+        "properties": {
+          "binding_key": {
+            "type": "string",
+            "description": "Opaque individual wait identity. Sharing a blockage does not share this identity."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AtlasBindingKind"
+          },
+          "read_ref": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AtlasReadRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "condition": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AtlasCondition"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "phase": {
+            "$ref": "#/components/schemas/AtlasPhase"
+          },
+          "outcome": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AtlasOutcome"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "raised_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "provenance": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AtlasProvenance"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ci_refs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AtlasCiRef"
+            },
+            "description": "Join only the same-workspace, open owner task (ID and slug), exact link and exact phase/SHA in its current\nowner snapshot. Main must also match the observation's sample key. No match means no preview."
+          }
+        }
+      },
+      "AtlasBindingKind": {
+        "type": "string",
+        "enum": [
+          "task_dependency",
+          "ticket_closed_watch",
+          "pending_start",
+          "blockage"
+        ]
+      },
+      "AtlasBlockage": {
+        "type": "object",
+        "required": [
+          "blockage_key",
+          "case",
+          "label",
+          "phase"
+        ],
+        "properties": {
+          "blockage_key": {
+            "type": "string",
+            "description": "Opaque scoped condition or record identity. Never interpret it as a reader ID."
+          },
+          "case": {
+            "$ref": "#/components/schemas/AtlasCase"
+          },
+          "label": {
+            "type": "string"
+          },
+          "phase": {
+            "$ref": "#/components/schemas/AtlasBlockagePhase",
+            "description": "Mixed evidence means the visible bindings do not all record the same phase/outcome."
+          }
+        }
+      },
+      "AtlasBlockagePhase": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AtlasPhase"
+          },
+          {
+            "$ref": "#/components/schemas/AtlasMixedEvidence"
+          }
+        ]
+      },
+      "AtlasCase": {
+        "type": "string",
+        "enum": [
+          "task_dependency",
+          "ticket_closed",
+          "pr_checks_done",
+          "trunk_checks_done",
+          "run_done",
+          "pr_merged",
+          "catalog_pr_merged",
+          "outside_pr_merged",
+          "release_tag",
+          "node_online",
+          "overlord_live",
+          "datetime_reached",
+          "window_opened",
+          "timeout",
+          "local_jobs_done",
+          "slack_reply",
+          "probe",
+          "parked",
+          "question"
+        ]
+      },
+      "AtlasCiRef": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "owner_display_id",
+              "link_id",
+              "sha",
+              "phase"
+            ],
+            "properties": {
+              "owner_display_id": {
+                "type": "string"
+              },
+              "link_id": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "sha": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string",
+                "enum": [
+                  "branch"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "owner_display_id",
+              "link_id",
+              "sha",
+              "sample_key",
+              "phase"
+            ],
+            "properties": {
+              "owner_display_id": {
+                "type": "string"
+              },
+              "link_id": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "sha": {
+                "type": "string"
+              },
+              "sample_key": {
+                "type": "string",
+                "minLength": 1
+              },
+              "phase": {
+                "type": "string",
+                "enum": [
+                  "main"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One exact stored check observation, separate from settlement. Never combine observations across phases or SHAs."
+      },
+      "AtlasCondition": {
+        "type": "object",
+        "required": [
+          "case",
+          "label"
+        ],
+        "properties": {
+          "case": {
+            "$ref": "#/components/schemas/AtlasCase"
+          },
+          "label": {
+            "type": "string"
+          },
+          "target": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A permitted description or validated destination, never the stored argument map or provider output."
+          },
+          "head": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A recorded and still-current head when its exact fence is authorized."
+          },
+          "horizon": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A permitted timing boundary, not a predicted settlement."
+          }
+        }
+      },
+      "AtlasCoverage": {
+        "type": "string",
+        "enum": [
+          "complete",
+          "partial"
+        ]
+      },
+      "AtlasCycle": {
+        "type": "object",
+        "description": "Strongly connected visible tasks, including a one-task self-loop. Relationships keep the exact incident evidence.",
+        "required": [
+          "task_keys"
+        ],
+        "properties": {
+          "task_keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AtlasDelivery": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "accepted",
+          "failed",
+          "unconfirmed",
+          "expired",
+          "ineligible"
+        ]
+      },
+      "AtlasDirection": {
+        "type": "string",
+        "enum": [
+          "upstream",
+          "downstream",
+          "both",
+          "none"
+        ]
+      },
+      "AtlasLane": {
+        "type": "object",
+        "description": "The exact authorized direct gates of a pending task are the earlier pending keys and all the nonpending keys.\nThe snapshot's FIFO relationships draw the compact subset, not every literal pair.",
+        "required": [
+          "pending",
+          "nonpending"
+        ],
+        "properties": {
+          "pending": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "nonpending": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "AtlasMixedEvidence": {
+        "type": "string",
+        "enum": [
+          "mixed_evidence"
+        ]
+      },
+      "AtlasOutcome": {
+        "type": "string",
+        "enum": [
+          "passed",
+          "failed",
+          "rejected",
+          "merged",
+          "closed",
+          "expired",
+          "cant_hold",
+          "live",
+          "online",
+          "reached",
+          "opened",
+          "settled",
+          "died",
+          "elapsed",
+          "held",
+          "missing",
+          "head_moved",
+          "reply_received",
+          "cleared",
+          "answered",
+          "dismissed"
+        ]
+      },
+      "AtlasPhase": {
+        "type": "string",
+        "enum": [
+          "waiting",
+          "watching",
+          "pending_review",
+          "unarmed",
+          "broken",
+          "pending_answer",
+          "dispatching"
+        ]
+      },
+      "AtlasProvenance": {
+        "type": "object",
+        "description": "Authorized PR ownership. Opens the owning task; never contributes a relationship or reach.",
+        "required": [
+          "owner",
+          "url"
+        ],
+        "properties": {
+          "owner": {
+            "$ref": "#/components/schemas/AtlasReadRef"
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "AtlasReadRef": {
+        "oneOf": [
+          {
+            "type": "object",
+            "required": [
+              "workspace",
+              "id",
+              "kind"
+            ],
+            "properties": {
+              "workspace": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "blocker"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "workspace",
+              "id",
+              "kind"
+            ],
+            "properties": {
+              "workspace": {
+                "type": "string"
+              },
+              "id": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 9007199254740991
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "question"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "required": [
+              "workspace",
+              "id",
+              "display_id",
+              "kind"
+            ],
+            "properties": {
+              "workspace": {
+                "type": "string"
+              },
+              "id": {
+                "type": "string"
+              },
+              "display_id": {
+                "type": "string"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "task"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Name only an existing exact reader destination. Consumers must match workspace and ID against the current reader sample."
+      },
+      "AtlasRelationship": {
+        "type": "object",
+        "required": [
+          "prerequisite",
+          "waiter",
+          "bindings",
+          "quarantined"
+        ],
+        "properties": {
+          "prerequisite": {
+            "type": "string",
+            "description": "An existing task or blockage key in this snapshot."
+          },
+          "waiter": {
+            "type": "string",
+            "description": "An existing task key in this snapshot."
+          },
+          "bindings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AtlasBinding"
+            },
+            "description": "All current authorized evidence for the oriented pair. One pair draws at most one arrow."
+          },
+          "quarantined": {
+            "type": "boolean",
+            "description": "Incident to a cycle; inspectable but never usable for normal ranking, traversal or reach."
+          }
+        }
+      },
+      "AtlasResponse": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "A fresh authorized sample. The server never returns a cached or stale graph.",
+            "required": [
+              "workspace",
+              "as_of",
+              "topology_revision",
+              "tasks",
+              "blockages",
+              "relationships",
+              "lanes",
+              "annotations",
+              "cycles",
+              "coverage",
+              "vocab",
+              "kind"
+            ],
+            "properties": {
+              "workspace": {
+                "type": "string"
+              },
+              "as_of": {
+                "type": "string",
+                "format": "date-time",
+                "description": "Server sample time (RFC 3339), not the client's receipt time."
+              },
+              "topology_revision": {
+                "type": "string",
+                "description": "Equality token for authorized structural node keys, oriented pairs and project membership only."
+              },
+              "tasks": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AtlasTask"
+                }
+              },
+              "blockages": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AtlasBlockage"
+                }
+              },
+              "relationships": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AtlasRelationship"
+                }
+              },
+              "lanes": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AtlasLane"
+                }
+              },
+              "annotations": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AtlasAnnotation"
+                }
+              },
+              "cycles": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AtlasCycle"
+                }
+              },
+              "coverage": {
+                "$ref": "#/components/schemas/AtlasCoverage"
+              },
+              "vocab": {
+                "$ref": "#/components/schemas/AtlasVocabulary"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "snapshot"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "An authorized limit was exceeded (including a stored routing key over 1,024 UTF-8 bytes).\nNo partial data or counts are returned.",
+            "required": [
+              "workspace",
+              "as_of",
+              "kind"
+            ],
+            "properties": {
+              "workspace": {
+                "type": "string"
+              },
+              "as_of": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "kind": {
+                "type": "string",
+                "enum": [
+                  "over_limit"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "AtlasTask": {
+        "type": "object",
+        "required": [
+          "task_key",
+          "slug",
+          "safe_title"
+        ],
+        "properties": {
+          "task_key": {
+            "type": "string",
+            "description": "Opaque ticket incarnation, stable over reassignment, not a slug or public display ID."
+          },
+          "slug": {
+            "type": "string"
+          },
+          "display_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "safe_title": {
+            "type": "string",
+            "description": "Plain text for display; not markup and not source evidence."
+          },
+          "project_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "AtlasVocabulary": {
+        "type": "object",
+        "required": [
+          "workspace",
+          "task",
+          "project"
+        ],
+        "properties": {
+          "workspace": {
+            "$ref": "#/components/schemas/Term"
+          },
+          "task": {
+            "$ref": "#/components/schemas/Term"
+          },
+          "project": {
+            "$ref": "#/components/schemas/Term"
+          }
+        }
+      },
       "AutoMerge": {
         "type": "string",
         "description": "`merge.auto-merge`: who decides that a ready merge slot is called.",
@@ -39061,6 +39864,13 @@
           "sha": {
             "type": "string",
             "description": "The merge commit (`main`) or the merge-queue candidate (`queue`)."
+          },
+          "sample_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Present only on a Main sample whose exact link, slot and provider repository were verified."
           },
           "checks": {
             "$ref": "#/components/schemas/LinkChecks"

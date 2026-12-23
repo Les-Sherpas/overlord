@@ -1691,7 +1691,9 @@ END;",
     },
     // 153: a send that may have started can invalidate a watchdog sample of its destination, not a successor's.
     &wait_wake_observations,
-    // 154: execution authority, journal and claims survive the tickets and workspaces that created them.
+    // 154: stream open workspace tasks and attest Main samples recorded by the existing post-merge reader.
+    &atlas_read_observations,
+    // 155: execution authority, journal and claims survive the tickets and workspaces that created them.
     &|c: &Connection| {
         c.execute_batch(
             "CREATE TABLE merge_execution_lanes (
@@ -1743,7 +1745,7 @@ END;",
              ) WITHOUT ROWID;",
         )
     },
-    // 155: immutable compatibility effects reserve a single send; a PR has at most one label owner.
+    // 156: immutable compatibility effects reserve a single send; a PR has at most one label owner.
     &|c: &Connection| {
         c.execute_batch(
             "ALTER TABLE merge_execution_legacy_effects ADD COLUMN pr_node TEXT;
@@ -1768,6 +1770,40 @@ END;",
         )
     },
 ];
+
+fn atlas_read_observations(c: &Connection) -> rusqlite::Result<()> {
+    c.execute_batch(
+        "CREATE INDEX subjects_open_by_slug ON subjects(workspace, slug) WHERE closed_ts IS NULL;
+         CREATE TABLE task_link_main_observations (
+             workspace TEXT NOT NULL,
+             link_id INTEGER NOT NULL REFERENCES task_links(link_id) ON DELETE CASCADE,
+             incarnation INTEGER NOT NULL,
+             repo TEXT NOT NULL,
+             repo_id INTEGER NOT NULL,
+             pr INTEGER NOT NULL,
+             base TEXT NOT NULL,
+             slot_no INTEGER NOT NULL,
+             merge_sha TEXT NOT NULL,
+             sample_key TEXT NOT NULL,
+             PRIMARY KEY (workspace, link_id)
+         );
+         CREATE TRIGGER main_observation_check_insert AFTER INSERT ON task_link_trunk_checks
+         WHEN NEW.kind = 'main' BEGIN
+             DELETE FROM task_link_main_observations WHERE workspace=NEW.workspace AND link_id=NEW.link_id;
+         END;
+         CREATE TRIGGER main_observation_check_delete AFTER DELETE ON task_link_trunk_checks
+         WHEN OLD.kind = 'main' BEGIN
+             DELETE FROM task_link_main_observations WHERE workspace=OLD.workspace AND link_id=OLD.link_id;
+         END;
+         CREATE TRIGGER main_observation_check_update
+         AFTER UPDATE OF workspace, link_id, kind, sha, name, state, url, since, queued, started, finished, step
+         ON task_link_trunk_checks WHEN OLD.kind = 'main' OR NEW.kind = 'main' BEGIN
+             DELETE FROM task_link_main_observations
+              WHERE (OLD.kind='main' AND workspace=OLD.workspace AND link_id=OLD.link_id)
+                 OR (NEW.kind='main' AND workspace=NEW.workspace AND link_id=NEW.link_id);
+         END;",
+    )
+}
 
 fn wait_wake_observations(c: &Connection) -> rusqlite::Result<()> {
     c.execute_batch(

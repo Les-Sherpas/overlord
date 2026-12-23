@@ -6439,3 +6439,93 @@ fn step_153_tracks_recorded_route_changes_and_does_not_mark_legacy_wakes_admitte
     .unwrap();
     assert!(route() > moved);
 }
+
+#[test]
+fn step_154_keeps_legacy_trunk_rows_but_only_main_mutations_invalidate_an_observation() {
+    let c = two_tickets(153);
+    c.execute_batch(
+        "INSERT INTO task_links (link_id,workspace,slug,repo,repo_id,pr,state,how,seen_ts)
+         VALUES (1,'/w','a','o/r',7,9,'merged','recorded',5);
+         INSERT INTO task_link_trunk_checks (workspace,link_id,kind,sha,name,state,since)
+         VALUES ('/w',1,'main','landed','rust','fail',5),('/w',1,'queue','candidate','rust','pass',5);",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..154]).unwrap();
+    let count = |table| {
+        c.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(count("task_link_trunk_checks"), 2);
+    assert_eq!(count("task_link_main_observations"), 0);
+
+    let attest = || {
+        c.execute(
+            "INSERT INTO task_link_main_observations
+               (workspace,link_id,incarnation,repo,repo_id,pr,base,slot_no,merge_sha,sample_key)
+             VALUES ('/w',1,27,'o/r',7,9,'main',15,'landed','synthetic')",
+            [],
+        )
+        .unwrap();
+    };
+    attest();
+    c.execute(
+        "UPDATE task_link_trunk_checks SET state='pending' WHERE kind='queue'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(count("task_link_main_observations"), 1);
+    c.execute(
+        "UPDATE task_link_trunk_checks SET step='legacy failed step' WHERE kind='main'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(count("task_link_main_observations"), 0);
+
+    attest();
+    c.execute(
+        "INSERT INTO task_link_trunk_checks (workspace,link_id,kind,sha,name,state,since)
+         VALUES ('/w',1,'main','landed','web','pass',5)",
+        [],
+    )
+    .unwrap();
+    assert_eq!(count("task_link_main_observations"), 0);
+
+    attest();
+    c.execute("DELETE FROM task_link_trunk_checks WHERE kind='main'", [])
+        .unwrap();
+    assert_eq!(count("task_link_main_observations"), 0);
+}
+
+#[test]
+fn step_154_uses_the_partial_index_to_stream_open_tasks() {
+    let c = two_tickets(153);
+    c.execute_batch(
+        "WITH RECURSIVE n(i) AS (VALUES (1) UNION ALL SELECT i+1 FROM n WHERE i<200)
+         INSERT INTO subjects (workspace, slug, created_ts, closed_ts)
+         SELECT '/w', 'closed-' || i, 0, 1 FROM n;",
+    )
+    .unwrap();
+    migrate(&c, &MIGRATIONS[..154]).unwrap();
+    c.execute_batch("ANALYZE").unwrap();
+
+    let plan = c
+        .prepare(
+            "EXPLAIN QUERY PLAN
+             SELECT s.slug,s.id,s.title,s.project,s.session,s.pending_brief IS NOT NULL,
+                    a.incarnation,a.epoch,s.created_ts
+               FROM subjects s LEFT JOIN ticket_assignments a ON a.workspace=s.workspace AND a.slug=s.slug
+              WHERE s.workspace=?1 AND s.closed_ts IS NULL ORDER BY s.slug",
+        )
+        .unwrap()
+        .query_map(["/w"], |r| r.get::<_, String>(3))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert!(
+        plan.iter().any(|d| d.contains("subjects_open_by_slug")),
+        "{plan:?}",
+    );
+    assert!(!plan.iter().any(|d| d.contains("TEMP B-TREE")), "{plan:?}");
+}

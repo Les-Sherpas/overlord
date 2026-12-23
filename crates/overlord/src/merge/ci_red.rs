@@ -152,10 +152,25 @@ pub async fn failed_step(
     repo: &str,
     check: &CiCheck,
 ) -> FailedStep {
-    let Some(run) = RunRef::parse(&check.url) else {
+    failed_step_for_job(exec, env, repo, check, None).await
+}
+
+pub(super) async fn failed_step_for_job(
+    exec: &dyn Exec,
+    env: &[(String, String)],
+    repo: &str,
+    check: &CiCheck,
+    job: Option<actions::ExactJob<'_>>,
+) -> FailedStep {
+    let run_id = if let Some(job) = job {
+        job.run_id
+    } else if let Some(run) = RunRef::parse(&check.url) {
+        run.run_id
+    } else {
         return FailedStep::Unread("its check links no Actions run.".to_owned());
     };
-    match actions::failed_job_log(exec, env, repo, run.run_id, &check.name, LOG_LINES).await {
+    match actions::failed_job_log_for_id(exec, env, repo, run_id, &check.name, job, LOG_LINES).await
+    {
         (Some(step), log) => FailedStep::Read {
             step: format!("{}/{step}", check.name),
             log,

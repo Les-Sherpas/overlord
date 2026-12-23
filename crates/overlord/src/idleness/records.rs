@@ -113,13 +113,24 @@ pub fn covered(
 }
 
 pub(crate) fn attached_ci_scope(card: &BlockerRow) -> Option<(i64, &str)> {
-    if card.kind != BlockerKind::Wait
-        || card.name != "pr-checks-done"
-        || card.raised_by != crate::notice::OVERLORD
-    {
+    attached_ci_scope_fields(
+        card.kind,
+        &card.name,
+        card.raised_by == crate::notice::OVERLORD,
+        card.detail.as_deref(),
+    )
+}
+
+pub(crate) fn attached_ci_scope_fields<'a>(
+    kind: BlockerKind,
+    name: &str,
+    raised_by_overlord: bool,
+    detail: Option<&'a str>,
+) -> Option<(i64, &'a str)> {
+    if kind != BlockerKind::Wait || name != "pr-checks-done" || !raised_by_overlord {
         return None;
     }
-    let (slot, head) = card.detail.as_deref()?.split_once(':')?;
+    let (slot, head) = detail?.split_once(':')?;
     Some((slot.parse().ok()?, head))
 }
 
@@ -129,9 +140,17 @@ pub(crate) fn attached_ci_wait_superseded(
     key: &str,
     card: &BlockerRow,
 ) -> Result<bool, Error> {
-    let Some((slot_no, head)) = attached_ci_scope(card) else {
+    let Some(scope) = attached_ci_scope(card) else {
         return Ok(false);
     };
+    attached_ci_scope_superseded(db, key, scope)
+}
+
+pub(crate) fn attached_ci_scope_superseded(
+    db: &Db,
+    key: &str,
+    (slot_no, head): (i64, &str),
+) -> Result<bool, Error> {
     Ok(db.conn().query_row(
         "SELECT NOT EXISTS (
             SELECT 1 FROM merge_slot s JOIN task_links l
