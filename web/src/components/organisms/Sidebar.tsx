@@ -42,7 +42,7 @@ function readSidebarCookie(): boolean | undefined {
 type SidebarContextProps = {
   state: "expanded" | "collapsed";
   open: boolean;
-  setOpen: (open: boolean) => void;
+  setOpen: (open: boolean, motion?: "animate" | "instant") => void;
   openMobile: boolean;
   setOpenMobile: (open: boolean) => void;
   isMobile: boolean;
@@ -115,10 +115,12 @@ function SidebarProvider({
   // This is the internal state of the sidebar.
   // We use openProp and setOpenProp for control from outside the component.
   const [_open, _setOpen] = React.useState(() => readSidebarCookie() ?? defaultOpen);
+  const [instant, setInstant] = React.useState(false);
   const open = openProp ?? _open;
   const setOpen = React.useCallback(
-    (value: boolean | ((value: boolean) => boolean)) => {
+    (value: boolean | ((value: boolean) => boolean), motion: "animate" | "instant" = "animate") => {
       const openState = typeof value === "function" ? value(open) : value;
+      setInstant(motion === "instant");
       if (setOpenProp) {
         setOpenProp(openState);
       } else {
@@ -181,7 +183,12 @@ function SidebarProvider({
   const [resizing, setResizing] = React.useState(false);
   const railWidth: RailWidth = {
     width,
-    resize: (px, persist) => setStored({ rail: clampRailWidth(px) }, persist),
+    resize: (px, persist) => {
+      if (instant) {
+        setInstant(false);
+      }
+      setStored({ rail: clampRailWidth(px) }, persist);
+    },
     setResizing,
   };
 
@@ -190,7 +197,7 @@ function SidebarProvider({
       <RailWidthContext.Provider value={railWidth}>
         <div
           data-slot="sidebar-wrapper"
-          data-rail-resizing={resizing ? "" : undefined}
+          data-rail-static-layout={resizing || instant ? "" : undefined}
           style={{
             "--sidebar-width": `${width}px`,
             "--sidebar-width-icon": SIDEBAR_WIDTH_ICON,
@@ -276,7 +283,7 @@ function Sidebar({
       <div
         data-slot="sidebar-gap"
         className={cn(
-          "relative w-(--sidebar-width) bg-transparent transition-[width] duration-(--motion-slow) ease-move in-data-rail-resizing:transition-none",
+          "relative w-(--sidebar-width) bg-transparent transition-[width] duration-(--motion-slow) ease-move in-data-rail-static-layout:transition-none",
           "group-data-[collapsible=offcanvas]:w-0",
           "group-data-[side=right]:rotate-180",
           variant === "floating" || variant === "inset"
@@ -288,7 +295,7 @@ function Sidebar({
         data-slot="sidebar-container"
         data-side={side}
         className={cn(
-          "absolute inset-y-0 z-float hidden w-(--sidebar-width) transition-[left,right,width] duration-(--motion-slow) ease-move in-data-rail-resizing:transition-none data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] md:flex",
+          "absolute inset-y-0 z-float hidden w-(--sidebar-width) transition-[left,right,width] duration-(--motion-slow) ease-move in-data-rail-static-layout:transition-none data-[side=left]:left-0 data-[side=left]:group-data-[collapsible=offcanvas]:left-[calc(var(--sidebar-width)*-1)] data-[side=right]:right-0 data-[side=right]:group-data-[collapsible=offcanvas]:right-[calc(var(--sidebar-width)*-1)] md:flex",
           // Adjust the padding for floating and inset variants.
           variant === "floating" || variant === "inset"
             ? "p-2 group-data-[collapsible=icon]:w-[calc(var(--sidebar-width-icon)+(--spacing(4))+2px)]"

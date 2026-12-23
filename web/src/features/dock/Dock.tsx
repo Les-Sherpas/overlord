@@ -155,7 +155,8 @@ function DockSidebarLink() {
               return Math.max(0, (gap?.offsetWidth ?? 0) - rail);
             },
             isOpen: () => (live.current?.open ?? false) && !live.current?.isMobile,
-            setOpen: (next) => live.current?.setOpen(next),
+            // A growing frame would keep resizing the dock after its controls are visible.
+            setOpen: (next) => live.current?.setOpen(next, "instant"),
           }),
     [present, registerSidebar],
   );

@@ -1,14 +1,16 @@
 import type { Snapshot } from "@overlord/api/client/types.gen";
 import { snapshotQuery } from "@overlord/api/snapshot";
 import fixture from "@overlord/api/testing/fixtures/snapshot.json";
+import { snapshotOf } from "@overlord/api/testing/snapshot";
 import { askEntryId, userApprovalEntryId } from "@overlord/core/dock/readers";
 import type { Decorator, Meta, StoryObj } from "@storybook/react-vite";
-import { useQueryClient } from "@tanstack/react-query";
+import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { Button } from "@/components/atoms/Button";
-import { DockFrame } from "@/features/dock/Dock";
+import { Sidebar } from "@/components/organisms/Sidebar";
 import { useDockReaders } from "@/features/dock/DockProvider";
 import { FloatingWork } from "@/features/notify/WorkSlot";
+import { ShellLayout } from "@/features/shell/ShellLayout";
 import { DOCK_API, STORY_PROJECT, withDock } from "../../../.storybook/dock";
 import { BREW, MERGE, manyAsks, questionAsk, TAB_ASKS, VALUE_Q } from "./fixtures";
 import { QuestionsTab } from "./QuestionsTab";
@@ -72,27 +74,29 @@ const meta = {
 export default meta;
 type Story = StoryObj<typeof meta>;
 
-/** The production dock opening straight to a value question from outside the dock. */
+const VALUE_SNAPSHOT = snapshotOf({ ...fixture, asks: [questionAsk(VALUE_Q, 41)] });
+
+/** The production shell opening straight to a loaded value question from outside the dock. */
 export const OpenValueReader: Story = {
   parameters: {
-    api: world([questionAsk(VALUE_Q, 41)], []),
+    api: world(VALUE_SNAPSHOT.asks, []),
     dock: { folded: true },
     host: "dock",
     layout: "fullscreen",
+    seed: (client: QueryClient) =>
+      client.setQueryData(snapshotQuery(STORY_PROJECT).queryKey, VALUE_SNAPSHOT),
   },
   render: function ValueReaderHost() {
     const readers = useDockReaders();
     return (
-      <div className="flex h-screen">
-        <DockFrame>
-          <div className="p-4">
-            <Button onClick={() => readers.open("questions", askEntryId(41))}>
-              Open value question
-            </Button>
-          </div>
-        </DockFrame>
+      <>
+        <ShellLayout rail={<Sidebar collapsible="icon" />}>
+          <Button onClick={() => readers.open("questions", askEntryId(41))}>
+            Open value question
+          </Button>
+        </ShellLayout>
         <FloatingWork />
-      </div>
+      </>
     );
   },
 };
