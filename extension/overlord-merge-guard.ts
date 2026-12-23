@@ -84,6 +84,8 @@ function inputText(input: unknown, name: string): string | null {
   return typeof text === "string" ? text : null;
 }
 
+// First simple shell command; keep quoted jq filters intact and leave later stages alone. Mirrors guard/session.rs.
+const FIRST_DIAGNOSTIC_COMMAND = /^(?:[^'"\\|;&\n]|\\[^\n]|'[^']*'|"(?:[^"\\]|\\[^\n])*")*/u;
 const STORE_PATH_PARTS = /[\s'"`()<>;|&,]+/u;
 const SHELL_SPACE = /\s+/u;
 
@@ -99,7 +101,10 @@ function mentionsLaunchStore(tool: string, text: string, cwd: string): boolean {
   }
   const home = process.env["HOME"] ?? "";
   const state = process.env["OVERLORD_STATE_DIR"] ?? resolve(home, ".local/state/overlord");
-  return (diagnostic ? text.split(STORE_PATH_PARTS) : text.split(";")).some((word) => {
+  const paths = diagnostic
+    ? (FIRST_DIAGNOSTIC_COMMAND.exec(text.trimStart())?.[0] ?? "").split(STORE_PATH_PARTS)
+    : text.split(";");
+  return paths.some((word) => {
     const [path = ""] = word.trim().split(":", 1);
     const name = basename(path);
     if (name !== "session-host.json" && name !== "session-host.json.tmp") {

@@ -91,6 +91,10 @@ pub(crate) const LAUNCH_STORE_TOLD: &str = "The session host's restore store is 
 /// A direct `jq` diagnostic remains blocked when its input operands cannot be checked.
 pub(crate) const LAUNCH_STORE_CHECKER_UNAVAILABLE: &str = "overlord guard: refused before it ran (rule `session-host-reach`)\nThe checker is unavailable and cannot verify this jq diagnostic's input paths. Retry once the checker answers. For host metadata, use `overlord api get /sessions/<name>/status`.";
 
+/// First simple shell command, stopping at an unquoted pipeline or list separator. Mirrored by the extension fallback.
+static FIRST_DIAGNOSTIC_COMMAND: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r#"^(?:[^'"\\|;&\n]|\\[^\n]|'[^']*'|"(?:[^"\\]|\\[^\n])*")*"#));
+
 /// The tool input field that holds the text the fallback reads.
 fn fallback_field(tool: &str) -> Option<&'static str> {
     match tool {
@@ -277,7 +281,12 @@ impl<'a> Guard<'a> {
             .get("cwd")
             .and_then(Value::as_str)
             .map(|d| overlord_core::guard::path::resolve(cwd, d));
-        let paths = text.split(|c: char| {
+        let operands = if diagnostic {
+            FIRST_DIAGNOSTIC_COMMAND.find(text.trim_start())?.as_str()
+        } else {
+            text
+        };
+        let paths = operands.split(|c: char| {
             if diagnostic {
                 c.is_whitespace() || "'\"`()<>;|&,".contains(c)
             } else {

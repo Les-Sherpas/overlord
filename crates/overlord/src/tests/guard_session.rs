@@ -723,7 +723,10 @@ fn a_checker_failure_falls_back_to_the_plain_text_and_warns_once() {
         "{again}"
     );
     let diagnostic = check(
-        &request("jq keys /nonexistent/state/session-host.json", Value::Null),
+        &request(
+            "jq '.sessions | keys' /nonexistent/state/session-host.json",
+            Value::Null,
+        ),
         &env,
         &exec,
     )
@@ -737,9 +740,14 @@ fn a_checker_failure_falls_back_to_the_plain_text_and_warns_once() {
             .is_some_and(|reason| reason.contains("checker is unavailable")),
         "{diagnostic}"
     );
-    let harmless = check(&request("ls", Value::Null), &env, &exec).unwrap();
-    assert_eq!(harmless["block"], false, "{harmless}");
-    assert!(harmless["notify"].is_string(), "{harmless}");
+    for command in [
+        "ls",
+        "jq '.' notes.json | rg -F /nonexistent/state/session-host.json",
+    ] {
+        let harmless = check(&request(command, Value::Null), &env, &exec).unwrap();
+        assert_eq!(harmless["block"], false, "{harmless}");
+        assert!(harmless["notify"].is_string(), "{harmless}");
+    }
 }
 
 // ── the vault rules ─────────────────────────────────────────────────────────────────────────────────────────────
