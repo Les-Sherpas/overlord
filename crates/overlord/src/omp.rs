@@ -11,9 +11,8 @@
 //! which are turned off).
 //! MCP OAuth logins are omp's own (its credential store, refresh and login flow): `mcp.json` carries no token for them, and
 //! the `Authorization` header Overlord's earlier token store wrote is taken out at each launch
-//! (`crate::mcp_auth::strip_legacy_token_headers`). omp encrypts them under the key in [`credential_key_file`], never
-//! the Keychain: a Keychain key opens only to the omp build that stored it, so a session on another build (an omp
-//! upgrade, the fork) would lose every login.
+//! (`crate::mcp_auth::strip_legacy_token_headers`). Credential storage follows omp's own settings: by default, a new
+//! store uses the OS vault when available without prompting and otherwise stores credentials locally without encryption.
 //! [`readiness`] says whether this Mac's omp can run sessions; overlordd keeps its last answer ([`ready`]) for
 //! `/healthz`.
 
@@ -95,13 +94,6 @@ const OMP_DAEMON_TCP: &str = "OMP_DAEMON_TCP";
 /// omp's variable naming its daemon's directory ([`daemon_dir`]).
 const OMP_DAEMON_DIR: &str = "OMP_DAEMON_DIR";
 
-/// omp's variable naming the file that holds its credential master key instead of the OS vault
-/// ([`credential_key_file`]).
-const OMP_CREDENTIAL_KEY_FILE: &str = "OMP_CREDENTIAL_KEY_FILE";
-
-/// omp's variable forcing credentials in `agent.db` to be encrypted (`1`), even in a store that holds only plaintext.
-const OMP_AUTH_ENCRYPT: &str = "OMP_AUTH_ENCRYPT";
-
 /// The variable an omp child gets naming Overlord's executable: an absolute path an `mcp.json` entry can run as
 /// `${OVERLORD_EXE}`.
 pub const OVERLORD_EXE_VAR: &str = "OVERLORD_EXE";
@@ -127,7 +119,7 @@ pub fn overlord_exe(env: &Env) -> String {
 pub struct OmpLaunch {
     /// `[<omp>, "--config", <overlay>, "-e", <ext>, …]`.
     pub argv: Vec<String>,
-    /// `PI_CODING_AGENT_DIR`, `OMP_DAEMON_DIR`, `OMP_CREDENTIAL_KEY_FILE`, `OMP_AUTH_ENCRYPT` and `OVERLORD_EXE`.
+    /// `PI_CODING_AGENT_DIR`, `OMP_DAEMON_DIR` and `OVERLORD_EXE`.
     pub env: BTreeMap<String, String>,
     /// Removed from the child's environment: `OMPCODE`, `OMP_PROFILE`, `PI_PROFILE`, `OMP_DAEMON_TCP`.
     pub unset: Vec<String>,
@@ -281,13 +273,6 @@ pub fn omp_dir(env: &Env) -> PathBuf {
 /// after a restart of overlordd meet on one mesh.
 pub fn daemon_dir(env: &Env) -> PathBuf {
     omp_dir(env).join("root/run/daemon")
-}
-
-/// `<overlord root>/omp/credential.key`: the key every omp Overlord starts encrypts and reads `agent.db`'s credentials
-/// with, whatever its build's signature, created by omp on first use. Beside the agent dir, not in it: backups carry
-/// the agent dir off this Mac, and a copy holding its own key would be no longer encrypted.
-pub fn credential_key_file(env: &Env) -> PathBuf {
-    omp_dir(env).join("credential.key")
 }
 
 /// The name of overlord's MCP server in every agent's `mcp.json`: its tools are `mcp__overlord_<verb>`.
@@ -450,7 +435,7 @@ fn ensure_extensions(dir: &Path) -> Result<(), Error> {
 /// file is written.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Contained {
-    /// `PI_CODING_AGENT_DIR`, `OMP_DAEMON_DIR`, `OMP_CREDENTIAL_KEY_FILE`, and `OMP_AUTH_ENCRYPT`.
+    /// `PI_CODING_AGENT_DIR` and `OMP_DAEMON_DIR`.
     pub env: BTreeMap<String, String>,
     /// `OMPCODE`, `OMP_PROFILE`, `PI_PROFILE`, `OMP_DAEMON_TCP`, and the vault's variables
     /// ([`overlord_core::env::vault_names`]): no agent opens a password manager on its own.
@@ -470,11 +455,6 @@ pub fn contained(env: &Env) -> Contained {
             OMP_DAEMON_DIR.to_owned(),
             daemon_dir(env).to_string_lossy().into_owned(),
         ),
-        (
-            OMP_CREDENTIAL_KEY_FILE.to_owned(),
-            credential_key_file(env).to_string_lossy().into_owned(),
-        ),
-        (OMP_AUTH_ENCRYPT.to_owned(), "1".to_owned()),
     ]);
     let unset = PROFILE_VARS
         .iter()
@@ -535,23 +515,6 @@ mod tests {
             .with("HOME", dir.join("home").to_string_lossy())
             .with("OVERLORD_AGENT_DIR", dir.join("agent").to_string_lossy())
             .with("OVERLORD_ROOT", dir.join("root").to_string_lossy())
-    }
-
-    #[test]
-    fn every_overlord_omp_encrypts_credentials_under_one_key_file_kept_out_of_the_agent_dir() {
-        let dir = tempfile::tempdir().unwrap();
-        let env = env_in(dir.path());
-        let key = omp_dir(&env).join("credential.key");
-        let contained = contained(&env).env;
-        assert_eq!(contained["OMP_CREDENTIAL_KEY_FILE"], key.to_string_lossy());
-        assert_eq!(contained["OMP_AUTH_ENCRYPT"], "1");
-        assert!(!key.starts_with(agent_dir(&env)), "{}", key.display());
-        let session = ensure(&env, "/bin/overlord", true).unwrap().env;
-        let login = ensure(&env, "/bin/overlord", false).unwrap().env;
-        for name in ["OMP_CREDENTIAL_KEY_FILE", "OMP_AUTH_ENCRYPT"] {
-            assert_eq!(session[name], contained[name], "{name}");
-            assert_eq!(login[name], contained[name], "{name}");
-        }
     }
 
     #[test]

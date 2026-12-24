@@ -47,7 +47,7 @@ fn fake_omp(env: &Env, root: &Path) -> Env {
         r#"#!/bin/sh
 set -eu
 [ "$#" = 3 ] && [ "$1" = auth-gateway ] && [ "$2" = stdio ] && [ "$3" = --exact-model ] || exit 3
-[ -n "$PI_CODING_AGENT_DIR" ] && [ "$OMP_AUTH_ENCRYPT" = 1 ] || exit 4
+[ -n "$PI_CODING_AGENT_DIR" ] && [ -z "${OMP_AUTH_ENCRYPT+x}" ] || exit 4
 IFS= read -r frame
 printf '%s\n' "$frame" > "$TEST_INFERENCE_DIR/frame.json"
 printf '%s\n' '{"ready":true}'
