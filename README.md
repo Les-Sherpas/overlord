@@ -8,6 +8,15 @@ boundary (AGENTS.md "CI"). `release / please` runs the release-please CLI at the
 from the lockfile in `scripts/ci/release-please/`, with a token the App mints, so the pull request it opens carries
 CI.
 
+## OMP credential cutover
+
+Update Overlord and its managed OMP release together when dropping the fork's key-file support. Keep the previous
+binary, a private SQLite backup of the Overlord agent directory's `agent.db`, and `<overlord root>/omp/credential.key`
+until the replacement logins work. Overlord no longer forces an encryption policy; OMP uses its native defaults or
+your explicit OMP auth settings. If previously sealed credentials are unreadable, run `/login`, `/mcp reauth <name>`
+and, if needed, `/secrets` inside `overlord omp` so the entries go into the Overlord agent directory. See the
+[fork's cutover procedure](https://github.com/Les-Sherpas/oh-my-pi/blob/les-sherpas/FORK.md#credential-cutover).
+
 ## Retry a release
 
 - To finish a release whose exact package is already served by apt and whose attested `IMAGES` is already

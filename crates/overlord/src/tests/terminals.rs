@@ -726,7 +726,7 @@ fn the_omp_child_reads_the_contained_credentials_but_the_shell_never_inherits_th
         (
             &shell,
             r#"#!/bin/sh
-printf 'shell <%s> <%s> <%s> <%s> <%s>\n' "$PI_CODING_AGENT_DIR" "$OMP_CREDENTIAL_KEY_FILE" "$OVERLORD_TOKEN" "$EXAMPLE_PROVIDER_API_KEY" "$OMP_AUTH_BROKER_TOKEN"
+printf 'shell <%s> <%s> <%s> <%s>\n' "$PI_CODING_AGENT_DIR" "$OVERLORD_TOKEN" "$EXAMPLE_PROVIDER_API_KEY" "$OMP_AUTH_BROKER_TOKEN"
 "#,
         ),
         (
@@ -751,8 +751,7 @@ printf 'arg <%s>\n' "$@"
         .with("OMP_AUTH_BROKER_URL", "https://broker.example.test")
         .with("OMP_AUTH_BROKER_TOKEN", "fixture-broker")
         .with("OP_SERVICE_ACCOUNT_TOKEN", "vault-secret")
-        .with("OMP_PROFILE", "inherited-profile")
-        .with("OMP_CREDENTIAL_KEY_FILE", "/not-the-managed-key");
+        .with("OMP_PROFILE", "inherited-profile");
     let session_file = "/a session/$(not a command); 'quoted'.jsonl";
     let spec = shell_spec(&env, &command_place(dir.path()), 80, 24)
         .with_omp(
@@ -783,9 +782,8 @@ printf 'arg <%s>\n' "$@"
     assert_eq!(
         std::str::from_utf8(&output.stdout).unwrap(),
         format!(
-            "omp <{}> <{}> <1> <> <>\nauth <fixture-provider> <https://broker.example.test> <fixture-broker> <>\narg <--config>\narg <{}>\narg <-r>\narg <{session_file}>\nshell <> <> <> <> <>\n",
+            "omp <{}> <> <> <> <>\nauth <fixture-provider> <https://broker.example.test> <fixture-broker> <>\narg <--config>\narg <{}>\narg <-r>\narg <{session_file}>\nshell <> <> <> <>\n",
             overlord_core::version::agent_dir(&env).display(),
-            crate::omp::credential_key_file(&env).display(),
             omp_dir.join("config.yml").display(),
         )
     );
