@@ -357,6 +357,8 @@ async fn native_compatibility_refuses_an_update_without_an_immutable_pr_head_gua
 }
 
 #[tokio::test]
+/// A lane with no recorded owner takes the native compatibility route once its pull request is open, but its check
+/// still gates the merge: no merge, branch update or label write goes out while the pull request is not ready.
 async fn native_execution_never_uses_legacy_rest_on_missing_lane_data() {
     let fx = Fx::new();
     called(&fx);
@@ -377,7 +379,7 @@ async fn native_execution_never_uses_legacy_rest_on_missing_lane_data() {
     let status = crate::merge::slots::slot_json(&fx.db(), &slot, T0 + 1.0).unwrap();
     assert_eq!(
         status["execution_status"],
-        "Overlord selected as default; waiting for proof that earlier writers cannot act"
+        "Overlord · existing compatibility route (not a strict grant)"
     );
 }
 
