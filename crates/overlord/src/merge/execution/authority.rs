@@ -154,8 +154,8 @@ struct LaneRow {
 
 impl LaneRow {
     /// Overlord never recorded an owner, a selection, a grant or an outside effect here: the row only holds reads
-    /// that did not place the lane, a failed read or an older build's refusal to place a lane on an absent écluse
-    /// file. The next successful read places it as if no row existed. Nothing else returns a lane to a legacy route.
+    /// that did not place the lane, or a failed read. The next successful read places it as if no row existed.
+    /// Nothing else returns a lane to a legacy route.
     fn unplaced(&self) -> bool {
         !self.selected
             && self.epoch_floor == 0
@@ -389,7 +389,6 @@ impl Inspector for ExistingProvider {
     fn inspect(&self, _: &RecoveryScope<'_>) -> AuthorityInspection {
         AuthorityInspection::Missing(MissingEvidence::Unqualified(match self.0 {
             Owner::Native => Capability::ProtectedExactEffect,
-            Owner::Ecluse => Capability::ExactAdmission,
             Owner::GitHub => Capability::EpochFence,
         }))
     }
@@ -434,17 +433,12 @@ pub fn select(
 #[serde(tag = "owner", rename_all = "snake_case")]
 pub enum LegacyRoute {
     Native,
-    Ecluse {
-        label: String,
-        admission_checks: Vec<String>,
-    },
 }
 
 impl LegacyRoute {
     fn owner(&self) -> Owner {
         match self {
             Self::Native => Owner::Native,
-            Self::Ecluse { .. } => Owner::Ecluse,
         }
     }
 }
@@ -465,7 +459,7 @@ pub(in crate::merge) fn compatibility(
             (Some(row), Ok(route)) if matches!(&row.status.phase, Phase::Compatibility { route: pinned } if pinned == &route) => return Ok(row.status),
             (Some(row), Ok(route)) if row.unplaced() => {
                 // The revision keeps rising: a permit read before this transition never matches the placed lane.
-                let mut placed = place(db, lane, route, now)?;
+                let mut placed = place(route, now);
                 placed.status.revision = row.status.revision;
                 placed.advance_revision()?;
                 placed
@@ -475,7 +469,7 @@ pub(in crate::merge) fn compatibility(
                 row.freeze(desired, observation.err().unwrap_or(MissingEvidence::InventoryAndFence), now)?;
                 row
             }
-            (None, Ok(route)) => place(db, lane, route, now)?,
+            (None, Ok(route)) => place(route, now),
             (None, Err(why)) => {
                 let mut row = LaneRow::recovering(desired, now);
                 row.freeze(desired, why, now)?;
@@ -487,56 +481,12 @@ pub(in crate::merge) fn compatibility(
     })
 }
 
-/// The first route of a lane with no recorded owner. A route that replaces the other legacy owner's recorded
-/// history must fence that owner first. A verified-absent écluse file on a lane Overlord never labelled names no
-/// writer but Overlord's own land: écluse admits only labelled pull requests, and Overlord labels only where the file
-/// is. Such a lane takes the native route. It is not asked for a strict fence: no provider in this build can give
-/// one ([`ExistingProvider`]), so the lane would recover forever.
-fn place(db: &Db, lane: &LaneKey, route: LegacyRoute, now: u64) -> Result<LaneRow, Error> {
-    let fence = |desired, previous| {
-        let mut row = LaneRow::recovering(desired, now);
-        if let Phase::Recovering { recovery } = &mut row.status.phase {
-            recovery.legacy_owner = Some(previous);
-            recovery.mode = RecoveryMode::FenceRequired;
-        }
-        row
-    };
-    Ok(match route {
-        LegacyRoute::Native if legacy_ecluse_history(db, lane)? => {
-            fence(Owner::Native, Owner::Ecluse)
-        }
-        LegacyRoute::Ecluse { .. }
-            if legacy_native_history(db, lane)? && !legacy_ecluse_history(db, lane)? =>
-        {
-            fence(Owner::Ecluse, Owner::Native)
-        }
-        route => {
-            let mut row = LaneRow::recovering(route.owner(), now);
-            row.status.phase = Phase::Compatibility { route };
-            row
-        }
-    })
-}
-
-fn legacy_ecluse_history(db: &Db, lane: &LaneKey) -> Result<bool, Error> {
-    Ok(db.conn().query_row(
-        "SELECT EXISTS(SELECT 1 FROM merge_event e JOIN merge_slot s USING(workspace,slot_no)
-            JOIN task_links l USING(workspace,slot_no)
-            WHERE e.kind='ecluse-labelled' AND l.repo_id=?1 AND 'refs/heads/' || s.base=?2)",
-        rusqlite::params![lane.repo.get(), lane.target.as_str()],
-        |row| row.get(0),
-    )?)
-}
-
-fn legacy_native_history(db: &Db, lane: &LaneKey) -> Result<bool, Error> {
-    Ok(db.conn().query_row(
-        "SELECT EXISTS(SELECT 1 FROM merge_event e JOIN merge_slot s USING(workspace,slot_no)
-            JOIN task_links l USING(workspace,slot_no)
-            WHERE e.kind='land-merged' AND l.repo_id=?1 AND 'refs/heads/' || s.base=?2
-              AND l.pr=s.pr AND l.merge_sha=e.detail AND l.state='merged')",
-        rusqlite::params![lane.repo.get(), lane.target.as_str()],
-        |row| row.get(0),
-    )?)
+/// The first route of a lane with no recorded owner. Overlord is the only writer left, so the route has no other
+/// owner to fence and the lane is placed on it at once.
+fn place(route: LegacyRoute, now: u64) -> LaneRow {
+    let mut row = LaneRow::recovering(route.owner(), now);
+    row.status.phase = Phase::Compatibility { route };
+    row
 }
 
 pub fn freeze(db: &Db, lane: &LaneKey, why: MissingEvidence, now: u64) -> Result<(), Error> {

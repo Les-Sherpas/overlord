@@ -464,8 +464,7 @@
             "settings.get",
             "sessions.transcript",
             "github.graphql",
-            "files.read",
-            "ecluse.queues"
+            "files.read"
           ]
         },
         {
@@ -920,20 +919,6 @@
             "kind": {
               "type": "string",
               "const": "artifacts.read"
-            }
-          },
-          "required": [
-            "kind"
-          ],
-          "additionalProperties": false
-        },
-        {
-          "description": "Read the queues of écluse, the merge queue: every queue écluse's token sees (contract 1.7).",
-          "type": "object",
-          "properties": {
-            "kind": {
-              "type": "string",
-              "const": "ecluse.read"
             }
           },
           "required": [

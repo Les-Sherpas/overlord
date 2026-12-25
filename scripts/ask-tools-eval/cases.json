@@ -405,7 +405,7 @@
   "turn": "prompt",
   "open": {},
   "facts": [
-   "overlord-plugins is the écluse pilot because a stuck queue there costs one plugins PR.",
+   "overlord-plugins is the pilot for the merge queue because a stuck queue there costs one plugins PR.",
    "mimic or overlord would prove more but a stuck queue blocks real work."
   ],
   "message": "why acme/overlord-plugins",

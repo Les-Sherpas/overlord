@@ -1,5 +1,5 @@
 # The Rust gate, called by pr.yml and main.yml (job `rust-gates`); each caller's `rust` job needs it and is the one check
-# branch rules, écluse (.github/ecluse.toml) and overlordd's main-CI watch read. Its jobs run in parallel:
+# branch rules and overlordd's main-CI watch read. Its jobs run in parallel:
 #
 #   lint          `just check` (check-light, clippy -D warnings over every workspace target), the bun tests outside
 #                 web/ (`just test-scripts`: extension/'s coverage floor, scripts/, plugin-sdk/), oasdiff, cargo deny.
@@ -13,8 +13,8 @@
 # `just test` and this gate run the same tests, lints and floors; here the build is paid once (instrumented) and the
 # tests run on 8 runners. One target cache per build flavour (Swatinem/rust-cache, keyed on the toolchain and the
 # lockfile: dependencies only, the workspace crates are cleaned out before saving): `clippy` (check-only), `dev`
-# (declare-eval) and `coverage` (instrumented). Only main saves them (about 1.4 GB per lockfile): pull requests and
-# écluse's mq/** builds read main's, so they do not crowd the repository's 10 GB of caches. Every third-party action is
+# (declare-eval) and `coverage` (instrumented). Only main saves them (about 1.4 GB per lockfile): pull requests read
+# main's, so they do not crowd the repository's 10 GB of caches. Every third-party action is
 # pinned to the commit its name comments; every binary a step downloads is checksummed (scripts/ci/linux-tools.sh). No
 # job holds a secret.
 name: rust

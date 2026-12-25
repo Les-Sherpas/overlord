@@ -117,13 +117,13 @@ fn an_ignored_check_neither_refuses_ready_nor_needs_an_override() {
     assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
 }
 
-/// overlord#310, 18/12: slot #801 was marked ready on c4013d8, a head no Actions run ever built (only écluse's queued
-/// suite on it), because a head with no check passed the gate.
+/// overlord#310, 18/12: slot #801 was marked ready on c4013d8, a head no Actions run ever built, because a head with no
+/// check passed the gate.
 #[test]
-fn a_head_no_check_ran_on_is_refused_and_ecluses_own_suite_does_not_count_as_one() {
+fn a_head_no_check_ran_on_is_refused_until_a_check_reports() {
     let s = Suite::new();
     let slot = s.preparing();
-    s.checks(10, &[("écluse", "PENDING")]);
+    s.checks(10, &[]);
     let refused = s.update(slot, &["--ready"]);
     assert_eq!(refused.code, 1, "{}", refused.out);
     let error = refused.error();
@@ -134,39 +134,7 @@ fn a_head_no_check_ran_on_is_refused_and_ecluses_own_suite_does_not_count_as_one
     assert!(error.contains("git commit --allow-empty"), "{error}");
     assert_eq!(s.slot(slot).state.as_str(), "preparing");
 
-    s.checks(10, &[("écluse", "PENDING"), ("pr / rust", "SUCCESS")]);
-    let ready = s.update(slot, &["--ready"]);
-    assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
-}
-
-#[test]
-fn a_waiting_ecluse_check_is_no_check_but_a_red_one_refuses_ready() {
-    let s = Suite::new();
-    let slot = s.preparing();
-    s.checks(10, &[("écluse", "NEUTRAL")]);
-    let refused = s.update(slot, &["--ready"]);
-    assert_eq!(refused.code, 1, "{}", refused.out);
-    assert!(
-        refused
-            .error()
-            .starts_with("slot #1 is not ready: no check ran on 1111111"),
-        "{}",
-        refused.error()
-    );
-
-    s.checks(10, &[("écluse", "FAILURE"), ("pr / rust", "SUCCESS")]);
-    let refused = s.update(slot, &["--ready"]);
-    assert_eq!(refused.code, 1, "{}", refused.out);
-    assert!(
-        refused
-            .error()
-            .starts_with("slot #1 is not ready: CI is red on 1111111: écluse ("),
-        "{}",
-        refused.error()
-    );
-    assert_eq!(s.slot(slot).state.as_str(), "preparing");
-
-    s.checks(10, &[("écluse", "NEUTRAL"), ("pr / rust", "SUCCESS")]);
+    s.checks(10, &[("pr / rust", "SUCCESS")]);
     let ready = s.update(slot, &["--ready"]);
     assert_eq!(ready.code, 0, "{}{}", ready.out, ready.err);
 }

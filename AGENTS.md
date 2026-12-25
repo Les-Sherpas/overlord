@@ -1,7 +1,4 @@
-**Merge through Écluse.** Every pull request into Overlord's `main`, including release PRs, lands through Écluse
-(`.github/ecluse.toml`). Once review is complete and `changes`, `rust`, `web`, and `leaks` are green on the current
-head, admit it with the `queue` label and let Écluse merge it. If the PR has an Overlord merge slot, mark it ready so
-Overlord applies the label. Never use `gh pr merge`, GitHub auto-merge, an admin bypass, or `merge_call` on this base.
+**Merge by pull request.** Every pull request into Overlord's `main`, including release PRs, merges as a normal pull request. Once review is complete and `changes`, `rust`, `web`, and `leaks` are green on the current head, merge it. Never use `gh pr merge`, GitHub auto-merge, an admin bypass, or `merge_call` on this base.
 
 Test data, screenshots and fixtures are synthetic: every image, recording, capture or fixture a pull request adds (a
 `docs/reports/**/*.png` included) carries a sibling `<file>.synthetic` saying how it was made, written by you only after

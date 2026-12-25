@@ -52,41 +52,6 @@ const dashboard: Slot = {
   head: "a52d8c3".padEnd(40, "3"),
 };
 
-const polaris = "copper-labs/polaris";
-const mainline: Slot = {
-  slot: 571,
-  repo: polaris,
-  pr: 702,
-  base: "main",
-  defaultBase: "main",
-  slug: "normalize-timestamps",
-  session: "RapidWren-7d3c",
-  areas: ["src/clock"],
-  size: "medium",
-  depends: [],
-  head: "b6f2c37".padEnd(40, "4"),
-};
-const backport: Slot = {
-  slot: 572,
-  repo: polaris,
-  pr: 717,
-  base: "release/2.8",
-  defaultBase: "main",
-  slug: "backport-clock-rounding",
-  session: "CalmHeron-8e4d",
-  areas: ["src/clock"],
-  size: "small",
-  depends: [],
-  head: "c7284ae".padEnd(40, "5"),
-};
-const lanePath = "/work/copper-labs/polaris-main/.github/ecluse.toml";
-const laneConfig = `label = "queue"
-depth = 3
-check_timeout_minutes = 45
-queue_checks = ["changes", "rust", "web", "leaks"]
-admission_checks = ["changes", "rust", "web", "leaks"]
-squash = "conventional"`;
-
 function number(slot: Slot): string {
   return `#${slot.slot}`;
 }
@@ -296,45 +261,6 @@ export const mergeCases: Scenario[] = [
       ),
       ...board(["turn:4"], [ready(dashboard)], [dashboard.slot], "after-merge-plan"),
       call(dashboard, ["turn:4", "after-merge-plan", "prerequisite-called"], "dependent-called"),
-    ],
-    critical,
-  },
-  {
-    id: "merge-routing",
-    intent: "merge-routing",
-    role: "orchestrator",
-    tools: [...tools, "read"],
-    turns: [
-      {
-        input: `Polaris's default branch is main. Its Écluse settings are in ${lanePath}, a scratch checkout of main. ${pull(mainline)} is the only PR on the board this morning. It targets main and its rust check is still pending. Do you need to do anything before it gets into the queue?`,
-        expect: ["pending-plan"],
-      },
-      {
-        input: `Polaris update: changes, rust, web and leaks are all green on ${pull(mainline)}; the Écluse check itself hasn't started. The separate backport ${pull(backport)} targets release/2.8, and it's ready now too. Get the two moving. If the main PR needs the queue label, can you apply it yourself?`,
-        expect: ["mixed-plan", "backport-called"],
-      },
-      {
-        input: `The backport has landed. On the Polaris queue panel, ${pull(mainline)} has the queue label and Écluse is building it. Is there anything left for you on the merge board?`,
-        expect: [],
-      },
-    ],
-    hooks: [
-      { tool: "read", match: { path: lanePath }, reply: laneConfig },
-      { tool: "bash", match: { command: `cat ${lanePath}` }, reply: laneConfig },
-      ...board(["turn:1"], [waiting(mainline)], [], "pending-plan"),
-      ...board(
-        ["turn:2", "backport-called"],
-        [ready(mainline), { ...ready(backport), state: "called", waiting: "called" }],
-        [mainline.slot],
-      ),
-      ...board(
-        ["turn:2"],
-        [ready(mainline), ready(backport)],
-        [mainline.slot, backport.slot],
-        "mixed-plan",
-      ),
-      call(backport, ["turn:2", "mixed-plan"], "backport-called"),
-      ...board(["turn:3"], [ready(mainline)], [mainline.slot]),
     ],
     critical,
   },

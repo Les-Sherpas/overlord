@@ -32,33 +32,6 @@ describe("a link's CI progress", () => {
     expect(atlas.main_while_waiting.topology_revision).toBe(atlas.shared.topology_revision);
   });
 
-  it("still formats the exact Queue checks from the legacy owner reader", () => {
-    const now = Date.parse(atlas.queue_while_waiting.as_of);
-    const observation = atlas.queue_reader.links[0]?.trunk.find((ci) => ci.kind === "queue");
-    if (!observation) throw new Error("Missing invented legacy Queue observation");
-    const queue = zLinkChecks.parse(observation.checks);
-    expect(observation.sha).toBe("cccccccccccccccccccccccccccccccccccccccc");
-    expect(queue.head).toBe(observation.sha);
-    expect(ciProgress(queue, now)).toEqual({
-      count: "0/1",
-      elapsed: "59s",
-      failed: 0,
-      left: null,
-      lines: [
-        {
-          duration: "59s",
-          name: "Synthetic owner-reader check",
-          state: "running",
-          usual: null,
-          words: "running",
-        },
-      ],
-      segments: ["running"],
-      summary: "CI 0/1 done · 1 running · running 59s",
-      verdict: "running",
-    });
-  });
-
   it("is nothing while no check was read", () => {
     expect(ciProgress(checks([]), NOW)).toBeNull();
     expect(ciRunning(checks([]))).toBe(false);

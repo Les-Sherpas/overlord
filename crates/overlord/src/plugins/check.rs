@@ -2,7 +2,7 @@
 //!
 //! A folder is a plugin when its `plugin.json` is a valid Agent Plugins 1.0.0 manifest (omp's own format, checked against
 //! the published schema vendored at `contract/plugin/agent-plugins-1.0.0.plugin.schema.json`) whose
-//! `extensions["com.les-sherpas.overlord"]` block fits `contract/plugin/v1/manifest.schema.json`, and each screen's
+//! `extensions["com.les-sherpas.overlord"]` block fits `contract/plugin/v2/manifest.schema.json`, and each screen's
 //! `entry` is a file inside `web/`. Every problem comes back as a JSON pointer into `plugin.json` and the rule it broke,
 //! never as text to parse.
 

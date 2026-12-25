@@ -71,7 +71,6 @@ describe("a CI progress by kind", () => {
   it.each([
     ["branch", "branch CI", "info", "bg-primary"],
     ["main", "main CI", "accent", "bg-accent-foreground"],
-    ["queue", "queue build", "purple", "bg-purple"],
   ] as const)(
     "labels a %s bar %s and tones it from its own tokens",
     (kind, label, variant, fill) => {

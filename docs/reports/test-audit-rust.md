@@ -51,7 +51,7 @@ Not measured: branch coverage, which `cargo llvm-cov` does not report on stable 
 
 Every removed test duplicates what a kept test covers and kills: the same function with a different input of the same
 class, an assertion on a branch another test also drives, a second wire echo of a shape a round-trip test pins, a helper
-checked beside the code that uses it. None sits in `crates/ecluse`, `crates/overlord/src/merge` or the reviewer pool.
+checked beside the code that uses it. None sits in `crates/overlord/src/merge` or the reviewer pool.
 
 ## Surviving mutants that show real gaps
 

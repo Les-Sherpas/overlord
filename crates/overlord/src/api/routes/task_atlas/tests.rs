@@ -22,7 +22,6 @@ const PR: &str = "https://github.com/example/widgets/pull/42";
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const OTHER_HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const MERGE: &str = "cccccccccccccccccccccccccccccccccccccccc";
-const QUEUE: &str = "dddddddddddddddddddddddddddddddddddddddd";
 
 fn world() -> Db {
     let db = testdb();
@@ -740,7 +739,7 @@ fn ci_refs(sample: &Value) -> &Value {
 }
 
 #[test]
-fn an_orphan_queue_candidate_is_ignored_even_when_its_link_id_is_reused() {
+fn an_orphan_main_trunk_row_is_ignored_even_when_its_link_id_is_reused() {
     const BIG: i64 = 9_007_199_254_740_992;
     let db = world();
     for slug in ["old-owner", "new-owner", "waiter"] {
@@ -755,7 +754,7 @@ fn an_orphan_queue_candidate_is_ignored_even_when_its_link_id_is_reused() {
         .unwrap();
     let checks = [synthetic_ci(CheckState::Pending)];
     task_link_checks::record(&db, KEY, 1, HEAD, &checks, NOW).unwrap();
-    task_link_checks::record_trunk(&db, KEY, 1, TrunkCiKind::Queue, QUEUE, &checks, NOW).unwrap();
+    task_link_checks::record_trunk(&db, KEY, 1, TrunkCiKind::Main, MERGE, &checks, NOW).unwrap();
     tickets::remove(&db, KEY, "old-owner").unwrap();
     db.conn()
         .execute(
@@ -767,9 +766,9 @@ fn an_orphan_queue_candidate_is_ignored_even_when_its_link_id_is_reused() {
     assert_eq!(db.conn().last_insert_rowid(), 1);
     task_link_checks::record(&db, KEY, 1, HEAD, &checks, NOW).unwrap();
     let stored = task_link_checks::trunk_of_tasks(&db, KEY, &["new-owner".to_owned()]).unwrap();
-    assert_eq!(stored[&1][0].kind, TrunkCiKind::Queue);
+    assert_eq!(stored[&1][0].kind, TrunkCiKind::Main);
     assert_eq!(
-        stored[&1][0].sha, QUEUE,
+        stored[&1][0].sha, MERGE,
         "the legacy row survived link reuse"
     );
     row(

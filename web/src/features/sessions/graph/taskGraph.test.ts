@@ -209,8 +209,8 @@ describe("clustersOf", () => {
     const g = graphOf(30, true);
     expect(g.hasProjects).toBe(true);
     const { clusterOf, clusters } = clustersOf(g, "project");
-    expect(clusterOf.get("ecluse-batch-mode")).toBe("ecluse");
-    expect(clusters.find((c) => c.key === "ecluse")?.label).toBe("écluse standalone");
+    expect(clusterOf.get("relay-batch-mode")).toBe("relay");
+    expect(clusters.find((c) => c.key === "relay")?.label).toBe("relay standalone");
   });
 
   it("lists the cluster with the loudest member first", () => {

@@ -95,8 +95,6 @@ pub const GITHUB_DAEMON_APP_FILE: &str = "github-app-overlordd.json";
 pub const GITHUB_DAEMON_APP_KEY_FILE: &str = "github-app-overlordd.pem";
 /// The HMAC key behind each session's proof to the server browser's gateway, in the state dir, 0600.
 pub(crate) const BROWSER_KEY_FILE: &str = "browser-key";
-/// The bearer token écluse's API answers to (Secret Manager's `gke-apps-ecluse-api-token`), in the state dir, 0600.
-pub(crate) const ECLUSE_TOKEN_FILE: &str = "ecluse-token";
 /// A node's identity, its Ed25519 private key with it, in the state dir, 0600.
 pub(crate) const NODE_IDENTITY_FILE: &str = "node-identity.json";
 /// The central's long-term Ed25519 key, which its nodes pin and its uplink handshakes sign with, in the state dir, 0600.
@@ -106,7 +104,7 @@ pub(crate) const CENTRAL_KEY_FILE: &str = "central-key";
 /// session-host socket, the API token, Mimic's key, Vigie's token and webhook key, the GitHub Apps'
 /// keys), the central as this machine (a node's identity), or a node as its central (the central's key). The guard bars
 /// a session from them; the file API never serves them. The browser key signs each session's proof to the server browser.
-pub const SECRET_FILES: [&str; 13] = [
+pub const SECRET_FILES: [&str; 12] = [
     SESSION_HOST_SOCKET,
     API_TOKEN_FILE,
     MIMIC_KEY_FILE,
@@ -119,7 +117,6 @@ pub const SECRET_FILES: [&str; 13] = [
     GITHUB_DAEMON_APP_FILE,
     GITHUB_DAEMON_APP_KEY_FILE,
     BROWSER_KEY_FILE,
-    ECLUSE_TOKEN_FILE,
 ];
 
 /// The `state` volume (db, bind files, filled briefs and Slack pacing files).
@@ -178,11 +175,6 @@ impl StateDir {
     /// The bearer token Vigie's service answers to, 0600.
     pub fn vigie_token_file(&self) -> PathBuf {
         self.0.join(VIGIE_TOKEN_FILE)
-    }
-
-    /// The bearer token écluse's API answers to, 0600.
-    pub fn ecluse_token_file(&self) -> PathBuf {
-        self.0.join(ECLUSE_TOKEN_FILE)
     }
 
     /// The HMAC key of Vigie's webhooks and events: 32 random bytes in hex, 0600.
@@ -312,7 +304,6 @@ mod tests {
             dir.path().join(GITHUB_DAEMON_APP_FILE),
             dir.path().join(GITHUB_DAEMON_APP_KEY_FILE),
             dir.browser_key_file(),
-            dir.ecluse_token_file(),
         ];
         let names: Vec<&str> = paths
             .iter()

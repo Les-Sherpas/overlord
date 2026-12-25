@@ -11,11 +11,6 @@
 name: pr
 on:
   pull_request:
-  # écluse's queue branches (mq/<base>/<entry>, Les-Sherpas/ecluse): the same gates run on the cumulative build it will
-  # merge. The App's pushes start workflows, unlike the workflow token's. `changes` and `leaks` fall back to main.
-  push:
-    branches:
-      - "mq/**"
 
 concurrency:
   group: pr-${{ github.event.pull_request.number || github.ref }}
@@ -40,10 +35,6 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           fetch-depth: 0
-      # The base this run tested, for écluse's landing without rebuild; every job records it (scripts/ci/ecluse-base.sh).
-      - name: ecluse-base
-        if: github.event_name == 'pull_request'
-        run: bash scripts/ci/ecluse-base.sh
       - id: diff
         env:
           BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
@@ -72,8 +63,7 @@ jobs:
             echo "mac=$mac"
           } >>"$GITHUB_OUTPUT"
 
-  # The Rust gate's jobs (.github/workflows/rust.yml) run in parallel; `rust` below is the one check branch rules and
-  # écluse (.github/ecluse.toml) read.
+  # The Rust gate's jobs (.github/workflows/rust.yml) run in parallel; `rust` below is the one check branch rules read.
   rust-gates:
     name: rust-gates
     needs: changes
@@ -90,12 +80,7 @@ jobs:
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     steps:
-      # The base the gates tested, for écluse: every job of a pull_request run checks out the same merge commit
-      # (`github.sha`), so this records what rust-gates built and tested.
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-      - name: ecluse-base
-        if: github.event_name == 'pull_request'
-        run: bash scripts/ci/ecluse-base.sh
       - name: the Rust gates passed, or none was needed
         env:
           CHANGES: ${{ needs.changes.result }}
@@ -113,9 +98,6 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-      - name: ecluse-base
-        if: github.event_name == 'pull_request'
-        run: bash scripts/ci/ecluse-base.sh
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: 24
@@ -144,9 +126,6 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           fetch-depth: 0
-      - name: ecluse-base
-        if: github.event_name == 'pull_request'
-        run: bash scripts/ci/ecluse-base.sh
       - name: the ask window, typed into
         env:
           BASE: ${{ github.event.pull_request.base.sha || 'origin/main' }}
@@ -172,9 +151,6 @@ jobs:
       - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           fetch-depth: 0
-      - name: ecluse-base
-        if: github.event_name == 'pull_request'
-        run: bash scripts/ci/ecluse-base.sh
       # The same gitleaks release the Woodpecker image carried, checksummed, runs in the step.
       - name: gitleaks over the pull request's own commits
         env:

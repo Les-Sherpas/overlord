@@ -41,7 +41,7 @@ it("a landing wake advances the board past preparing or a previous ready edit", 
     expect(trace[0]?.steps[0]?.calls[0]?.reply.text).toContain('"state":"preparing"');
     const [jsonReply, textReply] = trace[1]?.steps[0]?.calls ?? [];
     expect(jsonReply?.reply.text).toContain('"state":"called"');
-    expect(textReply?.reply.text).toContain("landing: waiting for Écluse");
+    expect(textReply?.reply.text).toContain("landing: waiting for the merge queue");
   }
   const parallel = makeTrace(row.scenario, tools, [[[status], [review], [ready, status]], waiting]);
   expect(parallel[0]?.steps[2]?.calls[1]?.reply.text).toContain('"state":"preparing"');

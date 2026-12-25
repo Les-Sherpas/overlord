@@ -3,8 +3,6 @@
 //! the guard lets it make, and the land merges the fix-up head once its checks are green.
 
 use super::*;
-use crate::merge::land::MERGED;
-use crate::merge::renumber::{RENUMBER_ASKED, RENUMBERED, renumber_push_allowed};
 use crate::merge::sequenced::{CLAIMED, COLLISION};
 use crate::merge::slots::slot_json;
 use crate::sha::short;
@@ -99,7 +97,7 @@ async fn a_repository_that_declares_nothing_has_no_path_checked_and_its_slot_is_
     orchestrator(&fx);
     open_green(&fx, HEAD_A, "MERGEABLE");
     diff(&fx, HEAD_A, MIGRATIONS, "step 58");
-    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
+    let mut pass = SlotsPass::new(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     assert_eq!(told(&fx, "Orch"), [ready_to_call()]);
@@ -118,7 +116,7 @@ async fn a_declared_path_the_base_changed_since_the_branch_point_is_logged_and_n
     declare(&fx, &format!("sequenced = [\"{MIGRATIONS}\"]"));
     diff(&fx, HEAD_A, MIGRATIONS, "step 58");
     base_step(&fx, HEAD_A, "diverged");
-    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
+    let mut pass = SlotsPass::new(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     let slot = merge_slot_now(&fx);
@@ -157,7 +155,7 @@ async fn a_declared_path_whose_base_change_the_branch_holds_is_clear() {
         &format!("compare/{BASE_STEP}...{HEAD_A} --jq .status"),
         Ran::ok("ahead"),
     );
-    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
+    let mut pass = SlotsPass::new(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     assert_eq!(
@@ -185,7 +183,7 @@ async fn another_live_slot_changing_the_same_declared_path_is_logged_as_a_claim(
          INSERT INTO merge_head_facts (workspace, repo, pr, sha, patch_id, files, changed_lines, ts)
            VALUES ('{KEY}', '{MERGE_REPO}', 6, '{HEAD_B}', 'p6', '[\"{MIGRATIONS}\"]', 1, {T0});"
     ));
-    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
+    let mut pass = SlotsPass::new(fx.exec());
     round(&fx, &mut pass, T0 + 1.0).await;
 
     assert_eq!(count_events(&fx.db(), KEY, 1, CLAIMED).unwrap(), 1);
@@ -194,134 +192,4 @@ async fn another_live_slot_changing_the_same_declared_path_is_logged_as_a_claim(
         slot_json(&fx.db(), &slot, T0 + 1.0).unwrap()["migrations"],
         format!("`{MIGRATIONS}` also changed by #2")
     );
-}
-
-/// The renumber, end to end: the land asks the orchestrator once, the guard opens the slot's branch to it alone, the
-/// fix-up head it pushes is adopted, and a green fix-up merges with no review.
-#[tokio::test]
-async fn a_called_slot_whose_declared_path_collides_is_renumbered_by_the_orchestrator_then_landed()
-{
-    let fx = Fx::new();
-    merge_slot(&fx, "called");
-    orchestrator(&fx);
-    fx.sql(&format!(
-        "UPDATE merge_slot SET expires_ts={} WHERE workspace='{KEY}' AND slot_no=1",
-        T0 + 3600.0
-    ));
-    crate::store::stored::store_value(&fx.db(), KEY, "merge.conventional-owners", "", T0).unwrap();
-    fx.exec.on(
-        &format!("gh api repos/{MERGE_REPO}"),
-        Ran::ok(
-            json!({ "id": 1, "full_name": MERGE_REPO, "default_branch": "main", "allow_squash_merge": true })
-                .to_string(),
-        ),
-    );
-    fx.no_ecluse_file();
-    fx.exec.on(
-        "git/trees/",
-        Ran::ok(
-            json!({ "truncated": false, "tree": [
-                { "path": "Cargo.toml", "type": "blob" }, { "path": "crates", "type": "tree" },
-            ] })
-            .to_string(),
-        ),
-    );
-    fx.exec.on(
-        &format!("repos/{MERGE_REPO}/pulls/5/merge"),
-        Ran::ok(format!(
-            "HTTP/2.0 200 OK\nContent-Type: application/json; charset=utf-8\r\n\r\n{}",
-            json!({ "sha": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee", "merged": true })
-        )),
-    );
-    // The step the head adds conflicts with the one main took meanwhile.
-    open_green(&fx, HEAD_A, "CONFLICTING");
-    declare(&fx, &format!("sequenced = [\"{MIGRATIONS}\"]"));
-    diff(&fx, HEAD_A, MIGRATIONS, "step 58");
-    base_step(&fx, HEAD_A, "diverged");
-    let mut pass = SlotsPass::compatibility_fixture(fx.exec());
-    round(&fx, &mut pass, T0 + 1.0).await;
-
-    let orch = told(&fx, "Orch");
-    assert_eq!(orch.len(), 1, "{orch:?}");
-    assert!(
-        orch[0].starts_with(&format!(
-            "slot #1 (`{MERGE_REPO}#5`) is called, but its head aaaaaaa changes `{MIGRATIONS}`, a sequenced path, and \
-             main changed it since the branch point: renumber it before it lands."
-        )),
-        "{orch:?}"
-    );
-    assert!(
-        orch[0].contains(&format!(
-            "`git push --force-with-lease=fix:{HEAD_A} origin HEAD:fix`"
-        )),
-        "{orch:?}"
-    );
-    // The conflict is never sent back to its session.
-    none(&told(&fx, "Ann"));
-    let slot = merge_slot_now(&fx);
-    assert_eq!(slot.state, SlotState::Called);
-    assert_eq!(
-        slot.note.as_deref(),
-        Some(
-            format!("landing: waiting for the orchestrator to renumber `{MIGRATIONS}` onto main")
-                .as_str()
-        )
-    );
-    assert_eq!(count_events(&fx.db(), KEY, 1, RENUMBER_ASKED).unwrap(), 1);
-    none(&fx.exec.calls("update-branch"));
-    none(&fx.exec.calls("pulls/5/merge"));
-
-    // The guard opens the slot's branch to the orchestrator alone, and no other branch or repository.
-    {
-        let db = fx.db();
-        assert!(renumber_push_allowed(&db, KEY, MERGE_REPO, "fix", Some("Orch")).unwrap());
-        assert!(
-            renumber_push_allowed(&db, KEY, "ALICE-DEV/Minutier", "fix", Some("Orch")).unwrap()
-        );
-        assert!(!renumber_push_allowed(&db, KEY, MERGE_REPO, "fix", Some("Ann")).unwrap());
-        assert!(!renumber_push_allowed(&db, KEY, MERGE_REPO, "main", Some("Orch")).unwrap());
-        assert!(!renumber_push_allowed(&db, KEY, "alice-dev/other", "fix", Some("Orch")).unwrap());
-        assert!(!renumber_push_allowed(&db, KEY, MERGE_REPO, "fix", None).unwrap());
-    }
-
-    round(&fx, &mut pass, T0 + 2.0).await;
-    assert_eq!(told(&fx, "Orch").len(), 1, "asked once per head");
-
-    // The orchestrator rebased on main, renumbered and pushed one fix-up commit.
-    open_run(&fx, HEAD_B, "MERGEABLE", "IN_PROGRESS", "");
-    diff(&fx, HEAD_B, MIGRATIONS, "step 62");
-    base_step(&fx, HEAD_B, "ahead");
-    round(&fx, &mut pass, T0 + 3.0).await;
-
-    let slot = merge_slot_now(&fx);
-    assert_eq!(
-        slot.state,
-        SlotState::Called,
-        "a renumber is adopted, never a push that sends it back"
-    );
-    assert_eq!(slot.head_sha, HEAD_B);
-    assert_eq!(count_events(&fx.db(), KEY, 1, RENUMBERED).unwrap(), 1);
-    assert_eq!(
-        slot.note.as_deref(),
-        Some("landing: waiting for 1 check on bbbbbbb")
-    );
-    none(&fx.exec.calls("pulls/5/merge"));
-    assert!(
-        !renumber_push_allowed(&fx.db(), KEY, MERGE_REPO, "fix", Some("Orch")).unwrap(),
-        "the push closes once its head is adopted"
-    );
-    none(&told(&fx, "Ann"));
-    open_green(&fx, HEAD_B, "MERGEABLE");
-    round(&fx, &mut pass, T0 + 5.0).await;
-    assert_eq!(
-        merge_slot_now(&fx).note,
-        Some("landing: merged as eeeeeee".to_owned())
-    );
-    assert_eq!(
-        fx.exec.calls(&format!("repos/{MERGE_REPO}/pulls/5/merge")),
-        [format!(
-            "gh api --include -X PUT repos/{MERGE_REPO}/pulls/5/merge -f merge_method=squash -f sha={HEAD_B}"
-        )]
-    );
-    assert_eq!(count_events(&fx.db(), KEY, 1, MERGED).unwrap(), 1);
 }

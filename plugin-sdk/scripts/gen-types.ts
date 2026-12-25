@@ -7,10 +7,10 @@ import process from "node:process";
 import { compile } from "json-schema-to-typescript";
 
 const SDK_DIR = join(import.meta.dir, "..");
-const SCHEMA_DIR = join(SDK_DIR, "..", "contract", "plugin", "v1");
+const SCHEMA_DIR = join(SDK_DIR, "..", "contract", "plugin", "v2");
 
 type Target = {
-  /** The contract schema, in contract/plugin/v1. */
+  /** The contract schema, in contract/plugin/v2. */
   readonly schema: string;
   /** The type the schema's root becomes. */
   readonly root: string;
@@ -44,7 +44,7 @@ async function generateTypes(target: Target, text: string): Promise<string> {
     style: { printWidth: 100, semi: true, singleQuote: false, trailingComma: "all" },
     unreachableDefinitions: true,
   });
-  const header = `// Generated from contract/plugin/v1/${target.schema} by plugin-sdk/scripts/gen-types.ts. Do not edit.\n// Regenerate with \`just plugin-sdk-gen\`.\n`;
+  const header = `// Generated from contract/plugin/v2/${target.schema} by plugin-sdk/scripts/gen-types.ts. Do not edit.\n// Regenerate with \`just plugin-sdk-gen\`.\n`;
   return `${header}\n${body}`;
 }
 

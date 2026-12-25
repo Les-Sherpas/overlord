@@ -1329,17 +1329,6 @@ pub const STORED: &[StoredSpec] = &[
         )
     },
     StoredSpec {
-        label: |_| "écluse's address".to_owned(),
-        note: |_| {
-            "Where écluse's API answers, for reading its queues (a repository joins écluse with `.github/ecluse.toml` on its default branch); its token is the state dir's `ecluse-token`.".to_owned()
-        },
-        ..plain(
-            crate::merge::ecluse::URL,
-            Section::Merge,
-            text(crate::merge::ecluse::URL_DEFAULT),
-        )
-    },
-    StoredSpec {
         label: |_| "Fallback model on a provider refusal".to_owned(),
         note: |v| {
             format!(

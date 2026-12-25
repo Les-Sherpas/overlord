@@ -211,7 +211,7 @@ export function TaskStateLine({
 
 /**
  * The CI of an open task whose checks run or failed, each link's branch CI first, then its trunk CI (main CI on its
- * merge commit, the queue build of its candidate). A link closed without merging (`linkEndedUnmerged`) draws none: its
+ * merge commit). A link closed without merging (`linkEndedUnmerged`) draws none: its
  * checks never count.
  */
 function ciBars(row: PanelRow) {

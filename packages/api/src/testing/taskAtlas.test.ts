@@ -275,9 +275,8 @@ describe("generated Dependency Atlas contract", () => {
     expect(checksOf(current.workspace, binding, "main", sameRead(reader))).toBeUndefined();
   });
 
-  it("does not change Atlas when the legacy owner reader gains Queue checks, and rejects a Queue ref", () => {
-    const current = snapshot(fixture.queue_while_waiting);
-    expect(current).toEqual(snapshot(fixture.shared));
+  it("rejects a Branch ref whose phase is not a recognized phase", () => {
+    const current = snapshot(fixture.shared);
 
     const ref = sharedMerge(current).ci_refs?.[0];
     if (!ref) throw new Error("Missing invented Branch ref");

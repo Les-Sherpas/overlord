@@ -8,7 +8,6 @@ import {
   deleteApiPluginV1StorageValue,
   getApiPluginV1Artifacts,
   getApiPluginV1Asks,
-  getApiPluginV1EcluseQueues,
   getApiPluginV1Files,
   getApiPluginV1Pins,
   getApiPluginV1Sessions,
@@ -31,7 +30,6 @@ import {
   zDeleteApiPluginV1StorageValueQuery,
   zGetApiPluginV1ArtifactsQuery,
   zGetApiPluginV1AsksQuery,
-  zGetApiPluginV1EcluseQueuesQuery,
   zGetApiPluginV1FilesQuery,
   zGetApiPluginV1PinsQuery,
   zGetApiPluginV1SessionsBySessionTranscriptPath,
@@ -99,11 +97,6 @@ const OPERATIONS: Record<PluginOperation, Operation> = {
     path: null,
     query: withoutProject(zGetApiPluginV1AsksQuery),
     run: sdk(getApiPluginV1Asks),
-  },
-  "ecluse.queues": {
-    path: null,
-    query: withoutProject(zGetApiPluginV1EcluseQueuesQuery),
-    run: sdk(getApiPluginV1EcluseQueues),
   },
   "files.read": {
     path: null,

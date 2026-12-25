@@ -37,10 +37,9 @@ pub struct Finding {
 
 /// The permission each `/api/plugin/v1` operation needs; none for the implicit ones. Held equal to the `OpenAPI`
 /// document's `x-overlord-permission` by `tests/plugin_check_loop.rs`.
-pub const OPERATION_PERMISSIONS: [(&str, Option<&str>); 20] = [
+pub const OPERATION_PERMISSIONS: [(&str, Option<&str>); 19] = [
     ("artifacts.list", Some("artifacts.read")),
     ("asks.list", Some("asks.read")),
-    ("ecluse.queues", Some("ecluse.read")),
     ("files.read", Some("files.read")),
     ("github.graphql", Some("github.read")),
     ("net.fetch", None),

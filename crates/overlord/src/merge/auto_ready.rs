@@ -6,7 +6,6 @@
 //! ready by the same transition ([`super::slots::auto_ready`]), logged `ready-auto`, and its session is told. A red or
 //! running check, a missing required one, a conflict or a mass deletion keeps it `preparing` until a later round
 //! passes. A moved head drops ready and needs its own recorded owner review.
-//! Before the round's callable check runs, so an écluse repository's slot gets its label the same round.
 
 use std::sync::Arc;
 
@@ -52,7 +51,6 @@ fn candidate(
         ignored,
         required: &[],
         covered: &[],
-        admission: None,
         // A head no check ran on may stand where its repository runs no CI: the gate reads that.
         checkless: Checkless::NoCi,
     })

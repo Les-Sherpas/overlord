@@ -2,8 +2,6 @@
 //! reply handling; the callers retain their policy fences and blocking or cancellable execution.
 //! A command-line reply is not a receipt, proof, or authorization for a strict effect.
 
-use std::sync::Arc;
-
 use overlord_core::Error;
 use overlord_core::conventional::SquashMessage;
 use overlord_core::exec::{Call, Exec, Ran};
@@ -18,13 +16,12 @@ use serde_json::Value;
 use super::authority::{self, LegacyRoute, Phase};
 use super::contract::{EffectKind, LaneKey};
 use crate::github_app::daemon::GhAuth;
-use crate::merge::ecluse::{LABELLED, UNLABELLED};
 use crate::merge::gh::call_with;
 #[cfg(test)]
 use crate::merge::gh::{HttpReply, http_reply};
 use crate::merge::gh_rest::PullIdentity;
 use crate::merge::policy::MergeMethod;
-use crate::merge::slots::{Slot, SlotState, event};
+use crate::merge::slots::{Slot, event};
 
 #[derive(Debug)]
 pub(in crate::merge) enum LegacyWrite<'a> {
@@ -40,17 +37,6 @@ pub(in crate::merge) enum LegacyWrite<'a> {
         head: &'a str,
         method: MergeMethod,
         message: Option<&'a SquashMessage>,
-    },
-    Offer {
-        repo: &'a str,
-        pr: i64,
-        label: &'a str,
-    },
-    Cancel {
-        repo: &'a str,
-        pr: i64,
-        label: &'a str,
-        offer: Option<i64>,
     },
     CloseMember {
         repo: &'a str,
@@ -81,12 +67,7 @@ type LegacyReply = Result<String, LegacyRefusal>;
 /// freezes, an old route proposal cannot acquire a new send reservation.
 #[derive(Debug)]
 pub(in crate::merge) enum LegacyPermit {
-    Compatibility {
-        lane: LaneKey,
-        revision: u64,
-    },
-    #[cfg(test)]
-    Comparison,
+    Compatibility { lane: LaneKey, revision: u64 },
 }
 
 impl LegacyPermit {
@@ -101,16 +82,6 @@ impl LegacyPermit {
                 )))
             }
             Self::Compatibility { .. } => Ok(()),
-            #[cfg(test)]
-            Self::Comparison => Ok(()),
-        }
-    }
-
-    pub(in crate::merge) fn comparison(&self) -> bool {
-        match self {
-            Self::Compatibility { .. } => false,
-            #[cfg(test)]
-            Self::Comparison => true,
         }
     }
 }
@@ -121,20 +92,10 @@ struct Destination {
     head: String,
     base: String,
     node: String,
-    label_id: Option<String>,
-    label_attached: Option<bool>,
-    merged: bool,
 }
 
 impl Destination {
-    fn read(
-        exec: &dyn Exec,
-        auth: &GhAuth,
-        lane: &LaneKey,
-        slot: &Slot,
-        kind: EffectKind,
-        label: Option<&str>,
-    ) -> Result<Self, Error> {
+    fn read(exec: &dyn Exec, auth: &GhAuth, lane: &LaneKey, slot: &Slot) -> Result<Self, Error> {
         let Some(pr) = slot.pr else {
             return Err(Error::refused("legacy merge write has no pull request"));
         };
@@ -150,11 +111,8 @@ impl Destination {
                 && p.number == pr
                 && !p.node_id.trim().is_empty()
                 && p.base.name == slot.base
-                && if kind == EffectKind::Cancel {
-                    slot.state != SlotState::Merged || p.pr_state() == PrState::Merged
-                } else {
-                    p.head.sha == slot.head_sha && p.pr_state() == PrState::Open
-                }
+                && p.head.sha == slot.head_sha
+                && p.pr_state() == PrState::Open
         }) else {
             return Err(Error::refused(format!(
                 "legacy merge write refused: {repo}#{pr} did not prove repository {id}, its PR node, and the expected base/head/state",
@@ -162,36 +120,11 @@ impl Destination {
                 id = lane.repo.get(),
             )));
         };
-        let merged = pull.pr_state() == PrState::Merged;
-        // A label belongs to the repository of the verified PR node. Never resolve a label for
-        // a mutation by looking up owner/name again.
-        let label_id = if let Some(label) = label.filter(|_| kind == EffectKind::Offer) {
-            let ran = exec.run(&graphql(
-                auth,
-                "query($pr: ID!, $name: String!) { node(id: $pr) { ... on PullRequest { repository { label(name: $name) { id } } } } }",
-                &[("pr", &pull.node_id), ("name", label)],
-            ));
-            let json = graphql_data(&ran).map_err(Error::from)?;
-            Some(
-                field(&json, "/node/repository/label/id")
-                    .ok_or_else(|| {
-                        Error::refused(format!(
-                            "GitHub has no queue label `{label}` on the verified PR's repository"
-                        ))
-                    })?
-                    .to_owned(),
-            )
-        } else {
-            None
-        };
         Ok(Self {
             pr,
-            label_attached: label.and_then(|name| pull.has_label(name)),
             head: pull.head.sha,
             base: pull.base.name,
             node: pull.node_id,
-            label_id,
-            merged,
         })
     }
 }
@@ -229,8 +162,6 @@ impl PreparedLegacyWrite<'_> {
     fn reserve_effect(&self, db: &Db, slot: &Slot, now: f64) -> Result<ReservedEffect, Error> {
         let (lane, revision) = match self.permit {
             LegacyPermit::Compatibility { lane, revision } => (lane, revision),
-            #[cfg(test)]
-            LegacyPermit::Comparison => return Ok(ReservedEffect::Comparison),
         };
         let target = self.target.as_ref().ok_or_else(|| {
             Error::refused("legacy merge write has no immutable GitHub destination")
@@ -240,23 +171,19 @@ impl PreparedLegacyWrite<'_> {
             let bound = authority::legacy_key(db, &slot.workspace, slot.slot_no, &slot.base)?;
             let still_compatible = authority::status(db, lane)?.is_some_and(|status| {
                 status.revision == *revision
-                    && match (&status.phase, &self.write) {
+                    && matches!(
+                        (&status.phase, &self.write),
                         (
                             Phase::Compatibility { route: LegacyRoute::Native },
                             LegacyWrite::Land { .. },
-                        ) | (Phase::Compatibility { .. }, LegacyWrite::CloseMember { .. }) => true,
-                        (
-                            Phase::Compatibility { route: LegacyRoute::Ecluse { label: configured, .. } },
-                            LegacyWrite::Offer { label, .. } | LegacyWrite::Cancel { label, .. },
-                        ) => configured == label,
-                        _ => false,
-                    }
+                        ) | (Phase::Compatibility { .. }, LegacyWrite::CloseMember { .. })
+                    )
             });
             let current = crate::merge::slots::slot_of_no(db, &slot.workspace, slot.slot_no)?;
             if bound.as_ref() != Some(lane)
                 || !still_compatible
                 || slot.pr != Some(target.pr)
-                || (kind != EffectKind::Cancel && target.head != slot.head_sha)
+                || target.head != slot.head_sha
                 || target.base != slot.base
                 || !current.is_some_and(|s| {
                     s.base == slot.base
@@ -270,117 +197,42 @@ impl PreparedLegacyWrite<'_> {
                     "legacy merge write refused: lane, slot or compatibility revision changed",
                 ));
             }
-            if matches!(kind, EffectKind::Offer | EffectKind::Land)
-                && has_work_hold(db, lane, slot, target.pr)?
-            {
+            if kind == EffectKind::Land && has_work_hold(db, lane, slot, target.pr)? {
                 return Err(Error::refused(
                     "merge execution refused: the pull request or a train member is held",
                 ));
             }
             let effect = serde_json::to_string(&kind)?;
-            let (label, label_id, offer_id, head) = match &self.write {
-                LegacyWrite::Offer { label, .. } => {
-                    let owner = db.conn().query_row(
-                        "SELECT id,workspace,slot,head,label,pr_node,reply_value
-                           FROM merge_execution_legacy_effects
-                          WHERE forge=?1 AND repo=?2 AND pr=?3 AND label_id IS NOT NULL
-                            AND offer_id IS NULL AND retired=0",
-                        params![lane.forge.key(), lane.repo.get(), target.pr],
-                        |row| Ok((
-                            row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?,
-                            row.get::<_, String>(3)?, row.get::<_, String>(4)?, row.get::<_, String>(5)?,
-                            row.get::<_, Option<String>>(6)?,
-                        )),
-                    ).optional()?;
-                    if let Some((id, workspace, owner_slot, head, name, node, reply)) = owner {
-                        if workspace == slot.workspace && owner_slot == slot.slot_no
-                            && head == slot.head_sha && name == *label && node == target.node
-                        {
-                            return prior(id, reply);
-                        }
-                        return Err(Error::refused("legacy queue label is owned by another admission attempt for this pull request"));
-                    }
-                    if target.label_attached != Some(false) {
-                        return Err(Error::refused("legacy queue offer could not verify the label is not already present outside this admission"));
-                    }
-                    if unbound_label(db, lane, slot, target.pr)? {
-                        return Err(Error::refused(
-                            "legacy queue label has older name-addressed ownership; reconcile it before a new admission",
-                        ));
-                    }
-                    (Some(*label), target.label_id.clone(), None, slot.head_sha.as_str().to_owned())
+            let old = db.conn().query_row(
+                "SELECT id,reply_value FROM merge_execution_legacy_effects
+                  WHERE forge=?1 AND repo=?2 AND pr=?3 AND effect=?4
+                    AND (effect='\"close_member\"' OR head=?5)
+                  ORDER BY pr_node IS NULL, id DESC LIMIT 1",
+                params![lane.forge.key(), lane.repo.get(), target.pr, effect, target.head],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
+            ).optional()?;
+            if let Some((id, reply)) = old {
+                if reply.is_some() && !db.conn().query_row(
+                    "SELECT EXISTS(SELECT 1 FROM merge_execution_legacy_effects
+                      WHERE id=?1 AND target=?2 AND workspace=?3 AND slot=?4 AND pr_node=?5 AND head=?6)",
+                    params![id, lane.target.as_str(), slot.workspace, slot.slot_no, target.node, target.head],
+                    |row| row.get::<_, bool>(0),
+                )? {
+                    return Err(Error::refused("legacy write is already acknowledged for a different slot or revision"));
                 }
-                LegacyWrite::Cancel { label, offer, .. } => {
-                    let Some(offer) = offer else {
-                        return Err(Error::refused("legacy label withdrawal has no exact admission attempt"));
-                    };
-                    let owner = db.conn().query_row(
-                        "SELECT head,label_id FROM merge_execution_legacy_effects
-                          WHERE id=?1 AND forge=?2 AND repo=?3 AND target=?4 AND pr=?5 AND pr_node=?6
-                            AND workspace=?7 AND slot=?8 AND label=?9 AND offer_id IS NULL AND retired=0
-                            AND legacy_reply=1",
-                        params![
-                            offer, lane.forge.key(), lane.repo.get(), lane.target.as_str(), target.pr,
-                            target.node, slot.workspace, slot.slot_no, label,
-                        ],
-                        |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
-                    ).optional()?;
-                    let Some((head, label_id)) = owner else {
-                        return Err(Error::refused("legacy label withdrawal no longer owns this admission attempt"));
-                    };
-                    let old_cancel = db.conn().query_row(
-                        "SELECT id,reply_value FROM merge_execution_legacy_effects WHERE offer_id=?1",
-                        [offer],
-                        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
-                    ).optional()?;
-                    if let Some((id, reply)) = old_cancel {
-                        if target.merged && reply.is_none() {
-                            return Ok(ReservedEffect::Observed { id });
-                        }
-                        return prior(id, reply);
-                    }
-                    (Some(*label), Some(label_id), Some(*offer), head)
-                }
-                #[cfg(test)]
-                LegacyWrite::UpdateBranch { .. } => return Err(Error::refused("branch update is only available to old-wire fixtures")),
-                LegacyWrite::Land { .. } | LegacyWrite::CloseMember { .. } => {
-                    let old = db.conn().query_row(
-                        "SELECT id,reply_value FROM merge_execution_legacy_effects
-                          WHERE forge=?1 AND repo=?2 AND pr=?3 AND effect=?4
-                            AND (effect='\"close_member\"' OR head=?5)
-                          ORDER BY pr_node IS NULL, id DESC LIMIT 1",
-                        params![lane.forge.key(), lane.repo.get(), target.pr, effect, target.head],
-                        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
-                    ).optional()?;
-                    if let Some((id, reply)) = old {
-                        if reply.is_some() && !db.conn().query_row(
-                            "SELECT EXISTS(SELECT 1 FROM merge_execution_legacy_effects
-                              WHERE id=?1 AND target=?2 AND workspace=?3 AND slot=?4 AND pr_node=?5 AND head=?6)",
-                            params![id, lane.target.as_str(), slot.workspace, slot.slot_no, target.node, target.head],
-                            |row| row.get::<_, bool>(0),
-                        )? {
-                            return Err(Error::refused("legacy write is already acknowledged for a different slot or revision"));
-                        }
-                        return prior(id, reply);
-                    }
-                    (None, None, None, slot.head_sha.clone())
-                }
-            };
+                return prior(id, reply);
+            }
             let id = db.conn().query_row(
                 "INSERT INTO merge_execution_legacy_effects
-                 (forge,repo,target,workspace,slot,pr,head,effect,sent_at,pr_node,label,label_id,offer_id)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13) RETURNING id",
+                 (forge,repo,target,workspace,slot,pr,head,effect,sent_at,pr_node)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10) RETURNING id",
                 params![
                     lane.forge.key(), lane.repo.get(), lane.target.as_str(), slot.workspace,
-                    slot.slot_no, target.pr, head, effect, now,
-                    target.node, label, label_id, offer_id,
+                    slot.slot_no, target.pr, slot.head_sha, effect, now, target.node,
                 ],
                 |row| row.get(0),
             )?;
-            if kind == EffectKind::Cancel && target.merged {
-                return Ok(ReservedEffect::Observed { id });
-            }
-            Ok(ReservedEffect::Send { id, label_id })
+            Ok(ReservedEffect::Send { id })
         })
     }
 }
@@ -391,29 +243,6 @@ fn prior(id: i64, reply: Option<String>) -> Result<ReservedEffect, Error> {
             "legacy merge write {id} may have been sent; no acknowledgement is recorded, so it will not be sent again"
         ))
     })
-}
-
-/// A pre-upgrade event or name-addressed journal cannot confer withdrawal authority. It can
-/// still tell us that a new offer for this PR may interfere with an existing admission.
-fn unbound_label(db: &Db, lane: &LaneKey, slot: &Slot, pr: i64) -> Result<bool, Error> {
-    Ok(db.conn().query_row(
-        "SELECT EXISTS(
-            SELECT 1 FROM merge_execution_legacy_effects
-             WHERE forge=?1 AND repo=?2 AND pr=?3 AND pr_node IS NULL AND effect IN ('\"offer\"','\"cancel\"')
-            UNION ALL
-            SELECT 1 FROM merge_event e JOIN merge_slot s USING(workspace,slot_no)
-             WHERE e.kind=?4 AND s.pr=?3 AND (EXISTS(
-                SELECT 1 FROM task_links l WHERE l.workspace=s.workspace AND l.slot_no=s.slot_no AND l.repo_id=?2
-             ) OR (lower(s.repo)=lower(?6) AND NOT EXISTS(
-                SELECT 1 FROM task_links l WHERE l.workspace=s.workspace AND l.slot_no=s.slot_no AND l.repo_id IS NOT NULL
-             )))
-             GROUP BY e.workspace,e.slot_no,e.detail
-             HAVING count(*) > (SELECT count(*) FROM merge_event u
-                   WHERE u.workspace=e.workspace AND u.slot_no=e.slot_no AND u.kind=?5 AND u.detail=e.detail)
-         )",
-        params![lane.forge.key(), lane.repo.get(), pr, LABELLED, UNLABELLED, slot.repo],
-        |row| row.get(0),
-    )?)
 }
 
 /// Old work slots can alias each other. Check the original hold even on a cancelled alias and across a
@@ -446,19 +275,8 @@ pub(in crate::merge) struct LegacyReservation(ReservedEffect);
 
 #[derive(Debug)]
 enum ReservedEffect {
-    #[cfg(test)]
-    Comparison,
-    Send {
-        id: i64,
-        label_id: Option<String>,
-    },
-    Replay {
-        id: i64,
-        value: String,
-    },
-    Observed {
-        id: i64,
-    },
+    Send { id: i64 },
+    Replay { id: i64, value: String },
 }
 
 #[derive(Debug)]
@@ -494,19 +312,18 @@ impl LegacyOutcome {
 fn project_effect(db: &Db, id: i64) -> Result<(), Error> {
     db.atomically(|| {
          let effect = db.conn().query_row(
-             "SELECT workspace,slot,head,effect,sent_at,label,offer_id,reply_value
+             "SELECT workspace,slot,effect,sent_at,reply_value
                 FROM merge_execution_legacy_effects WHERE id=?1 AND reply_value IS NOT NULL AND projected=0",
              [id],
              |row| Ok((
-                 row.get::<_, String>(0)?, row.get::<_, i64>(1)?, row.get::<_, String>(2)?,
-                 row.get::<_, String>(3)?, row.get::<_, f64>(4)?, row.get::<_, Option<String>>(5)?,
-                 row.get::<_, Option<i64>>(6)?, row.get::<_, String>(7)?,
+                 row.get::<_, String>(0)?, row.get::<_, i64>(1)?,
+                 row.get::<_, String>(2)?, row.get::<_, f64>(3)?, row.get::<_, String>(4)?,
              )),
          ).optional()?;
-         let Some((workspace, slot, head, effect, at, label, offer, reply)) = effect else {
+         let Some((workspace, slot, effect, at, reply)) = effect else {
              return Ok(());
          };
-         // Workspace/slot removal does not erase the journal or resurrect a withdrawn label.
+         // Workspace/slot removal does not erase the journal.
          let same_slot: bool = db.conn().query_row(
              "SELECT EXISTS(SELECT 1 FROM merge_execution_legacy_effects e
                 JOIN merge_slot s ON s.workspace=e.workspace AND s.slot_no=e.slot AND s.pr=e.pr
@@ -515,34 +332,12 @@ fn project_effect(db: &Db, id: i64) -> Result<(), Error> {
              [id],
              |row| row.get(0),
          )?;
-         if same_slot {
-             match (serde_json::from_str::<EffectKind>(&effect)?, label) {
-                 (EffectKind::Offer, Some(label)) => event(db, &workspace, slot, at, LABELLED, &format!("{head} {label}"))?,
-                 (EffectKind::Cancel, Some(label)) => event(db, &workspace, slot, at, UNLABELLED, &format!("{head} {label}"))?,
-                 (EffectKind::Land, _) => event(db, &workspace, slot, at, crate::merge::land::MERGED, &reply)?,
-                 _ => {}
-             }
-         }
-         if let Some(offer) = offer {
-             db.conn().execute("UPDATE merge_execution_legacy_effects SET retired=1 WHERE id=?1", [offer])?;
+         if same_slot && serde_json::from_str::<EffectKind>(&effect)? == EffectKind::Land {
+             event(db, &workspace, slot, at, crate::merge::land::MERGED, &reply)?;
          }
          db.conn().execute("UPDATE merge_execution_legacy_effects SET projected=1 WHERE id=?1", [id])?;
          Ok(())
      })
-}
-
-pub(in crate::merge) fn replay_local_events(db: &Db, workspace: &str) -> Result<(), Error> {
-    let mut stmt = db.conn().prepare_cached(
-        "SELECT id FROM merge_execution_legacy_effects
-           WHERE workspace=?1 AND reply_value IS NOT NULL AND projected=0 ORDER BY id",
-    )?;
-    let rows = stmt
-        .query_map([workspace], |row| row.get(0))?
-        .collect::<rusqlite::Result<Vec<i64>>>()?;
-    for id in rows {
-        project_effect(db, id)?;
-    }
-    Ok(())
 }
 
 impl<'a> LegacyWrite<'a> {
@@ -552,8 +347,6 @@ impl<'a> LegacyWrite<'a> {
             #[cfg(test)]
             Self::UpdateBranch { .. } => EffectKind::UpdateBranch,
             Self::Land { .. } => EffectKind::Land,
-            Self::Offer { .. } => EffectKind::Offer,
-            Self::Cancel { .. } => EffectKind::Cancel,
             Self::CloseMember { .. } => EffectKind::CloseMember,
         }
     }
@@ -567,41 +360,8 @@ impl<'a> LegacyWrite<'a> {
     ) -> Result<PreparedLegacyWrite<'a>, Error> {
         let target = self
             .validate(permit, slot)?
-            .map(|(lane, label)| Destination::read(exec, auth, lane, slot, self.kind(), label))
+            .map(|lane| Destination::read(exec, auth, lane, slot))
             .transpose()?;
-        Ok(PreparedLegacyWrite {
-            write: self,
-            permit,
-            target,
-        })
-    }
-
-    pub(in crate::merge) async fn prepare_async(
-        self,
-        permit: &'a LegacyPermit,
-        slot: &Slot,
-        exec: &Arc<dyn Exec>,
-        auth: &GhAuth,
-    ) -> Result<PreparedLegacyWrite<'a>, Error> {
-        let target = if let Some((lane, label)) = self.validate(permit, slot)? {
-            let (exec, auth, lane, slot, label, kind) = (
-                Arc::clone(exec),
-                auth.clone(),
-                lane.clone(),
-                slot.clone(),
-                label.map(str::to_owned),
-                self.kind(),
-            );
-            Some(
-                tokio::task::spawn_blocking(move || {
-                    Destination::read(exec.as_ref(), &auth, &lane, &slot, kind, label.as_deref())
-                })
-                .await
-                .map_err(Error::internal)??,
-            )
-        } else {
-            None
-        };
         Ok(PreparedLegacyWrite {
             write: self,
             permit,
@@ -613,31 +373,23 @@ impl<'a> LegacyWrite<'a> {
         &self,
         permit: &'p LegacyPermit,
         slot: &Slot,
-    ) -> Result<Option<(&'p LaneKey, Option<&'a str>)>, Error> {
-        let lane = match permit {
-            LegacyPermit::Compatibility { lane, .. } => lane,
-            #[cfg(test)]
-            LegacyPermit::Comparison => return Ok(None),
-        };
-        let (repo, pr, label) = match *self {
+    ) -> Result<Option<&'p LaneKey>, Error> {
+        let LegacyPermit::Compatibility { lane, .. } = permit;
+        let (repo, pr) = match *self {
             #[cfg(test)]
             Self::UpdateBranch { .. } => {
                 return Err(Error::refused(
                     "GitHub has no documented immutable PR update-branch API with the expected PR-head guard; compatibility will not update this branch",
                 ));
             }
-            Self::Land { repo, pr, head, .. } if head == slot.head_sha => (repo, pr, None),
+            Self::Land { repo, pr, head, .. } if head == slot.head_sha => (repo, pr),
             Self::Land { .. } => {
                 return Err(Error::refused(
                     "legacy merge write head does not match the slot",
                 ));
             }
-            Self::Offer { repo, pr, label }
-            | Self::Cancel {
-                repo, pr, label, ..
-            } => (repo, pr, Some(label)),
             Self::CloseMember { repo, pr, .. } => {
-                (repo, i64::try_from(pr).map_err(Error::internal)?, None)
+                (repo, i64::try_from(pr).map_err(Error::internal)?)
             }
         };
         if repo != slot.repo || Some(pr) != slot.pr {
@@ -645,7 +397,7 @@ impl<'a> LegacyWrite<'a> {
                 "legacy merge write pull request does not match the slot",
             ));
         }
-        Ok(Some((lane, label)))
+        Ok(Some(lane))
     }
 
     #[cfg(test)]
@@ -694,17 +446,6 @@ impl<'a> LegacyWrite<'a> {
                 }
                 call_with(&argv, env)
             }
-            Self::Offer { repo, pr, label } => {
-                let path = format!("repos/{repo}/issues/{pr}/labels");
-                let field = format!("labels[]={label}");
-                call_with(&["gh", "api", "-X", "POST", &path, "-f", &field], env)
-            }
-            Self::Cancel {
-                repo, pr, label, ..
-            } => {
-                let path = label_path(repo, pr, label);
-                call_with(&["gh", "api", "-X", "DELETE", &path], env)
-            }
             Self::CloseMember { repo, pr, comment } => {
                 let number = pr.to_string();
                 call_with(
@@ -738,28 +479,6 @@ impl<'a> LegacyWrite<'a> {
                         LegacyRefusal::Refused(format!("merged, but its reply is malformed: {e}"))
                     })
             }
-            Self::Offer { repo, pr, label } => {
-                if ran.code != 0 {
-                    return Err(LegacyRefusal::Refused(format!(
-                        "gh api repos/{repo}/issues/{pr}/labels (add `{label}`): {}",
-                        ran.err.trim()
-                    )));
-                }
-                Ok(String::new())
-            }
-            Self::Cancel {
-                repo, pr, label, ..
-            } => {
-                // The old label sweep treats a missing label as already removed, not as provider cancellation proof.
-                if ran.code != 0 && !ran.err.contains("HTTP 404") {
-                    let path = label_path(repo, pr, label);
-                    return Err(LegacyRefusal::Refused(format!(
-                        "gh api {path} (remove `{label}`): {}",
-                        ran.err.trim()
-                    )));
-                }
-                Ok(String::new())
-            }
             Self::CloseMember { repo, pr, .. } => {
                 if ran.code != 0 {
                     return Err(LegacyRefusal::Refused(format!(
@@ -781,15 +500,8 @@ impl PreparedLegacyWrite<'_> {
         auth: &GhAuth,
     ) -> LegacyOutcome {
         match reservation.0 {
-            #[cfg(test)]
-            ReservedEffect::Comparison => LegacyOutcome {
-                journal: None,
-                reply: self
-                    .write
-                    .fixture_reply(&exec.run(&self.write.fixture_command(auth))),
-            },
-            ReservedEffect::Send { id, label_id } => {
-                let reply = self.bound_command(auth, label_id.as_deref()).and_then(|(command, response)| {
+            ReservedEffect::Send { id } => {
+                let reply = self.bound_command(auth).and_then(|(command, response)| {
                     // `gh pr close --comment` comments first and only closes after that succeeds.
                     if let LegacyWrite::CloseMember { comment, .. } = self.write {
                         let node = response.node;
@@ -809,44 +521,10 @@ impl PreparedLegacyWrite<'_> {
                 }
             }
             ReservedEffect::Replay { id, value } => LegacyOutcome::replay(id, value),
-            ReservedEffect::Observed { id } => LegacyOutcome::replay(id, String::new()),
         }
     }
 
-    pub(in crate::merge) async fn dispatch_async(
-        self,
-        reservation: LegacyReservation,
-        exec: &dyn Exec,
-        auth: &GhAuth,
-    ) -> LegacyOutcome {
-        match reservation.0 {
-            #[cfg(test)]
-            ReservedEffect::Comparison => LegacyOutcome {
-                journal: None,
-                reply: self
-                    .write
-                    .fixture_reply(&exec.run_async(&self.write.fixture_command(auth)).await),
-            },
-            ReservedEffect::Send { id, label_id } => {
-                let reply = match self.bound_command(auth, label_id.as_deref()) {
-                    Ok((command, response)) => response.read(&exec.run_async(&command).await),
-                    Err(error) => Err(error),
-                };
-                LegacyOutcome {
-                    journal: Some((id, true)),
-                    reply,
-                }
-            }
-            ReservedEffect::Replay { id, value } => LegacyOutcome::replay(id, value),
-            ReservedEffect::Observed { id } => LegacyOutcome::replay(id, String::new()),
-        }
-    }
-
-    fn bound_command<'a>(
-        &'a self,
-        auth: &GhAuth,
-        label_id: Option<&str>,
-    ) -> Result<(Call, Response<'a>), LegacyRefusal> {
+    fn bound_command<'a>(&'a self, auth: &GhAuth) -> Result<(Call, Response<'a>), LegacyRefusal> {
         let node = self
             .target
             .as_ref()
@@ -877,28 +555,6 @@ impl PreparedLegacyWrite<'_> {
                     ),
                     "/mergePullRequest/pullRequest",
                     ResponseField::Merge,
-                )
-            }
-            LegacyWrite::Offer { .. } | LegacyWrite::Cancel { .. } => {
-                let Some(label_id) = label_id else {
-                    return Err(LegacyRefusal::Refused(
-                        "legacy label write has no verified GitHub label node".to_owned(),
-                    ));
-                };
-                let (query, path) = match self.write {
-                    LegacyWrite::Offer { .. } => (
-                        "mutation($pr: ID!, $label: ID!) { addLabelsToLabelable(input: {labelableId: $pr, labelIds: [$label]}) { labelable { ... on PullRequest { id } } } }",
-                        "/addLabelsToLabelable/labelable",
-                    ),
-                    _ => (
-                        "mutation($pr: ID!, $label: ID!) { removeLabelsFromLabelable(input: {labelableId: $pr, labelIds: [$label]}) { labelable { ... on PullRequest { id } } } }",
-                        "/removeLabelsFromLabelable/labelable",
-                    ),
-                };
-                (
-                    graphql(auth, query, &[("pr", node), ("label", label_id)]),
-                    path,
-                    ResponseField::Id,
                 )
             }
             LegacyWrite::CloseMember { .. } => (
@@ -1009,11 +665,6 @@ impl Response<'_> {
 }
 
 #[cfg(test)]
-fn label_path(repo: &str, pr: i64, label: &str) -> String {
-    let name = percent_encoding::utf8_percent_encode(label, percent_encoding::NON_ALPHANUMERIC);
-    format!("repos/{repo}/issues/{pr}/labels/{name}")
-}
-
 #[cfg(test)]
 #[derive(Deserialize)]
 struct MergeReply {
@@ -1061,31 +712,5 @@ fn not_done(err: &str) -> LegacyRefusal {
         LegacyRefusal::Conflict(why)
     } else {
         LegacyRefusal::Refused(why)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use overlord_core::exec::FakeExec;
-
-    use super::*;
-
-    #[tokio::test]
-    async fn withdrawing_an_absent_label_preserves_url_encoding_and_accepts_404() {
-        let path = "repos/owner/repo/issues/7/labels/queue%2Ffast%20lane";
-        let exec = FakeExec::new()
-            .on(path, Ran::code(1).with_err("gh: Not Found (HTTP 404)"))
-            .otherwise(Ran::code(1).with_err("unexpected label path"));
-        let write = LegacyWrite::Cancel {
-            repo: "owner/repo",
-            pr: 7,
-            label: "queue/fast lane",
-            offer: None,
-        };
-
-        let ran = exec
-            .run_async(&write.fixture_command(&GhAuth::active()))
-            .await;
-        assert_eq!(write.fixture_reply(&ran), Ok(String::new()));
     }
 }

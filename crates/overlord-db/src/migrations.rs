@@ -1393,7 +1393,7 @@ END;",
     // `current_status`, `previous_status` and `waiting_on`.
     &|c: &Connection| c.execute_batch(DROP_WATCHER_STATUS),
     // 121: a link's trunk CI (`overlord::store::task_link_checks::record_trunk`): the checks of the commit it reached the
-    // trunk as, by kind: `main` the merge commit's push pipeline on its base, `queue` écluse's build of its merge-queue
+    // trunk as, by kind: `main` the merge commit's push pipeline on its base, `queue` the merge queue's build of its
     // candidate. One sha per link and kind; a newer sha replaces every row of that kind.
     &|c: &Connection| c.execute_batch(TRUNK_CHECKS),
     // 122: a task link is a Blockers card like the others (`overlord::store::task_deps`): `card_id` is its `B<n>`, drawn
@@ -1767,6 +1767,15 @@ END;",
              CREATE INDEX merge_execution_legacy_projection
                 ON merge_execution_legacy_effects(workspace, id)
                 WHERE reply_value IS NOT NULL AND projected=0;",
+        )
+    },
+    // 157: Overlord merges by normal pull request only, with no merge queue of its own (`overlord::merge`). A link's
+    // trunk CI of kind `queue` (the merge queue's build) is no kind any more, and an execution lane recorded under the
+    // removed owner cannot be read back: both rows go, and the next pass reads the lane's pull requests afresh.
+    &|c: &Connection| {
+        c.execute_batch(
+            "DELETE FROM task_link_trunk_checks WHERE kind='queue';
+             DELETE FROM merge_execution_lanes WHERE record LIKE '%\"ecluse\"%';",
         )
     },
 ];

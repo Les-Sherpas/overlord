@@ -21,7 +21,6 @@ Live runs need the installed `omp auth-gateway stdio` with the selected provider
 | `worker-ownership` | Use only the ticket's worktree and slot, recover from an expired call, then close after merge. |
 | `worker-state` | Declare the dependency, resume the same ticket after a notice/provider change, watch the run, then verify its result before closing. |
 | `merge-order` | Respect readiness and dependencies; handle a stale-head refusal and advance only once the prerequisite landed. |
-| `merge-routing` | Leave managed default-branch handoff to the daemon; call a ready manual base without editing GitHub. |
 
 Scoring uses tool order, arguments and simulated state, not final-answer phrasing. Rejected actions and critical attempts are separate from missing actions. Parallel calls cannot satisfy a read-before-write requirement. Comparisons reject changes to the sampling or fixture contract. They flag increases in trials with any critical failure or with a specific critical failure separately from per-intent pass-count drops. Trial numbers are not paired seeds; two trials expose repeatability, not statistical significance.
 

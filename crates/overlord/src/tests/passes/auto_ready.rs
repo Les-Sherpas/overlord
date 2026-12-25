@@ -2,10 +2,7 @@
 //! open and the head passes the ready gate, whatever its session does; a held slot, a red or running check, a conflict,
 //! a head with no clean self-review of its own and a head the land sent back never are.
 
-use super::callable::{
-    added_labels, app_installed, github_takes_labels, in_label_lane, ready_to_call, round,
-    told_orch,
-};
+use super::callable::{ready_to_call, round, told_orch};
 use super::*;
 use crate::merge::slots::{NewSelfReview, ReviewTool, record_self_review};
 
@@ -101,23 +98,6 @@ async fn a_self_reviewed_green_slot_whose_session_never_acts_is_ready_and_its_ho
     );
     round(&fx, T0 + 2.0).await;
     assert_eq!((auto_readies(&fx), auto_ready_notices(&fx).len()), (1, 1));
-}
-
-#[tokio::test]
-async fn a_self_reviewed_green_slot_of_the_label_lane_is_ready_and_labelled_the_same_round() {
-    let mut fx = Fx::new();
-    let _app = app_installed(&mut fx);
-    merge_slot(&fx, "preparing");
-    orchestrator(&fx);
-    self_reviewed(&fx, HEAD_A, 0, T0);
-    open_for_gate(&fx, HEAD_A, "SUCCESS", "MERGEABLE");
-    in_label_lane(&fx);
-    github_takes_labels(&fx);
-    round(&fx, T0 + 1.0).await;
-    assert_eq!(merge_slot_now(&fx).state, SlotState::Ready);
-    let added = added_labels(&fx);
-    assert_eq!(added.len(), 1, "{added:?}");
-    assert!(added[0].contains("labels[]=queue"), "{added:?}");
 }
 
 #[tokio::test]
