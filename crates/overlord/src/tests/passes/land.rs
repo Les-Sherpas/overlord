@@ -249,6 +249,106 @@ async fn upgrade_keeps_legacy_route_but_registered_strict_lane_never_falls_back_
     );
 }
 
+/// An earlier slot of the same repository that Overlord labelled for écluse while `.github/ecluse.toml` was on main.
+fn prior_ecluse_label(fx: &Fx) {
+    fx.sql(&format!(
+        "UPDATE task_links SET repo_id=1 WHERE slot_no=1;
+         INSERT INTO merge_slot (workspace,slot_no,repo,base,pr,slug,session,head_sha,state,ordered_ts,updated_ts)
+           VALUES ('{KEY}',2,'{MERGE_REPO}','main',4,'fix','Ann','{HEAD_B}','merged',{T0},{T0});
+         INSERT INTO task_links (workspace,slug,repo,base,branch,pr,state,how,slot_no,seen_ts,repo_id,merge_sha)
+           VALUES ('{KEY}','fix','{MERGE_REPO}','main','old',4,'merged','merge-slot',2,{T0},1,'{BASE_TIP}');
+         INSERT INTO merge_event (workspace,slot_no,ts,kind,detail)
+           VALUES ('{KEY}',2,{T0},'ecluse-labelled','{HEAD_B} queue');"
+    ));
+}
+
+/// A repository whose main has no `.github` at all, as its complete root tree shows: `.github/ecluse.toml` is
+/// verified absent. GitHub merges `#5` on `HEAD_A` as [`MERGE_SHA`] when asked.
+fn no_github_folder_and_merge_accepted(fx: &Fx) {
+    fx.exec.on(
+        "git/trees/main",
+        Ran::ok(r#"{"truncated":false,"tree":[]}"#),
+    );
+    immutable_pr(fx, 1, "PR_verified");
+    fx.exec.on(
+        "mergePullRequest(input:",
+        Ran::ok(
+            json!({
+                "data": {"mergePullRequest": {"pullRequest": {
+                    "id": "PR_verified", "merged": true, "mergeCommit": {"oid": MERGE_SHA}
+                }}}
+            })
+            .to_string(),
+        ),
+    );
+}
+
+/// The ask: a repository Overlord has never merged on, with no écluse file and no écluse record, lands its first
+/// called slot through the native route instead of waiting for proof that no provider can give.
+#[tokio::test]
+async fn a_repository_overlord_never_merged_on_lands_its_first_called_slot_natively() {
+    let fx = Fx::new();
+    called(&fx);
+    fx.sql("UPDATE task_links SET repo_id=1 WHERE slot_no=1");
+    no_github_folder_and_merge_accepted(&fx);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    let writes = fx.exec.calls("mergePullRequest(input:");
+    assert_eq!(writes.len(), 1, "{:?}", merge_slot_now(&fx).note);
+    assert!(writes[0].ends_with(&format!(
+        " -f pr=PR_verified -f head={HEAD_A} -f method=SQUASH"
+    )));
+    none(&merges(&fx));
+    assert_eq!(count_events(&fx.db(), KEY, 1, MERGED).unwrap(), 1);
+    assert_eq!(
+        merge_slot_now(&fx).note.as_deref(),
+        Some("landing: merged as eeeeeee")
+    );
+    let slot = merge_slot_now(&fx);
+    let status = crate::merge::slots::slot_json(&fx.db(), &slot, T0 + 1.0).unwrap();
+    assert_eq!(
+        status["execution_status"],
+        "Overlord · existing compatibility route (not a strict grant)"
+    );
+}
+
+/// Only a lane with no écluse record takes the native route on the file's absence: a repository Overlord labelled
+/// for écluse, and never merged on, still waits for écluse's fence once its file is gone.
+#[tokio::test]
+async fn a_repository_once_labelled_for_ecluse_is_not_landed_on_its_files_absence() {
+    let fx = Fx::new();
+    called(&fx);
+    prior_ecluse_label(&fx);
+    no_github_folder_and_merge_accepted(&fx);
+    open(
+        &fx,
+        HEAD_A,
+        "MERGEABLE",
+        "CLEAN",
+        &[("pr / rust", Some("SUCCESS"))],
+    );
+    let mut pass = SlotsPass::new(fx.exec());
+    round(&fx, &mut pass, T0 + 1.0).await;
+
+    none(&fx.exec.calls("mergePullRequest(input:"));
+    none(&merges(&fx));
+    assert_eq!(count_events(&fx.db(), KEY, 1, MERGED).unwrap(), 0);
+    let slot = merge_slot_now(&fx);
+    let status = crate::merge::slots::slot_json(&fx.db(), &slot, T0 + 1.0).unwrap();
+    assert_eq!(
+        status["execution_status"],
+        "Overlord selected as default; waiting to fence old owner Écluse"
+    );
+}
+
 #[tokio::test]
 async fn native_compatibility_refuses_a_name_reused_by_another_repo() {
     let fx = Fx::new();
