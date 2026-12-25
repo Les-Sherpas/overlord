@@ -435,19 +435,103 @@ fn a_fence_reply_must_bind_the_exact_provider_grants_and_transition() {
     );
 }
 
+/// The ask: a repository Overlord never merged on, its écluse file verified absent, takes the native route instead
+/// of recovering forever. That route is compatibility only: the native strict adapter gets no grant and sends nothing.
 #[test]
-fn an_unclassified_legacy_lane_is_not_assigned_native_from_file_absence() {
+fn an_unplaced_lane_takes_the_native_route_but_no_strict_grant() {
     let db = testdb();
     let command = cmd();
     let status = compatibility(&db, &command.lane.key, Ok(LegacyRoute::Native), 100).unwrap();
     assert_eq!(status.desired, Owner::Native);
-    assert!(matches!(status.phase, Phase::Recovering { .. }));
+    assert_eq!(
+        status.phase,
+        Phase::Compatibility {
+            route: LegacyRoute::Native
+        }
+    );
     let native = Adapter::new(Owner::Native);
     assert_eq!(
         run(&db, &native, &command),
         Decision::Blocked(Blocked::Inactive)
     );
     assert_eq!(native.writes.get(), 0);
+}
+
+/// Lane records an older build wrote and read back for a repository Overlord never merged on: one left recovering
+/// on its absent écluse file through four recovery rounds, one whose first read failed.
+const UNPLACED_RECORDS: [&str; 2] = [
+    r#"{"status":{"desired":"native","revision":1,"phase":{"state":"recovering","recovery":{"coordinator":"merge_execution_pass","outgoing":null,"legacy_owner":null,"mode":"resume_or_fence","missing":{"unqualified":"protected_exact_effect"},"checks":4,"next_check":550}}},"epoch_floor":0}"#,
+    r#"{"status":{"desired":"native","revision":2,"phase":{"state":"recovering","recovery":{"coordinator":"merge_execution_pass","outgoing":null,"legacy_owner":null,"mode":"resume_or_fence","missing":{"unqualified":"protected_exact_effect"},"checks":1,"next_check":130}}},"epoch_floor":0}"#,
+];
+
+/// The ask covers lanes already stuck: a failed read still places nothing, and the next successful read places the
+/// lane on the native route at a later revision than any permit read from the stuck row.
+#[test]
+fn a_lane_an_older_build_left_unplaced_takes_the_native_route_on_its_next_read() {
+    let command = cmd();
+    let lane = &command.lane.key;
+    for record in UNPLACED_RECORDS {
+        let db = testdb();
+        db.conn()
+            .execute(
+                "INSERT INTO merge_execution_lanes (forge, repo, target, record) VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![lane.forge.key(), lane.repo.get(), lane.target.as_str(), record],
+            )
+            .unwrap();
+        let stuck: LaneRow = serde_json::from_str(record).unwrap();
+        assert_eq!(
+            compatibility(&db, lane, Err(MissingEvidence::ProviderUnavailable), 600).unwrap(),
+            stuck.status
+        );
+        let placed = compatibility(&db, lane, Ok(LegacyRoute::Native), 600).unwrap();
+        assert_eq!(
+            placed.phase,
+            Phase::Compatibility {
+                route: LegacyRoute::Native
+            }
+        );
+        assert_eq!(placed.revision, stuck.status.revision + 1);
+    }
+}
+
+/// A strict selection or an outside effect is a record of an owner: such a lane is never placed by a read.
+#[test]
+fn a_selected_or_observed_lane_is_never_placed_on_the_native_route() {
+    let command = cmd();
+    let lane = &command.lane.key;
+    let selected = testdb();
+    select(&selected, lane, Selection::Default, 100).unwrap();
+    let selected_after_failed_read = testdb();
+    compatibility(
+        &selected_after_failed_read,
+        lane,
+        Err(MissingEvidence::ProviderUnavailable),
+        100,
+    )
+    .unwrap();
+    select(&selected_after_failed_read, lane, Selection::Default, 101).unwrap();
+    let observed = testdb();
+    assert_eq!(
+        observe(
+            &observed,
+            lane,
+            Owner::Native,
+            Observation::ExternalObserved {
+                pr: PrId::parse("PR_demo_7").unwrap(),
+                commit: None,
+            },
+            100,
+        )
+        .unwrap(),
+        Decision::Blocked(Blocked::Inactive)
+    );
+    for db in [selected, selected_after_failed_read, observed] {
+        let status = compatibility(&db, lane, Ok(LegacyRoute::Native), 102).unwrap();
+        assert!(
+            matches!(status.phase, Phase::Recovering { .. }),
+            "{status:?}"
+        );
+    }
 }
 
 #[test]
