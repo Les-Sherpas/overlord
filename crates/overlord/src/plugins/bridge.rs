@@ -1,5 +1,5 @@
 //! The bridge between the web app (the host) and a plugin screen's sandboxed frame: the frames they post to each other
-//! over `postMessage`, as types. The JSON Schema generated from them is `contract/plugin/v1/bridge.schema.json` (held to
+//! over `postMessage`, as types. The JSON Schema generated from them is `contract/plugin/v2/bridge.schema.json` (held to
 //! the committed copy by a test) and they are registered in the `OpenAPI` document, so the web's types and zod schemas for
 //! them are generated, never hand-written. A frame carries `v: 1` and a `kind`; a frame to the host also carries the
 //! `plugin_load_token` of the frame's own URL, which with the sender's window tells the host whose message it is.
@@ -12,7 +12,6 @@
 //! `waiting_on_user` and `waiting_since_ts`, the `openArtifact` action, and `links` origins on the host's own loopback
 //! (`http://localhost:<port>`, `http://127.0.0.1:<port>`).
 //! Contract 1.6: the `cite` action (a row of the screen cited in the main session's composer, under `chat.cite`).
-//! Contract 1.7: `ecluse.queues`, the merge queue écluse's queues, under `ecluse.read`.
 //! Contract 1.8: the theme's `text_scale`, and the design kit in `_overlord/plugin.css` (the tokens beyond colour, the
 //! `ov-*` components the dashboard's own cards draw with).
 //! Contract 1.10: `net.fetch`, one HTTPS request through overlordd's egress proxy (no permission).
@@ -109,8 +108,6 @@ pub enum PluginOperation {
     GithubGraphql,
     #[serde(rename = "files.read")]
     FilesRead,
-    #[serde(rename = "ecluse.queues")]
-    EcluseQueues,
     /// One HTTPS request to any public host through overlordd's egress proxy; a secret named by reference is injected
     /// server-side, so its value never reaches the frame (no permission; contract 1.10).
     #[serde(rename = "net.fetch")]

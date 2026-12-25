@@ -68,7 +68,7 @@ No build step and no dependencies: plain HTML, CSS and JavaScript, loaded as the
   or 352 px tall; pick `l` for a list of rows that wrap, and let the page scroll inside it with `overflow-y: auto`).
 - `permissions[]`: one entry per kind, only those the screen calls. Kinds: `sessions.read`, `transcript.read`
   (`sessions`: `"main"` or `"any"`), `tickets.read`, `asks.read`, `todos.read`,
-  `artifacts.read`, `ecluse.read` (contract 1.7), `github.read` (`owners`: a list, or `"any"`), `files.read` (`paths`:
+  `artifacts.read`, `github.read` (`owners`: a list, or `"any"`), `files.read` (`paths`:
   absolute or `~/`), `network`
   (`origins`: https), `links` (`origins`), `chat.cite`. `workspace.get`, `storage.*` and `settings.get` need none.
 - `settings[]`: each `{ "type", "key", "title", ... }`: `text` (optional `default`, `pattern`, `max`), `number`
@@ -159,9 +159,7 @@ allows scripts and forms only. So:
 - `call(op, params)`: an `/api/plugin/v1` operation: `workspace.get`, `sessions.list`, `tickets.list`, `tickets.get`,
   `asks.list`, `todos.list`, `artifacts.list`, `storage.get`, `storage.set`,
   `storage.delete`, `storage.list`, `settings.get`, `sessions.transcript`, `github.graphql`, `files.read`,
-  `net.fetch` (what `overlordPlugin.fetch` calls, no permission), `ecluse.queues` (the merge queue écluse's queues, `ecluse.read`, contract 1.7; each queue's `mode` is `stack`,
-  `batch` or `unknown`, `batch` is null outside batch mode; an entry's `state` keeps contract 1.0's five values and its
-  `ecluse_state` says écluse's own, `batched` and `red` included, `unknown` for one overlordd does not know).
+  `net.fetch` (what `overlordPlugin.fetch` calls, no permission).
   Rejects with `{ code, message }`:
   `permission_denied` when the plugin lacks the permission, `not_found` for a storage key never set.
 - `subscribe(topics)` + `onChanged(callback)`: read again when a subscribed topic moves. The topics are `snapshot`

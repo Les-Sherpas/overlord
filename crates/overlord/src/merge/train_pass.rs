@@ -21,6 +21,7 @@ use overlord_core::exec::Exec;
 use overlord_core::github::PrState;
 
 use super::execution::legacy::{LegacyPermit, LegacyWrite};
+use super::execution::native_permit;
 use super::gh::{PrView, holds_changes, holds_commit};
 use super::pass::pr_now;
 use super::slots::{
@@ -157,9 +158,6 @@ async fn close_carried(
             let reservation = {
                 let db = db.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 db.atomically(|| -> Result<_, Error> {
-                    if permit.comparison() {
-                        return prepared.reserve(&db, &carried, now);
-                    }
                     let observed = super::train::observe_landed_member_head(
                         &db,
                         &carried,
@@ -294,11 +292,7 @@ struct Carriage<'a> {
 }
 
 /// Settle one carried slot against its train's slot and the train's pull request as read this round.
-async fn settle_member(
-    carriage: &Carriage<'_>,
-    train_view: Option<&PrView>,
-    lanes: &mut super::ecluse::Lanes,
-) {
+async fn settle_member(carriage: &Carriage<'_>, train_view: Option<&PrView>) {
     let Carriage {
         s,
         exec,
@@ -327,7 +321,7 @@ async fn settle_member(
         || (ended && train_view.is_some_and(|v| v.state == PrState::Merged));
     if train_merged {
         carriage
-            .in_merged_train(train_view, &view, &auth, &carried, lanes)
+            .in_merged_train(train_view, &view, &auth, &carried)
             .await;
         return;
     }
@@ -350,7 +344,6 @@ impl Carriage<'_> {
         view: &PrView,
         auth: &GhAuth,
         carried: &Slot,
-        lanes: &mut super::ecluse::Lanes,
     ) {
         let Some(pr) = carried.pr else { return };
         let key = self.key;
@@ -389,19 +382,12 @@ impl Carriage<'_> {
             }
             None => return,
         }
-        // Historical inclusion can be settled read-only. Only the unchanged compatibility route may close.
+        // Historical inclusion can be settled read-only. Only the unchanged compatibility route may close. The permit is
+        // read before the await: a database guard held across it would make the pass's future not `Send`.
+        let permit = native_permit(&self.s.db(), key, carried, self.now);
         if view.state == PrState::Open
             && view.base == carried.base
-            && let Ok((_, permit)) = lanes
-                .of(
-                    &self.s.db,
-                    self.exec,
-                    &self.s.github,
-                    key,
-                    carried,
-                    self.now,
-                )
-                .await
+            && let Ok(permit) = permit
             && !close_carried(self, carried, permit, view, train_view, auth).await
         {
             return;
@@ -591,13 +577,7 @@ async fn end_abandoned(s: &Swarm, key: &str, now: f64) {
 
 /// Settle every carried slot of `key`'s trains against GitHub and its train's slot, after ending the declared trains
 /// nothing will finish.
-pub(super) async fn settle_trains(
-    s: &Swarm,
-    exec: &Arc<dyn Exec>,
-    key: &str,
-    now: f64,
-    lanes: &mut super::ecluse::Lanes,
-) {
+pub(super) async fn settle_trains(s: &Swarm, exec: &Arc<dyn Exec>, key: &str, now: f64) {
     end_abandoned(s, key, now).await;
     let members = match active_members(&s.db(), key) {
         Ok(members) => members,
@@ -664,7 +644,6 @@ pub(super) async fn settle_trains(
                     now,
                 },
                 train_view.as_ref(),
-                lanes,
             )
             .await;
         }

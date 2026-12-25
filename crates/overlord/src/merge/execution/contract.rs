@@ -183,7 +183,6 @@ impl TryFrom<String> for ObjectId {
 #[serde(rename_all = "snake_case")]
 pub enum Owner {
     Native,
-    Ecluse,
     GitHub,
 }
 
@@ -191,7 +190,6 @@ impl fmt::Display for Owner {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
         out.write_str(match self {
             Self::Native => "Overlord",
-            Self::Ecluse => "Écluse",
             Self::GitHub => "GitHub",
         })
     }

@@ -448,7 +448,7 @@ describe("the Tasks page", () => {
     expect(row.getByText(/overlord #6352 closed without merging$/u)).toBeTruthy();
   });
 
-  it("draws a ticket's main CI and queue build under its branch CI, told apart by label", () => {
+  it("draws a ticket's main CI under its branch CI, told apart by label", () => {
     const run = (name: string, state: string) => ({
       finished: null,
       name,
@@ -485,11 +485,6 @@ describe("the Tasks page", () => {
                           kind: "main",
                           sha: "m1",
                         },
-                        {
-                          checks: checks([run("main / rust", "running")]),
-                          kind: "queue",
-                          sha: "q1",
-                        },
                       ],
                     },
                   ],
@@ -501,11 +496,10 @@ describe("the Tasks page", () => {
     );
     const row = within(rowOf("Bust the asset cache"));
     const bars = row.getAllByRole("button", { name: /CI 0\/1 done/u });
-    expect(bars.map((bar) => bar.getAttribute("data-kind"))).toEqual(["branch", "main", "queue"]);
+    expect(bars.map((bar) => bar.getAttribute("data-kind"))).toEqual(["branch", "main"]);
     expect(bars.map((bar) => bar.querySelector('[data-slot="ci-kind"]')?.textContent)).toEqual([
       "branch CI",
       "main CI",
-      "queue build",
     ]);
   });
 

@@ -18,7 +18,6 @@ pub mod auto_ready;
 pub mod callable;
 pub mod ci;
 pub mod ci_red;
-pub mod ecluse;
 pub mod execution;
 pub mod facts;
 pub mod gh;

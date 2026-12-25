@@ -274,3 +274,4 @@ POST /api/vigie/events added `#/components/schemas/VigieEventOk` to the `oneOf[#
 GET /api/vault removed the required property `grants` from the response with the `200` status
 POST /api/vault/grants/{grant}/revoke API path removed without deprecation
 GET /api/sessions/{id}/turn API path removed without deprecation
+GET /api/plugin/v1/ecluse/queues API path removed without deprecation (contract major 2: contract/plugin/v2)

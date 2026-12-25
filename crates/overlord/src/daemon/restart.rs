@@ -373,7 +373,6 @@ mod tests {
                  INSERT INTO merge_event (workspace, slot_no, ts, kind, detail) VALUES
                    ('/w', 1, 1, 'called', 'a'),
                    ('/w', 2, 1, 'approved', 'b'),
-                   ('/w', 2, 1, 'ecluse-labelled', 'b queue'),
                    ('/w', 6, 0, 'ready', 'call-f'),
                    ('/w', 6, 1, 'called', 'call-f'),
                    ('/w', 6, 3, 'land-adopted', 'f'),
@@ -433,7 +432,6 @@ mod tests {
                 "1:called:a",
                 "1:owner-review-required:called:main a → preparing: daemon PR reviews retired; previous note: old land note",
                 "2:approved:b",
-                "2:ecluse-labelled:b queue",
                 "2:owner-review-required:ready: b → preparing: daemon PR reviews retired",
                 "3:owner-review-required:ready: c → preparing: daemon PR reviews retired",
             ]

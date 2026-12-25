@@ -74,7 +74,7 @@ coverage:
 mutants *args:
     scripts/ci/isolated-env.sh cargo mutants {{args}}
 
-[doc("Regenerate plugin-sdk's types and schema copies from contract/plugin/v1; `just test` fails on drift")]
+[doc("Regenerate plugin-sdk's types and schema copies from contract/plugin/v2; `just test` fails on drift")]
 plugin-sdk-gen:
     bun plugin-sdk/scripts/gen-types.ts --write
 
@@ -122,7 +122,7 @@ synthetic-data base="origin/main":
 openapi:
     scripts/ci/isolated-env.sh env OVERLORD_OPENAPI_BLESS=1 cargo test --locked -p overlord --lib tests::api_openapi::committed_openapi_is_the_generated_document
 
-[doc("Write the plugin contract's JSON Schemas (contract/plugin/v1/) the manifest and bridge types generate; `just test` fails on drift")]
+[doc("Write the plugin contract's JSON Schemas (contract/plugin/v2/) the manifest and bridge types generate; `just test` fails on drift")]
 plugin-schemas:
     scripts/ci/isolated-env.sh env OVERLORD_PLUGIN_SCHEMA_BLESS=1 cargo test --locked -p overlord --lib tests::plugins::the_committed
 

@@ -30,21 +30,20 @@ const DOT: Readonly<
 };
 
 /**
- * Which CI a bar shows: the pull request's head (`branch`), the push pipeline of its merge commit on the trunk (`main`),
- * or écluse's build of its merge-queue candidate (`queue`).
+ * Which CI a bar shows: the pull request's head (`branch`) or the push pipeline of its merge commit on the trunk (`main`).
  */
-export type CiKind = "branch" | "main" | "queue";
+export type CiKind = "branch" | "main";
 
 /**
- * Each kind's label chip and running tone: branch keeps the primary sweep under an info chip, main CI the accent, the
- * queue build purple. Passed and failed segments keep the tones they name whatever the kind.
+ * Each kind's label chip and running tone: branch keeps the primary sweep under an info chip, main CI the accent.
+ * Passed and failed segments keep the tones they name whatever the kind.
  */
 const KIND: Readonly<
   Record<
     CiKind,
     {
       readonly label: string;
-      readonly badge: "info" | "accent" | "purple";
+      readonly badge: "info" | "accent";
       readonly running: string;
       readonly runningStill: string;
       readonly sweep: string;
@@ -64,13 +63,6 @@ const KIND: Readonly<
     running: "bg-accent-foreground/35",
     runningStill: "bg-accent-foreground/70",
     sweep: "bg-accent-foreground",
-  },
-  queue: {
-    badge: "purple",
-    label: "queue build",
-    running: "bg-purple/35",
-    runningStill: "bg-purple/70",
-    sweep: "bg-purple",
   },
 };
 

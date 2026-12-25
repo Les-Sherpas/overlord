@@ -1,5 +1,5 @@
 //! The Overlord block of a plugin's `plugin.json` (`extensions["com.les-sherpas.overlord"]`): its type, the JSON Schema
-//! generated from it (`contract/plugin/v1/manifest.schema.json`, held to the committed copy by a test), and its check.
+//! generated from it (`contract/plugin/v2/manifest.schema.json`, held to the committed copy by a test), and its check.
 //!
 //! A block is checked in this order, so each answer names the first thing wrong: its declared contract (a major this
 //! build does not serve, or a minor above its own, is [`Checked::Unsupported`] whatever else the block says, since a

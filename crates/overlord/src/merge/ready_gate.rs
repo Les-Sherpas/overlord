@@ -1,9 +1,7 @@
-//! The ready gate: what a slot's pull request must show on its head before the slot may be ready, and again before
-//! écluse gets it ([`super::ecluse::label`]). Every check on the head finished green (`merge.ignored-checks` and a
-//! `ci_override`'s red checks left out), every check the base requires (`gh::required_checks`) reported on it, at
-//! least one check ran at all, and GitHub says it merges: a head no CI built is never ready, however quiet its rollup.
-//! écluse's own check run ([`ECLUSE_CHECK`]) is its verdict on the queue, not the pull request's CI: it counts only once
-//! red (`ci::is_red_ecluse`), an ejection; neutral, queued or running it is no check at all.
+//! The ready gate: what a slot's pull request must show on its head before the slot may be ready. Every check on the head
+//! finished green (`merge.ignored-checks` and a `ci_override`'s red checks left out), every check the base requires
+//! (`gh::required_checks`) reported on it, at least one check ran at all, and GitHub says it merges: a head no CI built
+//! is never ready, however quiet its rollup.
 //! The land re-checks the same on a called slot's head (`land::decide`).
 //!
 //! A head no check ran on passes only where nothing could have run: the repository runs no CI on its base
@@ -19,7 +17,7 @@ use overlord_core::{Error, Exec};
 use overlord_db::Db;
 
 use super::attach::repo_auth;
-use super::ci::{ECLUSE_CHECK, admission_ci, ci_gating, described, missing_required, uncovered};
+use super::ci::{ci_gating, described, missing_required, uncovered};
 use super::gh::{LandView, base_ci_evidence, ignored_checks, read_land_view, required_checks};
 use super::slots::{Slot, SlotState};
 use crate::github_app::daemon::DaemonGithub;
@@ -39,10 +37,6 @@ pub struct ReadyFacts<'a> {
     pub required: &'a [String],
     /// The red checks a `ci_override` on this head covers.
     pub covered: &'a [String],
-    /// The checks écluse admits the head on when it lands the repository (`ecluse::Lane::admission`): its checks are
-    /// then judged as écluse admits them (`ci::admission_ci`), never on écluse's own check run. `None` for Overlord's
-    /// own land and a slot marked ready, which read every check, écluse's once red.
-    pub admission: Option<&'a [String]>,
     /// Whether a head no check ran on may pass.
     pub checkless: Checkless,
 }
@@ -91,21 +85,9 @@ pub enum NotReady {
     MergeableUnknown,
 }
 
-/// The checks of `rollup` that are the pull request's own CI: all but écluse's, red or not.
-pub fn own_checks(rollup: &[RollupItem]) -> Vec<RollupItem> {
-    rollup
-        .iter()
-        .filter(|c| c.label() != ECLUSE_CHECK)
-        .cloned()
-        .collect()
-}
-
 /// The gate's verdict on `f`: the first thing that keeps its head from ready, none when it is ready.
 pub fn not_ready(f: &ReadyFacts<'_>) -> Option<NotReady> {
-    let ci: Ci = match f.admission {
-        Some(admission) => admission_ci(f.rollup, f.ignored, admission),
-        None => ci_gating(f.rollup, f.ignored),
-    };
+    let ci: Ci = ci_gating(f.rollup, f.ignored);
     let red = uncovered(&ci.red, f.covered);
     if f.mergeable == "CONFLICTING" {
         return Some(NotReady::Conflicting);
@@ -116,7 +98,7 @@ pub fn not_ready(f: &ReadyFacts<'_>) -> Option<NotReady> {
     if !ci.pending.is_empty() {
         return Some(NotReady::Running(ci.pending));
     }
-    let missing = missing_required(f.required, &own_checks(f.rollup), f.ignored);
+    let missing = missing_required(f.required, f.rollup, f.ignored);
     if !missing.is_empty() {
         return Some(NotReady::MissingRequired(missing));
     }
@@ -263,7 +245,6 @@ pub async fn gate_ready(
             ignored: &ignored,
             required: &read.required,
             covered,
-            admission: None,
             checkless,
         })
     };
@@ -368,7 +349,7 @@ pub async fn read_ready(
     }
     let (reader, repo, base) = (Arc::clone(exec), repo.to_owned(), view.base.clone());
     // Only a head with no check at all asks whether the repository runs CI.
-    let checkless = own_checks(&view.rollup).is_empty();
+    let checkless = view.rollup.is_empty();
     let (required, no_ci) = tokio::task::spawn_blocking(move || {
         let required = required_checks(reader.as_ref(), auth.env(), &repo, &base)?;
         let no_ci =
@@ -409,7 +390,6 @@ mod tests {
             ignored: &[],
             required: &required,
             covered: &[],
-            admission: None,
             checkless: Checkless::Refused,
         })
     }
@@ -465,43 +445,6 @@ mod tests {
     }
 
     #[test]
-    fn ecluses_own_check_short_of_red_neither_counts_as_a_check_nor_holds_the_head() {
-        let quiet = [
-            json!({"name": ECLUSE_CHECK, "status": "QUEUED"}),
-            json!({"name": ECLUSE_CHECK, "status": "IN_PROGRESS"}),
-            json!({"name": ECLUSE_CHECK, "status": "COMPLETED", "conclusion": "NEUTRAL"}),
-        ];
-        for ecluse in quiet {
-            assert_eq!(
-                verdict("MERGEABLE", &json!([ecluse]), &[]),
-                Some(NotReady::NoChecks),
-                "écluse's check alone is no CI: {ecluse}"
-            );
-            assert_eq!(
-                verdict("MERGEABLE", &json!([ecluse, green("pr / rust")]), &[]),
-                None,
-                "écluse's check does not hold a green head: {ecluse}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_red_ecluse_check_holds_the_head_as_red() {
-        for conclusion in ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED"] {
-            let red =
-                json!({"name": ECLUSE_CHECK, "status": "COMPLETED", "conclusion": conclusion});
-            assert_eq!(
-                verdict("MERGEABLE", &json!([red, green("pr / rust")]), &[]),
-                Some(NotReady::Red(vec![CiCheck {
-                    name: ECLUSE_CHECK.to_owned(),
-                    url: String::new(),
-                }])),
-                "écluse {conclusion} reads red"
-            );
-        }
-    }
-
-    #[test]
     fn a_head_github_cannot_yet_say_merges_is_not_ready() {
         assert_eq!(
             verdict("UNKNOWN", &json!([green("pr / rust")]), &[]),
@@ -522,46 +465,11 @@ mod tests {
                 ignored: &[],
                 required: &[],
                 covered,
-                admission: None,
                 checkless: Checkless::Refused,
             })
         };
         assert!(matches!(facts(&[]), Some(NotReady::Red(_))));
         assert_eq!(facts(&["rust".to_owned()]), None);
-    }
-
-    #[test]
-    fn in_an_ecluse_lane_a_red_ecluse_check_never_holds_the_head_and_its_admission_checks_do() {
-        let rollup = rollup(&json!([
-            green("rust"),
-            {"name": "docs", "status": "COMPLETED", "conclusion": "FAILURE"},
-            {"name": "écluse", "status": "COMPLETED", "conclusion": "FAILURE"},
-        ]));
-        let facts = |admission: &[String]| {
-            not_ready(&ReadyFacts {
-                mergeable: "MERGEABLE",
-                rollup: &rollup,
-                ignored: &[],
-                required: &[],
-                covered: &[],
-                admission: Some(admission),
-                checkless: Checkless::Refused,
-            })
-        };
-        assert_eq!(
-            facts(&["rust".to_owned()]),
-            None,
-            "docs is no admission check"
-        );
-        assert!(
-            matches!(facts(&[]), Some(NotReady::Red(red)) if red.iter().map(|c| c.name.as_str()).eq(["docs"])),
-            "with none named every check but écluse's counts: {:?}",
-            facts(&[])
-        );
-        assert!(
-            matches!(facts(&["rust".to_owned(), "web".to_owned()]), Some(NotReady::Running(p)) if p.iter().map(|c| c.name.as_str()).eq(["web"])),
-            "a named admission check no check reported is waited for"
-        );
     }
 
     #[test]
@@ -573,13 +481,10 @@ mod tests {
                 ignored: &[],
                 required,
                 covered: &[],
-                admission: None,
                 checkless: Checkless::NoCi,
             })
         };
         assert_eq!(facts(&[], &[]), None);
-        let quiet_ecluse = rollup(&json!([{"name": ECLUSE_CHECK, "status": "QUEUED"}]));
-        assert_eq!(facts(&quiet_ecluse, &[]), None);
         assert_eq!(
             facts(&[], &["pr / rust".to_owned()]),
             Some(NotReady::MissingRequired(vec!["pr / rust".to_owned()]))

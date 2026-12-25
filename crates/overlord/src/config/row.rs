@@ -119,7 +119,7 @@ impl Section {
                 "What runs by itself, how Overlord upgrades, where backups and telemetry go."
             }
             Section::Integrations => {
-                "Vigie, plugins and marketplaces, MCP logins, the server browser, ecluse."
+                "Vigie, plugins and marketplaces, MCP logins, the server browser."
             }
             Section::Panel => "What the panel shows, how long notes live, the dashboard.",
             Section::Vocabulary => "The words the whole workspace speaks.",

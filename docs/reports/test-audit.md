@@ -19,7 +19,6 @@ single-flight). Neither Stryker nor cargo-mutants mutates a serialization or a `
 calls expose. The rule also left these areas alone:
 
 - `web/src/features/chat/`, which another task is changing;
-- `crates/ecluse`, which is moving to its own repository;
 - `crates/overlord/src/merge`;
 - the reviewer pool, which is being deleted.
 

@@ -12,9 +12,9 @@ use crate::merge::execution::contract::{
     RefIncarnation, ReviewReceipt, SlotId, SlotRevision, V1,
 };
 
-// Synthetic pair shared with the separately owned Écluse V1 adapter. No real repository, users or receipts.
-const OFFER: &str = r#"{"version":1,"lane":{"forge":"github.com","repo_id":101,"target_ref":"refs/heads/main","ref_incarnation":"ref-inc-1"},"grant":{"instance":"ecluse-office","epoch":1,"protection_revision":"rules-1"},"store_generation":"store-1","operation_id":"offer-41","attempt":1,"policy_revision":"policy-1","intent":{"kind":"offer","subject":{"kind":"single","slot_id":"slot-41","slot_revision":"slot-r2","pr_id":"PR_demo_7","pr_number":7,"source_repo_id":101,"source_ref":"refs/heads/topic","head":"1111111111111111111111111111111111111111","base_tip":"2222222222222222222222222222222222222222","merge_base":"3333333333333333333333333333333333333333","owner_review_receipt":"omp-run-demo"}}}"#;
-const ACK: &str = r#"{"version":1,"lane":{"forge":"github.com","repo_id":101,"target_ref":"refs/heads/main","ref_incarnation":"ref-inc-1"},"grant":{"instance":"ecluse-office","epoch":1,"protection_revision":"rules-1"},"operation_id":"offer-41","attempt":1,"store_generation":"store-1","result":{"kind":"admitted","entry_generation":1}}"#;
+// Synthetic offer and acknowledgement pair for the V1 provider protocol. No real repository, users or receipts.
+const OFFER: &str = r#"{"version":1,"lane":{"forge":"github.com","repo_id":101,"target_ref":"refs/heads/main","ref_incarnation":"ref-inc-1"},"grant":{"instance":"provider-office","epoch":1,"protection_revision":"rules-1"},"store_generation":"store-1","operation_id":"offer-41","attempt":1,"policy_revision":"policy-1","intent":{"kind":"offer","subject":{"kind":"single","slot_id":"slot-41","slot_revision":"slot-r2","pr_id":"PR_demo_7","pr_number":7,"source_repo_id":101,"source_ref":"refs/heads/topic","head":"1111111111111111111111111111111111111111","base_tip":"2222222222222222222222222222222222222222","merge_base":"3333333333333333333333333333333333333333","owner_review_receipt":"omp-run-demo"}}}"#;
+const ACK: &str = r#"{"version":1,"lane":{"forge":"github.com","repo_id":101,"target_ref":"refs/heads/main","ref_incarnation":"ref-inc-1"},"grant":{"instance":"provider-office","epoch":1,"protection_revision":"rules-1"},"operation_id":"offer-41","attempt":1,"store_generation":"store-1","result":{"kind":"admitted","entry_generation":1}}"#;
 
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -37,7 +37,7 @@ struct OutcomeFixture {
 }
 
 fn outcomes() -> OutcomeFixture {
-    let source = include_str!("fixtures/ecluse-v1-outcomes.json");
+    let source = include_str!("fixtures/provider-v1-outcomes.json");
     let fixture: OutcomeFixture = serde_json::from_str(source).unwrap();
     assert_eq!(
         serde_json::to_value(&fixture).unwrap(),
@@ -214,7 +214,7 @@ fn v1_fixture_round_trips_and_proven_unassigned_uses_native_only() {
     ] {
         assert_eq!(serde_json::from_str::<Value>(input).unwrap(), value);
     }
-    let ecluse = Adapter::new(Owner::Ecluse);
+    let provider = Adapter::new(Owner::GitHub);
     let native = Adapter::new(Owner::Native);
     clean(&db, &command, &native, false);
     assert_eq!(
@@ -225,7 +225,7 @@ fn v1_fixture_round_trips_and_proven_unassigned_uses_native_only() {
         "Overlord active (epoch 1)"
     );
     assert_eq!(
-        run(&db, &ecluse, &command),
+        run(&db, &provider, &command),
         Decision::Blocked(Blocked::Inactive)
     );
     native.response.replace(Some(EffectResult::Admitted {
@@ -237,13 +237,13 @@ fn v1_fixture_round_trips_and_proven_unassigned_uses_native_only() {
             reply: Box::new(serde_json::from_str(ACK).unwrap())
         })
     );
-    assert_eq!((native.writes.get(), ecluse.writes.get()), (1, 0));
+    assert_eq!((native.writes.get(), provider.writes.get()), (1, 0));
 }
 
 #[test]
 fn provider_v1_candidate_inspection_and_terminal_disposition_project_exactly_once() {
     let db = testdb();
-    let adapter = Adapter::new(Owner::Ecluse);
+    let adapter = Adapter::new(Owner::GitHub);
     let command = cmd();
     clean(&db, &command, &adapter, false);
     let wire = outcomes();
@@ -285,12 +285,12 @@ fn provider_v1_candidate_inspection_and_terminal_disposition_project_exactly_onc
 
     assert_eq!(
         attempt_inspection(&db, &command.lane.key, &build.operation_id, None).unwrap(),
-        Some((Owner::Ecluse, wire.build_inspect)),
+        Some((Owner::GitHub, wire.build_inspect)),
     );
     let checked = observe(
         &db,
         &command.lane.key,
-        Owner::Ecluse,
+        Owner::GitHub,
         Observation::Bound(Box::new(wire.checks_observed)),
         101,
     )
@@ -324,11 +324,11 @@ fn ambiguous_old_offer_stays_claimed_until_exact_fenced_rejection_arrives() {
     let db = testdb();
     let old = cmd();
     let key = &old.lane.key;
-    let ecluse = Adapter::new(Owner::Ecluse);
+    let provider = Adapter::new(Owner::GitHub);
     let native = Adapter::new(Owner::Native);
-    clean(&db, &old, &ecluse, false);
+    clean(&db, &old, &provider, false);
     assert_eq!(
-        run(&db, &ecluse, &old),
+        run(&db, &provider, &old),
         Decision::Recorded(Outcome::Unknown)
     );
     select(&db, key, Selection::Default, 101).unwrap();
@@ -336,7 +336,7 @@ fn ambiguous_old_offer_stays_claimed_until_exact_fenced_rejection_arrives() {
     new.grant.epoch = nz(2);
     new.operation_id = OperationId::parse("offer-native-after-fence").unwrap();
     native.inspection(AuthorityInspection::PriorAuthorityFenced {
-        previous: Some(Box::new(bound(&old, Owner::Ecluse, false).binding)),
+        previous: Some(Box::new(bound(&old, Owner::GitHub, false).binding)),
         successor: Box::new(bound(&new, Owner::Native, false)),
     });
     recover_due(&db, 101, &[&native]).unwrap();
@@ -346,7 +346,7 @@ fn ambiguous_old_offer_stays_claimed_until_exact_fenced_rejection_arrives() {
         observe(
             &db,
             key,
-            Owner::Ecluse,
+            Owner::GitHub,
             Observation::Bound(Box::new(unavailable)),
             102
         )
@@ -361,7 +361,7 @@ fn ambiguous_old_offer_stays_claimed_until_exact_fenced_rejection_arrives() {
         observe(
             &db,
             key,
-            Owner::Ecluse,
+            Owner::GitHub,
             Observation::Bound(Box::new(other)),
             103
         )
@@ -372,7 +372,7 @@ fn ambiguous_old_offer_stays_claimed_until_exact_fenced_rejection_arrives() {
     observe(
         &db,
         key,
-        Owner::Ecluse,
+        Owner::GitHub,
         Observation::Bound(Box::new(exact)),
         104,
     )
@@ -381,7 +381,7 @@ fn ambiguous_old_offer_stays_claimed_until_exact_fenced_rejection_arrives() {
         run(&db, &native, &new),
         Decision::Recorded(Outcome::Unknown)
     );
-    assert_eq!((ecluse.writes.get(), native.writes.get()), (1, 1));
+    assert_eq!((provider.writes.get(), native.writes.get()), (1, 1));
 }
 
 #[test]
@@ -389,7 +389,7 @@ fn a_fence_reply_must_bind_the_exact_provider_grants_and_transition() {
     use crate::merge::execution::contract::FenceReceipt;
 
     let old = cmd();
-    let previous = bound(&old, Owner::Ecluse, false);
+    let previous = bound(&old, Owner::GitHub, false);
     let mut next = old.clone();
     next.grant.epoch = nz(2);
     let successor = bound(&next, Owner::Native, false);
@@ -435,8 +435,7 @@ fn a_fence_reply_must_bind_the_exact_provider_grants_and_transition() {
     );
 }
 
-/// The ask: a repository Overlord never merged on, its écluse file verified absent, takes the native route instead
-/// of recovering forever. That route is compatibility only: the native strict adapter gets no grant and sends nothing.
+/// The ask: a repository Overlord never merged on takes the native route instead of recovering forever. That route is compatibility only: the native strict adapter gets no grant and sends nothing.
 #[test]
 fn an_unplaced_lane_takes_the_native_route_but_no_strict_grant() {
     let db = testdb();
@@ -457,8 +456,8 @@ fn an_unplaced_lane_takes_the_native_route_but_no_strict_grant() {
     assert_eq!(native.writes.get(), 0);
 }
 
-/// Lane records an older build wrote and read back for a repository Overlord never merged on: one left recovering
-/// on its absent écluse file through four recovery rounds, one whose first read failed.
+/// Lane records an older build wrote and read back for a repository Overlord never merged on: ones left recovering
+/// through recovery rounds, one whose first read failed.
 const UNPLACED_RECORDS: [&str; 2] = [
     r#"{"status":{"desired":"native","revision":1,"phase":{"state":"recovering","recovery":{"coordinator":"merge_execution_pass","outgoing":null,"legacy_owner":null,"mode":"resume_or_fence","missing":{"unqualified":"protected_exact_effect"},"checks":4,"next_check":550}}},"epoch_floor":0}"#,
     r#"{"status":{"desired":"native","revision":2,"phase":{"state":"recovering","recovery":{"coordinator":"merge_execution_pass","outgoing":null,"legacy_owner":null,"mode":"resume_or_fence","missing":{"unqualified":"protected_exact_effect"},"checks":1,"next_check":130}}},"epoch_floor":0}"#,
@@ -541,17 +540,17 @@ fn uncertainty_restart_and_lost_ack_wait_for_positive_fence() {
     let db = Db::open(&path, &Env::default()).unwrap();
     let old = cmd();
     let key = &old.lane.key;
-    let ecluse = Adapter::new(Owner::Ecluse);
+    let provider = Adapter::new(Owner::GitHub);
     let native = Adapter::new(Owner::Native);
-    clean(&db, &old, &ecluse, false);
+    clean(&db, &old, &provider, false);
     assert_eq!(
-        run(&db, &ecluse, &old),
+        run(&db, &provider, &old),
         Decision::Recorded(Outcome::Unknown)
     );
     let selected = select(&db, key, Selection::Default, 101).unwrap();
     assert_eq!(
         selected.description(),
-        "Overlord selected as default; waiting to fence old owner Écluse"
+        "Overlord selected as default; waiting to fence old owner GitHub"
     );
     let mut new = old.clone();
     new.grant.epoch = nz(2);
@@ -560,18 +559,18 @@ fn uncertainty_restart_and_lost_ack_wait_for_positive_fence() {
     // Rollback/restart cannot resubmit the same key, nor make timeout/401/empty observation proof.
     drop(db);
     let db = Db::open(&path, &Env::default()).unwrap();
-    let replay = || run(&db, &ecluse, &old);
+    let replay = || run(&db, &provider, &old);
     assert_eq!(replay(), Decision::Recorded(Outcome::Unknown));
     assert_eq!(
         run(&db, &native, &new),
         Decision::Blocked(Blocked::Inactive)
     );
     assert_eq!(
-        observe(&db, key, Owner::Ecluse, Observation::ObservationStale, 102).unwrap(),
+        observe(&db, key, Owner::GitHub, Observation::ObservationStale, 102).unwrap(),
         Decision::Blocked(Blocked::Pending)
     );
     for now in [101, 131, 191, 192, 400] {
-        recover_due(&db, now, &[&ecluse, &native]).unwrap();
+        recover_due(&db, now, &[&provider, &native]).unwrap();
         publish_blockers(&db, 500.0).unwrap();
     }
     let alerts = crate::store::host_alerts::live(&db, 500.0).unwrap();
@@ -583,10 +582,10 @@ fn uncertainty_restart_and_lost_ack_wait_for_positive_fence() {
         Decision::Blocked(Blocked::Inactive)
     );
     native.inspection(AuthorityInspection::PriorAuthorityFenced {
-        previous: Some(Box::new(bound(&old, Owner::Ecluse, false).binding)),
+        previous: Some(Box::new(bound(&old, Owner::GitHub, false).binding)),
         successor: Box::new(bound(&new, Owner::Native, false)),
     });
-    recover_due(&db, 641, &[&ecluse, &native]).unwrap();
+    recover_due(&db, 641, &[&provider, &native]).unwrap();
     publish_blockers(&db, 641.0).unwrap();
     assert_eq!(
         crate::store::host_alerts::live(&db, 641.0)
@@ -605,7 +604,7 @@ fn uncertainty_restart_and_lost_ack_wait_for_positive_fence() {
         observe(
             &db,
             key,
-            Owner::Ecluse,
+            Owner::GitHub,
             Observation::Bound(Box::new(late)),
             642
         )
@@ -626,7 +625,7 @@ fn uncertainty_restart_and_lost_ack_wait_for_positive_fence() {
         run(&db, &native, &new),
         Decision::Recorded(Outcome::Unknown)
     );
-    assert_eq!((native.writes.get(), ecluse.writes.get()), (1, 1));
+    assert_eq!((native.writes.get(), provider.writes.get()), (1, 1));
 }
 
 fn new_intent(command: &mut Command) -> &mut Subject {
@@ -898,10 +897,10 @@ fn held_group_members_cannot_be_substituted_and_retired_output_is_not_reused() {
 fn replacing_a_grant_releases_unoffered_group_members_but_never_reuses_its_output() {
     let db = testdb();
     let command = cmd();
-    let old = Adapter::new(Owner::Ecluse);
+    let old = Adapter::new(Owner::GitHub);
     let native = Adapter::new(Owner::Native);
     clean(&db, &command, &old, true);
-    let binding = bound(&command, Owner::Ecluse, true).binding;
+    let binding = bound(&command, Owner::GitHub, true).binding;
     let member = single(&command);
     let mut output = member.clone();
     output.source.source_ref = BranchRef::from_branch("train/fenced").unwrap();
@@ -947,9 +946,9 @@ fn replacing_a_grant_releases_unoffered_group_members_but_never_reuses_its_outpu
 fn unsupported_trains_stale_policy_order_and_release_gate_do_not_send() {
     let db = testdb();
     let command = cmd();
-    let ecluse = Adapter::new(Owner::Ecluse);
+    let provider = Adapter::new(Owner::GitHub);
     let native = Adapter::new(Owner::Native);
-    clean(&db, &command, &ecluse, false);
+    clean(&db, &command, &provider, false);
     let mut train = command.clone();
     train.operation_id = OperationId::parse("offer-train-not-supported").unwrap();
     train.intent = Intent::Offer {
@@ -961,7 +960,7 @@ fn unsupported_trains_stale_policy_order_and_release_gate_do_not_send() {
         },
     };
     assert_eq!(
-        run(&db, &ecluse, &train),
+        run(&db, &provider, &train),
         Decision::Unsupported(Capability::Train)
     );
     assert_eq!(run(&db, &native, &train), Decision::Conflict);
@@ -976,17 +975,17 @@ fn unsupported_trains_stale_policy_order_and_release_gate_do_not_send() {
         }
     };
     assert_eq!(
-        execute(&db, &ecluse, &p, &command, 100, policy).unwrap(),
+        execute(&db, &provider, &p, &command, 100, policy).unwrap(),
         Decision::Blocked(Blocked::Policy)
     );
     release_pending.set(false);
     assert_eq!(
-        execute(&db, &ecluse, &p, &command, 100, policy).unwrap(),
+        execute(&db, &provider, &p, &command, 100, policy).unwrap(),
         Decision::Blocked(Blocked::Policy)
     );
     manual_hold.set(false);
     assert_eq!(
-        execute(&db, &ecluse, &p, &command, 100, policy).unwrap(),
+        execute(&db, &provider, &p, &command, 100, policy).unwrap(),
         Decision::Blocked(Blocked::Order)
     );
     for change in ["head", "base", "receipt", "slot"] {
@@ -1001,7 +1000,7 @@ fn unsupported_trains_stale_policy_order_and_release_gate_do_not_send() {
             _ => current.slot_revision = SlotRevision::parse("slot-r3").unwrap(),
         }
         assert_eq!(
-            execute(&db, &ecluse, &p, &command, 100, |_, _| Ok(
+            execute(&db, &provider, &p, &command, 100, |_, _| Ok(
                 Policy::Authorized {
                     revision: PolicyRevision::parse("policy-1")?,
                     subject: Box::new(Subject::Single(Box::new(current))),
@@ -1011,7 +1010,7 @@ fn unsupported_trains_stale_policy_order_and_release_gate_do_not_send() {
             Decision::Stale
         );
     }
-    assert_eq!((native.writes.get(), ecluse.writes.get()), (0, 0));
+    assert_eq!((native.writes.get(), provider.writes.get()), (0, 0));
 }
 
 #[test]
@@ -1090,14 +1089,14 @@ fn late_candidate_check_cannot_authorize_new_build_or_unbound_landing() {
 fn capability_loss_holds_strict_lane_without_legacy_or_native_fallback() {
     let db = testdb();
     let command = cmd();
-    let ecluse = Adapter::new(Owner::Ecluse);
+    let provider = Adapter::new(Owner::GitHub);
     let native = Adapter::new(Owner::Native);
-    clean(&db, &command, &ecluse, false);
-    ecluse.drift.set(Some(MissingEvidence::Unqualified(
+    clean(&db, &command, &provider, false);
+    provider.drift.set(Some(MissingEvidence::Unqualified(
         Capability::GenerationRead,
     )));
     assert_eq!(
-        run(&db, &ecluse, &command),
+        run(&db, &provider, &command),
         Decision::Blocked(Blocked::Inactive)
     );
     let lane = &command.lane.key;
@@ -1109,7 +1108,7 @@ fn capability_loss_holds_strict_lane_without_legacy_or_native_fallback() {
         run(&db, &native, &command),
         Decision::Blocked(Blocked::Inactive)
     );
-    assert_eq!((ecluse.writes.get(), native.writes.get()), (0, 0));
+    assert_eq!((provider.writes.get(), native.writes.get()), (0, 0));
 }
 
 #[test]
@@ -1140,7 +1139,7 @@ fn provider_generation_and_noncanonical_wire_are_refused() {
         command.grant.protection_revision
     );
     assert_eq!(
-        ProviderInstance::parse("ecluse-office").unwrap(),
+        ProviderInstance::parse("provider-office").unwrap(),
         command.grant.instance
     );
 }

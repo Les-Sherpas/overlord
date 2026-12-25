@@ -312,27 +312,23 @@ pub fn checks_of_tasks(
     fold_checks(rows)
 }
 
-/// Which trunk CI a link's trunk checks are: `main` the push pipeline of its merge commit on its base, `queue` écluse's
-/// build of its merge-queue candidate.
+/// Which trunk CI a link's trunk checks are: `main`, the push pipeline of its merge commit on its base.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum TrunkCiKind {
     Main,
-    Queue,
 }
 
 impl TrunkCiKind {
     pub fn as_str(self) -> &'static str {
         match self {
             TrunkCiKind::Main => "main",
-            TrunkCiKind::Queue => "queue",
         }
     }
 
     fn parse(text: &str) -> Option<TrunkCiKind> {
         match text {
             "main" => Some(TrunkCiKind::Main),
-            "queue" => Some(TrunkCiKind::Queue),
             _ => None,
         }
     }
@@ -341,9 +337,7 @@ impl TrunkCiKind {
 /// Record `reads`, the checks of `kind` read now on commit `sha` for link `link_id`, as [`record`] does for a head: a
 /// check keeps its `since` while it says the same; a Main check also needs the same run URL to retain its time or
 /// failed step. Missing checks and rows read on another SHA go. A duplicate name keeps its worst state.
-/// A `queue` check that passed with both GitHub times adds its duration
-/// to its repository's `check_durations` as [`record`] does: the merge queue's build runs the head's jobs, so a job
-/// shares one history (and one usual time) on both. A `main` check keeps none: main's jobs are not the head's.
+/// A trunk check adds no duration to its repository's `check_durations`: main's jobs are not the head's.
 pub fn record_trunk(
     db: &Db,
     key: &str,
@@ -399,12 +393,6 @@ pub fn record_trunk(
                     r.finished
                 ],
             )?;
-            if let (TrunkCiKind::Queue, CheckState::Pass, Some(started), Some(finished)) =
-                (kind, r.state, r.started, r.finished)
-                && finished >= started
-            {
-                record_duration(db, key, link_id, sha, &r.check.name, finished - started, finished)?;
-            }
         }
         Ok(())
     })
@@ -668,11 +656,11 @@ pub struct TrunkChecks {
     pub kind: TrunkCiKind,
     pub sha: String,
     pub checks: Vec<LinkCheck>,
-    /// The opaque proof of these Main checks, absent for unmatched rows and Queue.
+    /// The opaque proof of these Main checks, absent for unmatched rows.
     pub sample_key: Option<String>,
 }
 
-/// The trunk checks of every link of the tasks `slugs` of workspace `key` that has any, by link, `main` before `queue`.
+/// The trunk checks of every link of the tasks `slugs` of workspace `key` that has any, by link.
 pub fn trunk_of_tasks(
     db: &Db,
     key: &str,
@@ -714,7 +702,7 @@ pub fn trunk_of_tasks(
         let (link_id, kind_text, sha, row, sample_key) = row?;
         let kind = TrunkCiKind::parse(&kind_text).ok_or_else(|| {
             Error::internal(format!(
-                "task_link_trunk_checks.kind {kind_text:?} of link {link_id}: expected main or queue"
+                "task_link_trunk_checks.kind {kind_text:?} of link {link_id}: expected main"
             ))
         })?;
         let check = link_check(row)?;
@@ -982,18 +970,24 @@ mod tests {
     }
 
     #[test]
-    fn a_new_main_proof_cannot_inherit_checks_from_a_prior_repository_and_never_touches_queue() {
+    fn a_new_main_proof_cannot_inherit_checks_from_a_prior_repository() {
         let db = merged_db();
         let link = merged_link(&db);
         let checks = [
             read("rust", CheckState::Fail),
             read("web", CheckState::Pending),
         ];
-        for kind in [TrunkCiKind::Main, TrunkCiKind::Queue] {
-            record_trunk(&db, "w", 1, kind, "landed", &checks, 10.0).unwrap();
-            record_trunk_step(&db, "w", 1, kind, "landed", "rust", "old test step").unwrap();
-        }
-        let queue_before = trunk(&db).pop().unwrap();
+        record_trunk(&db, "w", 1, TrunkCiKind::Main, "landed", &checks, 10.0).unwrap();
+        record_trunk_step(
+            &db,
+            "w",
+            1,
+            TrunkCiKind::Main,
+            "landed",
+            "rust",
+            "old test step",
+        )
+        .unwrap();
         db.conn()
             .execute(
                 "INSERT INTO task_link_main_observations
@@ -1015,8 +1009,6 @@ mod tests {
             (20.0, None)
         );
         assert_eq!(main.checks[1].since, 20.0);
-        assert_eq!(shown[1], queue_before);
-        assert_eq!(shown[1].sample_key, None);
     }
 
     #[test]
@@ -1237,7 +1229,8 @@ mod tests {
     }
 
     #[test]
-    fn trunk_checks_are_kept_per_kind_and_a_new_sha_replaces_only_its_kinds_rows() {
+    fn a_new_main_sha_replaces_the_link_trunk_rows_and_keeps_a_check_since_while_it_says_the_same()
+    {
         let db = db();
         db.conn()
             .execute_batch(
@@ -1247,7 +1240,6 @@ mod tests {
             .unwrap();
         with_link(&db, 1, "o/r");
         let main = TrunkCiKind::Main;
-        let queue = TrunkCiKind::Queue;
         record_trunk(
             &db,
             "w",
@@ -1255,19 +1247,6 @@ mod tests {
             main,
             "m1",
             &[read("main / rust", CheckState::Pending)],
-            10.0,
-        )
-        .unwrap();
-        record_trunk(
-            &db,
-            "w",
-            1,
-            queue,
-            "q1",
-            &[
-                read("main / rust", CheckState::Pending),
-                read("main / web", CheckState::Pass),
-            ],
             10.0,
         )
         .unwrap();
@@ -1283,48 +1262,31 @@ mod tests {
         .unwrap();
         assert_eq!(
             trunk_states(&db, 1),
-            [
-                (
-                    main,
-                    "m1".to_owned(),
-                    vec![("main / rust".to_owned(), CheckState::Pending, 10.0)]
-                ),
-                (
-                    queue,
-                    "q1".to_owned(),
-                    vec![
-                        ("main / rust".to_owned(), CheckState::Pending, 10.0),
-                        ("main / web".to_owned(), CheckState::Pass, 10.0),
-                    ]
-                ),
-            ],
-            "a check keeps its since while it says the same; main before queue"
+            [(
+                main,
+                "m1".to_owned(),
+                vec![("main / rust".to_owned(), CheckState::Pending, 10.0)]
+            )],
+            "a check keeps its since while it says the same"
         );
         record_trunk(
             &db,
             "w",
             1,
-            queue,
-            "q2",
+            main,
+            "m2",
             &[read("main / rust", CheckState::Fail)],
             30.0,
         )
         .unwrap();
         assert_eq!(
             trunk_states(&db, 1),
-            [
-                (
-                    main,
-                    "m1".to_owned(),
-                    vec![("main / rust".to_owned(), CheckState::Pending, 10.0)]
-                ),
-                (
-                    queue,
-                    "q2".to_owned(),
-                    vec![("main / rust".to_owned(), CheckState::Fail, 30.0)]
-                ),
-            ],
-            "a new candidate replaces every queue row and leaves main's alone"
+            [(
+                main,
+                "m2".to_owned(),
+                vec![("main / rust".to_owned(), CheckState::Fail, 30.0)]
+            )],
+            "a new merge commit replaces the link's main rows"
         );
         assert_eq!(
             checks_of(&db, "w", 1).unwrap(),

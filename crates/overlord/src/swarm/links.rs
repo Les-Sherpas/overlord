@@ -10,7 +10,7 @@ use overlord_core::github::CheckState;
 use overlord_db::Db;
 use serde::Serialize;
 
-use crate::merge::ci::{ECLUSE_CHECK, is_ignored};
+use crate::merge::ci::is_ignored;
 use crate::merge::gh::ignored_checks;
 use crate::merge::slots::{SelfReview, SlotState, self_review_on, slot_of_no};
 use crate::store::task_link_checks::{
@@ -104,8 +104,7 @@ pub struct TaskLink {
     #[schema(required = true)]
     pub self_review: Option<SelfReview>,
     pub checks: LinkChecks,
-    /// Its trunk CI once it reached the trunk: the push pipeline of its merge commit (`main`), écluse's build of its
-    /// merge-queue candidate (`queue`); `main` first.
+    /// Its trunk CI once it reached the trunk: the push pipeline of its merge commit (`main`).
     pub trunk: Vec<TrunkCi>,
 }
 
@@ -113,7 +112,7 @@ pub struct TaskLink {
 #[derive(Debug, Clone, PartialEq, Serialize, utoipa::ToSchema)]
 pub struct TrunkCi {
     pub kind: TrunkCiKind,
-    /// The merge commit (`main`) or the merge-queue candidate (`queue`).
+    /// The merge commit.
     pub sha: String,
     /// Present only on a Main sample whose exact link, slot and provider repository were verified.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -156,9 +155,6 @@ fn run_of(c: &LinkCheck, usual: Option<f64>) -> CheckRun {
 }
 
 /// `stored`, a link's head and its checks as last read, by what they say; `usual` a check's usual duration by name.
-/// écluse's own check ([`ECLUSE_CHECK`]) is left out while it is not red: it is the merge queue's verdict, which the
-/// `queue` trunk CI shows job by job, not a job of the head's CI, and it runs as long as the queue holds the pull
-/// request. A red one stays, as `merge::ci::gating_checks` keeps it: an ejection is a failure of the head.
 fn checks_view(
     stored: Option<(String, Vec<LinkCheck>)>,
     ignored: &[String],
@@ -172,9 +168,6 @@ fn checks_view(
         ..LinkChecks::default()
     };
     for c in checks {
-        if c.check.name == ECLUSE_CHECK && c.state != CheckState::Fail {
-            continue;
-        }
         if is_ignored(ignored, &c.check.name) {
             out.ignored += 1;
             continue;
@@ -395,7 +388,7 @@ mod tests {
     }
 
     #[test]
-    fn the_branch_and_queue_lines_count_the_same_jobs_without_ecluse_and_share_their_usual_times() {
+    fn the_branch_line_counts_the_head_jobs_and_its_usual_time_is_the_median_of_earlier_passes() {
         let db = overlord_db::testdb();
         db.conn()
             .execute_batch(
@@ -414,53 +407,22 @@ mod tests {
             started: Some(1000.0),
             ..read(name, CheckState::Pending)
         };
-        record(
-            &db,
-            "w",
-            1,
-            "h1",
-            &[
-                passed("rust-gates / lint", 900.0, 960.0),
-                running("rust-gates / test 1"),
-                running(ECLUSE_CHECK),
-            ],
-            1000.0,
-        )
-        .unwrap();
-        let ejected = |db: &Db| {
-            record(
-                db,
-                "w",
-                1,
-                "h1",
-                &[
-                    passed("rust-gates / lint", 900.0, 960.0),
-                    running("rust-gates / test 1"),
-                    read(ECLUSE_CHECK, CheckState::Fail),
-                ],
-                1001.0,
-            )
-            .unwrap();
-            link_checks(db, "w", 1, &[]).unwrap().fail.len()
-        };
         for (sha, seconds) in [("c1", 500.0), ("c2", 600.0), ("c3", 700.0)] {
-            crate::store::task_link_checks::record_trunk(
+            record(
                 &db,
                 "w",
                 1,
-                TrunkCiKind::Queue,
                 sha,
                 &[passed("rust-gates / test 1", 0.0, seconds)],
                 seconds,
             )
             .unwrap();
         }
-        crate::store::task_link_checks::record_trunk(
+        record(
             &db,
             "w",
             1,
-            TrunkCiKind::Queue,
-            "c4",
+            "h1",
             &[
                 passed("rust-gates / lint", 900.0, 960.0),
                 running("rust-gates / test 1"),
@@ -470,37 +432,27 @@ mod tests {
         .unwrap();
         let tasks = task_links(&db, "w", &slugs(&["t"])).unwrap();
         let link = &tasks["t"].links[0];
-        let jobs = |checks: &LinkChecks| -> Vec<(String, RunState, Option<f64>)> {
-            checks
-                .runs
-                .iter()
-                .map(|r| (r.name.clone(), r.state, r.usual))
-                .collect()
-        };
-        let expected = vec![
-            ("rust-gates / lint".to_owned(), RunState::Passed, None),
+        let jobs: Vec<(String, RunState, Option<f64>)> = link
+            .checks
+            .runs
+            .iter()
+            .map(|r| (r.name.clone(), r.state, r.usual))
+            .collect();
+        assert_eq!(
+            (link.checks.pass, link.checks.pending, jobs),
             (
-                "rust-gates / test 1".to_owned(),
-                RunState::Running,
-                Some(600.0),
+                1,
+                1,
+                vec![
+                    ("rust-gates / lint".to_owned(), RunState::Passed, None),
+                    (
+                        "rust-gates / test 1".to_owned(),
+                        RunState::Running,
+                        Some(600.0)
+                    ),
+                ]
             ),
-        ];
-        assert_eq!(
-            (link.checks.pass, link.checks.pending, jobs(&link.checks)),
-            (1, 1, expected.clone()),
-            "the branch line counts the head's jobs, not écluse's own check"
-        );
-        let queue = &link.trunk[0];
-        assert_eq!((queue.kind, queue.sha.as_str()), (TrunkCiKind::Queue, "c4"));
-        assert_eq!(
-            (queue.checks.pass, queue.checks.pending, jobs(&queue.checks)),
-            (1, 1, expected),
-            "the queue line counts the same jobs, with the usual time its earlier builds of that job set"
-        );
-        assert_eq!(
-            ejected(&db),
-            1,
-            "a red écluse check is an ejection: it stays a failure of the head"
+            "the branch line counts the head's jobs, each with the median of its earlier passes"
         );
     }
 

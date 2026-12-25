@@ -167,7 +167,7 @@ fn reattaching_a_cancelled_slots_pr_moves_its_checks_and_records_the_new_owner()
     db.conn()
         .execute(
             "INSERT INTO task_link_trunk_checks (workspace, link_id, kind, sha, name, state, url, since)
-             VALUES (?1, ?2, 'queue', ?3, 'rust', 'pending', 'https://ci.example/queue', ?4)",
+             VALUES (?1, ?2, 'main', ?3, 'rust', 'pending', 'https://ci.example/main', ?4)",
             rusqlite::params![KEY, original, HEAD20, T0],
         )
         .unwrap();

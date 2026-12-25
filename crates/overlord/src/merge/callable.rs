@@ -20,15 +20,12 @@
 //! behind another slot's call is not idle.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
 
-use overlord_core::github::{PrChecks, RollupItem};
-use overlord_core::{Error, Exec};
+use overlord_core::Error;
+use overlord_core::github::PrChecks;
 use overlord_db::Db;
 use rusqlite::{OptionalExtension as _, params};
 
-use super::ci::{admission_ci, slot_ci, verdict_over};
-use super::ecluse::{Lane, Lanes};
 use super::policy::{AutoMerge, auto_merge, auto_merge_for};
 use super::sequenced::Sequenced;
 use super::slots::{
@@ -76,27 +73,14 @@ pub struct HeadRead {
     pub head: String,
     pub branch: String,
     pub checks: PrChecks,
-    /// The head's whole rollup and the workspace's `merge.ignored-checks`: an écluse lane judges them on its own
-    /// admission checks, never on écluse's check run (`ci::admission_ci`).
-    pub rollup: Vec<RollupItem>,
-    pub ignored: Vec<String>,
     pub sequenced: Sequenced,
 }
 
 /// Tell the workspace's orchestrator of each slot that became callable and nudge it about one left uncalled, ask the user
 /// through the main session about a slot `merge.auto-merge` asks for, and withdraw the questions of slots no longer
-/// waiting for an approval; a slot of a repository écluse lands is
-/// labelled or queued there instead ([`super::ecluse`]), and écluse's label comes off a slot no longer ready on its
-/// labelled head. `read` holds this round's read of each slot's pull request: a slot GitHub could not be read for is
-/// left for the next round; `lanes` the pass's reads of each repository's lane. Every failure is logged.
-pub async fn tell_callable(
-    s: &Swarm,
-    exec: &Arc<dyn Exec>,
-    lanes: &mut Lanes,
-    key: &str,
-    read: &BTreeMap<i64, HeadRead>,
-    now: f64,
-) {
+/// waiting for an approval. `read` holds this round's read of each slot's pull request: a slot GitHub could not be read
+/// for is left for the next round. Every failure is logged.
+pub async fn tell_callable(s: &Swarm, key: &str, read: &BTreeMap<i64, HeadRead>, now: f64) {
     let nudge = match nudge_seconds(&s.db(), key) {
         Ok(nudge) => nudge,
         Err(e) => {
@@ -120,7 +104,7 @@ pub async fn tell_callable(
             now,
             nudge,
         };
-        match tell_one(s, exec, lanes, key, &one).await {
+        match tell_one(s, key, &one).await {
             Ok(true) => {
                 asking.insert(question_id(slot_no));
             }
@@ -142,7 +126,6 @@ pub async fn tell_callable(
             e.message()
         );
     }
-    super::ecluse::withdraw_labels(s, exec, lanes, key, now).await;
 }
 
 /// One slot the plan lists callable, as the round sees it.
@@ -153,15 +136,9 @@ struct Callable<'a> {
     nudge: f64,
 }
 
-/// One slot the plan lists callable: told or nudged as its time says, asked about, or labelled or queued in écluse.
-/// True while its approval question should stay open (the user was asked on its head and has not approved it).
-async fn tell_one(
-    s: &Swarm,
-    exec: &Arc<dyn Exec>,
-    lanes: &mut Lanes,
-    key: &str,
-    one: &Callable<'_>,
-) -> Result<bool, Error> {
+/// One slot the plan lists callable: told or nudged as its time says, or asked about. True while its approval question
+/// should stay open (the user was asked on its head and has not approved it).
+async fn tell_one(s: &Swarm, key: &str, one: &Callable<'_>) -> Result<bool, Error> {
     let Callable {
         slot_no,
         read,
@@ -171,50 +148,20 @@ async fn tell_one(
     let Some(t) = slot_of_no(&s.db(), key, slot_no)? else {
         return Ok(false);
     };
-    let (lane, permit) = lanes.of(&s.db, exec, &s.github, key, &t, now).await?;
     let awaiting =
         auto_merge_for(&s.db(), key, &t.repo)? == AutoMerge::Ask && !approved(&s.db(), key, &t)?;
     let keep_ask = || Ok(awaiting && approval_already_asked(&s.db(), &t)?);
     let Some(read) = read.filter(|r| r.head == t.head_sha) else {
         return keep_ask();
     };
-    // An écluse lane admits a head on its admission checks, not écluse's own check run, and a `ci_override` on this
-    // head covers the red checks it names.
-    let checks = match lane.admission() {
-        Some(admission) => {
-            let covered = slot_ci(&s.db(), key, slot_no)?
-                .map_or_else(Vec::new, |c| c.covered_on(&t.head_sha).to_vec());
-            verdict_over(
-                &admission_ci(&read.rollup, &read.ignored, admission),
-                &covered,
-            )
-        }
-        None => read.checks,
-    };
-    let green = match checks {
+    let green = match read.checks {
         PrChecks::Pass => "green",
         PrChecks::None => "no checks",
         PrChecks::Pending | PrChecks::Fail => return keep_ask(),
     };
     let why = format!("{green} on {}", short(&t.head_sha));
     if awaiting {
-        return ask_user(s, &t, &why, &lane, now).await;
-    }
-    match &lane {
-        Lane::Label(file) => {
-            super::ecluse::label(
-                s,
-                exec,
-                &t,
-                (file, &permit),
-                &read.branch,
-                &read.sequenced,
-                now,
-            )
-            .await?;
-            return Ok(false);
-        }
-        Lane::Land => {}
+        return ask_user(s, &t, &why, now).await;
     }
     let snapshot = {
         let db = s.db();
@@ -273,7 +220,7 @@ async fn tell_one(
 /// `merge.auto-merge` asks for this callable slot (`ask`, or `deploys-ask` on a repository that deploys) and the user
 /// has not approved it: raise the main session's `go` question and tell the orchestrator to wait. True while the
 /// question should stay open.
-async fn ask_user(s: &Swarm, slot: &Slot, why: &str, lane: &Lane, now: f64) -> Result<bool, Error> {
+async fn ask_user(s: &Swarm, slot: &Slot, why: &str, now: f64) -> Result<bool, Error> {
     let key = &slot.workspace;
     let (keep, body) = {
         let db = s.db();
@@ -296,11 +243,7 @@ async fn ask_user(s: &Swarm, slot: &Slot, why: &str, lane: &Lane, now: f64) -> R
             let question = ask_question(&current, why, effect)?;
             crate::lenses::store::set_question(&db, key, &main, &question, None, now)?;
             event(&db, key, current.slot_no, now, ASKED, &current.head_sha)?;
-            let then = if lane.is_ecluse() {
-                "overlordd hands it to écluse once they approved it; nobody calls it"
-            } else {
-                "you are told once they approved it, then call it. Do not call it before"
-            };
+            let then = "you are told once they approved it, then call it. Do not call it before";
             let body = format!(
                 "slot {} ({}) is ready to call: {why}. {}: overlord asked the user (a question in the main session's \
                  chat naming its pull request, base {} and {effect}); {then}.",

@@ -6,8 +6,7 @@
 //! The checks are GitHub's `statusCheckRollup` of the pull request's head (`gh::PrView::ci`): check runs and commit
 //! statuses alike, GitHub Actions' `pr / <job>` among them. A head with no check at all is neither red nor
 //! pending here; the ready gate and the land refuse it. Every check is stored; `merge.ignored-checks` applies as they are
-//! read (`gating_checks`). écluse's own check run ([`ECLUSE_CHECK`]) is its verdict on the queue, not the pull request's
-//! CI: it gates only once red ([`is_red_ecluse`]); neutral, queued or running it is no check at all.
+//! read (`gating_checks`).
 
 use overlord_core::Error;
 use overlord_core::github::{
@@ -21,40 +20,11 @@ use super::gh::ignored_checks;
 use crate::store::task_link_checks::{LinkCheck, checks_of, record};
 use crate::store::task_links::link_of_slot;
 
-/// The check run écluse posts on a head (`ecluse::config::CHECK_NAME`).
-pub const ECLUSE_CHECK: &str = "écluse";
-
-/// The conclusions of écluse's check run that eject the pull request from its queue.
-const ECLUSE_RED: [&str; 4] = ["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED"];
-
-/// Whether `item` is écluse's check run, finished on a conclusion that ejects the pull request ([`ECLUSE_RED`]).
-pub fn is_red_ecluse(item: &RollupItem) -> bool {
-    item.label() == ECLUSE_CHECK
-        && item.run_finished()
-        && item
-            .conclusion
-            .as_deref()
-            .is_some_and(|c| ECLUSE_RED.iter().any(|red| red.eq_ignore_ascii_case(c)))
-}
-
-/// Whether a check named `name` that says `state` gates the head as far as écluse goes: any check but écluse's, and
-/// écluse's only once red.
-fn gates(name: &str, state: CheckState) -> bool {
-    name != ECLUSE_CHECK || state == CheckState::Fail
-}
-
-/// The checks of `rollup` that speak for the head ([`check_reads`]), each beside its item; écluse's reads failed
-/// whenever it is red ([`is_red_ecluse`]), a cancelled one included.
+/// The checks of `rollup` that speak for the head ([`check_reads`]), each beside its item.
 fn reads_of(rollup: &[RollupItem]) -> Vec<(&RollupItem, CheckRead)> {
     live_items(rollup)
         .into_iter()
         .zip(check_reads(rollup))
-        .map(|(item, mut read)| {
-            if is_red_ecluse(item) {
-                read.state = CheckState::Fail;
-            }
-            (item, read)
-        })
         .collect()
 }
 
@@ -122,7 +92,7 @@ pub fn is_ignored(ignored: &[String], name: &str) -> bool {
 }
 
 /// The checks of link `link_id`'s head that gate it, as last read: every one whose name matches none of
-/// `merge.ignored-checks`, écluse's only once red. `None` when none was read.
+/// `merge.ignored-checks`. `None` when none was read.
 pub fn gating_checks(
     db: &Db,
     key: &str,
@@ -132,7 +102,7 @@ pub fn gating_checks(
     Ok(checks_of(db, key, link_id)?.map(|(head, checks)| {
         let gating = checks
             .into_iter()
-            .filter(|c| !is_ignored(&ignored, &c.check.name) && gates(&c.check.name, c.state))
+            .filter(|c| !is_ignored(&ignored, &c.check.name))
             .collect();
         (head, gating)
     }))
@@ -154,8 +124,8 @@ pub fn link_verdict(db: &Db, key: &str, link_id: i64) -> Result<Option<PrChecks>
     }))
 }
 
-/// The gating verdict of a live GitHub `statusCheckRollup` under `merge.ignored-checks` and the `écluse` check rule
-/// ([`ci_gating`]), including the first failed check's display name, if any.
+/// The gating verdict of a live GitHub `statusCheckRollup` under `merge.ignored-checks` ([`ci_gating`]), including the
+/// first failed check's display name, if any.
 pub fn rollup_verdict(rollup: &[RollupItem], ignored: &[String]) -> (PrChecks, Option<String>) {
     let ci = ci_gating(rollup, ignored);
     if ci.total == 0 {
@@ -242,11 +212,11 @@ pub fn missing_required(
 }
 
 /// The checks of a head's rollup that gate it: every one whose name matches none of `ignored` (`merge.ignored-checks`,
-/// lowercased, `gh::ignored_checks`), écluse's only once red.
+/// lowercased, `gh::ignored_checks`).
 pub fn ci_gating(rollup: &[RollupItem], ignored: &[String]) -> Ci {
     let mut ci = Ci::default();
     for (item, read) in reads_of(rollup) {
-        if is_ignored(ignored, item.label()) || !gates(item.label(), read.state) {
+        if is_ignored(ignored, item.label()) {
             continue;
         }
         ci.total += 1;
@@ -255,67 +225,6 @@ pub fn ci_gating(rollup: &[RollupItem], ignored: &[String]) -> Ci {
             CheckState::Pending => ci.pending.push(read.check),
             CheckState::Pass => {}
         }
-    }
-    ci
-}
-
-/// Whether check `name` matches `pattern` of a [`super::ecluse::LANE_FILE`]'s `admission_checks`, as écluse matches it
-/// (`ecluse::ci::matches`): exactly, `*` any run of characters.
-pub fn admission_matches(pattern: &str, name: &str) -> bool {
-    let mut parts = pattern.split('*');
-    let Some(first) = parts.next() else {
-        return pattern == name;
-    };
-    let Some(mut rest) = name.strip_prefix(first) else {
-        return false;
-    };
-    let parts: Vec<&str> = parts.collect();
-    let Some((last, middle)) = parts.split_last() else {
-        return rest.is_empty();
-    };
-    for part in middle {
-        match rest.find(part) {
-            Some(at) => rest = rest.get(at + part.len()..).unwrap_or_default(),
-            None => return false,
-        }
-    }
-    rest.len() >= last.len() && rest.ends_with(last)
-}
-
-/// The checks of a head's rollup that gate écluse's admission of it (`ecluse::ci::verdict`): never écluse's own check
-/// run ([`ECLUSE_CHECK`]), which says what the queue did with an earlier admission (an ejection, a queue run that lost
-/// its network), not whether the head's CI is green; then, when `admission` names checks (the lane file's
-/// `admission_checks`), only those, each named one no check reported pending, as écluse waits for it; with none named,
-/// every other check. `merge.ignored-checks` (`ignored`) is left out as everywhere.
-pub fn admission_ci(rollup: &[RollupItem], ignored: &[String], admission: &[String]) -> Ci {
-    let mut ci = Ci::default();
-    let reads: Vec<(&RollupItem, CheckRead)> = reads_of(rollup)
-        .into_iter()
-        .filter(|(item, _)| item.label() != ECLUSE_CHECK && !is_ignored(ignored, item.label()))
-        .collect();
-    for (item, read) in &reads {
-        if !admission.is_empty() && !admission.iter().any(|p| admission_matches(p, item.label())) {
-            continue;
-        }
-        ci.total += 1;
-        match read.state {
-            CheckState::Fail => ci.red.push(read.check.clone()),
-            CheckState::Pending => ci.pending.push(read.check.clone()),
-            CheckState::Pass => {}
-        }
-    }
-    for pattern in admission {
-        if is_ignored(ignored, pattern)
-            || reads
-                .iter()
-                .any(|(item, _)| admission_matches(pattern, item.label()))
-        {
-            continue;
-        }
-        ci.pending.push(CiCheck {
-            name: pattern.clone(),
-            url: String::new(),
-        });
     }
     ci
 }
@@ -375,7 +284,7 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn rollup_verdict_honors_ignored_checks_and_ecluse() {
+    fn rollup_verdict_honors_ignored_checks() {
         let run = |name: &str, status: &str, conclusion: Option<&str>| RollupItem {
             name: Some(name.to_owned()),
             status: Some(status.to_owned()),
@@ -385,18 +294,22 @@ mod tests {
         let rollup = vec![
             run("pr / rust", "COMPLETED", Some("SUCCESS")),
             run("pr / docs-preview", "COMPLETED", Some("FAILURE")),
-            run(ECLUSE_CHECK, "IN_PROGRESS", None),
+            run("pr / lint", "IN_PROGRESS", None),
         ];
         let ignored = vec!["pr / docs-*".to_owned()];
-        assert_eq!(rollup_verdict(&rollup, &ignored), (PrChecks::Pass, None));
+        assert_eq!(
+            rollup_verdict(&rollup, &ignored),
+            (PrChecks::Pending, None),
+            "an unfinished check that is not ignored holds the head"
+        );
 
-        let with_red_ecluse = vec![
+        let with_red_lint = vec![
             run("pr / rust", "COMPLETED", Some("SUCCESS")),
-            run(ECLUSE_CHECK, "COMPLETED", Some("FAILURE")),
+            run("pr / lint", "COMPLETED", Some("FAILURE")),
         ];
         assert_eq!(
-            rollup_verdict(&with_red_ecluse, &ignored),
-            (PrChecks::Fail, Some(ECLUSE_CHECK.to_owned()))
+            rollup_verdict(&with_red_lint, &ignored),
+            (PrChecks::Fail, Some("lint".to_owned()))
         );
     }
 
@@ -485,43 +398,6 @@ mod tests {
             ci_gating(&running, &[]).is_running(),
             "gh's zero time is no completion"
         );
-    }
-
-    #[test]
-    fn ecluses_check_gates_only_once_red() {
-        let quiet = rollup(&json!([
-            {"name": "écluse", "status": "COMPLETED", "conclusion": "NEUTRAL"},
-            {"name": "écluse", "status": "IN_PROGRESS"},
-            {"name": "pr / rust", "status": "COMPLETED", "conclusion": "SUCCESS"},
-        ]));
-        let ci = ci_gating(&quiet, &[]);
-        assert_eq!(ci.total, 1, "écluse short of red is no check: {ci:?}");
-        assert!(!ci.is_red() && !ci.is_running(), "{ci:?}");
-        assert_eq!(
-            ci_gating(
-                &rollup(
-                    &json!([{"name": "écluse", "status": "COMPLETED", "conclusion": "NEUTRAL"}])
-                ),
-                &[]
-            ),
-            Ci::default(),
-            "a head with only écluse's check has none"
-        );
-
-        let ejected = rollup(&json!([
-            {"name": "écluse", "status": "COMPLETED", "conclusion": "CANCELLED",
-             "detailsUrl": "https://ecluse.example/entries/3"},
-            {"name": "pr / rust", "status": "COMPLETED", "conclusion": "SUCCESS"},
-        ]));
-        let ci = ci_gating(&ejected, &[]);
-        assert_eq!(
-            ci.red,
-            [CiCheck {
-                name: "écluse".to_owned(),
-                url: "https://ecluse.example/entries/3".to_owned(),
-            }]
-        );
-        assert_eq!(ci.total, 2);
     }
 
     #[test]

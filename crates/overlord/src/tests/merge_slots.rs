@@ -137,14 +137,6 @@ impl FakeGh {
         lock(&self.views).insert(format!("{}#{number}", repo.to_lowercase()), view);
     }
 
-    /// What `gh api repos/<repo>/contents/<path>?ref=<git_ref>` answers from now on: the text, or `gh`'s error.
-    fn set_file(&self, repo: &str, path: &str, git_ref: &str, answer: Result<&str, &str>) {
-        lock(&self.contents).insert(
-            format!("repos/{repo}/contents/{path}?ref={git_ref}").to_lowercase(),
-            answer.map(str::to_owned).map_err(str::to_owned),
-        );
-    }
-
     /// The tree GitHub lists for commit `sha` from now on.
     fn set_tree(&self, sha: &str, tree: Value) {
         lock(&self.trees).insert(sha.to_owned(), tree);

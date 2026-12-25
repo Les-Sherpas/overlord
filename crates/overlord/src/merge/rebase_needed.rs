@@ -1,8 +1,7 @@
 //! A slot whose pull request conflicts with its base is told to rebase, by overlordd, with no model in the loop.
 //!
 //! Each round of the slots pass ([`super::pass`]) hands every live slot's read pull request to [`tell_if_conflicting`].
-//! A `preparing` or `ready` slot whose head GitHub reports `CONFLICTING` (an écluse ejection for a conflict leaves the
-//! pull request conflicting too), or whose head changes a sequenced entry its base changed since the branch point
+//! A `preparing` or `ready` slot whose head GitHub reports `CONFLICTING`, or whose head changes a sequenced entry its base changed since the branch point
 //! ([`Sequenced::Collides`], a migration step now taken on main), gets, once per head:
 //!
 //! 1. one fixed notice to its session ([`notice_body`]): the pull request, the base, the base commit that landed and the

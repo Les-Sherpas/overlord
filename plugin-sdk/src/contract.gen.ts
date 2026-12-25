@@ -1,4 +1,4 @@
-// Generated from contract/plugin/v1/bridge.schema.json by plugin-sdk/scripts/gen-types.ts. Do not edit.
+// Generated from contract/plugin/v2/bridge.schema.json by plugin-sdk/scripts/gen-types.ts. Do not edit.
 // Regenerate with `just plugin-sdk-gen`.
 
 /**
@@ -326,7 +326,6 @@ export type PluginOperation =
       | "sessions.transcript"
       | "github.graphql"
       | "files.read"
-      | "ecluse.queues"
     )
   | "net.fetch";
 /**
@@ -417,9 +416,6 @@ export type Permission =
     }
   | {
       kind: "artifacts.read";
-    }
-  | {
-      kind: "ecluse.read";
     }
   | {
       kind: "github.read";

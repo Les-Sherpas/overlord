@@ -331,18 +331,12 @@ pub struct RestPr {
     pub mergeable_state: Option<String>,
     #[serde(default)]
     pub node_id: String,
-    labels: Option<Vec<PullLabel>>,
     #[serde(default)]
     pub additions: i64,
     #[serde(default)]
     pub deletions: i64,
     #[serde(default)]
     pub changed_files: i64,
-}
-
-#[derive(Debug, Clone, Deserialize)]
-struct PullLabel {
-    name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -357,14 +351,6 @@ impl RestPr {
         (!self.node_id.trim().is_empty()).then(|| PullIdentity {
             repo,
             node: std::mem::take(&mut self.node_id),
-        })
-    }
-
-    pub(super) fn has_label(&self, name: &str) -> Option<bool> {
-        self.labels.as_ref().map(|labels| {
-            labels
-                .iter()
-                .any(|label| label.name.eq_ignore_ascii_case(name))
         })
     }
 

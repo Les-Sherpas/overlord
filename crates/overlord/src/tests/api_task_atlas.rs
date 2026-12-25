@@ -40,7 +40,6 @@ const PROSE_CANARY: &str = "HIDDEN_ATLAS_PROSE";
 const BODY_LIMIT: usize = 2 * 1024 * 1024;
 const BRANCH_HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MAIN_HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
-const QUEUE_CANDIDATE: &str = "cccccccccccccccccccccccccccccccccccccccc";
 const CHECK_CANARY: &str = "Synthetic owner-reader check";
 
 struct World {
@@ -1726,35 +1725,6 @@ async fn producer_fixture_preserves_shared_bindings_until_each_clears_and_never_
     assert_eq!(second_binding["ci_refs"], branch_refs);
     assert!(!initial.to_string().contains(CHECK_CANARY));
 
-    task_link_checks::record_trunk(
-        &w.db,
-        KEY,
-        link,
-        TrunkCiKind::Queue,
-        QUEUE_CANDIDATE,
-        &[check(CheckState::Pending, CHECK_CANARY)],
-        NOW,
-    )
-    .unwrap();
-    let before_queue_read = domain_rows(&w.db);
-    let queue_while_waiting = w.snapshot(KEY).await;
-    assert_eq!(domain_rows(&w.db), before_queue_read);
-    assert_eq!(
-        queue_while_waiting, initial,
-        "a legacy Queue check must not change Atlas refs or structure"
-    );
-    let queue_reader = owner_check_reader(&w).await;
-    let queue_link = list(&queue_reader, "links")
-        .iter()
-        .find(|row| row["link"] == link)
-        .expect("the owner reader has the exact PR link");
-    let queue = list(queue_link, "trunk")
-        .iter()
-        .find(|row| row["kind"] == "queue")
-        .expect("the legacy owner reader still exposes the Queue checks");
-    assert_eq!(queue["sha"], QUEUE_CANDIDATE);
-    assert_eq!(queue["checks"]["head"], QUEUE_CANDIDATE);
-
     w.db.conn().execute(
         "INSERT INTO merge_slot (workspace,slot_no,repo,base,slug,session,pr,head_sha,state,ordered_ts,updated_ts)
          VALUES (?1,72,'atlas-example/imaginary','main','a','Ann',42,?2,'merged',?3,?3)",
@@ -1902,7 +1872,6 @@ async fn producer_fixture_preserves_shared_bindings_until_each_clears_and_never_
         "owner_only": owner_only, "chain": chain, "partial": partial, "over_limit": over_limit.json(),
         "main_while_waiting": main_while_waiting, "branch_reader": branch_reader, "main_reader": main_reader,
         "main_legacy_reader": main_legacy_reader,
-        "queue_while_waiting": queue_while_waiting, "queue_reader": queue_reader,
     });
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../packages/api/src/testing/fixtures/task-atlas.json");

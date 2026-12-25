@@ -1,6 +1,6 @@
 [package]
 name = "overlord-github-app-key"
-description = "A GitHub App's private key and its RS256 JWT, shared by overlord and écluse"
+description = "A GitHub App's private key and its RS256 JWT, shared by overlord and its other GitHub Apps"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

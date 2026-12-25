@@ -10,8 +10,7 @@
 //!    every check the base requires (`gh::required_checks`) to report on it: a CI that never builds the head (one that
 //!    missed GitHub's event for the update's merge commit) would leave GitHub blocking the merge. A head no check at
 //!    all reported on is never merged either. One still missing [`REQUIRED_CHECKS_MISSING_SECONDS`] after the land took
-//!    the head sends the slot back to its session, to start its CI with a new commit. écluse's own check run never
-//!    counts (`ready_gate::own_checks`).
+//!    the head sends the slot back to its session, to start its CI with a new commit.
 //! 3. It merges through the GitHub API with the repository's method, pinned to that head: a squash's subject and body
 //!    are the Conventional Commit message `merge call` checked, read again now. The mass-deletion gate runs again on
 //!    that head first.
@@ -46,13 +45,13 @@ use super::attach::{
     squash_subject_required,
 };
 use super::ci::{ci_gating, missing_required, slot_ci, uncovered};
-use super::ecluse::Lanes;
 use super::execution::legacy::{LegacyPermit, LegacyRefusal, LegacyWrite};
+use super::execution::native_permit;
 use super::facts::head_facts;
 use super::gh::{LandView, behind_by, parents, read_land_view, required_checks};
 use super::gh_rest::PullIdentity;
 use super::policy::MergeMethod;
-use super::ready_gate::{Checkless, own_checks};
+use super::ready_gate::Checkless;
 use super::renumber::{RENUMBERED, ask_renumber, renumber_asked_on};
 use super::sequenced::{Collision, Sequenced};
 use super::slots::{
@@ -418,13 +417,12 @@ fn note_step(db: &Db, slot: &Slot, text: &str, now: f64) -> Result<(), Error> {
 pub async fn land_slot(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
-    lanes: &mut Lanes,
     key: &str,
     slot_no: i64,
     sequenced: &Sequenced,
     now: f64,
 ) {
-    if let Err(e) = land(s, exec, lanes, key, slot_no, sequenced, now).await {
+    if let Err(e) = land(s, exec, key, slot_no, sequenced, now).await {
         tracing::info!("overlordd: slots {key}: #{slot_no}: land: {}", e.message());
         if let Err(e) = failed(s, key, slot_no, e.message(), now).await {
             tracing::warn!(
@@ -626,7 +624,6 @@ fn is_current_call(
 async fn land(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
-    lanes: &mut Lanes,
     key: &str,
     slot_no: i64,
     sequenced: &Sequenced,
@@ -644,20 +641,7 @@ async fn land(
     else {
         return Ok(());
     };
-    // Only écluse merges in its repositories: a call made before the repository joined a lane waits for its end, and
-    // one whose lane cannot be read is not landed this round.
-    let permit = match lanes.of(&s.db, exec, &s.github, key, &t, now).await {
-        Ok((lane, _)) if lane.is_ecluse() => {
-            return note_step(
-                &s.db(),
-                &t,
-                "écluse lands this repository: this call ends unmerged",
-                now,
-            );
-        }
-        Ok((_, permit)) => permit,
-        Err(e) => return Err(e),
-    };
+    let permit = native_permit(&s.db(), key, &t, now)?;
     let auth = repo_auth(&s.db, exec, &s.github, key, &t.repo).await?;
     // A spent REST quota is waited out with the step saying until when, never asked again and failed.
     let quota_key = crate::github_quota::token_key(&auth);
@@ -680,8 +664,8 @@ async fn land(
         return Ok(());
     }
     permit.verify_read(view.identity.as_ref())?;
-    let own = own_checks(&view.rollup);
-    let gating = ci_gating(&own, &ignored);
+    let own = &view.rollup;
+    let gating = ci_gating(own, &ignored);
     let ci = Ci {
         red: uncovered(&gating.red, &covered),
         ..gating
@@ -693,7 +677,7 @@ async fn land(
         let checkless = own.is_empty() && !overridden_checkless;
         let (required, no_ci) =
             read_required_checks(exec, &auth, &t.repo, &view.base, checkless).await?;
-        (missing_required(&required, &own, &ignored), no_ci)
+        (missing_required(&required, own, &ignored), no_ci)
     };
     let recorded = {
         let db = s.db();
@@ -732,13 +716,7 @@ async fn land(
         }
         LandStep::SendBack(why) => send_back(s, &t, &why, now).await,
         LandStep::Blocked => blocked(s, &t, now).await,
-        LandStep::Update => {
-            #[cfg(test)]
-            if permit.comparison() {
-                return update(s, exec, &t, NativeDispatch { auth, permit }, now).await;
-            }
-            owner_update_required(s, &t, now).await
-        }
+        LandStep::Update => owner_update_required(s, &t, now).await,
         LandStep::Renumber(c) => ask_renumber(s, &t, &view.branch, &c, now).await,
         LandStep::Merge => merge(s, exec, &t, pr, view, NativeDispatch { auth, permit }, now).await,
     }
@@ -751,8 +729,6 @@ struct NativeDispatch {
 }
 
 enum NativeWrite {
-    #[cfg(test)]
-    Update,
     Merge {
         method: MergeMethod,
         message: Option<SquashMessage>,
@@ -775,8 +751,6 @@ async fn dispatch_for_call(
         let Some(pr) = slot.pr else { return Ok(None) };
         let (repo, head) = (slot.repo.as_str(), slot.head_sha.as_str());
         let write = match &effect {
-            #[cfg(test)]
-            NativeWrite::Update => LegacyWrite::UpdateBranch { repo, pr, head },
             NativeWrite::Merge {
                 method, message, ..
             } => LegacyWrite::Land {
@@ -790,8 +764,6 @@ async fn dispatch_for_call(
         let prepared = write.prepare(&permit, &slot, exec.as_ref(), &auth)?;
         match &effect {
             NativeWrite::Merge { observed, .. } => prepared.verify_read(observed.as_ref())?,
-            #[cfg(test)]
-            NativeWrite::Update => {}
         }
         // Persist the possible write before releasing the transaction; GitHub I/O holds no DB lock.
         let reservation = {
@@ -867,61 +839,6 @@ async fn owner_update_required(s: &Swarm, slot: &Slot, now: f64) -> Result<(), E
     Ok(())
 }
 
-#[cfg(test)]
-async fn update(
-    s: &Swarm,
-    exec: &Arc<dyn Exec>,
-    slot: &Slot,
-    dispatch: NativeDispatch,
-    now: f64,
-) -> Result<(), Error> {
-    let Some(asked) = dispatch_for_call(s, exec, slot, dispatch, NativeWrite::Update, now).await?
-    else {
-        return Ok(());
-    };
-    super::gh_rest::forget_pulls(s.github.ledger(), &slot.repo);
-    match asked {
-        Ok(_) => {
-            let db = s.db();
-            let expires = restarted_deadline(&db, slot, now)?;
-            let note = format!(
-                "landing: bringing {} up to date with {}",
-                short(&slot.head_sha),
-                slot.base
-            );
-            db.tx(|_| -> Result<(), Error> {
-                if !still_called(&db, slot)?
-                    || !change_called(
-                        &db,
-                        slot,
-                        CalledChange::Updated {
-                            expires,
-                            note: &note,
-                        },
-                        now,
-                    )?
-                {
-                    return Ok(());
-                }
-                event(
-                    &db,
-                    &slot.workspace,
-                    slot.slot_no,
-                    now,
-                    UPDATED,
-                    &slot.head_sha,
-                )
-            })
-        }
-        Err(LegacyRefusal::Conflict(why)) => {
-            send_back(s, slot, &SendBack::Conflict(why), now).await
-        }
-        Err(LegacyRefusal::Refused(why)) => {
-            refused(s, slot, "GitHub", "update its branch", &why, now).await
-        }
-    }
-}
-
 async fn merge(
     s: &Swarm,
     exec: &Arc<dyn Exec>,
@@ -993,7 +910,6 @@ async fn merge(
         auth
     };
     let merged_as = auth.who().to_owned();
-    let comparison = permit.comparison();
     let Some(asked) = dispatch_for_call(
         s,
         exec,
@@ -1015,9 +931,6 @@ async fn merge(
         Ok(sha) => {
             let db = s.db();
             note_step(&db, slot, &format!("merged as {}", short(&sha)), now)?;
-            if comparison {
-                event(&db, key, slot.slot_no, now, MERGED, &sha)?;
-            }
             if admin {
                 super::admin_grants::record_merge(
                     &db,

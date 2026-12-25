@@ -37,7 +37,6 @@ pub(super) fn attach(db: &Db, workspace: &str, p: &mut Projection<'_>) -> Result
 }
 
 /// Branch CI must match the current slot head; Main must match the recorded merge commit and its proved owner sample.
-/// Écluse candidates do not attest the local slot that caused admission, so Atlas does not return Queue refs.
 /// Nothing here opens or serializes a provider response or log.
 fn exact_link(
     db: &Db,

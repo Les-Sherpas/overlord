@@ -2,10 +2,9 @@
 //! ([`super::sequenced`], checked each round): never sent back, the orchestrator is asked once per head
 //! ([`RENUMBER_ASKED`]) to rebase the branch on its base, renumber the pull request's own entries after the base's last
 //! one, run the repository's check and push one fix-up commit, the one push the guard lets the orchestrator make
-//! (`guard::facts`, `renumber_push`, [`renumber_push_allowed`]). A called slot is asked by the land ([`super::land`]); a
-//! ready slot écluse lands by label is asked before it is labelled ([`super::ecluse`]). The head that push makes is
-//! adopted as the slot's head ([`adopt_renumber`], [`RENUMBERED`]), and the land merges it, or overlordd labels it, once
-//! its checks are green.
+//! (`guard::facts`, `renumber_push`, [`renumber_push_allowed`]). A called slot is asked by the land ([`super::land`]).
+//! The head that push makes is adopted as the slot's head ([`adopt_renumber`], [`RENUMBERED`]), and the land merges it
+//! once its checks are green.
 
 use overlord_core::Error;
 use overlord_db::Db;
@@ -24,7 +23,7 @@ pub const RENUMBER_ASKED: &str = "land-renumber-asked";
 pub const RENUMBERED: &str = "land-renumbered";
 
 /// When the orchestrator was asked to renumber `slot`'s `head`: during its current call for a called slot, at any time
-/// for a ready one (asked before its label); `None` when it was not.
+/// for a ready one (asked before it lands); `None` when it was not.
 pub(super) fn renumber_asked_on(db: &Db, slot: &Slot, head: &str) -> Result<Option<f64>, Error> {
     let since = match slot.state {
         SlotState::Called => slot.called_ts.unwrap_or(f64::MAX),
@@ -45,7 +44,7 @@ pub(super) fn renumber_asked_on(db: &Db, slot: &Slot, head: &str) -> Result<Opti
 
 /// Whether `session` may push to `branch` of `repo` (the guard's `renumber_push`): it is the workspace's orchestrator,
 /// and a slot of `repo` has its renumber asked on its current head (a called one during its current call, a ready one
-/// before its label), its pull request's head branch being `branch`.
+/// before it lands), its pull request's head branch being `branch`.
 pub fn renumber_push_allowed(
     db: &Db,
     key: &str,
@@ -170,10 +169,11 @@ pub fn renumber_body(slot: &Slot, branch: &str, c: &Collision) -> String {
         )
     } else {
         (
-            "is ready for écluse",
-            "labels it for écluse",
+            "is ready",
+            "lands it",
             "",
-            "tell its session what blocks it; it stays unlabelled until its head no longer collides".to_owned(),
+            "tell its session what blocks it; it stays unready until its head no longer collides"
+                .to_owned(),
         )
     };
     format!(

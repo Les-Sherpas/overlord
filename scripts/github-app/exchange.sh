@@ -1,25 +1,23 @@
 #!/usr/bin/env bash
-# usage: exchange.sh [--app agents|overlordd|ecluse] <code> [state-dir]
+# usage: exchange.sh [--app agents|overlordd] <code> [state-dir]
 # Trades the one-time code of GitHub's App manifest flow for the App's id and private key and writes them to a state
 # dir, 0600. --app agents (default, App les-sherpas-overlord-agents, sessions' tokens): github-app.json
 # ({"app_id","slug"}) and github-app.pem. --app overlordd (overlordd's own App, registered as les-sherpas-overlord:
 # GitHub reserves `overlord`): github-app-overlordd.json and github-app-overlordd.pem. Both in overlordd's state dir.
-# --app ecluse (the merge queue's App, les-sherpas-ecluse): github-app.json and github-app.pem in écluse's state dir
-# ($ECLUSE_STATE_DIR, else ~/.local/state/ecluse). Prints the id and slug only.
+# Prints the id and slug only.
 set -euo pipefail
 app=agents
 if [[ ${1:-} == --app ]]; then
-  app=${2:?usage: exchange.sh [--app agents|overlordd|ecluse] <code> [state-dir]}
+  app=${2:?usage: exchange.sh [--app agents|overlordd] <code> [state-dir]}
   shift 2
 fi
 default_state=${OVERLORD_STATE_DIR:-$HOME/.local/state/overlord}
 case $app in
   agents) stem=github-app ;;
   overlordd) stem=github-app-overlordd ;;
-  ecluse) stem=github-app default_state=${ECLUSE_STATE_DIR:-$HOME/.local/state/ecluse} ;;
-  *) echo "--app is agents, overlordd or ecluse, not $app" >&2; exit 2 ;;
+  *) echo "--app is agents or overlordd, not $app" >&2; exit 2 ;;
 esac
-code=${1:?usage: exchange.sh [--app agents|overlordd|ecluse] <code> [state-dir]}
+code=${1:?usage: exchange.sh [--app agents|overlordd] <code> [state-dir]}
 state=${2:-$default_state}
 [[ $code =~ ^[0-9a-f]{20,64}$ ]] || { echo "code is not a manifest code" >&2; exit 2; }
 [[ -d $state ]] || { echo "no state dir $state" >&2; exit 2; }

@@ -43,7 +43,7 @@ const GATES: Readonly<
   run504: {
     clears: { kind: "run", ref: "https://ci.les-sherpas.dev/repos/12/pipeline/504" },
     name: "wait-run-done",
-    prose: "Waits for the écluse CI run #504 to end.",
+    prose: "Waits for the relay CI run #504 to end.",
   },
   t0300: {
     clears: { kind: "time", ref: at(50) },
@@ -62,11 +62,11 @@ const GATES: Readonly<
   },
 };
 
-type Project = "ecluse" | "parole" | "graph" | "whereby" | "design";
+type Project = "relay" | "parole" | "graph" | "whereby" | "design";
 
 const PROJECTS: Readonly<Record<Project, string>> = {
   design: "Improve design",
-  ecluse: "écluse standalone",
+  relay: "relay standalone",
   graph: "Tasks graph",
   parole: "Parole go-live",
   whereby: "Retire Whereby",
@@ -239,7 +239,7 @@ const CORE: readonly MockTask[] = [
     status: "working",
     title: "Tasks graph: real node-and-edge layouts",
   },
-  // écluse standalone: 4 tickets across ecluse, overlord, sherpas-gitops, sherpas-infrastructure
+  // relay standalone: 4 tickets across relay, overlord, sherpas-gitops, sherpas-infrastructure
   {
     cond: "until its CI run ends",
     eta: 35,
@@ -247,50 +247,50 @@ const CORE: readonly MockTask[] = [
     gates: ["run504"],
     pr: 12,
     progress: 0.85,
-    project: "ecluse",
-    repo: "ecluse",
+    project: "relay",
+    repo: "relay",
     slot: { no: 224, pos: 1 },
-    slug: "ecluse-standalone-build",
+    slug: "relay-standalone-build",
     started: -330,
     status: "checks",
-    title: "Build écluse as a standalone binary",
+    title: "Build relay as a standalone binary",
   },
   {
-    cond: "waits on ecluse-standalone-build",
-    deps: ["ecluse-standalone-build"],
+    cond: "waits on relay-standalone-build",
+    deps: ["relay-standalone-build"],
     eta: 180,
     progress: 0.2,
-    project: "ecluse",
+    project: "relay",
     repo: "overlord",
-    slug: "ecluse-batch-mode",
+    slug: "relay-batch-mode",
     started: -120,
     status: "task",
-    title: "Batch mode for écluse calls",
+    title: "Batch mode for relay calls",
   },
   {
     cond: "until checks pass on #88",
     eta: 60,
     files: [".woodpecker/build.yml"],
-    follows: "ecluse-ci-cache",
+    follows: "relay-ci-cache",
     gates: ["checks"],
     pr: 88,
     progress: 0.8,
-    project: "ecluse",
+    project: "relay",
     repo: "sherpas-gitops",
-    slug: "ecluse-skip-redundant-build",
+    slug: "relay-skip-redundant-build",
     started: -240,
     status: "checks",
     title: "Skip the redundant image build",
   },
   {
     cond: "until 03:00 (maintenance window)",
-    deps: ["ecluse-standalone-build"],
+    deps: ["relay-standalone-build"],
     eta: 120,
     gates: ["t0300"],
     progress: 0.5,
-    project: "ecluse",
+    project: "relay",
     repo: "sherpas-infrastructure",
-    slug: "ecluse-old-lane-cleanup",
+    slug: "relay-old-lane-cleanup",
     started: -100,
     status: "condition",
     title: "Remove the old merge lane",
@@ -411,11 +411,11 @@ const CLOSED: readonly {
   },
   {
     closedAt: -400,
-    project: "ecluse",
+    project: "relay",
     repo: "sherpas-gitops",
-    slug: "ecluse-ci-cache",
+    slug: "relay-ci-cache",
     started: -1100,
-    title: "Cache écluse CI layers",
+    title: "Cache relay CI layers",
   },
 ];
 
@@ -436,7 +436,7 @@ const FILL_TITLES: readonly (readonly [string, string, string, Project | null])[
   ["overlord-ask-reminders", "Remind unanswered asks", "overlord", null],
   ["overlord-dock-resize", "Remember the dock width", "overlord", "design"],
   ["parole-speaker-labels", "Speaker labels in transcripts", "parole", "parole"],
-  ["ecluse-metrics", "Expose écluse queue metrics", "ecluse", "ecluse"],
+  ["relay-metrics", "Expose relay queue metrics", "relay", "relay"],
   ["api-refund-webhook", "Stripe refund webhook retries", "sherpas-api", null],
   ["front-lighthouse", "Lighthouse budget in CI", "sherpas-front-static", null],
   ["overlord-backup-verify", "Verify backups after write", "overlord", null],
@@ -545,7 +545,7 @@ function board(n: number): { readonly open: MockTask[]; readonly ghosts: typeof 
   link("api-refund-webhook", "api-invoice-pdf", "billing/stripe.ts");
   link("overlord-merge-eta", "ticket-follows-column", "dep");
   link("parole-speaker-labels", "parole-transcription", "dep");
-  link("ecluse-metrics", "ecluse-standalone-build", "src/main.rs");
+  link("relay-metrics", "relay-standalone-build", "src/main.rs");
   link("api-family-merge", "api-gdpr-export", "dep");
   for (const t of open) {
     if (t.deps !== undefined) {

@@ -966,25 +966,6 @@ async fn call(mut ctx: Ctx) -> Result<Output, Error> {
     };
     let repo = before.repo.clone();
     let github = DaemonGithub::shared(&ctx.env);
-    // A call is a local reservation for the planner, not an execution admission or a provider grant.
-    let lane = crate::merge::ecluse::Lanes::default()
-        .discover(&k.db, &ctx.exec, &github, &k.key, &before, false)
-        .await
-        .map_err(|e| Error::refused(e.message().to_owned()))?;
-    let by = match lane {
-        crate::merge::ecluse::Lane::Label(_) => Some(format!(
-            "`{}` on its default branch",
-            crate::merge::ecluse::LANE_FILE
-        )),
-        crate::merge::ecluse::Lane::Land => None,
-    };
-    if let Some(by) = by {
-        return Err(Error::refused(format!(
-            "slot {} is in {repo}, which écluse lands ({by}): overlordd hands it to écluse once it is callable, and \
-             nobody calls it",
-            before.label()
-        )));
-    }
     merge_auth(&k.db, &ctx.exec, &github, &k.key, &repo).await?;
     let read = read_now(&k.db, &ctx.exec, &github, &k.key, &repo, pr).await?;
     if let Some(refusal) = mass_deletion::gate(

@@ -139,55 +139,14 @@ export const Compact: Story = {
   ),
 };
 
-/** The three CIs a task shows, told apart by their label and running tone: the branch's, main's after the merge, the queue's build. */
+/** The two CIs a task shows, told apart by their label and running tone: the branch's, and main's after the merge. */
 export const Kinds: Story = {
   render: () => (
     <div className="flex flex-col gap-2">
-      {(["branch", "main", "queue"] as const).map((kind) => (
+      {(["branch", "main"] as const).map((kind) => (
         <CiProgress {...ESTIMATED} key={kind} kind={kind} />
       ))}
     </div>
   ),
 };
 
-/** One job set, as the merge wait card shows it once the queue builds: the branch's jobs, then the same jobs on the queue's build. */
-const JOBS = [
-  "changes",
-  "leaks",
-  "web",
-  "rust",
-  "rust-gates / lint",
-  "rust-gates / build",
-  "rust-gates / declare-eval",
-  "rust-gates / coverage",
-  ...Array.from({ length: 8 }, (_, i) => `rust-gates / test ${i + 1}`),
-];
-
-export const BranchAndQueue: Story = {
-  render: () => (
-    <div className="flex flex-col gap-2">
-      <CiProgress
-        checks={checksOf(
-          JOBS.map((name) =>
-            name === "rust"
-              ? run(name, "running", { usual: 840 })
-              : run(name, "passed", { usual: 300 }),
-          ),
-        )}
-        kind="branch"
-      />
-      <CiProgress
-        checks={checksOf(
-          JOBS.map((name, i) =>
-            i < 6
-              ? run(name, "passed", { usual: 300 })
-              : i < 12
-                ? run(name, "running", { started: NOW_S - 120, usual: name === "rust" ? 840 : 600 })
-                : run(name, "queued", { usual: 600 }),
-          ),
-        )}
-        kind="queue"
-      />
-    </div>
-  ),
-};

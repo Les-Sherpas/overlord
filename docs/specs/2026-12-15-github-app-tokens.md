@@ -29,7 +29,7 @@ Stays a human action and is never minted: repository, org and ruleset settings; 
 1. **`les-sherpas-overlord-agents`** (id 6228619): sessions' tokens. Narrow, per repository, minted by overlordd on request.
 2. **`les-sherpas-overlord`** (id 6228620, §9; GitHub reserves `overlord`): overlordd's own reads, land and CI reruns (`actions:write`, `administration:read` for `allow_*_merge`; no ruleset bypass, Loup's decision). Kept apart so a session token can never gain what the land needs, and so a leak of one key does not hand over the other's permissions.
 
-Not reused: `les-sherpas-release` (6224905) is the release chain's, and `ecluse-spike` (6217700) is a throwaway to delete.
+Not reused: `les-sherpas-release` (6224905) is the release chain's, and an earlier spike app (6217700) is a throwaway to delete.
 
 ## 3. `les-sherpas-overlord-agents`
 

@@ -17,7 +17,6 @@ export type PermissionKind = Permission["kind"];
 export const OPERATION_PERMISSION: Readonly<Record<PluginOperation, PermissionKind | null>> = {
   "artifacts.list": "artifacts.read",
   "asks.list": "asks.read",
-  "ecluse.queues": "ecluse.read",
   "files.read": "files.read",
   "github.graphql": "github.read",
   "net.fetch": null,

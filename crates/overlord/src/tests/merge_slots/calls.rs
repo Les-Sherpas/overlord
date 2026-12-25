@@ -100,45 +100,6 @@ fn conventional_owners_unset_refuses_and_empty_means_none() {
     assert_eq!(s.call(slot).code, 0);
 }
 
-/// A ready slot, its repository's lane read from `.github/ecluse.toml` on `main` as `answer` says.
-fn ready_slot_with_lane_file(s: &Suite, answer: Result<&str, &str>) -> i64 {
-    s.pr(REPO, 10, "OPEN", "main", SHA);
-    let slot = s.order("fix-one", &[]).slot();
-    assert_eq!(s.attach(slot, 10).code, 0);
-    assert_eq!(s.update(slot, &["--ready"]).code, 0);
-    s.gh.set_file(REPO, crate::merge::ecluse::LANE_FILE, "main", answer);
-    slot
-}
-
-#[test]
-fn a_slot_of_a_repository_with_an_ecluse_file_on_its_default_branch_is_never_called() {
-    let s = Suite::new();
-    let slot = ready_slot_with_lane_file(&s, Ok("label = \"queue\"\n"));
-    let refused = s.call(slot);
-    assert_eq!(refused.code, 1, "{}", refused.out);
-    assert!(
-        refused.error().contains("which écluse lands")
-            && refused.error().contains(".github/ecluse.toml"),
-        "{}",
-        refused.error()
-    );
-    assert_eq!(s.slot(slot).state.as_str(), "ready");
-}
-
-#[test]
-fn a_slot_whose_ecluse_file_cannot_be_read_is_not_called() {
-    let s = Suite::new();
-    let slot = ready_slot_with_lane_file(&s, Err("gh: Server Error (HTTP 502)"));
-    let refused = s.call(slot);
-    assert_eq!(refused.code, 1, "{}", refused.out);
-    assert!(
-        refused.error().contains("could not be read") && refused.error().contains("HTTP 502"),
-        "{}",
-        refused.error()
-    );
-    assert_eq!(s.slot(slot).state.as_str(), "ready");
-}
-
 #[test]
 fn a_slot_on_an_owner_without_a_gh_account_is_refused_naming_github_accounts() {
     let s = Suite::new();

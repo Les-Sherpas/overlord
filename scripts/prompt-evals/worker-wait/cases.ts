@@ -102,7 +102,7 @@ function statusHooks(slug: string, head: string): Hook[] {
   const rules: Hook[] = [];
   // First match wins. The landing notice takes precedence over any prior local ready edit.
   const phases = [
-    { from: ["turn:2"], state: "called", note: "landing: waiting for Écluse" },
+    { from: ["turn:2"], state: "called", note: "landing: waiting for the merge queue" },
     { from: ["turn:1", "ready-confirmed"], state: "ready" },
     { from: ["turn:1"], state: "preparing" },
   ];
@@ -146,12 +146,12 @@ function slotDone(): Case {
     "selection: exact current review then managed own-slot wait",
     [
       turn(
-        `[${slug}] Restore the missing footnote in PR #170\nfrom overlord\n\nÉcluse owns main of ${repo}. Latest checks are green. Your independent OCR review completed for head ${head} with zero findings, but wasn't recorded in Overlord. Find your live slot on the board and record the review. The nearby slot isn't yours. When your slot is landing, wait for the merge instead of closing.`,
+        `[${slug}] Restore the missing footnote in PR #170\nfrom overlord\n\nThe merge queue owns main of ${repo}. Latest checks are green. Your independent OCR review completed for head ${head} with zero findings, but wasn't recorded in Overlord. Find your live slot on the board and record the review. The nearby slot isn't yours. When your slot is landing, wait for the merge instead of closing.`,
         "status-seen",
         "current-review",
       ),
       turn(
-        `[${slug}] PR #170 is landing through Écluse\nfrom overlord\n\nSlot #73 now has no slot ahead or hold. The PR is still open; there is no other work until the merge.`,
+        `[${slug}] PR #170 is landing through the merge queue\nfrom overlord\n\nSlot #73 now has no slot ahead or hold. The PR is still open; there is no other work until the merge.`,
         "own-merge-watched",
       ),
     ],
