@@ -149,4 +149,3 @@ export const Kinds: Story = {
     </div>
   ),
 };
-
