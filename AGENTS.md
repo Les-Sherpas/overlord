@@ -1,3 +1,7 @@
+**Release freeze.** Do not cut, publish, or promote a new Overlord version on any channel until Loup explicitly
+lifts the freeze. Do not admit or merge release PRs, dispatch or rerun publishing workflows, or create release
+tags. Non-release PRs still use the normal Écluse process.
+
 **Merge through Écluse.** Every pull request into Overlord's `main`, including release PRs, lands through Écluse
 (`.github/ecluse.toml`). Once review is complete and `changes`, `rust`, `web`, and `leaks` are green on the current
 head, admit it with the `queue` label and let Écluse merge it. If the PR has an Overlord merge slot, mark it ready so
