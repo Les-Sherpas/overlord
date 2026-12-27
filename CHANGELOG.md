@@ -2,6 +2,20 @@
 
 Entries up to 10.7.0 link to commits and pull requests in Les-Sherpas/overlord-archive, the private archive of this repository's earlier history; those links do not open publicly.
 
+## [17.12.0](https://github.com/Les-Sherpas/overlord/compare/v17.11.0...v17.12.0) (2026-12-25)
+
+
+### Features
+
+* **merge:** unify execution authority and fenced recovery ([#500](https://github.com/Les-Sherpas/overlord/issues/500)) ([0a5d80b](https://github.com/Les-Sherpas/overlord/commit/0a5d80b4960e7fa734dd3e70ca1fa914c55fa457))
+* **tasks:** add the Dependency Atlas read API ([#498](https://github.com/Les-Sherpas/overlord/issues/498)) ([9ed0747](https://github.com/Les-Sherpas/overlord/commit/9ed074750f36910f4e0bb41ca3b9c661f73113bc))
+* **vault:** add fail-closed native action core ([#497](https://github.com/Les-Sherpas/overlord/issues/497)) ([4f7d5bc](https://github.com/Les-Sherpas/overlord/commit/4f7d5bca3b6b0d4deb956fb2dbb1189d671ef105))
+
+
+### Bug Fixes
+
+* **merge:** land a repository Overlord never merged on through the native route ([20116a4](https://github.com/Les-Sherpas/overlord/commit/20116a43636fff68ff3c97860dedcf5494884ab6))
+
 ## [17.11.0](https://github.com/Les-Sherpas/overlord/compare/v17.10.0...v17.11.0) (2026-12-23)
 
 
